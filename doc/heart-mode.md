@@ -30,7 +30,7 @@
 | 入口或操作 | 预期行为 |
 | --- | --- |
 | 播放栏、播放详情页 → 播放模式 → 心动模式 | 正在播放有效网易云歌曲（含已下载网易云歌曲解包）时以其为种子，准备期间继续原播放，成功后不重播、不跳进度，暂停时保持暂停。当前无播放歌曲时，从已登录账号的红心歌单随机抽取一首有效种子开启，首批就绪后开始播放 |
-| 在线网易云歌单详情页 → 心动播放 | `source === 'wy'` 且列表非空时显示。若当前正在播放该歌单内的有效网易云歌曲，直接以其为种子不中断；否则调用 [歌单操作](../src/renderer/views/songList/Detail/action.ts) 的 `getListDetailAll(id, 'wy')` 从完整歌单的有效网易云歌曲中随机抽取一首为种子（避免局限于当前页；拉取超时或失败时退回已加载页并提示），首批准备成功后播放该种子并接续推荐 |
+| 在线网易云歌单详情页 → 心动播放 | `source === 'wy'` 且列表非空时显示。若当前正在播放该歌单内的有效网易云歌曲，直接以其为种子不中断；否则调用定义在 [store/songList/action.ts](../src/renderer/store/songList/action.ts) 中的 `getListDetailAll(id, 'wy')`（[歌单详情操作](../src/renderer/views/songList/Detail/action.ts) 亦复用该入口）从完整歌单的有效网易云歌曲中随机抽取一首为种子（避免局限于当前页；拉取超时或失败时退回已加载页并提示），首批准备成功后播放该种子并接续推荐 |
 | 我的列表侧边栏 → 右键歌单 → 心动播放 | 覆盖试听列表、我的收藏和用户自建列表；对未加载缓存的列表不因缓存为空直接禁用菜单项。点击后调用异步 `getListMusics(listId)` 读取完整列表再选种，若读取后确实无有效网易云歌曲再给出明确提示；选种、启动与原播放上下文记录规则同在线歌单入口 |
 | 歌曲右键 → 以此歌曲开启心动模式 | 仅对有有效网易云 ID 的单首歌曲提供。若与当前歌曲不同，首批准备成功后先播放指定歌曲，再接推荐；准备失败保持原播放。覆盖搜索结果、在线歌单、排行榜、试听列表、我的收藏、用户列表及下载列表中的网易云歌曲 |
 | 当前歌曲来源非网易云或无有效 ID | 播放模式菜单保留入口并说明原因。空播时改为触发上述红心歌单随机选种流程 |
@@ -114,7 +114,7 @@
               网易云 HTTPS 接口
 ```
 
-**主进程统一承接所有网易云相关 HTTP 请求**，包括扫码、账号校验、红心歌单识别、红心歌单随机取种、心动推荐请求，以及**带登录态的缺失歌曲详情批量补全（`/api/v3/song/detail`）**。主进程返回已完成详情补齐的原始条目，渲染进程只负责 `filterList` → `toNewMusicInfo`、`hasDislike` 过滤与播放调度，不再由渲染进程无 Cookie 二次发起 `needle` 请求。这样可以避免双 HTTP 栈导致的代理、超时和取消策略割裂，并解决红心歌单中网易云云盘歌曲（`item.pc`）在无 Cookie 情况下补全失败的问题。
+**主进程统一承接心动模式新增的网易云账号、推荐与详情补全请求**，包括扫码、账号校验、红心歌单识别、红心歌单随机取种、心动推荐请求，以及**带登录态的缺失歌曲详情批量补全（`/api/v3/song/detail`）**。主进程返回已完成详情补齐的原始条目，渲染进程只负责 `filterList` → `toNewMusicInfo`、`hasDislike` 过滤与播放调度，不再由渲染进程无 Cookie 二次发起 `needle` 请求。这样可以避免心动模式内部双 HTTP 栈导致的代理、超时和取消策略割裂，并解决红心歌单中网易云云盘歌曲（`item.pc`）在无 Cookie 情况下补全失败的问题。既有的在线搜索、排行榜和完整歌单分页拉取（`getListDetailAll()`）继续沿用渲染进程现有网易云 SDK。
 
 ### 接口协议契约
 
@@ -280,7 +280,7 @@ export const isVirtualPlay = (info: { isTempPlay: boolean, playSource: PlaySourc
 1. **[useWatchList.ts](../src/renderer/core/useApp/usePlayer/useWatchList.ts)**：第 12 行 `isSkip` 在 `playMusicInfo.listId === null` 时恒为 falsy；收藏心动歌曲触发 `myListUpdate` 后会因 `playIndex < 0` 误判「当前歌曲已删除」并立即 `playNext(true)` 跳歌。须在 `isVirtualPlay(playMusicInfo)` 为真时跳过移除判定。
 2. **[usePlayProgress.ts](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts)**：`handleSetPlayInfo` 以及 `nowPlayTime` / `maxPlayTime` 的 `watch` 仅检查了 `!playMusicInfo.isTempPlay`，未检查 `listId` 是否为空。须统一改为 `!isVirtualPlay(playMusicInfo) && !!playMusicInfo.listId`，防止把 `{ listId: null, index: -1 }` 写入持久化 `playInfo`。
 3. **[usePlayer.ts](../src/renderer/core/useApp/usePlayer/usePlayer.ts)**：`watch(() => appSetting['player.togglePlayMethod'])` 切到 `random` 时，若 `isVirtualPlay(playMusicInfo)` 为真则禁止将当前心动曲目写进 `playedList`。
-4. **[action.ts](../src/renderer/core/player/action.ts)**：退出心动模式后，会话进入 `exiting` 状态且当前仍在播放心动曲目 R3（`playMusicInfo.playSource === 'heart'`），在 R3 结束或切歌时须走「退出收尾」路径并基于 `exiting.originalContext` 恢复原列表。尤其在 `random` 模式下，必须用 `originalContext.musicId` 定位 `playedList`，避免拿 R3 的 ID 查找返回 `-1` 后跳回 `playedList[0]`。同时在 `getNextPlayMusicInfo()`、`playNext()`、`playPrev()` 中把心动模式判定放到 `playInfo.playerListId` 非空检查之前，确保空播启动（`playerListId === null`）可以完全独立运行。
+4. **[action.ts](../src/renderer/core/player/action.ts)**：退出心动模式后，会话进入 `exiting` 状态。只要当前处于 `status === 'exiting'`（无论当前正在播心动曲目 R3 还是手动插播 X），在插播队列为空后的下一次切歌时须走「退出收尾」路径并基于 `exiting.originalContext` 恢复原列表；尤其在 `random` 模式下，必须用 `originalContext.musicId` 定位 `playedList`，避免拿 R3 的 ID 查找返回 `-1` 后跳回 `playedList[0]`。同时在 `getNextPlayMusicInfo()`、`playNext()`、`playPrev()` 中把心动模式判定放到 `playInfo.playerListId` 非空检查之前，确保空播启动（`playerListId === null`）可以完全独立运行。
 5. **[usePreloadNextMusic.ts](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts)**：不能仅依赖 `watch(() => appSetting['player.togglePlayMethod'])`。当用户切回**进入心动前的同一种普通模式**时，该设置值没有变化，旧的心动预加载候选不会被清除。必须同时监听心动会话变更、退出及队列替换事件来使旧候选失效。
 
 ### 选曲优先级与历史指针规则
@@ -289,17 +289,20 @@ export const isVirtualPlay = (info: { isTempPlay: boolean, playSource: PlaySourc
 
 1. **手动插播 `tempPlayList`**（仅 `getNextPlayMusicInfo()` 与 `playNext()`）。
 2. **心动模式活跃会话**（`active` / `exhausted`，不依赖 `playerListId`）：上一首沿心动历史回退；下一首/预加载优先走回退后可前进的历史项，其次取心动待播队列中仍然可用的歌曲。
-3. **心动模式退出收尾恢复**（`exiting` 且 `playMusicInfo.playSource === 'heart'`）：按 `exiting.originalContext` 恢复原列表；若 `originalContext.listId == null` 或原列表已不存在，则停止并回到 `idle`。
+3. **心动模式退出收尾恢复**（仅判断 `status === 'exiting'`，不限定 `playMusicInfo.playSource === 'heart'`，从而兼容「播放 R3 时插播 X 再退出，R3 → X → 恢复原列表」场景）。此处须区分只读预览与实际切歌：
+   - **`getNextPlayMusicInfo()`（供预加载调用）保持纯只读**：只按 `exiting.originalContext` 计算并返回恢复后的下一首候选歌曲，**不得**提前将状态从 `exiting` 切回 `idle`、不得修改 `playedList` / `playInfo`、也不得调用停止播放；
+   - **`playNext()` / `playPrev()`（实际切歌）** 才提交恢复并归 `idle`；若 `originalContext.listId == null` 或原列表已不存在，则停止播放并回到 `idle`。
 4. **普通播放列表 `playInfo.playerListId` 非空检查**。
 5. **原有普通播放逻辑**。
 
 示例中，原列表为 `A → B → C → D`，用户在 B 开启心动模式。B 已在播放中，直接写入 `history[0]` 且不重播，接着播放 R1、R2、R3。在 R1 期间插播 X，顺序变为 `B → R1 → X → R2 → R3`。X 沿用 LX 的临时插播规则，不写入心动历史。在 R2 按上一首回到 R1，在 R1 再按上一首回到种子 B（`history[0]`），到达起点后不再跳回原歌单；在 R1 按下一首回到 R2。
 
-- **异步事件幂等与失败曲目不污染历史。** 现有 [usePlayerEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts) 的 `playerPlaying` 事件**不携带歌曲 ID**，暂停恢复与缓冲恢复也会再次触发；`onError` 则会同时派发 `error` 与 `playerError`。因此每次加载歌曲分配唯一递增的 `playAttemptId`：
-  - `consumeNext()`（及新选种子启动）只将目标设为 `pendingTrack` 并发起播放；收到 `playerPlaying` 时仅当存在 `pendingTrack` 且 `pendingTrack.playAttemptId !== lastCommittedAttemptId` 才提交到 `history`（新选种子作为 `history[0]`），并记录 `lastCommittedAttemptId`。
-  - 暂停恢复、缓冲恢复、历史回退与历史前进均不会重复追加历史。
+- **`playAttemptId` 全链路绑定与异步事件幂等。** 现有 [usePlayerEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts) 的 `playerPlaying` / `playerError` 事件**不携带歌曲 ID 或播放编号**，暂停恢复与缓冲恢复也会再次触发 `playerPlaying`，`onError` 则会同时派发 `error` 与 `playerError`。因此仅在消费端对比 `lastCommittedAttemptId` 仍可能把旧歌曲 A 的迟到事件误提交给新歌曲 B。必须将单调递增的 `playAttemptId` 绑定到实际音频资源加载生命周期：
+  - 在 [播放器插件](../src/renderer/plugins/player/index.ts) 的 `setResource(src, attemptId)` 中记录 `activeResourceAttemptId`，在 `setStop()` 中清零为 `null`；将 `activeResourceAttemptId` 作为可选尾参透传到 [usePlayerEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts) 与 [appEvent.ts](../src/renderer/event/appEvent.ts) 的 `playerPlaying(attemptId)` / `playerError(errCode, attemptId)`。
+  - 所有异步回调——包括 [action.ts](../src/renderer/core/player/action.ts) 的 URL 获取与延迟切歌、[usePlayEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts) 的加载超时与错误重试、[usePlayProgress.ts](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts) 的缓冲卡死跳过——在发起时捕获本次 `playAttemptId`，触发时严格校验 `eventAttemptId === currentPlayAttemptId`；旧播放尝试产生的迟到成功、错误或超时回调一律直接失效丢弃。
+  - 历史提交同时满足 `eventAttemptId === pendingTrack.playAttemptId && eventAttemptId !== lastCommittedAttemptId`（新选种子提交为 `history[0]`），随后记录 `lastCommittedAttemptId`。暂停恢复、缓冲恢复、历史回退与历史前进均不会重复追加历史。
   - 若 `pendingTrack` 加载或播放失败，不写入 `history`；在暂停或未开启自动跳过时点击「上一首」，直接回到 `history[historyIndex]`（即上一首成功播过的 R1，而非跳过 R1 回到 B）。若 `isSeed === true` 的新选种子本身失败，历史保持为空，等待用户重试或自动切至推荐队列。
-  - 同一个 `playAttemptId` 触发多次错误事件时（对比 `lastFailedAttemptId`），只计为 **1 次** 最终播放失败。
+  - 同一个 `playAttemptId` 触发多次错误事件时（校验 `eventAttemptId === currentPlayAttemptId` 且对比 `lastFailedAttemptId`），只计为 **1 次** 最终播放失败。
 - 前进、回退不重新请求推荐。
 - `peekNext()` 只查看下一首候选，`consumeNext()` 在实际切歌时消费一次。预加载与切歌使用同一套优先级。切歌前复查用户插播、会话有效性和最新不喜欢规则。
 - 插播、退出、切换种子或换一批后使旧预加载候选失效。连续切歌、自然结束与错误跳过同时触发时，避免同一播放事件重复消费队列。
@@ -309,7 +312,7 @@ export const isVirtualPlay = (info: { isTempPlay: boolean, playSource: PlaySourc
 
 ### 退出与恢复
 
-在 R3 播放时选择退出，会话进入 `exiting` 状态，R3 继续播完（期间 `playMusicInfo.playSource` 仍为 `'heart'`）。如果原列表为顺序播放且未改变，下一首为 C。用户直接点播另一首时立即回到 `idle` 并按新点播执行。用户明确选择普通模式时，以新选择为准。
+在 R3 播放时选择退出，会话进入 `exiting` 状态，R3（以及其后已排入 `tempPlayList` 的手动插播 X）继续按优先级播完；待插播队列为空后下次切歌（无论当时 `playSource` 是 `'heart'` 还是 `'temp'`）按 `originalContext` 恢复原列表并归 `idle`。预加载调用 `getNextPlayMusicInfo()` 仅做只读候选预览，不提前执行退出恢复或停止播放。如果原列表为顺序播放且未改变，下一首为 C。用户直接点播另一首时立即回到 `idle` 并按新点播执行。用户明确选择普通模式时，以新选择为准。
 
 | 原播放方式 | 退出后当前曲目自然结束时 |
 | --- | --- |
@@ -399,11 +402,12 @@ export const isVirtualPlay = (info: { isTempPlay: boolean, playSource: PlaySourc
 | [请求辅助逻辑](../src/renderer/utils/musicSdk/wy/utils/crypto.js)、[歌曲详情](../src/renderer/utils/musicSdk/wy/musicDetail.js)、[网易云 SDK](../src/renderer/utils/musicSdk/wy/index.js) | 复用加密与 `filterList` 逻辑，保留原有接口兼容性；修复 `musicDetail.js` 第 22 行 `privilege` 缺项抛错 |
 | [主进程请求封装](../src/common/utils/request.ts) | 复用全局代理配置；网易云调用层显式传 `{ retryNum: 0, maxRedirect: 0 }` 并自行处理响应解析 |
 | [IPC 名称](../src/common/ipcNames.ts)、[主窗口事件注册](../src/main/modules/winMain/rendererEvent/index.ts)、[渲染进程 IPC](../src/renderer/utils/ipc.ts) | 增加专用账号、红心随机取种及推荐（含补全）操作 |
-| [播放器核心](../src/renderer/core/player/action.ts)、[状态](../src/renderer/store/player/state.ts)、[状态更新](../src/renderer/store/player/action.ts)、[类型](../src/renderer/types/player.d.ts) | 增加 `playSource` 与 `isVirtualPlay()`；接入上一首、下一首、退出收尾恢复（含 `random` 模式）、直接点播退出和 URL 失败熔断 |
-| [预加载](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts)、[播放事件](../src/renderer/core/useApp/usePlayer/usePlayer.ts)、[错误处理](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts) | 复用候选，监听心动会话变更失效预加载，禁止 `random` 切换污染 `playedList`，统一接入错误跳过熔断 |
-| [进度保存](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts)、[列表监听](../src/renderer/core/useApp/usePlayer/useWatchList.ts) | 接入 `isVirtualPlay()` 保护原播放进度与避免收藏误切歌；将缓冲卡死跳过接入熔断 |
+| [播放器核心](../src/renderer/core/player/action.ts)、[状态](../src/renderer/store/player/state.ts)、[状态更新](../src/renderer/store/player/action.ts)、[类型](../src/renderer/types/player.d.ts) | 增加 `playSource` 与 `isVirtualPlay()`；接入上一首、下一首、`exiting` 退出收尾恢复（兼容插播收尾与预加载只读）、直接点播退出和 `playAttemptId` 绑定/URL 失败熔断 |
+| [播放器插件](../src/renderer/plugins/player/index.ts)、[播放器事件桥接](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)、[应用事件](../src/renderer/event/appEvent.ts) | 在 `setResource(src, attemptId)` 记录 `activeResourceAttemptId`、`setStop()` 清零，作为可选尾参透传至 `playerPlaying` / `playerError` |
+| [预加载](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts)、[播放事件](../src/renderer/core/useApp/usePlayer/usePlayer.ts)、[错误处理](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts) | 复用候选，监听心动会话变更失效预加载，禁止 `random` 切换污染 `playedList`，统一校验 `playAttemptId` 并接入错误跳过熔断 |
+| [进度保存](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts)、[列表监听](../src/renderer/core/useApp/usePlayer/useWatchList.ts) | 接入 `isVirtualPlay()` 保护原播放进度与避免收藏误切歌；将缓冲卡死跳过校验 `playAttemptId` 并接入熔断 |
 | [播放模式按钮](../src/renderer/components/common/TogglePlayModeBtn.vue)、[模式切换](../src/renderer/utils/compositions/useNextTogglePlay.ts)、[图标](../src/renderer/components/layout/Icons.vue) | 展示心动状态与空播入口，注意隔离 [PlayDetail 控制栏](../src/renderer/components/layout/PlayDetail/components/ControlBtns.vue) 的后代按钮样式，切换普通模式时先结束心动会话 |
-| [在线歌单详情页](../src/renderer/views/songList/Detail/index.vue)、[歌单操作](../src/renderer/views/songList/Detail/action.ts) | 对 `source === 'wy'` 且非空的歌单头部增加「心动播放」按钮；随机抽种复用 `getListDetailAll(id, 'wy')` 覆盖完整歌单 |
+| [在线歌单详情页](../src/renderer/views/songList/Detail/index.vue)、[歌单详情操作](../src/renderer/views/songList/Detail/action.ts)、[歌单数据操作](../src/renderer/store/songList/action.ts) | 对 `source === 'wy'` 且非空的歌单头部增加「心动播放」按钮；随机抽种复用定义在 `store/songList/action.ts` 的 `getListDetailAll(id, 'wy')` 覆盖完整歌单 |
 | [我的列表菜单](../src/renderer/views/List/MyList/useMenu.js) | 保留列表级右键「心动播放」入口；点击后通过异步 `getListMusics(listId)` 读取完整列表再选种校验 |
 | [在线歌曲菜单](../src/renderer/components/material/OnlineList/useMenu.js)、[本地歌曲菜单](../src/renderer/views/List/MusicList/useMenu.js)、[下载列表菜单](../src/renderer/views/Download/useMenu.js) | 提供有效网易云单曲入口（含 `LX.Download.ListItem` 解包），保存右键目标的稳定身份 |
 | [Modal.vue](../src/renderer/components/material/Modal.vue)、[Popup.vue](../src/renderer/components/base/Popup.vue)、[PopupBtn.vue](../src/renderer/components/material/PopupBtn.vue) | 明确 Esc/焦点恢复在新增弹窗局部实现（或可选 `escClose`），隐藏浮层内容禁用 Tab 焦点并处理动态定位重算 |
@@ -437,10 +441,10 @@ export const isVirtualPlay = (info: { isTempPlay: boolean, playSource: PlaySourc
 
 ### 阶段四　播放器集成
 
-- [ ] 增加 `playMusicInfo.playSource` 与 `isVirtualPlay()`，接入 `useWatchList`、`usePlayProgress`、`usePlayer`、`action.ts`、`usePreloadNextMusic`。
-- [ ] 接入当前歌曲、已下载网易云歌曲解包、指定单曲、歌单入口（当前在播不中断 / 随机选种）和空播红心随机选种启动。
-- [ ] 将 `action.ts`、`usePlayEvent.ts`、`usePlayProgress.ts` 三处错误自动跳过统一接入 `maxConsecutivePlayErrors = 3` 熔断器。
-- [ ] 逐一验证五种普通模式的进入、退出收尾和恢复（含退出后播完 R3 恢复 `random` 模式不重播 `playedList[0]`、切回原同模式使预加载失效）。检查收藏不误切歌、不覆盖持久化 `playInfo`、媒体键、托盘、开放 API、歌词、封面、下载和定时停止。
+- [ ] 增加 `playMusicInfo.playSource` 与 `isVirtualPlay()`，接入 `useWatchList`、`usePlayProgress`、`usePlayer`、`action.ts`、`usePreloadNextMusic`；在 `plugins/player/index.ts`、`usePlayerEvent.ts`、`appEvent.ts` 绑定并透传 `playAttemptId`。
+- [ ] 接入当前歌曲、已下载网易云歌曲解包、指定单曲、歌单入口（当前在播不中断 / 随机选种）和空播红心随机选种启动；确保 `getNextPlayMusicInfo()` 在 `exiting` 下保持纯只读，切歌时按 `status === 'exiting'` 恢复（兼容插播收尾）。
+- [ ] 将 `action.ts`、`usePlayEvent.ts`、`usePlayProgress.ts` 三处错误自动跳过统一校验 `playAttemptId` 并接入 `maxConsecutivePlayErrors = 3` 熔断器。
+- [ ] 逐一验证五种普通模式的进入、退出收尾和恢复（含 R3 期间插播 X 后退出、X 播完恢复原列表、`exiting` 预加载不提前退出或停止、退出后恢复 `random` 不重播 `playedList[0]`、切回原同模式使预加载失效）。检查收藏不误切歌、不覆盖持久化 `playInfo`、媒体键、托盘、开放 API、歌词、封面、下载和定时停止。
 
 ### 阶段五　交互与文案
 
@@ -464,9 +468,9 @@ export const isVirtualPlay = (info: { isTempPlay: boolean, playSource: PlaySourc
 | `auth.test.ts` | 二维码 URL 拼装、`Set-Cookie` 提取、轮询取消与 `{ retryNum: 0, maxRedirect: 0 }`、过期、旧扫码结果、红心歌单分页、账号归属、注销、`isAsyncEncryptionAvailable` / `shouldReEncrypt` 与 `basic_text` 降级 |
 | `recommendation.test.ts` | 红心歌单与歌单外种子、参数映射、HTTP 与业务码分别校验、空数据与错误区分、主进程带 Cookie 补全与云盘歌曲 `item.pc` |
 | `normalization.test.ts` | 外层 ID、缺失详情与 `privilege` 缺项不抛错、批量补全乱序、推荐标记为 `false`、重复 ID、`unwrapMusicInfo` 解包、不喜欢过滤 |
-| `queue.test.ts` | 多次预览不消费、已播种子与新选种子入历史差异、回退不越界、`pendingTrack` 失败不污染历史、`playAttemptId` 幂等提交（暂停/缓冲恢复不重复追加）、跳过、双击指定歌曲、手动插播优先 |
+| `queue.test.ts` | 多次预览不消费、已播种子与新选种子入历史差异、回退不越界、`pendingTrack` 失败不污染历史、`playAttemptId` 绑定与幂等提交（暂停/缓冲恢复不重复追加，旧曲目迟到事件不误提交新曲目）、跳过、双击指定歌曲、手动插播优先 |
 | `refill.test.ts` | 剩余 10 首与 9 首的边界、并发合并、单轮最多两次、整批重复、换一批失败保留旧队列 |
-| `playback.test.ts` | 首批失败不打断原播放、五种模式恢复（含 `exiting` 收尾播完 R3 恢复 `random` 不重播 `playedList[0]`）、空播 `playerListId === null` 连续切歌/上一首/预加载、收藏心动歌曲触发 `myListUpdate` 不误切歌、不覆盖持久化 `playInfo`、切回原同模式使预加载失效、同一 `playAttemptId` 多次错误只计 1 次、URL 获取失败 3 次触发熔断、完整歌单与未缓存本地列表选种、空播随机取种、旧请求失效、定时停止和重启 |
+| `playback.test.ts` | 首批失败不打断原播放、五种模式恢复（含 `exiting` 收尾播完 R3 恢复 `random` 不重播 `playedList[0]`）、R3 期间插播 X 后退出且 X 播完正常恢复、`exiting` 预加载纯只读不提前退出或停止、空播 `playerListId === null` 连续切歌/上一首/预加载、收藏心动歌曲触发 `myListUpdate` 不误切歌、不覆盖持久化 `playInfo`、切回原同模式使预加载失效、切歌 A→B 后 A 的迟到 `playerPlaying`/`error`/超时回调被丢弃、同一 `playAttemptId` 多次错误只计 1 次、URL 获取失败 3 次触发熔断、完整歌单与未缓存本地列表选种、空播随机取种、旧请求失效、定时停止和重启 |
 
 `npm run test:heart` 为拟新增入口。其余检查沿用项目现有类型配置和构建脚本。
 
