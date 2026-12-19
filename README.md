@@ -36,14 +36,14 @@
 
 所用技术栈：
 
-- Electron 30+
+- Electron 43（个人定制版）
 - Vue 3
 
 已支持的平台：
 
 - Linux
 - macOS
-- Windows 7 及以上
+- Windows 10 及以上
 
 *移动版项目地址：https://github.com/lyswhut/lx-music-mobile*
 
