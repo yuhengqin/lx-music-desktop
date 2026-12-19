@@ -1,0 +1,371 @@
+// 仅在一次性目录内执行生产构建。用本地响应驱动真实 IPC、播放器和界面。
+const fs = require('node:fs')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+const { pathToFileURL } = require('node:url')
+const { setTimeout: delay } = require('node:timers/promises')
+
+if (!process.versions.electron) {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
+  try {
+    for (const pass of ['start', 'restart']) {
+      const run = require('node:child_process').spawnSync(require('electron'), [
+        '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
+      ], { timeout: 90000, env: { ...process.env, HOME: dir, LX_HEART_DIR: dir }, stdio: 'inherit' })
+      if (run.status !== 0) throw new Error('Electron ' + pass + ' failed: ' + (run.error?.message ?? run.status))
+    }
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true })
+  }
+} else {
+  const dir = process.env.LX_HEART_DIR
+  assert.ok(dir && path.basename(dir).startsWith('lx-heart-') && dir === process.env.HOME)
+  const { app, ipcMain, globalShortcut, safeStorage, BrowserWindow } = require('electron')
+  for (const key of ['appData', 'userData', 'sessionData', 'logs', 'downloads']) app.setPath(key, dir)
+  app.setAsDefaultProtocolClient = () => false
+  app.commandLine.appendSwitch('disable-background-timer-throttling')
+  app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  globalShortcut.register = () => false
+  safeStorage.isAsyncEncryptionAvailable = async () => false
+  const restart = process.argv.includes('restart')
+  const { MockAgent, setGlobalDispatcher } = require('undici')
+  const mock = new MockAgent()
+  mock.disableNetConnect()
+  setGlobalDispatcher(mock)
+  let batch = 0
+  let fail = ''
+  let scans = 0
+  const song = id => ({
+    id, dt: 45000, name: id === 1 ? '初夏 · 演示' : '测试歌曲 ' + id, ar: [{ name: 'LX Test' }],
+    al: { name: 'Album', picUrl: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' }, privilege: { id, maxbr: 128000 },
+  })
+  const api = (route, data, headers) => {
+    const origin = route.startsWith('/weapi') ? 'https://music.163.com' : 'https://interface.music.163.com'
+    mock.get(origin).intercept({ path: route, method: 'POST' }).reply(() => ({
+      statusCode: 200, data: JSON.stringify({ code: 200, ...data() }), responseOptions: { headers },
+    })).persist()
+  }
+  api('/eapi/login/qrcode/unikey', () => ({ unikey: 'test-only' }))
+  api('/eapi/login/qrcode/client/login', () => ({ code: ++scans === 1 ? 802 : 803 }), { 'set-cookie': ['MUSIC_U=sample; Path=/'] })
+  api('/weapi/nuser/account/get', () => ({ profile: { nickname: 'LX Test', userId: 8 } }))
+  api('/weapi/user/playlist', () => ({ playlist: [{ specialType: 5, creator: { userId: 8 }, id: 5 }] }))
+  api('/eapi/v6/playlist/detail', () => ({ playlist: { trackIds: [{ id: 1 }] } }))
+  api('/weapi/v3/song/detail', () => ({ songs: [song(1)], privileges: [song(1).privilege] }))
+  api('/eapi/playmode/intelligence/list', () => {
+    if (fail === 'login') return { code: 301 }
+    const offset = 100 * ++batch
+    return { data: Array.from({ length: 30 }, (_, i) => ({ id: offset + i, recommended: i % 2 === 0, songInfo: song(offset + i) })) }
+  })
+  const wav = Buffer.alloc(44 + 8000 * 2 * 45)
+  wav.write('RIFF')
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(8000, 24)
+  wav.writeUInt32LE(16000, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(wav.length - 44, 40)
+  for (let i = 44; i < wav.length; i += 2) wav.writeInt16LE(Math.sin(i * 0.1) * 100, i)
+  const file = path.join(dir, 'tone.wav')
+  fs.writeFileSync(file, wav)
+  const handle = ipcMain.handle.bind(ipcMain)
+  ipcMain.handle = (name, callback) => handle(name, async (event, data) => {
+    if (name === 'winMain_download_list_get') return [{
+      id: 'download_74', isComplate: true, status: 'completed', statusText: 'OK', progress: 100,
+      metadata: {
+        filePath: file, fileName: 'tone.wav', quality: '128k', ext: 'wav',
+        musicInfo: { id: 'wy_74', source: 'wy', name: 'Download test', singer: 'LX Test', interval: '00:45',
+          meta: { songId: 74, picUrl: song(74).al.picUrl, albumName: 'Album', qualitys: [], _qualitys: {} } },
+      },
+    }]
+    if (name === 'winMain_get_music_url') return fail === 'source' ? '' : pathToFileURL(file).href
+    if (name === 'winMain_get_palyer_lyric') return { lyric: '[00:00.00]Test', tlyric: '', rlyric: '', lxlyric: '' }
+    if (name === 'winMain_get_data' && data === 'viewPrevState') return { url: '/list', query: { id: 'default' } }
+    if (name === 'winMain_netease' && fail === 'offline' && data.op === 'recommend') {
+      return { account: { nickname: 'LX Test', ready: true, persistent: false, revision: 1 }, error: 'network' }
+    }
+    const result = await callback(event, data)
+    if (name === 'common_get_app_setting') Object.assign(result, {
+      'common.isAgreePact': true, 'common.langId': 'zh-cn', 'common.randomAnimate': false, 'player.autoSkipOnError': true,
+      'common.playBarProgressStyle': 'full', 'download.enable': true, 'player.waitPlayEndStop': false,
+    })
+    if (name === 'winMain_netease') console.log('mock', data.op, result.error || result.code || 'ok')
+    return result
+  })
+  const on = ipcMain.on.bind(ipcMain)
+  ipcMain.on = (name, fn) => name === 'winMain_update_check' ? ipcMain : on(name, fn)
+  app.on('web-contents-created', (_, wc) => {
+    wc.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, done) => done({ cancel: true }))
+    wc.on('did-finish-load', () => {
+      if (!wc.getURL().includes('/index.html')) return
+      run(wc).then(() => { console.log('PASS Electron', restart ? 'restart' : 'start'); app.exit(0) }).catch(async err => {
+        console.error(err)
+        await capture(wc, 'failure')
+        app.exit(1)
+      })
+    })
+  })
+  async function capture(wc, name) {
+    if (process.env.LX_HEART_SHOTS && !await wc.executeJavaScript('!!document.querySelector("[role=dialog] img")')) {
+      fs.writeFileSync(path.join(process.env.LX_HEART_SHOTS, name + '.png'), (await wc.capturePage()).toPNG())
+    }
+  }
+  async function run(wc) {
+    wc.setBackgroundThrottling(false)
+    const js = code => wc.executeJavaScript(code, true).catch(err => { throw new Error(code.slice(0, 100) + ' – ' + err.message) })
+    const keyboard = keyCode => {
+      wc.sendInputEvent({ type: 'keyDown', keyCode })
+      wc.sendInputEvent({ type: 'keyUp', keyCode })
+    }
+    const wait = async (code, timeout = 7000) => {
+      const end = Date.now() + timeout
+      do {
+        if (await js('!!(' + code + ')')) return
+        await delay(100)
+      } while (Date.now() < end)
+      throw new Error('Timeout: ' + code)
+    }
+    await wait('document.querySelector("#my-list")')
+    await delay(650)
+    await js(`
+      window.findText = text => [...document.querySelectorAll('button,li')].find(el => el.textContent.trim() === text && el.offsetWidth && !el.closest('[aria-hidden=true]'))
+      window.mode = () => document.querySelector('#player button[aria-expanded]')
+      window.songId = () => lxData.playMusicInfo.musicInfo?.id
+      window.fire = (el,key) => el.dispatchEvent(new KeyboardEvent('keydown', {key,bubbles:true,cancelable:true}))
+      window.clickKey = key => document.querySelector('#player [aria-label="'+i18n.t(key)+'"]').click()
+      window.out = []
+      app_event.on('playerPlaying', n => out.push(n))
+      true
+    `)
+    await wait('mode()')
+    wc.sendInputEvent({ type: 'mouseMove', x: 20, y: 30 })
+    if (restart) {
+      assert.equal(await js('mode().getAttribute("aria-label").includes("心动")'), false)
+      assert.equal(await js('lxData.playMusicInfo.playSource'), 'list')
+      assert.equal(batch, 0)
+      return
+    }
+    const open = async label => {
+      await js('mode().focus(); fire(mode(), "Enter")')
+      await wait('findText("' + label + '")')
+      console.log('UI', label)
+      await js('findText("' + label + '").click()')
+    }
+    await open('心动模式')
+    await wait('findText("取消") && document.querySelector("[role=dialog] img")')
+    await wait('document.activeElement === findText("取消")')
+    await js('fire(document.activeElement, "Escape")')
+    await delay(600)
+    assert.equal(await js('songId()'), undefined)
+    await wait('document.activeElement === mode() && !document.querySelector("[role=dialog]")', 2200)
+    await open('心动模式')
+    await wait('out.length && songId() === "wy_1"', 10000)
+    await wait('!document.querySelector("[role=dialog]")')
+    await open('查看心动队列')
+    await wait('findText("换一批") && document.activeElement === findText("关闭")')
+    await delay(180)
+    await capture(wc, 'queue')
+    keyboard('Tab')
+    await delay(100)
+    assert.ok(await js('document.activeElement === findText("换一批")'))
+    await js('fire(document.activeElement, "Escape")')
+    await delay(500)
+    await wait('document.activeElement === mode() && !document.querySelector("[role=dialog]")', 2200)
+    await js('clickKey("player__next"); clickKey("player__next"); clickKey("player__next")')
+    await wait('songId() === "wy_102" && out.length === 2')
+    await js('clickKey("player__prev")')
+    await wait('songId() === "wy_1" && out.length === 3')
+    await open('查看心动队列')
+    await wait('findText("换一批")')
+    await delay(600)
+    await js('document.querySelectorAll("[role=dialog] .virtualized-list button")[4].dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))')
+    await wait('songId() === "wy_104" && out.length === 4')
+    await js('findText("换一批").click()')
+    await wait('document.querySelector("[role=dialog]").innerText.includes("测试歌曲 200")')
+    fail = 'offline'
+    await js('findText("换一批").click()')
+    await wait('document.querySelector("[role=dialog]").innerText.includes("网络异常")')
+    assert.ok(await js('document.querySelector("[role=dialog]").innerText.includes("测试歌曲 200")'))
+    fail = 'login'
+    await js('findText("换一批").click()')
+    await wait('findText("扫码登录")')
+    fail = ''
+    await js('findText("扫码登录").click()')
+    await wait('document.querySelector("[role=dialog]").innerText.includes("测试歌曲 300")')
+    await js('findText("关闭").click()')
+    await wait('!document.querySelector("[role=dialog]")')
+    // 让系统分配独占回环端口，仅对本次创建的服务发请求。
+    const http = require('node:http')
+    const listen = http.Server.prototype.listen
+    let local
+    http.Server.prototype.listen = function(port, host, ...args) {
+      if (port === 0 && host === '127.0.0.1') local = this
+      return listen.call(this, port, host, ...args)
+    }
+    const openAPI = enabled => js('require("electron").ipcRenderer.invoke("winMain_open_api_action",{action:"enable",data:{enable:' + enabled + ',port:"0",bindLan:false}})')
+    try {
+      assert.ok((await openAPI(true)).status)
+    } finally {
+      http.Server.prototype.listen = listen
+    }
+    assert.equal(local.address().address, '127.0.0.1')
+    const control = route => new Promise((resolve, reject) => {
+      http.get({ hostname: '127.0.0.1', port: local.address().port, path: route }, res => {
+        let body = ''
+        res.on('data', part => { body += part })
+        res.on('end', () => res.statusCode === 200 ? resolve(body) : reject(new Error('HTTP ' + res.statusCode)))
+      }).on('error', reject)
+    })
+    assert.equal(JSON.parse(await control('/status')).name, '测试歌曲 104')
+    assert.match(await control('/lyric'), /Test/)
+    await control('/pause')
+    await wait('navigator.mediaSession.playbackState === "paused"')
+    await control('/play')
+    await wait('navigator.mediaSession.playbackState === "playing"')
+    await control('/collect')
+    await openAPI(false)
+    console.log('PASS loopback Open API')
+    await delay(500)
+    assert.equal(await js('songId()'), 'wy_104')
+    await js('clickKey("player__pic_tip")')
+    await wait('document.querySelectorAll("button[aria-expanded]").length === 2')
+    await delay(700)
+    await js('fire([...document.querySelectorAll("button[aria-expanded]")].at(-1), "Enter")')
+    await wait('findText("查看心动队列")')
+    await delay(300)
+    await capture(wc, 'detail')
+    await js('fire(document.activeElement, "Escape"); [...document.querySelectorAll("button")].find(b => b.ariaLabel===i18n.t("player__hide_detail_tip")).click()')
+    await wait('document.querySelectorAll("button[aria-expanded]").length === 1')
+    await wait('!document.querySelector("[role=dialog]")')
+    const win = BrowserWindow.fromWebContents(wc)
+    win.setResizable(true)
+    win.setContentSize(740, 510)
+    const themes = require('../../src/common/theme/index.json')
+    for (const [style, lang, id] of [['middle', 'en-us', 'black'], ['mini', 'zh-tw', 'green'], ['full', 'ko-kr', 'green']]) {
+      const theme = themes.find(t => t.id === id).config
+      const colors = { ...theme.themeColors, ...theme.extInfo }
+      if (style === 'mini') colors['--color-primary'] = '#75469b'
+      await js('setTheme(' + JSON.stringify(colors) + '); lxData.appSetting["common.playBarProgressStyle"]="' + style + '"; i18n.setLanguage("' + lang + '")')
+      await delay(420)
+      await js('mode().focus(); fire(mode(),"Enter")')
+      await wait('findText(i18n.t("heart_queue"))')
+      await delay(250)
+      assert.ok(await js('findText(i18n.t("heart_queue")).getBoundingClientRect().right <= innerWidth'))
+      await capture(wc, 'menu-' + style)
+      await js('findText(i18n.t("heart_queue")).click()')
+      await wait('document.querySelector("[role=dialog] .virtualized-list button+button") && document.activeElement === findText(i18n.t("btn_close"))')
+      await js('document.querySelector("[role=dialog] .virtualized-list button+button").click()')
+      await delay(200)
+      assert.ok(await js('document.querySelector("[role=dialog]").scrollWidth <= document.querySelector("[role=dialog]").clientWidth'))
+      await capture(wc, 'queue-' + style)
+      await js('findText(i18n.t("btn_close")).click()')
+      await wait('!document.querySelector("[role=dialog]")')
+    }
+    await js('i18n.setLanguage("zh-cn")')
+    await delay(220)
+    await open('退出心动模式')
+    await js('clickKey("player__next")')
+    await wait('!songId()')
+    await js('window.rightClick = el => el.dispatchEvent(new MouseEvent("contextmenu",{clientX: 155,clientY: 145, bubbles:true})); rightClick(document.querySelectorAll(".default-list")[1])')
+    await wait('findText("心动播放")')
+    await js('findText("心动播放").click()')
+    await wait('songId()==="wy_104" && out.length>=5')
+    await js('document.querySelectorAll(".default-list")[1].click()')
+    await wait('document.querySelector("#my-list .list-item")')
+    await js('rightClick(document.querySelector("#my-list .list-item"))')
+    await wait('findText("以此歌曲开启心动模式")')
+    const count = await js('out.length')
+    await js('clickKey("player__pause"); findText("以此歌曲开启心动模式").click()')
+    await delay(500)
+    assert.equal(await js('out.length'), count)
+    await js('clickKey("player__play")')
+    await wait('out.length > ' + count)
+    console.log('PASS themes, keyboard, favorites and local menus')
+    // 在本机回环地址提供原 SDK 的模拟歌单响应，不访问在线歌单。
+    const item = song(73)
+    item.name = 'The longest title · 演示音乐与虚拟队列 '.repeat(5)
+    const server = require('node:http').createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ code: 200, playlist: { name: 'LX Test', creator: { nickname: 'Test' }, tracks: [item], trackIds: [{ id: 73 }] }, privileges: [item.privilege] }))
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    await js(`
+      const http = require('node:http')
+      const request = http.request
+      http.request = (opt, cb) => request({ hostname:'127.0.0.1', port:${server.address().port}, path:'/', method:'POST' }, cb)
+      location.hash = '#/songList/detail?source=wy&id=17'
+    `)
+    await wait('findText("心动播放")')
+    await delay(450)
+    await capture(wc, 'playlist')
+    await js('findText("心动播放").click()')
+    await wait('songId()==="wy_73" && navigator.mediaSession.playbackState === "playing"')
+    await open('查看心动队列')
+    await delay(600)
+    await capture(wc, 'long')
+    await js('findText("关闭").click()')
+    await delay(450)
+    server.close()
+    console.log('PASS online playlist')
+    await js('location.hash="#/download"')
+    await wait('[...document.querySelectorAll("#view .list-item")].some(el => el.innerText.includes("Download test"))')
+    await js('rightClick([...document.querySelectorAll("#view .list-item")].find(el=>el.innerText.includes("Download test")))')
+    await wait('findText("以此歌曲开启心动模式")')
+    await js('findText("以此歌曲开启心动模式").click()')
+    await wait('songId()==="download_74" && navigator.mediaSession.playbackState === "playing"')
+    await open('退出心动模式')
+    const played = await js('out.length')
+    await open('心动模式')
+    await wait('mode().ariaLabel.includes("心动模式") && mode().ariaLabel.includes("剩余")')
+    assert.equal(await js('out.length'), played)
+    assert.ok(await js('lxData.musicInfo.pic && lxData.musicInfo.lrc.includes("Test")'))
+    console.log('PASS downloaded song')
+    await js('location.hash="#/setting"')
+    await wait('findText("定时暂停")')
+    await js('findText("定时暂停").click()')
+    await wait('document.querySelector("input[type=number]") && findText("确认")')
+    await delay(450)
+    await js(`
+      const timeInput = document.querySelector('input[type=number]')
+      timeInput.value = '1'
+      timeInput.dispatchEvent(new Event('input',{bubbles:true}))
+      const later = window.setTimeout
+      window.setTimeout = (fn, ms, ...args) => later(fn, ms === 60000 ? 100 : ms, ...args)
+      findText('确认').click()
+      window.setTimeout = later
+      true
+    `)
+    await wait('lx.isPlayedStop && navigator.mediaSession.playbackState==="paused"')
+    await js('clickKey("player__play")')
+    await wait('!lx.isPlayedStop')
+    fail = 'source'
+    await js('clickKey("player__next")')
+    await wait('lxData.status.value === i18n.t("heart_source")', 21000)
+    const failed = await js('songId()')
+    await delay(5200)
+    assert.equal(await js('songId()'), failed)
+    fail = ''
+    await js('clickKey("player__next")')
+    await wait('navigator.mediaSession.playbackState==="playing"')
+    console.log('PASS scheduled stop and error circuit breaker')
+    await js('location.hash="#/list?id=default"')
+    await wait('document.querySelector("#my-list")')
+    await js('location.hash="#/setting?name=SettingPlay"')
+    await wait('findText("退出登录")')
+    await delay(450)
+    await capture(wc, 'account')
+    await js('findText("退出登录").click()')
+    await wait('findText("扫码登录") && !mode().ariaLabel.includes("心动模式")')
+    await js('findText("扫码登录").click()')
+    await wait('findText("退出登录") && !document.querySelector("[role=dialog]")')
+    assert.ok(!await js('mode().ariaLabel.includes("心动模式")'))
+    await open('心动模式')
+    await wait('mode().ariaLabel.includes("剩余")')
+    console.log('PASS sign out, standalone login and start before restart')
+  }
+  require('../../dist/main.js')
+}

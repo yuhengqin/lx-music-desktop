@@ -24,6 +24,11 @@ module.exports = merge(baseConfig, {
   plugins: [
     new CopyWebpackPlugin({
       patterns: [
+        ...['qrcode/license', 'dijkstrajs/LICENSE.md', 'pngjs/LICENSE'].map(file => ({
+          from: path.join(__dirname, '../../node_modules', file),
+          to: 'licenses/' + file,
+          toType: 'file',
+        })),
         {
           from: path.join(__dirname, '../../src/main/modules/userApi/renderer/user-api.html'),
           to: path.join(__dirname, '../../dist/userApi/renderer/user-api.html'),
