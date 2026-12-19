@@ -11,7 +11,7 @@ if (!process.versions.electron) {
     for (const pass of ['start', 'restart']) {
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
-      ], { timeout: 90000, env: { ...process.env, HOME: dir, LX_HEART_DIR: dir }, stdio: 'inherit' })
+      ], { timeout: 90000, env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_HEART_DIR: dir }, stdio: 'inherit' })
       if (run.status !== 0) throw new Error('Electron ' + pass + ' failed: ' + (run.error?.message ?? run.status))
     }
   } finally {
@@ -158,6 +158,10 @@ if (!process.versions.electron) {
   }
   async function run(wc) {
     wc.setBackgroundThrottling(false)
+    const { updateFile } = await import('music-metadata/node')
+    const cover = fs.readFileSync(path.join(__dirname, '../../src/common/theme/images/china_ink.jpg'))
+    assert.ok(cover.length > 400_000)
+    await updateFile(file, { picture: [{ format: 'image/jpeg', data: cover, type: 'Cover (front)' }] })
     const js = code => wc.executeJavaScript(code, true).catch(err => { throw new Error(code.slice(0, 100) + ' – ' + err.message) })
     const keyboard = keyCode => {
       wc.sendInputEvent({ type: 'keyDown', keyCode })
@@ -193,12 +197,31 @@ if (!process.versions.electron) {
       console.log('UI', label)
       await js('findText("' + label + '").click()')
     }
+    const playDownload = async heart => {
+      await js('location.hash="#/download"')
+      await wait('[...document.querySelectorAll("#view .list-item")].some(el => el.innerText.includes("Download test"))')
+      await js('rightClick([...document.querySelectorAll("#view .list-item")].find(el=>el.innerText.includes("Download test")))')
+      const label = heart ? '以此歌曲开启心动模式' : '播放'
+      await wait('findText("' + label + '")')
+      await js('findText("' + label + '").click()')
+      await wait('songId()==="download_74" && navigator.mediaSession.playbackState === "playing"')
+      assert.equal(await js('lxData.playMusicInfo.playSource'), heart ? 'heart' : 'list')
+      // 不能让歌曲自带的在线缩略图掩盖本地大封面加载失败。
+      await wait(`lxData.musicInfo.pic?.startsWith("file:") &&
+        [...document.querySelectorAll("#player img")].some(img => img.currentSrc === lxData.musicInfo.pic && img.naturalWidth > 0) &&
+        navigator.mediaSession.metadata?.artwork.some(img => img.src === lxData.musicInfo.pic)`)
+      assert.ok(fs.readFileSync(new URL(await js('lxData.musicInfo.pic'))).equals(cover))
+      console.log('PASS downloaded cover', heart ? 'heart' : 'list')
+    }
     if (restart) {
       assert.equal(await js('mode().getAttribute("aria-label").includes("心动")'), false)
       assert.equal(await js('lxData.playMusicInfo.playSource'), 'list')
       assert.equal(batch, 0)
       assert.deepEqual(await js('defaultSongs()'), ['wy_100', 'wy_101'])
       await checkRecovery({ js, wait, open })
+      await js('findText("关闭").click()')
+      await wait('!document.querySelector("[role=dialog]")')
+      await playDownload(false)
       return
     }
     await open('心动模式')
@@ -369,12 +392,7 @@ if (!process.versions.electron) {
     await delay(450)
     server.close()
     console.log('PASS online playlist')
-    await js('location.hash="#/download"')
-    await wait('[...document.querySelectorAll("#view .list-item")].some(el => el.innerText.includes("Download test"))')
-    await js('rightClick([...document.querySelectorAll("#view .list-item")].find(el=>el.innerText.includes("Download test")))')
-    await wait('findText("以此歌曲开启心动模式")')
-    await js('findText("以此歌曲开启心动模式").click()')
-    await wait('songId()==="download_74" && navigator.mediaSession.playbackState === "playing"')
+    await playDownload(true)
     await open('退出心动模式')
     const played = await js('out.length')
     await open('心动模式')
