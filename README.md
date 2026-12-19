@@ -123,6 +123,8 @@
 
 请参阅：<https://lyswhut.github.io/lx-music-doc/desktop/use-source-code>
 
+如果项目根目录存在 `.dev-data/`，`npm run dev` 会使用它作为 Electron 用户数据目录。音源与歌单存储在其中的 `LxDatas/` 目录，开发数据已通过 Git 忽略规则保护。
+
 ## 项目协议
 
 本项目基于 [Apache License 2.0](https://github.com/lyswhut/lx-music-desktop/blob/master/LICENSE) 许可证发行，以下协议是对于 Apache License 2.0 的补充，如有冲突，以以下协议为准。

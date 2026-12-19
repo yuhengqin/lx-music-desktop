@@ -3,6 +3,7 @@ process.env.NODE_ENV = 'development'
 const chalk = require('chalk')
 const electron = require('electron')
 const path = require('path')
+const { existsSync } = require('fs')
 // const { say } = require('cfonts')
 const { spawn } = require('child_process')
 const webpack = require('webpack')
@@ -176,6 +177,8 @@ function startElectron() {
     // 'NODE_ENV=development',
     path.join(__dirname, '../dist/main.js'),
   ]
+  const devDataPath = path.join(__dirname, '../.dev-data')
+  if (existsSync(devDataPath)) args.push(`--user-data-dir=${devDataPath}`)
 
   // detect yarn or npm and process commandline args accordingly
   if (process.env.npm_execpath.endsWith('yarn.js')) {
