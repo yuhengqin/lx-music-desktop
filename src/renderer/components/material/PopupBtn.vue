@@ -8,9 +8,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from '@common/utils/vueTools'
+import { ref, watch } from '@common/utils/vueTools'
 
 const visible = ref(false)
+let keyboardOpen = false
+watch(visible, show => {
+  if (!show) keyboardOpen = false
+})
 const dom_btn = ref<HTMLElement | null>(null)
 
 const handleShowPopup = (evt: MouseEvent) => {
@@ -40,7 +44,7 @@ const handlMsLeave = () => {
     clearTimeout(timeout)
     timeout = null
   }
-  if (!visible.value) return
+  if (!visible.value || keyboardOpen) return
   timeout = setTimeout(() => {
     timeout = null
     visible.value = false
@@ -50,6 +54,7 @@ const handlMsLeave = () => {
 defineExpose({
   visible,
   show() {
+    keyboardOpen = true
     if (timeout) clearTimeout(timeout)
     visible.value = true
   },

@@ -18,7 +18,8 @@ export interface Selection {
   isSeed?: boolean
 }
 
-export const createQueue = (seed: Track, tracks: Track[], original: Original, played: boolean) => ({
+export const createQueue = (seed: Track, tracks: Track[], original: Original, played: boolean, owner = 0) => ({
+  owner,
   original,
   seed,
   status: 'active' as 'active' | 'exhausted',
@@ -100,6 +101,7 @@ export const refill = async(s: Session, fetch: Fetch, replace = false) => {
       if (fresh.length) {
         for (const track of fresh) s.seen.add(track.id)
         s.queue = replace ? fresh : [...s.queue, ...fresh]
+        s.error = null
         s.status = 'active'
         return
       }

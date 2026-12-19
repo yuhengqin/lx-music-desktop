@@ -34,3 +34,12 @@ test('换批及退出令在途结果失效', async () => {
   await next
   assert.deepEqual(s.queue, [{ id: '8' }])
 })
+test('第一轮重复、第二轮有新增时清除旧错误，不递归补充', async () => {
+  const s = createQueue({ id: '1' }, [], {}, true)
+  s.history.push({ id: '5' })
+  s.historyIndex++
+  s.seen.add('5')
+  await refill(s, async id => id === '1' ? { tracks: [], error: 'noNew' } : { tracks: [{ id: '6' }] })
+  assert.equal(s.error, null)
+  assert.deepEqual(s.queue, [{ id: '6' }])
+})

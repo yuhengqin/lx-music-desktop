@@ -67,3 +67,48 @@ test('扫码过期、刷新、取消迟到响应、分页查找本人红心与�
   assert.equal(saved, null)
   assert.equal((await invoke('status')).account.ready, false)
 })
+test('拒绝任意地址与无效种子参数，恢复后更换账号不复用旧歌单', async () => {
+  const service = createService({ load: async () => ({ cookies: extract(headers), persistent: true }), clear() {}, save: async () => false })
+  let uid = 17
+  const calls = []
+  http.request = async url => {
+    calls.push(url)
+    const item = url.endsWith('account/get') ? { profile: { nickname: 'Test', userId: uid } }
+      : url.endsWith('playlist') ? { playlist: [{ id: 6, creator: { userId: 17 }, specialType: 5 }] }
+      : url.endsWith('unikey') ? { unikey: 'sample' } : { code: 803 }
+    return { statusCode: 200, headers: { 'set-cookie': headers[0] }, raw: Buffer.from(JSON.stringify({ code: 200, ...item })) }
+  }
+  for (const cmd of [{ op: 'https://example.com/' }, { op: 'recommend', id: 'wy_2' }, { op: 'recommend', id: 1 }]) {
+    assert.equal((await service(cmd)).error, 'invalid')
+  }
+  assert.equal(calls.length, 0)
+  const saved = await service({ op: 'status' })
+  assert.ok(saved.account.ready && saved.account.persistent)
+  uid++
+  await service({ op: 'create' })
+  const result = await service({ op: 'poll' })
+  assert.equal(result.error, 'liked')
+  assert.notEqual(result.account.revision, saved.account.revision)
+  assert.equal(result.account.ready, false)
+  assert.equal((await service({ op: 'recommend', id: '1' })).error, 'liked')
+})
+test('803 后仍在识别红心歌单时取消，不保存迟到的账号', async () => {
+  let writes = 0
+  const service = createService({ load: async () => null, save: async () => { writes++; return true }, clear() {} })
+  let finish
+  http.request = async url => {
+    const item = url.endsWith('unikey') ? { unikey: 'sample' }
+      : url.endsWith('login') ? { code: 803 }
+      : url.endsWith('get') ? { profile: { nickname: 'Test', userId: 1 } }
+      : await new Promise(resolve => { finish = resolve })
+    return { statusCode: 200, headers: { 'set-cookie': headers }, raw: Buffer.from(JSON.stringify({ code: 200, ...item })) }
+  }
+  await service({ op: 'create' })
+  const old = service({ op: 'poll' })
+  await new Promise(resolve => setImmediate(resolve))
+  await service({ op: 'cancel' })
+  finish({ playlist: [] })
+  assert.equal((await old).error, 'cancel')
+  assert.equal(writes, 0)
+  assert.equal((await service({ op: 'status' })).account.nickname, null)
+})

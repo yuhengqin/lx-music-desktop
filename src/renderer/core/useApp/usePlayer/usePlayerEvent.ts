@@ -12,8 +12,6 @@ import {
   onWaiting,
   getErrorCode,
 } from '@renderer/plugins/player'
-
-
 import { attempts } from '@renderer/store/player/state'
 import { onHeartPlaying } from '@renderer/core/player/heartMode'
 
@@ -21,10 +19,11 @@ export default () => {
   let ended = -1
   const rOnPlaying = onPlaying(attempt => {
     if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    ended = -1
     attempts.played = attempt
     onHeartPlaying(attempt)
     window.app_event.playerPlaying(attempt)
-    window.app_event.play()
+    if (attempt === attempts.current) window.app_event.play()
   })
   const rOnPause = onPause(attempt => {
     if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
@@ -42,7 +41,7 @@ export default () => {
     if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
     const errorCode = getErrorCode()
     window.app_event.error(errorCode)
-    window.app_event.playerError(errorCode, attempt)
+    if (attempt === attempts.current) window.app_event.playerError(errorCode, attempt)
   })
   const rOnLoadeddata = onLoadeddata(attempt => {
     if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return

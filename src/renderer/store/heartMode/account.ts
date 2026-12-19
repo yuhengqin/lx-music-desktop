@@ -63,7 +63,7 @@ export const startScan = async(create = true) => {
   }
   if (reply.qr) qr.value = reply.qr
   scan.value = reply.code === 802 ? 'confirm' : 'wait'
-  // Replaced scans return cancel above.
+  // 已被替换的扫码请求会在上方按 cancel 返回。
   // eslint-disable-next-line require-atomic-updates
   timer = setTimeout(() => { void startScan(false) }, 1800)
 }

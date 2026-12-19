@@ -13,23 +13,34 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
   let liked = ''
   let account: Account = { nickname: null, ready: false, persistent: false, revision: 0 }
 
-  const forget = () => {
+  const forget = (expired = false) => {
     key = liked = ''
-    uid = cookies = null
-    account = { nickname: null, ready: false, persistent: false, revision: account.revision + 1 }
+    cookies = null
+    // 自然过期时仅在内存保留身份用于识别重新扫码是否切换账号。
+    if (!expired) uid = null
+    account = { nickname: null, ready: false, persistent: false, revision: account.revision }
     file.clear()
   }
   const identify = async(auth: Cookies, signal: AbortSignal, persist = false) => {
     const profile = await verify(auth, signal)
+    let playlist = ''
+    let unavailable: RequestError | undefined
+    try {
+      playlist = await findLiked(profile.userId, auth, signal)
+    } catch (err) {
+      if (!(err instanceof RequestError) || err.reason === 'login') throw err
+      unavailable = err
+    }
+    // 查找歌单期间仍可取消扫码。只在请求仍有效时提交账号和凭据。
+    signal.throwIfAborted()
     const persistent = persist ? await file.save(auth, signal) : account.persistent
     signal.throwIfAborted()
     cookies = auth
-    liked = ''
-    if (uid !== profile.userId) account.revision++
+    liked = playlist
+    const revision = account.revision + Number(uid !== profile.userId)
     uid = profile.userId
-    account = { ...account, nickname: profile.nickname, ready: false, persistent }
-    liked = await findLiked(uid, auth, signal)
-    account.ready = !!liked
+    account = { nickname: profile.nickname, ready: !!liked, persistent, revision }
+    if (unavailable) throw unavailable
   }
 
   const run = async(command: Command, signal: AbortSignal): Promise<Partial<Reply>> => {
@@ -51,7 +62,7 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
         if (!key) throw new RequestError('cancel')
         const result = await post('poll', { type: 3, key }, {}, signal)
         const code = result.body.code as Reply['code']
-        // The signal guards the QR key across refresh and cancel.
+        // post 在返回前已校验取消信号，旧二维码不能清除新 key。
         // eslint-disable-next-line require-atomic-updates
         if (code === 800 || code === 803) key = ''
         if (code === 803) await identify(extract(result.cookies), signal, true)
@@ -102,13 +113,13 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
       const error = err instanceof RequestError ? err.reason : 'invalid'
       if (error === 'login') {
         try {
-          forget()
+          forget(true)
         } catch {
           return { account, error: 'storage' }
         }
       } else if (error === 'liked') {
         liked = ''
-        account.ready = false
+        account = { ...account, ready: false }
       }
       return { account, error }
     }

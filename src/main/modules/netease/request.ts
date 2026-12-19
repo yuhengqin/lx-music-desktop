@@ -12,7 +12,7 @@ export interface ResponseBody {
   code: number
   unikey?: string
   profile?: { userId: number, nickname: string }
-  playlist?: Array<{ id: number, specialType: number, creator?: { userId: number } }> & { trackIds?: Array<{ id: number }> }
+  playlist?: Array<{ id: number, specialType: number, creator?: { userId: number } }> | { trackIds?: Array<{ id: number }> }
   more?: boolean
   data?: Array<{ id: number, recommended?: boolean, alg?: string, songInfo?: Song }>
   songs?: Song[]
@@ -46,7 +46,7 @@ export const post = async(op: keyof typeof endpoints, params: Record<string, unk
     ...cookies,
   }
   const form = encrypted
-    ? eapi('/api/' + path, { ...params, header, e_r: true })
+    ? eapi('/api/' + path, { ...params, header, e_r: false })
     : weapi({ ...params, csrf_token: header.__csrf, e_r: false })
   const host = encrypted ? 'https://interface.music.163.com/eapi/' : 'https://music.163.com/weapi/'
   const response = await request(host + path, {
@@ -77,5 +77,6 @@ export const post = async(op: keyof typeof endpoints, params: Record<string, unk
   if (op === 'poll' ? ![800, 801, 802, 803].includes(body.code) : body.code !== 200) {
     throw new RequestError(body.code === 400 && ['seed', 'recommend'].includes(op) ? 'liked' : 'business')
   }
-  return { body, cookies: response.headers['set-cookie'] ?? [] }
+  const setCookie = response.headers['set-cookie']
+  return { body, cookies: typeof setCookie === 'string' ? [setCookie] : setCookie ?? [] }
 }

@@ -19,6 +19,7 @@ if (!accountBusy.value && !account.value.ready) void checkAccount()
 
 <style lang="less" module>
 .account {
+  padding-bottom: 14px;
   p { line-height: 1.6; overflow-wrap: anywhere; }
   button { margin: 8px 8px 0 0; min-height: 26px; }
   button:focus-visible { outline: 2px solid var(--color-primary); }

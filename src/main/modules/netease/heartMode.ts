@@ -56,7 +56,7 @@ export const recommend = async(playlistId: string, songId: string, cookies: Cook
 
 export const randomSeed = async(id: string, cookies: Cookies, signal: AbortSignal) => {
   const { body } = await post('seed', { id, n: 100000, s: 8 }, cookies, signal)
-  const ids = body.playlist?.trackIds
+  const ids = !Array.isArray(body.playlist) && body.playlist?.trackIds
   if (!Array.isArray(ids)) throw new RequestError('invalid')
   const validIds = ids.filter(item => heartId(item?.id))
   if (!validIds.length) throw new RequestError('noSeed')

@@ -235,3 +235,83 @@ test('准备中点播与定时停止使旧响应失效', async t => {
     assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
   }
 })
+test('首批失败不打断原曲，当前歌单包含种子时不重播，直接点播退出', async () => {
+  playList('list', 1)
+  await playing()
+  const before = attempts.current
+  reply = () => ({ error: 'network' })
+  await startHeart(track(51))
+  assert.equal(session.value, null)
+  assert.equal(attempts.current, before)
+  reply = normal
+  await startHeart({ online: '17', page: [track(2)] })
+  assert.equal(attempts.current, before)
+  assert.equal(session.value.seed.id, '2')
+  playList('list', 3)
+  assert.equal(session.value, null)
+  assert.equal(exiting.value, null)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_4')
+})
+test('资源加载超时、音频错误与缓冲超时共用连续失败计数', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  appSetting['player.autoSkipOnError'] = true
+  await startHeart(track(40))
+  await flush()
+  for (let i = 0; i < 2; i++) {
+    audio.at(-1).fire('loadstart')
+    t.mock.timers.tick(25001)
+    await flush()
+  }
+  assert.equal(session.value.failures, 1)
+  audio.at(-1).error = { code: 1 }
+  audio.at(-1).fire('error')
+  t.mock.timers.tick(5001)
+  await flush()
+  assert.equal(session.value.failures, 2)
+  audio.at(-1).fire('waiting')
+  t.mock.timers.tick(3001)
+  await flush()
+  assert.equal(session.value.failures, 3)
+  assert.equal(session.value.history.length, 0)
+  assert.equal(state.status.value, 'heart_source')
+})
+test('关闭自动跳过时，音频失败留在当前曲目并可回上一首', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await startHeart(track(40))
+  await playing()
+  await playNext()
+  await flush()
+  audio.at(-1).error = { code: 1 }
+  audio.at(-1).fire('error')
+  t.mock.timers.tick(101000)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_10')
+  assert.equal(session.value.failures, 0)
+  await playPrev()
+  await playing()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_40')
+})
+test('切回同一普通模式使正在取源的预加载失效', async () => {
+  const urls = require('@renderer/core/music')
+  const saved = urls.getMusicUrl
+  const calls = []
+  playList('list', 1)
+  await playing()
+  await startHeart()
+  const current = audio.at(-1)
+  const { playProgress } = require('@renderer/store/player/playProgress')
+  playProgress.maxPlayTime = 40
+  current.currentTime = 35
+  urls.getMusicUrl = async ({ musicInfo }) => { calls.push(musicInfo.id); return '' }
+  try {
+    current.fire('timeupdate')
+    await flush()
+    require('@renderer/utils/compositions/useNextTogglePlay').default().toggleNextPlayMode('list')
+    current.fire('timeupdate')
+    await flush()
+    assert.deepEqual(calls, ['wy_10', 'wy_3'])
+    assert.equal(playInfo.playerPlayIndex, 1)
+    assert.ok(exiting.value)
+  } finally {
+    urls.getMusicUrl = saved
+  }
+})

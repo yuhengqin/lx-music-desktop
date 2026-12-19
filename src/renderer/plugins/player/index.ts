@@ -58,23 +58,27 @@ let defaultChannelCount = 2
 export const soundR = 0.5
 
 
-export const createAudio = () => {
-  if (audio) return
-  audio = new window.Audio() as HTMLAudioElementChrome
-  audio.controls = false
-  audio.autoplay = true
-  audio.preload = 'auto'
-  audio.crossOrigin = 'anonymous'
+const newAudio = () => {
+  const element = new window.Audio() as HTMLAudioElementChrome
+  element.controls = false
+  element.autoplay = true
+  element.preload = 'auto'
+  element.crossOrigin = 'anonymous'
 
   // https://developer.chrome.com/blog/autoplay
-  audio.addEventListener('playing', () => {
-    if (audioContext?.state == 'suspended') {
+  element.addEventListener('playing', () => {
+    if (element === audio && audioContext?.state == 'suspended') {
       void audioContext.resume().catch((err) => {
         console.error('Resume audio context failed:', err)
         throw err
       })
     }
   })
+  return element
+}
+
+export const createAudio = () => {
+  audio ??= newAudio()
 }
 
 const initAnalyser = () => {
@@ -401,9 +405,7 @@ export const setResource = (src: string, attempt: number) => {
   if (!audio) return
   const previous = audio
   setStop()
-  audio = null
-  createAudio()
-  const element = audio as unknown as HTMLAudioElementChrome
+  const element = audio = newAudio()
   element.volume = previous.volume
   element.muted = previous.muted
   element.loop = previous.loop
@@ -444,6 +446,8 @@ export const setPause = () => {
 export const setStop = () => {
   activeResourceAttemptId = null
   if (audio) {
+    audio.removeEventListener('playing', connectNode)
+    for (const name of ['pause', 'waiting', 'emptied']) audio.removeEventListener(name, disconnectNode)
     audio.pause()
     audio.removeAttribute('src')
     audio.load()

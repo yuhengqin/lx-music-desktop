@@ -36,6 +36,9 @@ import usePlaybackRate from './usePlaybackRate'
 import useSoundEffect from './useSoundEffect'
 import useMaxOutputChannelCount from './useMaxOutputChannelCount'
 import { setPowerSaveBlocker } from '@renderer/core/player/utils'
+import { account } from '@renderer/store/heartMode/account'
+import { session } from '@renderer/store/heartMode/state'
+import { exitHeart } from '@renderer/core/player/heartMode'
 import usePreloadNextMusic from './usePreloadNextMusic'
 
 
@@ -124,6 +127,10 @@ export default () => {
     setStop()
     removePowerSaveBlocker()
   }
+
+  watch(account, value => {
+    if (session.value && value.nickname !== null && session.value.owner !== value.revision) exitHeart()
+  }, { flush: 'sync' })
 
   watch(() => appSetting['player.togglePlayMethod'], newValue => {
     // setLoopPlay(newValue == 'singleLoop')

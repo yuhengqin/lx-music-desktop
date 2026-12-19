@@ -10,7 +10,6 @@ import {
   setAllStatus,
   removeTempPlayList,
   setPlayListId,
-
 } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
@@ -129,6 +128,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   // if (appSetting['player.autoSkipOnError']) addLoadTimeout()
   if (!isRefresh && !diffCurrentMusicInfo(musicInfo)) return
   const attempt = ++attempts.current
+  if (isRefresh && !isEmpty()) setStop()
   const pending = session.value?.pending
   if (pending && playMusicInfo.playSource === 'heart') pending.attempt = attempt
   clearDelayNextTimeout()
@@ -139,7 +139,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     setResource(url, attempt)
   }).catch((err: any) => {
     if (attempt !== attempts.current || window.lx.isPlayedStop) return
-    setAllStatus(err.message)
+    setAllStatus(session.value && err.message === 'source init failed' ? window.i18n.t('heart_noSource') : err.message)
     window.app_event.error()
     if (appSetting['player.autoSkipOnError']) addDelayNextTimeout()
   }).finally(() => {
@@ -297,8 +297,9 @@ const ordinaryCandidate = async(next: boolean, automatic: boolean) => {
   if (mode === 'none') return null
   const current = list[index]
   // 预览和实际切歌使用同一份候选逻辑。历史清理只作用于副本，切歌时再提交。
-  const history = playedList.filter(item => item.listId !== listId || list.some(m => m.id === item.musicInfo.id))
-  const currentId = original?.musicId ?? (playMusicInfo.isTempPlay ? current?.id : playMusicInfo.musicInfo?.id)
+  const available = new Set(list.map(m => m.id))
+  const history = playedList.filter(item => item.listId !== listId || available.has(item.musicInfo.id))
+  const currentId = original?.musicId ?? (isVirtualPlay(playMusicInfo) ? current?.id : playMusicInfo.musicInfo?.id)
   const cursor = history.findIndex(m => m.musicInfo.id === currentId)
   if (mode === 'random' && cursor >= 0) {
     const item = history[cursor + (next ? 1 : -1)]
@@ -361,6 +362,7 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
   if (next && tempPlayList.length) {
     const item = tempPlayList[0]
     removeTempPlayList(0)
+    if (session.value) session.value.pending = null
     setPlayMusicInfo(item.listId, item.musicInfo, true)
     handlePlay()
     return

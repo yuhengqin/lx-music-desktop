@@ -32,6 +32,7 @@ export const sessionFile = (file: string, storage: Electron.SafeStorage, platfor
     } catch {
       signal.throwIfAborted()
     }
+    signal.throwIfAborted()
     clear()
     return false
   }

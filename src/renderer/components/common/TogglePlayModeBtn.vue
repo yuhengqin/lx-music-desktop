@@ -114,7 +114,7 @@ const hide = () => {
   trigger.value.focus()
 }
 const leave = event => {
-  if (!popup.value.contains(event.relatedTarget)) btn_ref.value.hide()
+  if (event.relatedTarget && !popup.value.contains(event.relatedTarget)) btn_ref.value.hide()
 }
 const showQueue = () => {
   hide()

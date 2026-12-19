@@ -113,6 +113,7 @@ const choose = async(target: Target, current: Music | null, token: number): Prom
 export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
   if (target && !('online' in target) && !('local' in target) && !seedId(target)) return dialog(window.i18n.t('heart_unsupported'))
   suspendHeart()
+  window.lx.isPlayedStop = false
   const token = ++intent
   const current = playMusicInfo.musicInfo
   const valid = () => token === intent && playMusicInfo.musicInfo === current && !window.lx.isPlayedStop
@@ -129,14 +130,25 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
       if (!status.account.ready && !await openLogin()) return
       if (!valid()) return
     }
-    const song = await choose(target, current, token)
+    let song: Music | undefined
+    try {
+      song = await choose(target, current, token)
+    } catch (err) {
+      if (!(err instanceof Error) || err.message !== 'login' || !valid()) throw err
+      if (!await openLogin() || !valid()) return
+      song = await choose(target, current, token)
+    }
     if (!valid()) return
     const id = seedId(song)
     if (!song || !id || ('source' in song && song.source !== 'wy')) {
       error = 'noSeed'
       return
     }
-    const result = await batch(id, new Set([id]))
+    let result = await batch(id, new Set([id]))
+    if (result.error === 'login' && valid()) {
+      if (!await openLogin() || !valid()) return
+      result = await batch(id, new Set([id]))
+    }
     if (!valid()) return
     if (result.error) {
       error = result.error
@@ -148,14 +160,15 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
       listId, index, musicId: getList(listId)[index]?.id ?? null, playMethod: appSetting['player.togglePlayMethod'],
     }
     const same = seedId(current) === id
-    const seed: Track = { id, musicInfo: song }
+    const seed: Track = { id, musicInfo: same && current && (!('source' in current) || current.source === 'wy') ? current : song }
     const played = same && attempts.played === attempts.current
-    const s = shallowReactive(createQueue(seed, result.tracks, original, played))
+    const s = shallowReactive(createQueue(seed, result.tracks, original, played, account.value.revision))
     session.value = s
     exiting.value = null
     preparing.value = false
     if (same) {
       playMusicInfo.playSource = 'heart'
+      playMusicInfo.isTempPlay = false
       if (!played) s.pending = { track: seed, attempt: attempts.current, isSeed: true }
     } else playHeart({ track: seed, isSeed: true })
   } catch (err) {
