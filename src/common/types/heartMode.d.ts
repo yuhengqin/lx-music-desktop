@@ -1,0 +1,35 @@
+export type HeartError = 'network' | 'http' | 'business' | 'invalid' | 'login' | 'liked' | 'empty' | 'filtered' | 'detail' | 'cancel' | 'storage' | 'noSeed' | 'noNew'
+export interface Account {
+  nickname: string | null
+  ready: boolean
+  persistent: boolean
+  revision: number
+}
+export interface Song {
+  id: number | string
+  name?: string
+  ar?: Array<{ name: string }>
+  al?: { id: number, name: string, picUrl: string }
+  dt: number
+  pc?: { sn: string, ar: string, alb: string }
+  privilege?: Privilege
+}
+export interface Privilege {
+  id: number | string
+  maxbr: number
+  maxBrLevel?: string
+}
+export interface RawTrack {
+  id: string
+  recommended?: boolean
+  alg?: string
+  songInfo: Song
+}
+export type Command = { op: 'status' | 'refresh' | 'logout' | 'create' | 'poll' | 'cancel' | 'seed' } | { op: 'recommend', id: string }
+export interface Reply {
+  account: Account
+  error?: HeartError
+  qr?: string
+  code?: 800 | 801 | 802 | 803
+  tracks?: RawTrack[]
+}

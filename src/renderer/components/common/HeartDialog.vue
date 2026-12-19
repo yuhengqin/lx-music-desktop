@@ -1,0 +1,62 @@
+<template>
+  <material-modal :show="show" :close-btn="false" :width="width" max-width="92%" max-height="92%" @after-enter="focus" @after-leave="restore">
+    <section ref="panel" role="dialog" aria-modal="true" :aria-label="title" :class="$style.dialog" tabindex="-1">
+      <slot />
+    </section>
+  </material-modal>
+</template>
+
+<script setup>
+import { ref, watch, onBeforeUnmount } from '@common/utils/vueTools'
+
+const props = defineProps({ show: Boolean, title: { type: String, required: true }, width: { type: String, required: true } })
+const emit = defineEmits(['close'])
+const panel = ref(null)
+let previous
+const buttons = () => [...panel.value.querySelectorAll('button:enabled, [tabindex="0"]')].filter(el => el.offsetWidth)
+const focus = () => {
+  if (props.show && panel.value) (buttons()[0] ?? panel.value).focus()
+}
+const keys = event => {
+  if (!props.show || !panel.value || panel.value.closest('#root > div')?.nextElementSibling?.querySelector('[role="dialog"]')) return
+  if (event.key === 'Escape') {
+    event.stopImmediatePropagation()
+    event.preventDefault()
+    emit('close')
+  } else if (event.key === 'Tab') {
+    const list = buttons()
+    const index = list.indexOf(document.activeElement)
+    if (index < 0 || (event.shiftKey ? index === 0 : index === list.length - 1)) {
+      event.preventDefault()
+      ;(list.at(event.shiftKey ? -1 : 0) ?? panel.value).focus()
+    }
+  }
+}
+const restore = () => {
+  window.removeEventListener('keydown', keys, true)
+  if (previous?.isConnected) previous.focus()
+  previous = null
+}
+watch(() => props.show, show => {
+  if (show) {
+    previous = document.activeElement
+    window.addEventListener('keydown', keys, true)
+  }
+})
+onBeforeUnmount(restore)
+</script>
+
+<style lang="less" module>
+.dialog {
+  display: flex;
+  flex-flow: column;
+  min-height: 0;
+  padding: 10px 20px 20px;
+  gap: 12px;
+  line-height: 1.45;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  h3 { font-size: 16px; }
+  button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+}
+</style>

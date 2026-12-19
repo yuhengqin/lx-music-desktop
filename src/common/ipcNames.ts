@@ -43,6 +43,7 @@ const modules = {
     clear_dislike_music_infos: 'clear_dislike_music_infos',
   },
   winMain: {
+    netease: 'netease',
     focus: 'focus',
     close: 'close',
     min: 'min',

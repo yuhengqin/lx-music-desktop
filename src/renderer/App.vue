@@ -13,10 +13,12 @@
     <layout-sync-mode-modal />
     <layout-sync-auth-code-modal />
     <layout-play-detail />
+    <NeteaseLoginModal />
   </div>
 </template>
 
 <script setup>
+import NeteaseLoginModal from './components/common/NeteaseLoginModal.vue'
 import { onMounted } from '@common/utils/vueTools'
 // import BubbleCursor from '@common/utils/effects/cursor-effects/bubbleCursor'
 // import '@common/utils/effects/snow.min'

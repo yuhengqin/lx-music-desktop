@@ -1,3 +1,4 @@
+import type { Command, Reply } from '@common/types/heartMode'
 import { rendererSend, rendererInvoke, rendererOn, rendererOff } from '@common/rendererIpc'
 import { HOTKEY_RENDERER_EVENT_NAME, WIN_MAIN_RENDERER_EVENT_NAME, CMMON_EVENT_NAME } from '@common/ipcNames'
 import { type ProgressInfo, type UpdateDownloadedEvent, type UpdateInfo } from 'electron-updater'
@@ -852,4 +853,8 @@ export const downloadTasksRemove = async(ids: string[]) => {
 }
 export const downloadListClear = async() => {
   return rendererInvoke(WIN_MAIN_RENDERER_EVENT_NAME.download_list_clear)
+}
+
+export const netease = async(params: Command) => {
+  return rendererInvoke<typeof params, Reply>(WIN_MAIN_RENDERER_EVENT_NAME.netease, params)
 }
