@@ -119,3 +119,25 @@ test('旧设备请求迟到，无论成功或失败都不改写新选择或触�
   assert.deepEqual(saved, ['headset'])
   assert.equal(current.sinkId, 'headset')
 })
+
+test('已下载歌曲在开发和生产页面都从本地播放，刷新或文件丢失时仍可换源', async() => {
+  const { resolve } = require('node:path')
+  const { fileURLToPath } = require('node:url')
+  const file = resolve('试听 #1 100%.wav')
+  const musicInfo = { metadata: { filePath: file, musicInfo: { id: 'wy_74' } } }
+  const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+  stub('@renderer/utils/music', { getDownloadFilePath: async item => item.metadata.filePath })
+  stub('@renderer/store/download/utils', { buildSavePath: () => '' })
+  stub('@renderer/core/music/utils', {})
+  stub('@renderer/core/music/online', { getMusicUrl: async opts => opts.musicInfo.id })
+  const { getMusicUrl } = require('@renderer/core/music/download')
+  const url = await getMusicUrl({ musicInfo, isRefresh: false })
+  for (const page of ['http://localhost:9080/', 'file:///dist/index.html']) {
+    const src = new URL(url, page)
+    assert.equal(src.protocol, 'file:')
+    assert.equal(fileURLToPath(src), file)
+  }
+  assert.equal(await getMusicUrl({ musicInfo, isRefresh: true }), 'wy_74')
+  musicInfo.metadata.filePath = ''
+  assert.equal(await getMusicUrl({ musicInfo, isRefresh: false }), 'wy_74')
+})

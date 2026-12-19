@@ -84,7 +84,7 @@ if (!process.versions.electron) {
   wav.write('data', 36)
   wav.writeUInt32LE(wav.length - 44, 40)
   for (let i = 44; i < wav.length; i += 2) wav.writeInt16LE(Math.sin(i * 0.1) * 100, i)
-  const file = path.join(dir, 'tone.wav')
+  const file = path.join(dir, '试听 #1 100%.wav')
   fs.writeFileSync(file, wav)
   const handle = ipcMain.handle.bind(ipcMain)
   ipcMain.handle = (name, callback) => handle(name, async(event, data) => {
@@ -97,7 +97,7 @@ if (!process.versions.electron) {
         progress: 100,
         metadata: {
           filePath: file,
-          fileName: 'tone.wav',
+          fileName: path.basename(file),
           quality: '128k',
           ext: 'wav',
           musicInfo: {
