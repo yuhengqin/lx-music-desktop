@@ -40,10 +40,13 @@ export type Session = ReturnType<typeof createQueue>
 type Allowed = (t: Track) => boolean
 const allowAll = () => true
 
-export const upcoming = (s: Session, allowed: Allowed = allowAll) =>
-  [...s.history.slice((s.pending?.historyIndex ?? s.historyIndex) + 1), ...s.queue].filter(allowed)
+const forwardHistory = (s: Session) => s.history.slice((s.pending?.historyIndex ?? s.historyIndex) + 1)
 
-export const peekNext = (s: Session, allowed: Allowed = allowAll) => upcoming(s, allowed)[0]
+export const upcoming = (s: Session, allowed: Allowed = allowAll) =>
+  [...forwardHistory(s), ...s.queue].filter(allowed)
+
+export const peekNext = (s: Session, allowed: Allowed = allowAll) =>
+  forwardHistory(s).find(allowed) ?? s.queue.find(allowed)
 
 export const consumeNext = (s: Session, allowed: Allowed = allowAll, target?: Track): Selection | null => {
   const track = target ?? peekNext(s, allowed)
@@ -56,9 +59,13 @@ export const consumeNext = (s: Session, allowed: Allowed = allowAll, target?: Tr
   return { track }
 }
 
-export const previous = (s: Session, interrupted: boolean): Selection | null => {
-  const historyIndex = interrupted || s.pending ? s.historyIndex : s.historyIndex - 1
-  return historyIndex < 0 ? null : { track: s.history[historyIndex], historyIndex }
+export const previous = (s: Session, interrupted: boolean, allowed: Allowed = allowAll): Selection | null => {
+  const start = interrupted || s.pending ? s.historyIndex : s.historyIndex - 1
+  for (let historyIndex = start; historyIndex >= 0; historyIndex--) {
+    const track = s.history[historyIndex]
+    if (allowed(track)) return { track, historyIndex }
+  }
+  return null
 }
 
 export const commitPlaying = (s: Session, attempt: number) => {
@@ -84,20 +91,21 @@ export const cancelRefill = (s: Session) => {
   s.replacing = false
 }
 
-type Fetch = (id: string, seen: ReadonlySet<string>) => Promise<{ tracks: Track[], error?: HeartError }>
+type Fetch = (id: string, seen: ReadonlySet<string>, lastAttempt: boolean) => Promise<{ tracks: Track[], error?: HeartError, retried?: boolean }>
 
-export const refill = async(s: Session, fetch: Fetch, replace = false) => {
+export const refill = async(s: Session, fetch: Fetch, replace = false, allowed: Allowed = allowAll) => {
   if (s.loading && (!replace || s.replacing)) return s.loading
-  if (!replace && (s.status === 'exhausted' || s.queue.length >= 10)) return
+  if (!replace && (s.status === 'exhausted' || s.queue.filter(allowed).length >= 10)) return
   const request = ++s.request
   s.replacing = replace
   s.error = null
   const load = async() => {
-    const last = s.history.slice(0, s.historyIndex + 1).reverse().find(t => t.id !== s.seed.id)
-    for (const id of last ? [s.seed.id, last.id] : [s.seed.id]) {
-      const result = await fetch(id, s.seen)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const seed = attempt === 0 ? s.seed : s.history.slice(0, s.historyIndex + 1).reverse().find(t => t.id !== s.seed.id && allowed(t))
+      if (!seed) break
+      const result = await fetch(seed.id, s.seen, attempt === 1)
       if (s.request !== request) return
-      const fresh = result.tracks.filter(t => !s.seen.has(t.id))
+      const fresh = result.tracks.filter(t => !s.seen.has(t.id) && allowed(t))
       if (fresh.length) {
         for (const track of fresh) s.seen.add(track.id)
         s.queue = replace ? fresh : [...s.queue, ...fresh]
@@ -106,6 +114,8 @@ export const refill = async(s: Session, fetch: Fetch, replace = false) => {
         return
       }
       s.error = result.error ?? 'noNew'
+      // 主进程重新识别红心歌单后重试推荐，也占用本轮第二次请求。
+      if (result.retried) break
       if (result.error && !['empty', 'filtered', 'noNew'].includes(result.error)) break
     }
     s.status = 'exhausted'

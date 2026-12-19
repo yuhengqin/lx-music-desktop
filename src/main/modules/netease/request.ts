@@ -8,11 +8,20 @@ export class RequestError extends Error {
   }
 }
 
+interface Playlist {
+  id?: number
+  specialType?: number
+  creator?: { userId: number }
+  trackIds?: Array<{ id: number }>
+}
+
 export interface ResponseBody {
   code: number
+  message?: string
+  msg?: string
   unikey?: string
-  profile?: { userId: number, nickname: string }
-  playlist?: Array<{ id: number, specialType: number, creator?: { userId: number } }> | { trackIds?: Array<{ id: number }> }
+  profile?: { userId: number, nickname: string } | null
+  playlist?: Playlist[] | Playlist
   more?: boolean
   data?: Array<{ id: number, recommended?: boolean, alg?: string, songInfo?: Song }>
   songs?: Song[]
@@ -75,7 +84,9 @@ export const post = async(op: keyof typeof endpoints, params: Record<string, unk
   if (typeof body?.code !== 'number') throw new RequestError('invalid')
   if ([301, 302, 401].includes(body.code)) throw new RequestError('login')
   if (op === 'poll' ? ![800, 801, 802, 803].includes(body.code) : body.code !== 200) {
-    throw new RequestError(body.code === 400 && ['seed', 'recommend'].includes(op) ? 'liked' : 'business')
+    const invalidPlaylist = (op === 'seed' || op === 'recommend') && [400, 404].includes(body.code) &&
+      [body.message, body.msg].some(msg => typeof msg === 'string' && /^(?:不支持该歌单类型|(?:该)?歌单(?:不存在|已被?删除|已失效))[。！!]?$/.test(msg.trim()))
+    throw new RequestError(invalidPlaylist ? 'liked' : 'business')
   }
   const setCookie = response.headers['set-cookie']
   return { body, cookies: typeof setCookie === 'string' ? [setCookie] : setCookie ?? [] }

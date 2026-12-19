@@ -399,7 +399,27 @@ export const hasInitedAdvancedAudioFeatures = (): boolean => audioContext != nul
 // 每次设置资源都使用独立的元素。旧元素排队中的 DOM 事件不能借用新资源的编号。
 export let activeResourceAttemptId: number | null = null
 const listeners = new Map<string, Set<(attempt: number) => void>>()
-let sinkId = ''
+let outputDevice: { id: string, applied?: Promise<void> } = { id: '' }
+
+const applyOutputDevice = async(element: HTMLAudioElementChrome): Promise<void> => {
+  const target = outputDevice
+  const request = target.applied = element.setSinkId(target.id)
+  try {
+    await request
+  } catch (err) {
+    // 切歌会在新元素上重新应用同一选择，旧元素的成败不能决定设置是否回退。
+    if (target.applied !== request) return target.applied
+    if (element === audio && target === outputDevice) outputDevice = { id: element.sinkId }
+    throw err
+  }
+  if (target.applied !== request) return target.applied
+  // 同一元素上的旧切换也可能晚于新切换完成，按最新选择纠正实际输出。
+  if (element === audio && target !== outputDevice) {
+    const latest = outputDevice
+    await latest.applied
+    if (element === audio && latest === outputDevice && element.sinkId !== latest.id) await applyOutputDevice(element)
+  }
+}
 
 export const setResource = (src: string, attempt: number) => {
   if (!audio) return
@@ -431,7 +451,7 @@ export const setResource = (src: string, attempt: number) => {
   const load = () => {
     if (attempt === activeResourceAttemptId && element === audio) element.src = src
   }
-  if (sinkId && sinkId !== 'default') void element.setSinkId(sinkId).then(load, load)
+  if (outputDevice.id && outputDevice.id !== 'default') void applyOutputDevice(element).then(load, load)
   else load()
 }
 
@@ -494,8 +514,9 @@ export const setCurrentTime = (time: number) => {
 
 export const setMediaDeviceId = async(mediaDeviceId: string): Promise<void> => {
   if (!audio) return
-  await audio.setSinkId(mediaDeviceId)
-  sinkId = mediaDeviceId
+  // 切歌会创建新元素，必须在异步切换完成前就能继承目标设备。
+  outputDevice = { id: mediaDeviceId }
+  await applyOutputDevice(audio)
 }
 
 export const setVolume = (volume: number) => {

@@ -36,3 +36,18 @@ test('新种子在成功前不写历史，重复错误不重复计数', () => {
   commitPlaying(s, 4)
   assert.deepEqual(s.history, [seed])
 })
+test('回退跳过新增的不喜欢规则，插播与待播从当前历史开始，起点不越界', () => {
+  const s = createQueue(seed, [], {}, true)
+  s.history.push({ id: '2' }, { id: '3' })
+  s.historyIndex = 2
+  const allowed = t => t.id !== '2'
+  assert.deepEqual(previous(s, false, allowed), { track: seed, historyIndex: 0 })
+  assert.equal(previous(s, true, allowed).historyIndex, 2)
+  s.pending = { track: { id: '4' }, attempt: 4 }
+  assert.equal(previous(s, false, t => t === seed).historyIndex, 0)
+  assert.equal(previous(s, true, () => false), null)
+  assert.equal(s.historyIndex, 2)
+  s.pending = null
+  s.historyIndex = 1
+  assert.equal(previous(s, false, t => t !== seed), null)
+})

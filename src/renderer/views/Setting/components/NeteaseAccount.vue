@@ -4,10 +4,14 @@
     <p v-if="account.nickname !== null"><bdi>{{ account.nickname }}</bdi> · {{ $t(account.ready ? 'heart_ready' : 'heart_unready') }}</p>
     <p v-else>{{ $t('heart_preference') }}</p>
     <p v-if="account.nickname && !account.persistent">{{ $t('heart_memory') }}</p>
-    <p v-if="accountError && accountError !== 'cancel'" role="status">{{ $t('heart_' + accountError) }}</p>
+    <p v-if="account.clearPending" role="status">{{ $t('heart_clearFailed') }}</p>
+    <p v-else-if="accountError && accountError !== 'cancel'" role="status">{{ $t('heart_' + accountError) }}</p>
     <base-btn v-if="account.nickname === null" min :disabled="accountBusy" @click="openLogin()">{{ $t('heart_scan') }}</base-btn>
-    <base-btn v-if="!account.ready && (account.nickname || accountError)" min :disabled="accountBusy" @click="checkAccount(true)">{{ $t('heart_refresh') }}</base-btn>
-    <base-btn v-if="account.nickname || accountError === 'storage'" min :disabled="accountBusy" @click="logout()">{{ $t('heart_logout') }}</base-btn>
+    <base-btn v-if="account.clearPending" min :disabled="accountBusy" @click="logout()">{{ $t('heart_retryClear') }}</base-btn>
+    <template v-else>
+      <base-btn v-if="!account.ready && (account.nickname || accountError)" min :disabled="accountBusy" @click="checkAccount(true)">{{ $t('heart_refresh') }}</base-btn>
+      <base-btn v-if="account.nickname || accountError === 'storage'" min :disabled="accountBusy" @click="logout()">{{ $t('heart_logout') }}</base-btn>
+    </template>
   </dd>
 </template>
 

@@ -4,6 +4,7 @@ export interface Account {
   ready: boolean
   persistent: boolean
   revision: number
+  clearPending?: boolean
 }
 export interface Song {
   id: number | string
@@ -25,11 +26,16 @@ export interface RawTrack {
   alg?: string
   songInfo: Song
 }
-export type Command = { op: 'status' | 'refresh' | 'logout' | 'create' | 'poll' | 'cancel' | 'seed' } | { op: 'recommend', id: string }
+export type Command =
+  | { op: 'status' | 'refresh' | 'logout' | 'create' | 'poll' | 'cancel' }
+  | { op: 'seed', cursor?: number }
+  | { op: 'recommend', id: string, lastAttempt?: boolean }
 export interface Reply {
   account: Account
   error?: HeartError
   qr?: string
   code?: 800 | 801 | 802 | 803
   tracks?: RawTrack[]
+  cursor?: number
+  retried?: boolean
 }

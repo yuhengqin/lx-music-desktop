@@ -19,6 +19,7 @@ export default () => {
 
   const updateMediaSessionInfo = () => {
     if (musicInfo.id == null) {
+      prevPicUrl = ''
       navigator.mediaSession.metadata = null
       return
     }
@@ -71,9 +72,11 @@ export default () => {
   }
   const handleStop = () => {
     navigator.mediaSession.playbackState = 'none'
+    if (musicInfo.id == null) updateMediaSessionInfo()
   }
   const handleSetPlayInfo = () => {
     void emptyAudio.play().finally(() => {
+      if (musicInfo.id == null) return
       updateMediaSessionInfo()
       updatePositionState({
         position: playProgress.nowPlayTime,

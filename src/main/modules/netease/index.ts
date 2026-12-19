@@ -11,21 +11,34 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
   let uid: number | null = null
   let cookies: Cookies | null = null
   let liked = ''
+  let seedPool: number[] | undefined
+  let cursor = 0
   let account: Account = { nickname: null, ready: false, persistent: false, revision: 0 }
 
+  const invalidateLiked = () => {
+    liked = ''
+    account = { ...account, ready: false }
+  }
   const forget = (expired = false) => {
     key = liked = ''
     cookies = null
     // 自然过期时仅在内存保留身份用于识别重新扫码是否切换账号。
     if (!expired) uid = null
     account = { nickname: null, ready: false, persistent: false, revision: account.revision }
-    file.clear()
+    try {
+      file.clear()
+    } catch {
+      // 旧密文可能还在，禁止 status / refresh 把已退出的账号重新载入。
+      account.clearPending = true
+      throw new RequestError('storage')
+    }
   }
-  const identify = async(auth: Cookies, signal: AbortSignal, persist = false) => {
+  const identify = async(auth: Cookies, signal: AbortSignal, persist = false, owner?: number) => {
     const profile = await verify(auth, signal)
     let playlist = ''
     let unavailable: RequestError | undefined
     try {
+      if (owner != null && profile.userId !== owner) throw new RequestError('liked')
       playlist = await findLiked(profile.userId, auth, signal)
     } catch (err) {
       if (!(err instanceof RequestError) || err.reason === 'login') throw err
@@ -43,7 +56,7 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
     if (unavailable) throw unavailable
   }
 
-  const run = async(command: Command, signal: AbortSignal): Promise<Partial<Reply>> => {
+  const run = async(command: Command, signal: AbortSignal, pool?: number[]): Promise<Partial<Reply>> => {
     switch (command.op) {
       case 'logout':
         forget()
@@ -70,10 +83,15 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
       }
       case 'status':
       case 'refresh': {
+        if (account.clearPending) throw new RequestError('storage')
         if (!cookies) {
           const saved = await file.load(signal)
           signal.throwIfAborted()
           if (!saved) break
+          if (saved.clearPending) {
+            account.clearPending = true
+            throw new RequestError('storage')
+          }
           // eslint-disable-next-line require-atomic-updates
           cookies = saved.cookies
           account.persistent = saved.persistent
@@ -83,12 +101,28 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
       }
       case 'seed':
       case 'recommend': {
-        if (!cookies || !uid) throw new RequestError('login')
+        if (!cookies || !uid) return { error: 'login' }
         if (!liked) throw new RequestError('liked')
-        const tracks = command.op !== 'recommend'
-          ? await randomSeed(liked, cookies, signal)
-          : await recommend(liked, command.id, cookies, signal)
-        return { tracks }
+        const auth = cookies
+        const owner = uid
+        const fetch = async() => {
+          if (command.op === 'recommend') return { tracks: await recommend(liked, command.id, auth, signal) }
+          const { tracks, remaining } = await randomSeed(liked, owner, auth, signal, pool)
+          signal.throwIfAborted()
+          if (!remaining.length) return { tracks }
+          seedPool = remaining
+          return { tracks, cursor: ++cursor }
+        }
+        try {
+          return await fetch()
+        } catch (err) {
+          if (signal.aborted || !(err instanceof RequestError) || err.reason !== 'liked' ||
+              (command.op === 'recommend' && command.lastAttempt)) throw err
+          invalidateLiked()
+          await identify(auth, signal, false, owner)
+          signal.throwIfAborted()
+          return { ...await fetch(), retried: true }
+        }
       }
       default:
         throw new RequestError('invalid')
@@ -98,29 +132,36 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
 
   return async(command: Command): Promise<Reply> => {
     if (!command || !['status', 'refresh', 'logout', 'create', 'poll', 'cancel', 'seed', 'recommend'].includes(command.op) ||
-        (command.op === 'recommend' && (!heartId(command.id) || typeof command.id !== 'string'))) {
+        (command.op === 'recommend' && (!heartId(command.id) || typeof command.id !== 'string' ||
+          (command.lastAttempt !== undefined && typeof command.lastAttempt !== 'boolean')))) {
       return { account, error: 'invalid' }
     }
+    // 游标仅对上一次取种有效。不能让迟到的翻页打断新账号或新一轮请求。
+    let pool: number[] | undefined
+    if (command.op === 'seed' && command.cursor !== undefined) {
+      if (!Number.isSafeInteger(command.cursor) || command.cursor <= 0) return { account, error: 'invalid' }
+      if (!seedPool || command.cursor !== cursor) return { account, error: 'cancel' }
+      pool = seedPool
+    }
+    seedPool = undefined
     current?.abort()
     const controller = current = new AbortController()
     const signal = controller.signal
     try {
-      const data = await run(command, signal)
+      const data = await run(command, signal, pool)
       signal.throwIfAborted()
       return { account, ...data }
     } catch (err) {
       if (signal.aborted) return { account, error: 'cancel' }
       const error = err instanceof RequestError ? err.reason : 'invalid'
-      if (error === 'login') {
+      // 扫码使用独立的新凭据，失败不能证明原账号已失效。
+      if (error === 'login' && command.op !== 'create' && command.op !== 'poll') {
         try {
           forget(true)
         } catch {
           return { account, error: 'storage' }
         }
-      } else if (error === 'liked') {
-        liked = ''
-        account = { ...account, ready: false }
-      }
+      } else if (error === 'liked') invalidateLiked()
       return { account, error }
     }
   }

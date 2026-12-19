@@ -51,12 +51,12 @@ export const onHeartPlaying = (attempt: number) => {
   if (playMusicInfo.playSource === 'heart') commitPlaying(s, attempt)
 }
 
-const batch = async(id: string, seen: ReadonlySet<string>): Promise<{ tracks: Track[], error?: HeartError }> => {
-  const result = await call({ op: 'recommend', id })
+const batch = async(id: string, seen: ReadonlySet<string>, lastAttempt = false): Promise<{ tracks: Track[], error?: HeartError, retried?: boolean }> => {
+  const result = await call(lastAttempt ? { op: 'recommend', id, lastAttempt } : { op: 'recommend', id })
   if (result.error) return { tracks: [], error: result.error }
-  if (!result.tracks?.length) return { tracks: [], error: 'empty' }
+  if (!result.tracks?.length) return { tracks: [], error: 'empty', retried: result.retried }
   const tracks = normalize(result.tracks, seen).map(t => ({ ...t, id: seedId(t.musicInfo)! }))
-  if (!tracks.length) return { tracks, error: result.tracks.every(t => seen.has(t.id)) ? 'noNew' : 'filtered' }
+  if (!tracks.length) return { tracks, error: result.tracks.every(t => seen.has(t.id)) ? 'noNew' : 'filtered', retried: result.retried }
   return { tracks }
 }
 
@@ -75,7 +75,7 @@ export const replenish = async(replace = false) => {
     }
     if (session.value !== s) return
   }
-  await refill(s, batch, replace)
+  await refill(s, batch, replace, allowed)
 }
 
 type Target = Music | { local: string } | { online: string, page: Music[] } | null
@@ -88,9 +88,16 @@ const fromList = (list: Music[], current: Music | null) => {
 
 const choose = async(target: Target, current: Music | null, token: number): Promise<Music | undefined> => {
   if (!target) {
-    const result = await call({ op: 'seed' })
-    if (result.error) throw new Error(result.error)
-    return normalize(result.tracks ?? [])[0]?.musicInfo
+    let cursor: number | undefined
+    do {
+      const result = await call(cursor ? { op: 'seed', cursor } : { op: 'seed' })
+      if (token !== intent || current !== playMusicInfo.musicInfo || window.lx.isPlayedStop) return
+      if (result.error) throw new Error(result.error)
+      const song = normalize(result.tracks ?? [])[0]?.musicInfo
+      if (song) return song
+      cursor = result.cursor
+    } while (cursor)
+    return
   }
   if ('local' in target) return fromList(await getListMusics(target.local), current)
   if (!('online' in target)) return target
@@ -130,30 +137,37 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
       if (!status.account.ready && !await openLogin()) return
       if (!valid()) return
     }
-    let song: Music | undefined
+    const pickSeed = async() => {
+      const song = await choose(target, current, token)
+      const id = seedId(song)
+      if (!song || !id || ('source' in song && song.source !== 'wy')) throw new Error('noSeed')
+      return { song, id }
+    }
+    let selected
     try {
-      song = await choose(target, current, token)
+      selected = await pickSeed()
     } catch (err) {
       if (!(err instanceof Error) || err.message !== 'login' || !valid()) throw err
       if (!await openLogin() || !valid()) return
-      song = await choose(target, current, token)
+      selected = await pickSeed()
     }
     if (!valid()) return
-    const id = seedId(song)
-    if (!song || !id || ('source' in song && song.source !== 'wy')) {
-      error = 'noSeed'
-      return
-    }
-    let result = await batch(id, new Set([id]))
+    let result = await batch(selected.id, new Set([selected.id]))
     if (result.error === 'login' && valid()) {
       if (!await openLogin() || !valid()) return
-      result = await batch(id, new Set([id]))
+      // 空播种子来自当前账号的红心歌单。扫码可能换号，显式选择的歌曲和歌单则不变。
+      if (!target) {
+        selected = await pickSeed()
+        if (!valid()) return
+      }
+      result = await batch(selected.id, new Set([selected.id]))
     }
     if (!valid()) return
     if (result.error) {
       error = result.error
       return
     }
+    const { song, id } = selected
     const listId = playInfo.playerListId
     const index = playInfo.playerPlayIndex
     const original = session.value?.original ?? exiting.value ?? {

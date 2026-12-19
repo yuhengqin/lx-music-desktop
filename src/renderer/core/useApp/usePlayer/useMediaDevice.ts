@@ -17,7 +17,8 @@ let isShowingTipAlert = false
 
 export default () => {
   let prevDeviceLabel: string | null = null
-  let prevDeviceId = ''
+  let prevDeviceId: string | null = null
+  let selection = 0
 
   const getMediaDevice = async(deviceId: string) => {
     const devices = await getDevices()
@@ -38,21 +39,6 @@ export default () => {
     }
     return device ? { label: device.label, deviceId: device.deviceId } : { label: '', deviceId: '' }
   }
-  const setMediaDevice = async(deviceId: string, label: string) => {
-    prevDeviceLabel = label
-    // console.log(device)
-    setMediaDeviceId(deviceId).then(() => {
-      prevDeviceId = deviceId
-      saveMediaDeviceId(deviceId)
-    }).catch((err: any) => {
-      console.log(err)
-      setMediaDeviceId('default').finally(() => {
-        prevDeviceId = 'default'
-        saveMediaDeviceId('default')
-      })
-    })
-  }
-
   const handleDeviceChange = (label: string) => {
     // console.log(device)
     // console.log(appSetting['player.isMediaDeviceRemovedStopPlay'], isPlay.value, label, prevDeviceLabel)
@@ -66,28 +52,48 @@ export default () => {
     }
   }
 
-  const handleMediaListChange = async() => {
-    const mediaDeviceId = appSetting['player.mediaDeviceId']
-    const device = await getMediaDevice(mediaDeviceId)
+  const saveSelection = (request: number, id: string) => {
+    if (request !== selection) return
+    prevDeviceId = id
+    saveMediaDeviceId(id)
+  }
+  const selectDevice = async(requestedId: string, devicesChanged = false) => {
+    const request = ++selection
+    const device = await getMediaDevice(requestedId)
+    if (request !== selection) return
+    if (devicesChanged) handleDeviceChange(device.label)
+    prevDeviceLabel = device.label
+    if (device.deviceId === prevDeviceId && requestedId === prevDeviceId) return
 
-    handleDeviceChange(device.label)
-
-    if (device.deviceId == mediaDeviceId) prevDeviceLabel = device.label
-    else void setMediaDevice(device.deviceId, device.label)
+    // 枚举设备和切换音频输出都可能晚于下一次选择完成。
+    prevDeviceId = null
+    let id = device.deviceId
+    try {
+      await setMediaDeviceId(id)
+    } catch (err) {
+      if (request !== selection) return
+      console.warn(err)
+      if (id === 'default') return
+      id = 'default'
+      try {
+        await setMediaDeviceId(id)
+      } catch (fallbackError) {
+        console.warn(fallbackError)
+        return
+      }
+    }
+    saveSelection(request, id)
   }
 
   watch(() => appSetting['player.mediaDeviceId'], (id) => {
-    if (prevDeviceId == id) return
-    void getMediaDevice(id).then(async({ deviceId, label }) => setMediaDevice(deviceId, label))
-  })
+    void selectDevice(id)
+  }, { immediate: true })
 
-  void getMediaDevice(appSetting['player.mediaDeviceId']).then(async({ deviceId, label }) => setMediaDevice(deviceId, label))
-
-  // eslint-disable-next-line @typescript-eslint/no-misused-promises
+  const handleMediaListChange = () => { void selectDevice(appSetting['player.mediaDeviceId'], true) }
   navigator.mediaDevices.addEventListener('devicechange', handleMediaListChange)
 
   onBeforeUnmount(() => {
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises
+    selection++
     navigator.mediaDevices.removeEventListener('devicechange', handleMediaListChange)
   })
 }

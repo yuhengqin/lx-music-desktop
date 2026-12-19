@@ -1,3 +1,4 @@
+import { watch } from '@common/utils/vueTools'
 import { isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
 import { attempts, isVirtualPlay, isPlay, playedList, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
@@ -274,6 +275,7 @@ export const playList = (listId: string, index: number) => {
 
 const handleToggleStop = () => {
   stop()
+  clearPlayedList()
   setPlayMusicInfo(null, null)
 }
 
@@ -294,28 +296,34 @@ const ordinaryCandidate = async(next: boolean, automatic: boolean) => {
   }
   let mode = appSetting['player.togglePlayMethod']
   if (!automatic && mode !== 'random') mode = 'listLoop'
-  if (mode === 'none') return null
   const current = list[index]
   // 预览和实际切歌使用同一份候选逻辑。历史清理只作用于副本，切歌时再提交。
   const available = new Set(list.map(m => m.id))
-  const history = playedList.filter(item => item.listId !== listId || available.has(item.musicInfo.id))
-  const currentId = original?.musicId ?? (isVirtualPlay(playMusicInfo) ? current?.id : playMusicInfo.musicInfo?.id)
-  const cursor = history.findIndex(m => m.musicInfo.id === currentId)
-  if (mode === 'random' && cursor >= 0) {
-    const item = history[cursor + (next ? 1 : -1)]
-    if (item) return { item, history }
+  const isAvailable = (item: LX.Player.PlayMusicInfo) => item.listId !== listId || available.has(item.musicInfo.id)
+  const history = playedList.filter(isAvailable)
+  if (mode === 'random') {
+    // 当前歌曲被删时用原历史定位相邻项。两首都已删除则重新随机选曲。
+    const currentId = original?.musicId ?? (isVirtualPlay(playMusicInfo) ? current?.id : playMusicInfo.musicInfo?.id)
+    const path = currentId && !available.has(currentId) ? playedList : history
+    const cursor = path.findIndex(m => m.musicInfo.id === currentId)
+    if (cursor >= 0) {
+      const item = path[cursor + (next ? 1 : -1)]
+      if (item && isAvailable(item)) return { item, history }
+    }
   }
   const { filteredList, playerIndex } = await filterList({
     listId, list, playedList: history, playerMusicInfo: current, isNext: next,
   })
   if (!filteredList.length) return null
+  // 普通播放自然结束时保留当前曲目，只有列表无可播放项时才清空。
+  if (mode === 'none') return { item: null, history }
   let position = Math.max(0, playerIndex)
   if (mode === 'random') {
     const cached = next && randomNext?.listId === listId ? filteredList.findIndex(m => m.id === randomNext?.musicInfo.id) : -1
     position = cached < 0 ? getRandom(0, filteredList.length) : cached
   } else if (mode !== 'singleLoop' && !(next && removed) && !(!next && !original && playMusicInfo.isTempPlay)) {
     position += next ? 1 : -1
-    if (position === filteredList.length && mode === 'list') return null
+    if (position === filteredList.length && mode === 'list') return { item: null, history }
     position = (position + filteredList.length) % filteredList.length
   }
   const item: LX.Player.PlayMusicInfo = { musicInfo: filteredList[position], listId, isTempPlay: false, playSource: 'list' }
@@ -333,18 +341,18 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
   const original = exiting.value
   const mode = appSetting['player.togglePlayMethod']
   const result = await ordinaryCandidate(true, true)
-  if (!result || attempt !== attempts.current || original !== exiting.value || session.value || mode !== appSetting['player.togglePlayMethod']) return null
+  if (!result?.item || attempt !== attempts.current || original !== exiting.value || session.value || mode !== appSetting['player.togglePlayMethod']) return null
   if (mode === 'random') randomNext = result.item
   return result.item
 }
 
-export const playHeart = (selection: Selection) => {
+export const playHeart = (selection: Selection, refilled = false) => {
   const s = session.value
   if (!s) return
   s.pending = { ...selection, attempt: -1 }
   setPlayMusicInfo(null, selection.track.musicInfo, false, 'heart')
   handlePlay()
-  if (!selection.isSeed && selection.historyIndex == null) void replenish()
+  if (!refilled && !selection.isSeed && selection.historyIndex == null) void replenish()
 }
 
 export const jumpHeart = (track: Track) => {
@@ -370,18 +378,33 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
   const s = session.value
   if (s) {
     if (!next) {
-      const selection = previous(s, playMusicInfo.isTempPlay)
+      const selection = previous(s, playMusicInfo.isTempPlay, allowed)
       if (selection) playHeart(selection)
       return
     }
-    if (!peekNext(s, allowed) && s.loading) {
-      await s.loading
-      if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop || s !== session.value) return
-      if (tempPlayList.length) return toggleTrack(true, automatic)
+    // 不喜欢规则可能在入队后发生变化。有效候选耗尽时先补充，消费后不立即再开一轮。
+    const empty = !peekNext(s, allowed)
+    if (empty) {
+      if (!s.loading) void replenish()
+      // 换批和退出都会替换或清空 loading。不能等已取消的旧请求返回后才继续。
+      while (s.loading) {
+        await new Promise<void>(resolve => {
+          const unwatch = watch(() => s.loading, () => {
+            unwatch()
+            resolve()
+          })
+        })
+        if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop || preparing.value) return
+        if (session.value !== s) {
+          if (exiting.value === s.original) return toggleTrack(true, automatic)
+          return
+        }
+        if (tempPlayList.length) return toggleTrack(true, automatic)
+      }
     }
     const selection = consumeNext(s, allowed)
     if (selection) {
-      playHeart(selection)
+      playHeart(selection, empty)
       return
     }
     exitHeart()
@@ -391,8 +414,8 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
   if (change !== changeId || attempt !== attempts.current || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
   if (next && tempPlayList.length) return toggleTrack(true, automatic)
   exiting.value = null
-  if (!result) {
-    if (original || !playInfo.playerListId || !getList(playInfo.playerListId).length) handleToggleStop()
+  if (!result?.item) {
+    if (original || !result) handleToggleStop()
     return
   }
   if (playedList.length !== result.history.length) playedList.splice(0, playedList.length, ...result.history)

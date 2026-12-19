@@ -54,11 +54,37 @@ export const recommend = async(playlistId: string, songId: string, cookies: Cook
   return complete(body.data, cookies, signal)
 }
 
-export const randomSeed = async(id: string, cookies: Cookies, signal: AbortSignal) => {
-  const { body } = await post('seed', { id, n: 100000, s: 8 }, cookies, signal)
-  const ids = !Array.isArray(body.playlist) && body.playlist?.trackIds
+const seedIds = async(id: string, owner: number, cookies: Cookies, signal: AbortSignal) => {
+  const { body: { playlist } } = await post('seed', { id, n: 100000, s: 8 }, cookies, signal)
+  if (!playlist || Array.isArray(playlist)) throw new RequestError('invalid')
+  if ((playlist.id != null && heartId(playlist.id) !== id) ||
+      (playlist.creator?.userId != null && heartId(playlist.creator.userId) !== String(owner)) ||
+      (playlist.specialType != null && playlist.specialType !== 5)) throw new RequestError('liked')
+  const ids = playlist.trackIds
   if (!Array.isArray(ids)) throw new RequestError('invalid')
-  const validIds = ids.filter(item => heartId(item?.id))
-  if (!validIds.length) throw new RequestError('noSeed')
-  return complete([validIds[Math.floor(Math.random() * validIds.length)]], cookies, signal)
+  const distinct = new Set<number>()
+  for (const item of ids) {
+    const songId = heartId(item?.id)
+    if (songId) distinct.add(Number(songId))
+  }
+  if (!distinct.size) throw new RequestError('noSeed')
+  return [...distinct]
+}
+
+export const randomSeed = async(id: string, owner: number, cookies: Cookies, signal: AbortSignal, pool?: number[]) => {
+  const remaining = pool ?? await seedIds(id, owner, cookies, signal)
+  // 首批只取少量详情。整批不可用时再扩大批量，每次抽取都从候选中移除该 ID。
+  const count = Math.min(remaining.length, pool ? 1000 : 50)
+  const items = Array.from({ length: count }, () => {
+    const index = Math.floor(Math.random() * remaining.length)
+    const id = remaining[index]
+    remaining[index] = remaining[remaining.length - 1]
+    remaining.pop()
+    return { id }
+  })
+  const tracks = await complete(items, cookies, signal).catch(err => {
+    if (remaining.length && err instanceof RequestError && err.reason === 'detail') return []
+    throw err
+  })
+  return { tracks, remaining }
 }

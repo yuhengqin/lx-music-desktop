@@ -45,6 +45,8 @@
   "heart_invalid": "Could not read the NetEase response.",
   "heart_liked": "Check your account and fetch Liked Songs again.",
   "heart_storage": "Cannot access saved sign-in. Retry or sign out.",
+  "heart_clearFailed": "Signed out, but saved sign-in details could not be removed. Retry before restarting to prevent automatic sign-in.",
+  "heart_retryClear": "Retry removal",
   "action": "Actions",
   "agree": "Accept",
   "alert_button_text": "All right",

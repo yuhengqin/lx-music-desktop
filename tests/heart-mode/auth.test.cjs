@@ -16,7 +16,7 @@ test('安全存储恢复、重加密及 basic_text 降级', async t => {
   const signal = new AbortController().signal
   let count = 0
   const storage = {
-    isAsyncEncryptionAvailable: async () => true,
+    isAsyncEncryptionAvailable: async() => true,
     getSelectedStorageBackend: () => 'kwallet',
     encryptStringAsync: async s => { count++; return Buffer.from(s) },
     decryptStringAsync: async b => ({ result: b.toString(), shouldReEncrypt: true }),
@@ -30,21 +30,21 @@ test('安全存储恢复、重加密及 basic_text 降级', async t => {
   storage.getSelectedStorageBackend = () => 'basic_text'
   assert.equal(await session.save(cookies, signal), false)
   assert.equal(fs.existsSync(file), false)
-  storage.isAsyncEncryptionAvailable = async () => false
+  storage.isAsyncEncryptionAvailable = async() => false
   assert.equal(await session.save(cookies, signal), false)
 })
 
-test('扫码过期、刷新、取消迟到响应、分页查找本人红心与注销', async () => {
+test('扫码过期、刷新、取消迟到响应、分页查找本人红心与注销', async() => {
   assert.equal(qrUrl('sample'), 'https://music.163.com/login?codekey=sample')
   let saved
-  const service = createService({ load: async () => null, save: async c => { saved = c; return true }, clear: () => { saved = null } })
+  const service = createService({ load: async() => null, save: async c => { saved = c; return true }, clear: () => { saved = null } })
   const invoke = op => service({ op })
   let wait
   const replies = [{ unikey: 'a' }, { code: 800 }, { unikey: 'b' }, null, { unikey: 'c' }, { code: 801 }, { code: 802 }, { code: 803 },
     { profile: { userId: 9, nickname: 'Test' } },
     { playlist: [{ id: 1, specialType: 5, creator: { userId: 2 } }], more: true },
     { playlist: [{ id: 2, specialType: 5, creator: { userId: 9 } }] }]
-  http.request = async (url, opts) => {
+  http.request = async(url, opts) => {
     assert.equal(opts.retryNum, 0)
     assert.equal(opts.maxRedirect, 0)
     const item = replies.shift() ?? await new Promise(resolve => { wait = resolve })
@@ -67,15 +67,15 @@ test('扫码过期、刷新、取消迟到响应、分页查找本人红心与�
   assert.equal(saved, null)
   assert.equal((await invoke('status')).account.ready, false)
 })
-test('拒绝任意地址与无效种子参数，恢复后更换账号不复用旧歌单', async () => {
-  const service = createService({ load: async () => ({ cookies: extract(headers), persistent: true }), clear() {}, save: async () => false })
+test('拒绝任意地址与无效种子参数，恢复后更换账号不复用旧歌单', async() => {
+  const service = createService({ load: async() => ({ cookies: extract(headers), persistent: true }), clear() {}, save: async() => false })
   let uid = 17
   const calls = []
   http.request = async url => {
     calls.push(url)
     const item = url.endsWith('account/get') ? { profile: { nickname: 'Test', userId: uid } }
       : url.endsWith('playlist') ? { playlist: [{ id: 6, creator: { userId: 17 }, specialType: 5 }] }
-      : url.endsWith('unikey') ? { unikey: 'sample' } : { code: 803 }
+        : url.endsWith('unikey') ? { unikey: 'sample' } : { code: 803 }
     return { statusCode: 200, headers: { 'set-cookie': headers[0] }, raw: Buffer.from(JSON.stringify({ code: 200, ...item })) }
   }
   for (const cmd of [{ op: 'https://example.com/' }, { op: 'recommend', id: 'wy_2' }, { op: 'recommend', id: 1 }]) {
@@ -92,15 +92,15 @@ test('拒绝任意地址与无效种子参数，恢复后更换账号不复用�
   assert.equal(result.account.ready, false)
   assert.equal((await service({ op: 'recommend', id: '1' })).error, 'liked')
 })
-test('803 后仍在识别红心歌单时取消，不保存迟到的账号', async () => {
+test('803 后仍在识别红心歌单时取消，不保存迟到的账号', async() => {
   let writes = 0
-  const service = createService({ load: async () => null, save: async () => { writes++; return true }, clear() {} })
+  const service = createService({ load: async() => null, save: async() => { writes++; return true }, clear() {} })
   let finish
   http.request = async url => {
     const item = url.endsWith('unikey') ? { unikey: 'sample' }
       : url.endsWith('login') ? { code: 803 }
-      : url.endsWith('get') ? { profile: { nickname: 'Test', userId: 1 } }
-      : await new Promise(resolve => { finish = resolve })
+        : url.endsWith('get') ? { profile: { nickname: 'Test', userId: 1 } }
+          : await new Promise(resolve => { finish = resolve })
     return { statusCode: 200, headers: { 'set-cookie': headers }, raw: Buffer.from(JSON.stringify({ code: 200, ...item })) }
   }
   await service({ op: 'create' })
@@ -111,4 +111,110 @@ test('803 后仍在识别红心歌单时取消，不保存迟到的账号', asyn
   assert.equal((await old).error, 'cancel')
   assert.equal(writes, 0)
   assert.equal((await service({ op: 'status' })).account.nickname, null)
+})
+test('注销清理失败后不再读取旧凭据，重试清理可以恢复', async() => {
+  let saved = { cookies: extract(headers), persistent: true }
+  let reads = 0
+  let blocked = true
+  const service = createService({
+    load: async() => { reads++; return saved },
+    clear() {
+      if (blocked) throw new Error('denied')
+      saved = null
+    },
+  })
+  http.request = async url => {
+    const item = url.endsWith('account/get') ? { profile: { userId: 9, nickname: 'Test' } }
+      : { playlist: [{ id: 5, creator: { userId: 9 }, specialType: 5 }] }
+    return { statusCode: 200, headers: {}, raw: Buffer.from(JSON.stringify({ code: 200, ...item })) }
+  }
+  assert.ok((await service({ op: 'status' })).account.ready)
+  for (const op of ['logout', 'status', 'refresh']) {
+    const result = await service({ op })
+    assert.equal(result.error, 'storage')
+    assert.equal(result.account.nickname, null)
+    assert.equal(result.account.ready, false)
+    assert.ok(result.account.clearPending)
+  }
+  assert.equal(reads, 1)
+  blocked = false
+  assert.equal((await service({ op: 'logout' })).error, undefined)
+  assert.equal(saved, null)
+  const result = await service({ op: 'status' })
+  assert.equal(result.account.nickname, null)
+  assert.ok(!result.account.clearPending)
+  assert.equal(result.error, undefined)
+})
+test('本机文件暂时无法删除时，重启也不解密旧凭据，重试可清除残留', async t => {
+  t.mock.method(http, 'request', async() => { throw new Error('offline') })
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heart-logout-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  const file = path.join(dir, 'test')
+  fs.writeFileSync(file, 'sample')
+  let decryptions = 0
+  const storage = {
+    isAsyncEncryptionAvailable: async() => true,
+    decryptStringAsync: async() => { decryptions++; return { result: JSON.stringify(extract(headers)) } },
+  }
+  const service = () => createService(sessionFile(file, storage, 'darwin'))
+  const remove = fs.rmSync
+  const blocked = t.mock.method(fs, 'rmSync', (target, options) => {
+    if (target === file) throw new Error('denied')
+    return remove(target, options)
+  })
+  assert.equal((await service()({ op: 'logout' })).error, 'storage')
+  blocked.mock.restore()
+  const restarted = service()
+  const result = await restarted({ op: 'status' })
+  assert.ok(result.account.clearPending)
+  assert.equal(decryptions, 0)
+  assert.equal((await restarted({ op: 'logout' })).error, undefined)
+  assert.deepEqual(fs.readdirSync(dir), [])
+  assert.equal((await service()({ op: 'status' })).error, undefined)
+})
+test('账号返回异常保留凭据，明确未登录才清除', async() => {
+  for (const expired of [{ profile: null }, { code: 301 }]) {
+    let cleared = 0
+    const service = createService({
+      load: async() => ({ cookies: extract(headers), persistent: true }),
+      clear: () => { cleared++ },
+    })
+    let body
+    http.request = async url => {
+      const item = url.endsWith('account/get') ? body : { playlist: [{ id: 5, creator: { userId: 9 }, specialType: 5 }] }
+      return { statusCode: 200, headers: {}, raw: Buffer.from(JSON.stringify({ code: 200, ...item })) }
+    }
+    for (body of [{}, { profile: { userId: 0, nickname: 'Test' } }, { profile: { userId: 'bad' } }, { profile: { userId: 9 } }]) {
+      assert.equal((await service({ op: 'status' })).error, 'invalid')
+      assert.equal((await service({ op: 'seed' })).error, 'login')
+      assert.equal(cleared, 0)
+    }
+    body = { profile: { userId: 9, nickname: 'Test' } }
+    assert.ok((await service({ op: 'status' })).account.ready)
+    body = expired
+    assert.equal((await service({ op: 'refresh' })).error, 'login')
+    assert.equal(cleared, 1)
+  }
+})
+test('扫码未返回登录凭据或新授权无效时不清除原账号', async() => {
+  let cleared = 0
+  const service = createService({ load: async() => ({ cookies: extract(headers), persistent: true }), clear: () => { cleared++ } })
+  const replies = [
+    { profile: { userId: 9, nickname: 'Test' } },
+    { playlist: [{ id: 5, creator: { userId: 9 }, specialType: 5 }] },
+    { unikey: 'a' }, { code: 803 }, { unikey: 'b' }, { code: 803 }, { code: 301 },
+  ]
+  http.request = async() => {
+    const item = replies.shift()
+    const headers = replies.length === 1 ? { 'set-cookie': ['MUSIC_U=candidate; Path=/'] } : {}
+    return { statusCode: 200, headers, raw: Buffer.from(JSON.stringify({ code: 200, ...item })) }
+  }
+  const before = await service({ op: 'status' })
+  for (const error of ['invalid', 'login']) {
+    await service({ op: 'create' })
+    const result = await service({ op: 'poll' })
+    assert.equal(result.error, error)
+    assert.deepEqual(result.account, before.account)
+    assert.equal(cleared, 0)
+  }
 })

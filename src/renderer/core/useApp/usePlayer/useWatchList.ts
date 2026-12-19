@@ -11,15 +11,18 @@ export default () => {
   const throttleListChange = throttle(() => {
     const isSkip = playMusicInfo.listId && !changedListIds.has(playInfo.playerListId) && !changedListIds.has(playMusicInfo.listId)
     changedListIds.clear()
-    if (isSkip || isVirtualPlay(playMusicInfo) || !playMusicInfo.musicInfo) return
+    if (isSkip || !playMusicInfo.musicInfo) return
+    if (isVirtualPlay(playMusicInfo)) {
+      // 插播期间仍需校正原列表位置，但列表变化不能打断插播或心动歌曲。
+      if (playMusicInfo.isTempPlay) updatePlayIndex()
+      return
+    }
 
     const { playIndex } = updatePlayIndex()
     if (playIndex < 0) { // 歌曲被移除
       if (window.lx.isPlayedStop) {
         stop()
-        setTimeout(() => {
-          setPlayMusicInfo(null, null)
-        })
+        setPlayMusicInfo(null, null)
       } else {
         console.log('current music removed')
         void playNext(true)

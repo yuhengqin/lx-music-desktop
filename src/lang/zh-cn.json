@@ -45,6 +45,8 @@
   "heart_invalid": "网易云音乐返回的数据无法解析",
   "heart_liked": "无法使用本人的红心歌单，请核对账号后重新获取",
   "heart_storage": "无法访问本机登录凭据，请重试或退出登录",
+  "heart_clearFailed": "已退出登录，但未能清除本机登录凭据。请在重启前重试，以免自动登录。",
+  "heart_retryClear": "重试清除",
   "action": "操作",
   "agree": "接受",
   "alert_button_text": "好吧",

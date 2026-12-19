@@ -45,6 +45,8 @@
   "heart_invalid": "網易雲音樂傳回的資料無法解析",
   "heart_liked": "無法使用本人的紅心歌單，請核對帳號後重新取得",
   "heart_storage": "無法存取本機登入憑證，請重試或登出",
+  "heart_clearFailed": "已登出，但未能清除本機登入憑證。請在重新啟動前重試，以免自動登入。",
+  "heart_retryClear": "重試清除",
   "action": "操作",
   "agree": "接受",
   "alert_button_text": "好吧",

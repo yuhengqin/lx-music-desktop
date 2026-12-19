@@ -26,7 +26,7 @@ if (!process.versions.electron) {
   app.commandLine.appendSwitch('disable-background-timer-throttling')
   app.commandLine.appendSwitch('disable-renderer-backgrounding')
   globalShortcut.register = () => false
-  safeStorage.isAsyncEncryptionAvailable = async () => false
+  safeStorage.isAsyncEncryptionAvailable = async() => false
   const restart = process.argv.includes('restart')
   const { MockAgent, setGlobalDispatcher } = require('undici')
   const mock = new MockAgent()
@@ -35,9 +35,17 @@ if (!process.versions.electron) {
   let batch = 0
   let fail = ''
   let scans = 0
+  let uid = 8
+  let batchSize = 30
+  const recommendationSeeds = []
+  const delayedBatches = []
   const song = id => ({
-    id, dt: 45000, name: id === 1 ? '初夏 · 演示' : '测试歌曲 ' + id, ar: [{ name: 'LX Test' }],
-    al: { name: 'Album', picUrl: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' }, privilege: { id, maxbr: 128000 },
+    id,
+    dt: 45000,
+    name: id === 1 ? '初夏 · 演示' : '测试歌曲 ' + id,
+    ar: [{ name: 'LX Test' }],
+    al: { name: 'Album', picUrl: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' },
+    privilege: { id, maxbr: 128000 },
   })
   const api = (route, data, headers) => {
     const origin = route.startsWith('/weapi') ? 'https://music.163.com' : 'https://interface.music.163.com'
@@ -47,14 +55,20 @@ if (!process.versions.electron) {
   }
   api('/eapi/login/qrcode/unikey', () => ({ unikey: 'test-only' }))
   api('/eapi/login/qrcode/client/login', () => ({ code: ++scans === 1 ? 802 : 803 }), { 'set-cookie': ['MUSIC_U=sample; Path=/'] })
-  api('/weapi/nuser/account/get', () => ({ profile: { nickname: 'LX Test', userId: 8 } }))
-  api('/weapi/user/playlist', () => ({ playlist: [{ specialType: 5, creator: { userId: 8 }, id: 5 }] }))
-  api('/eapi/v6/playlist/detail', () => ({ playlist: { trackIds: [{ id: 1 }] } }))
-  api('/weapi/v3/song/detail', () => ({ songs: [song(1)], privileges: [song(1).privilege] }))
+  const likedSong = () => song(uid === 8 ? 1 : 2)
+  api('/weapi/nuser/account/get', () => ({ profile: { nickname: 'LX Test', userId: uid } }))
+  api('/weapi/user/playlist', () => ({ playlist: [{ specialType: 5, creator: { userId: uid }, id: uid + 10 }] }))
+  api('/eapi/v6/playlist/detail', () => ({ playlist: { trackIds: [{ id: likedSong().id }] } }))
+  api('/weapi/v3/song/detail', () => ({ songs: [likedSong()], privileges: [likedSong().privilege] }))
   api('/eapi/playmode/intelligence/list', () => {
+    if (fail === 'switch') {
+      fail = ''
+      uid = 9
+      return { code: 301 }
+    }
     if (fail === 'login') return { code: 301 }
     const offset = 100 * ++batch
-    return { data: Array.from({ length: 30 }, (_, i) => ({ id: offset + i, recommended: i % 2 === 0, songInfo: song(offset + i) })) }
+    return { data: Array.from({ length: batchSize }, (_, i) => ({ id: offset + i, recommended: i % 2 === 0, songInfo: song(offset + i) })) }
   })
   const wav = Buffer.alloc(44 + 8000 * 2 * 45)
   wav.write('RIFF')
@@ -73,15 +87,30 @@ if (!process.versions.electron) {
   const file = path.join(dir, 'tone.wav')
   fs.writeFileSync(file, wav)
   const handle = ipcMain.handle.bind(ipcMain)
-  ipcMain.handle = (name, callback) => handle(name, async (event, data) => {
-    if (name === 'winMain_download_list_get') return [{
-      id: 'download_74', isComplate: true, status: 'completed', statusText: 'OK', progress: 100,
-      metadata: {
-        filePath: file, fileName: 'tone.wav', quality: '128k', ext: 'wav',
-        musicInfo: { id: 'wy_74', source: 'wy', name: 'Download test', singer: 'LX Test', interval: '00:45',
-          meta: { songId: 74, picUrl: song(74).al.picUrl, albumName: 'Album', qualitys: [], _qualitys: {} } },
-      },
-    }]
+  ipcMain.handle = (name, callback) => handle(name, async(event, data) => {
+    if (name === 'winMain_download_list_get') {
+      return [{
+        id: 'download_74',
+        isComplate: true,
+        status: 'completed',
+        statusText: 'OK',
+        progress: 100,
+        metadata: {
+          filePath: file,
+          fileName: 'tone.wav',
+          quality: '128k',
+          ext: 'wav',
+          musicInfo: {
+            id: 'wy_74',
+            source: 'wy',
+            name: 'Download test',
+            singer: 'LX Test',
+            interval: '00:45',
+            meta: { songId: 74, picUrl: song(74).al.picUrl, albumName: 'Album', qualitys: [], _qualitys: {} },
+          },
+        },
+      }]
+    }
     if (name === 'winMain_get_music_url') return fail === 'source' ? '' : pathToFileURL(file).href
     if (name === 'winMain_get_palyer_lyric') return { lyric: '[00:00.00]Test', tlyric: '', rlyric: '', lxlyric: '' }
     if (name === 'winMain_get_data' && data === 'viewPrevState') return { url: '/list', query: { id: 'default' } }
@@ -89,10 +118,23 @@ if (!process.versions.electron) {
       return { account: { nickname: 'LX Test', ready: true, persistent: false, revision: 1 }, error: 'network' }
     }
     const result = await callback(event, data)
-    if (name === 'common_get_app_setting') Object.assign(result, {
-      'common.isAgreePact': true, 'common.langId': 'zh-cn', 'common.randomAnimate': false, 'player.autoSkipOnError': true,
-      'common.playBarProgressStyle': 'full', 'download.enable': true, 'player.waitPlayEndStop': false,
-    })
+    if (name === 'winMain_netease' && data.op === 'recommend') {
+      recommendationSeeds.push(data.id)
+      await delayedBatches.shift()?.promise
+    }
+    if (name === 'common_get_app_setting') {
+      Object.assign(result, {
+        'common.isAgreePact': true,
+        'common.langId': 'zh-cn',
+        'common.randomAnimate': false,
+        'player.autoSkipOnError': true,
+        'common.playBarProgressStyle': 'full',
+        'download.enable': true,
+        'player.waitPlayEndStop': false,
+        'player.togglePlayMethod': 'listLoop',
+        'list.addMusicLocationType': 'bottom',
+      })
+    }
     if (name === 'winMain_netease') console.log('mock', data.op, result.error || result.code || 'ok')
     return result
   })
@@ -121,10 +163,10 @@ if (!process.versions.electron) {
       wc.sendInputEvent({ type: 'keyDown', keyCode })
       wc.sendInputEvent({ type: 'keyUp', keyCode })
     }
-    const wait = async (code, timeout = 7000) => {
+    const wait = async(code, timeout = 7000) => {
       const end = Date.now() + timeout
       do {
-        if (await js('!!(' + code + ')')) return
+        if (typeof code === 'function' ? code() : await js('!!(' + code + ')')) return
         await delay(100)
       } while (Date.now() < end)
       throw new Error('Timeout: ' + code)
@@ -137,23 +179,27 @@ if (!process.versions.electron) {
       window.songId = () => lxData.playMusicInfo.musicInfo?.id
       window.fire = (el,key) => el.dispatchEvent(new KeyboardEvent('keydown', {key,bubbles:true,cancelable:true}))
       window.clickKey = key => document.querySelector('#player [aria-label="'+i18n.t(key)+'"]').click()
+      window.rightClick = el => el.dispatchEvent(new MouseEvent("contextmenu",{clientX:155,clientY:145,bubbles:true}))
+      window.defaultSongs = () => require('electron').ipcRenderer.invoke('player_list_music_get','default').then(list => list.map(song => song.id))
       window.out = []
       app_event.on('playerPlaying', n => out.push(n))
       true
     `)
     await wait('mode()')
     wc.sendInputEvent({ type: 'mouseMove', x: 20, y: 30 })
-    if (restart) {
-      assert.equal(await js('mode().getAttribute("aria-label").includes("心动")'), false)
-      assert.equal(await js('lxData.playMusicInfo.playSource'), 'list')
-      assert.equal(batch, 0)
-      return
-    }
     const open = async label => {
       await js('mode().focus(); fire(mode(), "Enter")')
       await wait('findText("' + label + '")')
       console.log('UI', label)
       await js('findText("' + label + '").click()')
+    }
+    if (restart) {
+      assert.equal(await js('mode().getAttribute("aria-label").includes("心动")'), false)
+      assert.equal(await js('lxData.playMusicInfo.playSource'), 'list')
+      assert.equal(batch, 0)
+      assert.deepEqual(await js('defaultSongs()'), ['wy_100', 'wy_101'])
+      await checkRecovery({ js, wait, open })
+      return
     }
     await open('心动模式')
     await wait('findText("取消") && document.querySelector("[role=dialog] img")')
@@ -172,6 +218,18 @@ if (!process.versions.electron) {
     keyboard('Tab')
     await delay(100)
     assert.ok(await js('document.activeElement === findText("换一批")'))
+    for (const [index, id] of [100, 101].entries()) {
+      await js(`document.querySelector('[role=dialog] button[aria-label="歌曲操作 · 测试歌曲 ${id}"]').click()`)
+      await wait('findText("添加到...")')
+      await js('findText("添加到...").click()')
+      const button = 'document.querySelector("[data-lx-modal] button[aria-label*=试听列表]")'
+      await wait(button + '?.offsetWidth && !' + button + '.closest("[data-lx-modal]").querySelector(".animated")')
+      await js(button + '.click()')
+      await wait('document.querySelectorAll("#my-list .list-item").length === ' + (index + 1))
+      await wait('document.querySelectorAll("[data-lx-modal]").length === 1')
+    }
+    assert.deepEqual(await js('defaultSongs()'), ['wy_100', 'wy_101'])
+    assert.equal(await js('songId()'), 'wy_1')
     await js('fire(document.activeElement, "Escape")')
     await delay(500)
     await wait('document.activeElement === mode() && !document.querySelector("[role=dialog]")', 2200)
@@ -269,8 +327,8 @@ if (!process.versions.electron) {
     await delay(220)
     await open('退出心动模式')
     await js('clickKey("player__next")')
-    await wait('!songId()')
-    await js('window.rightClick = el => el.dispatchEvent(new MouseEvent("contextmenu",{clientX: 155,clientY: 145, bubbles:true})); rightClick(document.querySelectorAll(".default-list")[1])')
+    await wait('!songId() && !navigator.mediaSession.metadata && navigator.mediaSession.playbackState === "none"')
+    await js('rightClick(document.querySelectorAll(".default-list")[1])')
     await wait('findText("心动播放")')
     await js('findText("心动播放").click()')
     await wait('songId()==="wy_104" && out.length>=5')
@@ -358,14 +416,76 @@ if (!process.versions.electron) {
     await wait('findText("退出登录")')
     await delay(450)
     await capture(wc, 'account')
-    await js('findText("退出登录").click()')
-    await wait('findText("扫码登录") && !mode().ariaLabel.includes("心动模式")')
+    // 内存会话没有凭据文件，在隔离目录内用同名空目录模拟删除失败。
+    const credentialPath = path.join(dir, 'netease.session')
+    fs.mkdirSync(credentialPath)
+    try {
+      await js('findText("退出登录").click()')
+      await wait('findText("重试清除") && !mode().ariaLabel.includes("心动模式")')
+      await capture(wc, 'logout-error')
+    } finally {
+      fs.rmdirSync(credentialPath)
+    }
+    await js('findText("重试清除").click()')
+    await wait('findText("扫码登录") && !findText("重试清除")')
     await js('findText("扫码登录").click()')
     await wait('findText("退出登录") && !document.querySelector("[role=dialog]")')
     assert.ok(!await js('mode().ariaLabel.includes("心动模式")'))
     await open('心动模式')
     await wait('mode().ariaLabel.includes("剩余")')
     console.log('PASS sign out, standalone login and start before restart')
+  }
+  async function checkRecovery({ js, wait, open }) {
+    fail = 'switch'
+    await open('心动模式')
+    await wait('songId() === "wy_2" && out.length && !document.querySelector("[role=dialog]")', 15000)
+    assert.deepEqual(recommendationSeeds, ['1', '2'])
+    await open('退出心动模式')
+    await js('clickKey("player__next")')
+    await wait('!songId() && !navigator.mediaSession.metadata')
+
+    // 从真实列表启动，等音频自然结束后再取消补充或替换请求。
+    await js('rightClick(document.querySelector("#my-list .list-item"))')
+    await wait('findText("播放")')
+    await js('findText("播放").click()')
+    await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
+    await js('window.endedSongs = []; app_event.on("playerEnded", () => endedSongs.push(songId())); true')
+    for (const replace of [false, true]) {
+      batchSize = 1
+      await open('心动模式')
+      await wait('mode().ariaLabel.includes("剩余 1 首")')
+      const lastSong = 'wy_' + batch * 100
+      batchSize = 30
+      const old = Promise.withResolvers()
+      delayedBatches.push(old)
+      await js('clickKey("player__next")')
+      await wait(() => !delayedBatches.length)
+      await wait('songId() === "' + lastSong + '" && navigator.mediaSession.playbackState === "playing"')
+      await open('查看心动队列')
+      await wait('document.querySelector("[role=dialog]")?.innerText.includes("正在补充推荐")')
+      await js('app_event.setProgress(44)')
+      await wait('endedSongs.includes("' + lastSong + '")')
+      if (replace) {
+        const fresh = Promise.withResolvers()
+        delayedBatches.push(fresh)
+        await js('findText("换一批").click()')
+        await wait(() => !delayedBatches.length)
+        old.resolve()
+        // 旧响应先返回时，等待中的切歌必须继续等待换批结果。
+        await delay(200)
+        assert.equal(await js('songId()'), lastSong)
+        assert.ok(await js('mode().ariaLabel.includes("心动模式")'))
+        fresh.resolve()
+        await wait('songId() === "wy_' + batch * 100 + '" && navigator.mediaSession.playbackState === "playing"')
+        assert.ok(await js('mode().ariaLabel.includes("剩余 29 首")'))
+      } else {
+        await js('findText("退出心动模式").click()')
+        old.resolve()
+        await wait('songId() === "wy_101" && navigator.mediaSession.playbackState === "playing"')
+        assert.equal(await js('lxData.playMusicInfo.playSource'), 'list')
+      }
+    }
+    console.log('PASS account switch, exit and replace after end')
   }
   require('../../dist/main.js')
 }
