@@ -2,6 +2,7 @@ import type { Account, Command, Reply } from '@common/types/heartMode'
 import { heartId } from '@common/utils/heartId'
 import { post, RequestError, type Cookies } from './request'
 import { extract, type sessionFile } from './session'
+import { randomSeed, recommend } from './heartMode'
 import { createCode, findLiked, verify } from './auth'
 
 export const createService = (file: ReturnType<typeof sessionFile>) => {
@@ -68,6 +69,15 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
         }
         if (!uid || command.op === 'refresh') await identify(cookies, signal)
         break
+      }
+      case 'seed':
+      case 'recommend': {
+        if (!cookies || !uid) throw new RequestError('login')
+        if (!liked) throw new RequestError('liked')
+        const tracks = command.op !== 'recommend'
+          ? await randomSeed(liked, cookies, signal)
+          : await recommend(liked, command.id, cookies, signal)
+        return { tracks }
       }
       default:
         throw new RequestError('invalid')

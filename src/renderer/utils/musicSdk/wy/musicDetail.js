@@ -6,9 +6,11 @@ import { formatPlayTime, sizeFormate } from '../../index'
 export default {
   getSinger(singers) {
     let arr = []
-    singers?.forEach(singer => {
-      arr.push(singer.name)
-    })
+    if (Array.isArray(singers)) {
+      singers.forEach(singer => {
+        if (typeof singer?.name == 'string') arr.push(singer.name)
+      })
+    }
     return arr.join('、')
   },
   filterList({ songs, privileges }) {
@@ -18,8 +20,8 @@ export default {
       const types = []
       const _types = {}
       let size
-      let privilege = privileges[index]
-      if (privilege.id !== item.id) privilege = privileges.find(p => p.id === item.id)
+      let privilege = privileges?.[index]
+      if (privilege?.id != item.id) privilege = privileges?.find(p => p?.id == item.id)
       if (!privilege) return
 
       if (privilege.maxBrLevel == 'hires') {
