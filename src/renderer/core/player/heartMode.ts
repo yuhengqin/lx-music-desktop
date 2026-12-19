@@ -1,6 +1,7 @@
 import { shallowReactive } from '@common/utils/vueTools'
 import type { HeartError } from '@common/types/heartMode'
 import { normalize, seedId, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
+import { dislikeRuleCount } from '@renderer/store/dislikeList'
 import { hasDislike } from '@renderer/core/dislikeList'
 import { appSetting } from '@renderer/store/setting'
 import { getListMusics } from '@renderer/store/list/action'
@@ -14,7 +15,7 @@ import { cancelRefill, commitPlaying, createQueue, refill, type Track } from './
 import { playHeart } from './action'
 
 let intent = 0
-export const allowed = (track: Track) => !hasDislike(track.musicInfo)
+export const allowed = (track: Track) => !dislikeRuleCount.value || !hasDislike(track.musicInfo)
 
 export const cancelPreparation = () => {
   if (!preparing.value) return

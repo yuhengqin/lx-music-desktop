@@ -48,7 +48,13 @@ const handlMsLeave = () => {
 }
 
 defineExpose({
+  visible,
+  show() {
+    if (timeout) clearTimeout(timeout)
+    visible.value = true
+  },
   hide() {
+    if (timeout) clearTimeout(timeout)
     visible.value = false
   },
 })

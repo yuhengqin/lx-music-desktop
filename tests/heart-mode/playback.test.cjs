@@ -52,7 +52,7 @@ stub('@renderer/store/list/action', {
 stub('@renderer/store/songList/action', { getListDetailAll: async () => [track(88)] })
 stub('@renderer/store/list/state', { loveList: { id: 'love' } })
 stub('@renderer/store/download/state', { downloadList: [] })
-stub('@renderer/store/dislikeList', { dislikeInfo: { names: new Set(), musicNames: new Set(), singerNames: new Set() } })
+stub('@renderer/store/dislikeList', { dislikeRuleCount: { value: 0 }, dislikeInfo: { names: new Set(), musicNames: new Set(), singerNames: new Set() } })
 stub('@renderer/core/dislikeList', { hasDislike: () => false })
 window.lx.worker.main = require('@renderer/worker/main/list')
 const state = require('@renderer/store/player/state')

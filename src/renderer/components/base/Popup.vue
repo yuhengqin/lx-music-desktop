@@ -4,6 +4,7 @@
       :class="[$style.popup, {[$style.top]: isShowTop}, {[$style.active]: props.visible}]"
       :style="popupStyle"
       :aria-hidden="!props.visible"
+      :inert="props.visible ? undefined : ''"
       @click.stop
       @mouseenter="emit('mouseenter', $event)"
       @mouseleave="emit('mouseleave', $event)"
@@ -17,7 +18,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onBeforeUnmount, reactive } from '@common/utils/vueTools'
+import { ref, watch, nextTick, onMounted, onBeforeUnmount, reactive } from '@common/utils/vueTools'
 
 // https://github.com/vuejs/core/issues/2855#issuecomment-768388962
 import {
@@ -56,8 +57,8 @@ const arrowHeight = 9
 const arrowWidth = 8
 const sidePadding = 50
 
-watch(() => props.visible, (visible) => {
-  if (!visible || !dom_content.value || !props.btnEl) return
+const position = () => {
+  if (!props.visible || !dom_content.value || !props.btnEl) return
   const rect = props.btnEl.getBoundingClientRect()
   const maxHeight = document.body.clientHeight
   const elTop = rect.top - window.lx.rootOffset
@@ -87,7 +88,10 @@ watch(() => props.visible, (visible) => {
   }
   popupStyle.left = left + 'px'
   popupStyle['--arrow-left'] = center - arrowWidth + 'px'
-})
+}
+
+const observer = new ResizeObserver(position)
+watch(() => props.visible, () => { void nextTick(position) })
 
 const handleHide = (evt?: MouseEvent) => {
   // if (evt && (evt.target as HTMLElement)?.parentNode != dom_content.value && props.visible) return emit('update:visible', false)
@@ -101,10 +105,12 @@ const handleHide = (evt?: MouseEvent) => {
 
 
 onMounted(() => {
+  if (dom_content.value) observer.observe(dom_content.value)
   document.addEventListener('click', handleHide)
 })
 
 onBeforeUnmount(() => {
+  observer.disconnect()
   document.removeEventListener('click', handleHide)
 })
 

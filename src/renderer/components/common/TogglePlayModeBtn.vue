@@ -1,8 +1,12 @@
 <template>
   <material-popup-btn ref="btn_ref" :class="$style.btnContent">
-    <button :class="$style.btn" :aria-label="nextTogglePlayName">
+    <button
+      ref="trigger" :class="[$style.btn, { [$style.heart]: session }]" :aria-label="label" :aria-expanded="!!btn_ref?.visible"
+      @keydown.enter.stop.prevent="open" @keydown.space.stop.prevent="open" @keydown.down.stop.prevent="open" @keydown.esc="hide"
+    >
+      <svg v-if="session" viewBox="0 0 24 24" width="100%" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
       <svg
-        v-if="appSetting['player.togglePlayMethod'] == 'listLoop'"
+        v-else-if="appSetting['player.togglePlayMethod'] == 'listLoop'"
         version="1.1"
         xmlns="http://www.w3.org/2000/svg"
         xlink="http://www.w3.org/1999/xlink"
@@ -42,46 +46,88 @@
       </svg>
     </button>
     <template #content>
-      <div :class="$style.setting">
-        <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_list_loop')" @click="toggleMode('listLoop')">
-          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 24 24" space="preserve">
-            <use xlink:href="#icon-list-loop" />
-          </svg>
+      <div ref="popup" :class="$style.popup" @keydown.esc.stop.prevent="hide" @focusout="leave">
+        <div :class="$style.setting">
+          <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_list_loop')" @click="toggleMode('listLoop')">
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 24 24" space="preserve">
+              <use xlink:href="#icon-list-loop" />
+            </svg>
+          </button>
+          <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_random')" @click="toggleMode('random')">
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 24 24" space="preserve">
+              <use xlink:href="#icon-list-random" />
+            </svg>
+          </button>
+          <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_list')" @click="toggleMode('list')">
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 32 32" space="preserve">
+              <use xlink:href="#icon-list-order" />
+            </svg>
+          </button>
+          <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_single_loop')" @click="toggleMode('singleLoop')">
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 24 24" space="preserve">
+              <use xlink:href="#icon-single-loop" />
+            </svg>
+          </button>
+          <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_off')" @click="toggleMode('none')">
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 32 32" space="preserve">
+              <use xlink:href="#icon-single" />
+            </svg>
+          </button>
+        </div>
+        <template v-if="session">
+          <button :class="$style.entry" @click="showQueue">{{ $t('heart_queue') }}</button>
+          <button :class="$style.entry" @click="exit">{{ $t('heart_exit') }}</button>
+        </template>
+        <button v-else-if="preparing" :class="$style.entry" @click="exit">{{ $t('heart_cancel') }}</button>
+        <button v-else :class="$style.entry" @click="start">
+          <svg viewBox="0 0 24 24" width="18" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
+          {{ $t('heart_mode') }}
         </button>
-        <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_random')" @click="toggleMode('random')">
-          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 24 24" space="preserve">
-            <use xlink:href="#icon-list-random" />
-          </svg>
-        </button>
-        <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_list')" @click="toggleMode('list')">
-          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 32 32" space="preserve">
-            <use xlink:href="#icon-list-order" />
-          </svg>
-        </button>
-        <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_single_loop')" @click="toggleMode('singleLoop')">
-          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 24 24" space="preserve">
-            <use xlink:href="#icon-single-loop" />
-          </svg>
-        </button>
-        <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_off')" @click="toggleMode('none')">
-          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="100%" viewBox="0 0 32 32" space="preserve">
-            <use xlink:href="#icon-single" />
-          </svg>
-        </button>
+        <p v-if="preparing" role="status">{{ $t('heart_preparing') }}</p>
       </div>
     </template>
   </material-popup-btn>
 </template>
 
 <script setup>
-import { ref } from '@common/utils/vueTools'
-// import useNextTogglePlay from '@renderer/utils/compositions/useNextTogglePlay'
-// import useToggleDesktopLyric from '@renderer/utils/compositions/useToggleDesktopLyric'
-// import { musicInfo, playMusicInfo } from '@renderer/store/player/state'
+import { ref, computed, nextTick } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import useNextTogglePlay from '@renderer/utils/compositions/useNextTogglePlay'
 
+import { useI18n } from '@renderer/plugins/i18n'
+import { session, preparing, queueOpen } from '@renderer/store/heartMode/state'
+import { startHeart, exitHeart, allowed } from '@renderer/core/player/heartMode'
+
+const t = useI18n()
 const btn_ref = ref(null)
+const trigger = ref(null)
+const popup = ref(null)
+const label = computed(() => session.value
+  ? t('heart_mode') + ' · ' + t('heart_remaining', { count: session.value.queue.filter(allowed).length })
+  : preparing.value ? t('heart_preparing') : nextTogglePlayName.value)
+const open = () => {
+  btn_ref.value.show()
+  void nextTick(() => popup.value.querySelector('button').focus())
+}
+const hide = () => {
+  btn_ref.value.hide()
+  trigger.value.focus()
+}
+const leave = event => {
+  if (!popup.value.contains(event.relatedTarget)) btn_ref.value.hide()
+}
+const showQueue = () => {
+  hide()
+  queueOpen.value = true
+}
+const exit = () => {
+  hide()
+  exitHeart()
+}
+const start = () => {
+  hide()
+  void startHeart()
+}
 
 const {
   nextTogglePlayName,
@@ -89,7 +135,7 @@ const {
 } = useNextTogglePlay()
 
 const toggleMode = (mode) => {
-  btn_ref.value.hide()
+  hide()
   toggleNextPlayMode(mode)
 }
 
@@ -133,7 +179,36 @@ const toggleMode = (mode) => {
   }
 }
 
+.btnContent .btn.heart {
+  color: var(--color-primary);
+  svg { opacity: 1; }
+}
+.popup {
+  color: var(--color-font);
+  text-align: center;
+  font-size: 13px;
+  button:focus-visible { outline: 2px solid var(--color-primary); }
+}
+.entry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  width: 100%;
+  min-height: 30px;
+  border-radius: 4px;
+  cursor: pointer;
+  &:hover { background-color: var(--color-primary-alpha-900); }
+  svg { color: var(--color-primary); }
+}
 .setting {
+  padding-bottom: 6px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--color-primary-alpha-800);
+  .btn { color: inherit; height: 24px; }
   display: flex;
   flex-flow: row nowrap;
   font-size: 14px;

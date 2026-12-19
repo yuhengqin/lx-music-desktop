@@ -223,6 +223,7 @@ export default {
       showMenu,
       menuClick,
     } = useMenu({
+      selectedList,
       assertApiSupport,
       emit,
 

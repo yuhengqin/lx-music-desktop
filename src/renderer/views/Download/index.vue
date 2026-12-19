@@ -131,6 +131,7 @@ export default {
       showMenu,
       menuClick,
     } = useMenu({
+      selectedList,
       handleStartTask,
       handlePauseTask,
       handleRemoveTask,

@@ -1,3 +1,4 @@
+import { startHeart } from '@renderer/core/player/heartMode'
 import { computed, ref, reactive, nextTick } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
 import { userLists, defaultList, loveList } from '@renderer/store/list/state'
@@ -16,6 +17,7 @@ export default ({
   handleUpdateSourceList,
   handleRemove,
 }) => {
+  let heartListId
   const menuControl = reactive({
     rename: true,
     duplicate: true,
@@ -33,6 +35,7 @@ export default ({
 
   const menus = computed(() => {
     return [
+      { name: t('heart_play'), action: 'heart' },
       {
         name: t('lists__rename'),
         action: 'rename',
@@ -97,6 +100,7 @@ export default ({
   }
 
   const showMenu = (event, index) => {
+    heartListId = getListInfo(index)?.id
     let source
     switch (index) {
       case -1:
@@ -152,6 +156,9 @@ export default ({
     if (!action) return
     const listInfo = getListInfo(index)
     switch (action.action) {
+      case 'heart':
+        if (heartListId) startHeart({ local: heartListId })
+        break
       case 'rename':
         handleRename(index)
         break

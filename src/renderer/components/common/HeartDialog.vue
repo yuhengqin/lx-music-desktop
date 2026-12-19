@@ -18,7 +18,9 @@ const focus = () => {
   if (props.show && panel.value) (buttons()[0] ?? panel.value).focus()
 }
 const keys = event => {
-  if (!props.show || !panel.value || panel.value.closest('#root > div')?.nextElementSibling?.querySelector('[role="dialog"]')) return
+  if (!props.show || !panel.value) return
+  const top = [...document.querySelectorAll('#root > [data-lx-modal]')].at(-1)
+  if (!top?.contains(panel.value)) return
   if (event.key === 'Escape') {
     event.stopImmediatePropagation()
     event.preventDefault()

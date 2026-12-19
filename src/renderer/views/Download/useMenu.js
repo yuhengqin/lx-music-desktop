@@ -1,9 +1,12 @@
+import { seedId } from '@renderer/utils/musicSdk/wy/heartMode'
+import { startHeart } from '@renderer/core/player/heartMode'
 import { computed, ref, shallowReactive, reactive, nextTick } from '@common/utils/vueTools'
 import musicSdk from '@renderer/utils/musicSdk'
 import { useI18n } from '@renderer/plugins/i18n'
 import { DOWNLOAD_STATUS } from '@common/constants'
 
 export default ({
+  selectedList,
   handleStartTask,
   handlePauseTask,
   handleRemoveTask,
@@ -14,7 +17,9 @@ export default ({
   handleSearch,
   handleOpenMusicDetail,
 }) => {
+  let heartTarget
   const itemMenuControl = reactive({
+    heart: false,
     play: true,
     start: true,
     pause: true,
@@ -35,6 +40,11 @@ export default ({
         name: t('list__play'),
         action: 'play',
         hide: !itemMenuControl.play,
+      },
+      {
+        name: t('heart_start'),
+        action: 'heart',
+        hide: !itemMenuControl.heart,
       },
       {
         name: t('list__start'),
@@ -80,6 +90,8 @@ export default ({
   })
 
   const showMenu = (event, taskInfo) => {
+    heartTarget = taskInfo
+    itemMenuControl.heart = selectedList.value.length < 2 && taskInfo.isComplate && !!seedId(heartTarget)
     itemMenuControl.sourceDetail = !!musicSdk[taskInfo.metadata.musicInfo.source]?.getMusicDetailPageUrl
 
     if (taskInfo.isComplate) {
@@ -121,6 +133,9 @@ export default ({
     hideMenu()
     if (!action) return
     switch (action.action) {
+      case 'heart':
+        startHeart(heartTarget)
+        break
       case 'start':
         handleStartTask(index)
         break

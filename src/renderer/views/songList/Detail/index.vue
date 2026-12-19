@@ -17,6 +17,12 @@
           {{ $t('list__play') }}
         </base-btn>
         <base-btn
+          v-if="listDetailInfo.source === 'wy' && listDetailInfo.list.length" :class="$style.headerRightBtn"
+          :disabled="preparing" @click="startHeart({ online: listDetailInfo.id, page: [...listDetailInfo.list] })"
+        >
+          {{ $t('heart_play') }}
+        </base-btn>
+        <base-btn
           :class="$style.headerRightBtn"
           :disabled="!!listDetailInfo.noItemLabel"
           @click="addSongListDetail(listDetailInfo.id, listDetailInfo.source, listDetailInfo.info.name)"
@@ -42,6 +48,8 @@
 </template>
 
 <script lang="ts">
+import { startHeart } from '@renderer/core/player/heartMode'
+import { preparing } from '@renderer/store/heartMode/state'
 import { ref, watch } from '@common/utils/vueTools'
 import { listDetailInfo } from '@renderer/store/songList/state'
 import { setVisibleListDetail } from '@renderer/store/songList/action'
@@ -149,6 +157,8 @@ export default {
       listDetailInfo,
       listRef,
       togglePage,
+      startHeart,
+      preparing,
       addSongListDetail,
       playSongListDetail,
       handlePlayList,
@@ -227,6 +237,7 @@ export default {
   padding-right: 15px;
 
   .headerRightBtn {
+    padding-inline: 10px;
     border-radius: 0;
     &:first-child {
       border-top-left-radius: 4px;

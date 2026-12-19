@@ -190,6 +190,7 @@ export default {
       showMenu,
       menuClick,
     } = useMenu({
+      selectedList,
       props,
       assertApiSupport,
       emit,
