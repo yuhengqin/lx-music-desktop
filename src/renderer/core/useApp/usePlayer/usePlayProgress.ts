@@ -4,7 +4,7 @@ import { throttle } from '@common/utils'
 import { savePlayInfo } from '@renderer/utils/ipc'
 import { onTimeupdate, getCurrentTime, getDuration, setCurrentTime, onVisibilityChange } from '@renderer/plugins/player'
 import { playProgress, setNowPlayTime, setMaxplayTime } from '@renderer/store/player/playProgress'
-import { musicInfo, playMusicInfo, playInfo } from '@renderer/store/player/state'
+import { attempts, isVirtualPlay, musicInfo, playMusicInfo, playInfo } from '@renderer/store/player/state'
 // import { getList } from '@renderer/store/utils'
 import { appSetting } from '@renderer/store/setting'
 import { playNext } from '@renderer/core/player'
@@ -27,8 +27,10 @@ export default () => {
   const startBuffering = () => {
     console.log('start t')
     if (mediaBuffer.timeout) return
+    const attempt = attempts.current
     mediaBuffer.timeout = setTimeout(() => {
       mediaBuffer.timeout = null
+      if (attempt !== attempts.current) return
       if (window.lx.isPlayedStop) return
       const currentTime = getCurrentTime()
 
@@ -39,7 +41,7 @@ export default () => {
         mediaBuffer.playTime = 0
         if (appSetting['player.autoSkipOnError']) {
           console.warn('buffering end')
-          void playNext(true)
+          void playNext(true, { errorAttempt: attempt })
         }
         return
       }
@@ -131,7 +133,7 @@ export default () => {
     setCurrentTime(restorePlayTime = playProgress.nowPlayTime)
     // setMaxplayTime(playProgress.maxPlayTime)
     handlePause()
-    if (!playMusicInfo.isTempPlay && playMusicInfo.listId) {
+    if (!isVirtualPlay(playMusicInfo) && playMusicInfo.listId) {
       delaySavePlayInfo({
         time: playProgress.nowPlayTime,
         maxTime: playProgress.maxPlayTime,
@@ -143,21 +145,21 @@ export default () => {
 
   watch(() => playProgress.nowPlayTime, (newValue, oldValue) => {
     if (Math.abs(newValue - oldValue) > 2) window.app_event.activePlayProgressTransition()
-    if (appSetting['player.isSavePlayTime'] && !playMusicInfo.isTempPlay) {
+    if (appSetting['player.isSavePlayTime'] && !isVirtualPlay(playMusicInfo) && playMusicInfo.listId) {
       delaySavePlayInfo({
         time: newValue,
         maxTime: playProgress.maxPlayTime,
-        listId: playMusicInfo.listId as string,
+        listId: playMusicInfo.listId,
         index: playInfo.playIndex,
       })
     }
   })
   watch(() => playProgress.maxPlayTime, maxPlayTime => {
-    if (!playMusicInfo.isTempPlay) {
+    if (!isVirtualPlay(playMusicInfo) && playMusicInfo.listId) {
       delaySavePlayInfo({
         time: playProgress.nowPlayTime,
         maxTime: maxPlayTime,
-        listId: playMusicInfo.listId as string,
+        listId: playMusicInfo.listId,
         index: playInfo.playIndex,
       })
     }

@@ -7,12 +7,13 @@
     <p v-if="accountError && accountError !== 'cancel'" role="status">{{ $t('heart_' + accountError) }}</p>
     <base-btn v-if="account.nickname === null" min :disabled="accountBusy" @click="openLogin()">{{ $t('heart_scan') }}</base-btn>
     <base-btn v-if="!account.ready && (account.nickname || accountError)" min :disabled="accountBusy" @click="checkAccount(true)">{{ $t('heart_refresh') }}</base-btn>
-    <base-btn v-if="account.nickname || accountError === 'storage'" min :disabled="accountBusy" @click="call({ op: 'logout' })">{{ $t('heart_logout') }}</base-btn>
+    <base-btn v-if="account.nickname || accountError === 'storage'" min :disabled="accountBusy" @click="logout()">{{ $t('heart_logout') }}</base-btn>
   </dd>
 </template>
 
 <script setup>
-import { account, accountError, accountBusy, checkAccount, call, openLogin } from '@renderer/store/heartMode/account'
+import { logout } from '@renderer/core/player/heartMode'
+import { account, accountError, accountBusy, checkAccount, openLogin } from '@renderer/store/heartMode/account'
 if (!accountBusy.value && !account.value.ready) void checkAccount()
 </script>
 

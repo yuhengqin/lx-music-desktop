@@ -15,7 +15,7 @@ import usePlayEvent from './usePlayEvent'
 import {
   musicInfo,
   playMusicInfo,
-  playedList,
+  playedList, isVirtualPlay, attempts,
 } from '@renderer/store/player/state'
 import {
   setPlay,
@@ -85,7 +85,8 @@ export default () => {
       setPause()
     }
   }
-  const handleEnded = () => {
+  const handleEnded = (attempt?: number) => {
+    if (attempt !== attempts.current) return
     // setTimeout(() => {
     setAllStatus(t('player__end'))
     if (window.lx.isPlayedStop) {
@@ -127,7 +128,7 @@ export default () => {
   watch(() => appSetting['player.togglePlayMethod'], newValue => {
     // setLoopPlay(newValue == 'singleLoop')
     if (playedList.length) clearPlayedList()
-    if (newValue == 'random' && playMusicInfo.musicInfo && !playMusicInfo.isTempPlay) addPlayedList({ ...(playMusicInfo as LX.Player.PlayMusicInfo) })
+    if (newValue == 'random' && playMusicInfo.musicInfo && !isVirtualPlay(playMusicInfo)) addPlayedList({ ...(playMusicInfo as LX.Player.PlayMusicInfo) })
   })
 
   // setLoopPlay(appSetting['player.togglePlayMethod'] == 'singleLoop')

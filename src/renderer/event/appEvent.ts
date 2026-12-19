@@ -84,8 +84,8 @@ export class AppEvent extends Event {
   }
 
   // 播放器原始事件
-  playerPlaying() {
-    this.emit('playerPlaying')
+  playerPlaying(attempt?: number) {
+    this.emit('playerPlaying', attempt)
   }
 
   playerPause() {
@@ -96,12 +96,12 @@ export class AppEvent extends Event {
     this.emit('playerStop')
   }
 
-  playerEnded() {
-    this.emit('playerEnded')
+  playerEnded(attempt?: number) {
+    this.emit('playerEnded', attempt)
   }
 
-  playerError(code?: number) {
-    this.emit('playerError', code)
+  playerError(code?: number, attempt?: number) {
+    this.emit('playerError', code, attempt)
   }
 
   playerLoadeddata() {

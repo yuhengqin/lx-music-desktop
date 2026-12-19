@@ -52,10 +52,12 @@ export const playMusicInfo = shallowReactive<{
   /**
    * 是否属于 “稍后播放”
    */
+  playSource: LX.Player.PlaySource
   isTempPlay: boolean
 }>({
   listId: null,
   musicInfo: null,
+  playSource: 'list',
   isTempPlay: false,
 })
 export const playInfo = shallowReactive<LX.Player.PlayInfo>({
@@ -71,3 +73,8 @@ export const tempPlayList = shallowReactive<LX.Player.PlayMusicInfo[]>([])
 
 window.lxData.playInfo = playInfo
 window.lxData.playMusicInfo = playMusicInfo
+
+export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' | 'playSource'>) =>
+  info.isTempPlay || info.playSource === 'heart'
+
+export const attempts = { current: 0, played: -1 }

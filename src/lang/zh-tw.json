@@ -1,4 +1,12 @@
 {
+  "heart_page": "完整歌單載入失敗，已改用目前頁面選歌",
+  "heart_unsupported": "請選擇有有效 ID 的網易雲歌曲",
+  "heart_noSeed": "歌單中沒有可用的網易雲歌曲",
+  "heart_empty": "暫無推薦，請換一首歌試試",
+  "heart_filtered": "歌曲皆已過濾，請檢查不喜歡規則",
+  "heart_detail": "無法取得歌曲詳情，請重試",
+  "heart_noNew": "沒有新推薦，請稍後換一批",
+  "heart_source": "連續播放失敗，已暫停自動跳過。請檢查自訂音源。",
   "heart_account": "網易雲音樂",
   "heart_preference": "心動模式會根據你的網易雲音樂偏好推薦歌曲。",
   "heart_ready": "心動模式已就緒",

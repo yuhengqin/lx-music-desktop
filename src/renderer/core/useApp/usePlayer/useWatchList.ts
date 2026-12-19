@@ -1,6 +1,6 @@
 import { onBeforeUnmount } from '@common/utils/vueTools'
 
-import { playInfo, playMusicInfo } from '@renderer/store/player/state'
+import { isVirtualPlay, playInfo, playMusicInfo } from '@renderer/store/player/state'
 import { setPlayMusicInfo, updatePlayIndex } from '@renderer/store/player/action'
 import { throttle } from '@common/utils'
 import { playNext, stop } from '@renderer/core/player'
@@ -11,7 +11,7 @@ export default () => {
   const throttleListChange = throttle(() => {
     const isSkip = playMusicInfo.listId && !changedListIds.has(playInfo.playerListId) && !changedListIds.has(playMusicInfo.listId)
     changedListIds.clear()
-    if (isSkip) return
+    if (isSkip || isVirtualPlay(playMusicInfo) || !playMusicInfo.musicInfo) return
 
     const { playIndex } = updatePlayIndex()
     if (playIndex < 0) { // 歌曲被移除
@@ -20,7 +20,7 @@ export default () => {
         setTimeout(() => {
           setPlayMusicInfo(null, null)
         })
-      } else if (!playMusicInfo.isTempPlay) {
+      } else {
         console.log('current music removed')
         void playNext(true)
       }

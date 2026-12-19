@@ -392,8 +392,45 @@ export const setPitchShifter = (val: number) => {
 
 export const hasInitedAdvancedAudioFeatures = (): boolean => audioContext != null
 
-export const setResource = (src: string) => {
-  if (audio) audio.src = src
+// 每次设置资源都使用独立的元素。旧元素排队中的 DOM 事件不能借用新资源的编号。
+export let activeResourceAttemptId: number | null = null
+const listeners = new Map<string, Set<(attempt: number) => void>>()
+let sinkId = ''
+
+export const setResource = (src: string, attempt: number) => {
+  if (!audio) return
+  const previous = audio
+  setStop()
+  audio = null
+  createAudio()
+  const element = audio as unknown as HTMLAudioElementChrome
+  element.volume = previous.volume
+  element.muted = previous.muted
+  element.loop = previous.loop
+  element.defaultPlaybackRate = previous.defaultPlaybackRate
+  element.playbackRate = previous.defaultPlaybackRate
+  element.preservesPitch = previous.preservesPitch
+  if (audioContext) {
+    mediaSource.disconnect()
+    mediaSource = audioContext.createMediaElementSource(element)
+    mediaSource.connect(analyser)
+  }
+  if (pitchShifterNodeLoadStatus === 'connected') {
+    element.addEventListener('playing', connectNode)
+    for (const name of ['pause', 'waiting', 'emptied']) element.addEventListener(name, disconnectNode)
+  }
+  activeResourceAttemptId = attempt
+  for (const [name, callbacks] of listeners) {
+    element.addEventListener(name, () => {
+      if (attempt !== activeResourceAttemptId || element !== audio) return
+      for (const callback of callbacks) callback(attempt)
+    })
+  }
+  const load = () => {
+    if (attempt === activeResourceAttemptId && element === audio) element.src = src
+  }
+  if (sinkId && sinkId !== 'default') void element.setSinkId(sinkId).then(load, load)
+  else load()
 }
 
 export const setPlay = () => {
@@ -405,9 +442,11 @@ export const setPause = () => {
 }
 
 export const setStop = () => {
+  activeResourceAttemptId = null
   if (audio) {
-    audio.src = ''
+    audio.pause()
     audio.removeAttribute('src')
+    audio.load()
   }
 }
 
@@ -451,7 +490,8 @@ export const setCurrentTime = (time: number) => {
 
 export const setMediaDeviceId = async(mediaDeviceId: string): Promise<void> => {
   if (!audio) return
-  return audio.setSinkId(mediaDeviceId)
+  await audio.setSinkId(mediaDeviceId)
+  sinkId = mediaDeviceId
 }
 
 export const setVolume = (volume: number) => {
@@ -469,96 +509,23 @@ export const getDuration = () => {
 
 type Noop = () => void
 
-export const onPlaying = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('playing', callback)
-  return () => {
-    audio?.removeEventListener('playing', callback)
-  }
+const subscribe = (name: string) => (callback: (attempt: number) => void) => {
+  let callbacks = listeners.get(name)
+  if (!callbacks) listeners.set(name, callbacks = new Set())
+  callbacks.add(callback)
+  return () => { callbacks.delete(callback) }
 }
 
-export const onPause = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio?.addEventListener('pause', callback)
-  return () => {
-    audio?.removeEventListener('pause', callback)
-  }
-}
-
-export const onEnded = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('ended', callback)
-  return () => {
-    audio?.removeEventListener('ended', callback)
-  }
-}
-
-export const onError = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('error', callback)
-  return () => {
-    audio?.removeEventListener('error', callback)
-  }
-}
-
-export const onLoadeddata = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('loadeddata', callback)
-  return () => {
-    audio?.removeEventListener('loadeddata', callback)
-  }
-}
-
-export const onLoadstart = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('loadstart', callback)
-  return () => {
-    audio?.removeEventListener('loadstart', callback)
-  }
-}
-
-export const onCanplay = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('canplay', callback)
-  return () => {
-    audio?.removeEventListener('canplay', callback)
-  }
-}
-
-export const onEmptied = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('emptied', callback)
-  return () => {
-    audio?.removeEventListener('emptied', callback)
-  }
-}
-
-export const onTimeupdate = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('timeupdate', callback)
-  return () => {
-    audio?.removeEventListener('timeupdate', callback)
-  }
-}
-
-// 缓冲中
-export const onWaiting = (callback: Noop) => {
-  if (!audio) throw new Error('audio not defined')
-
-  audio.addEventListener('waiting', callback)
-  return () => {
-    audio?.removeEventListener('waiting', callback)
-  }
-}
+export const onPlaying = subscribe('playing')
+export const onEnded = subscribe('ended')
+export const onPause = subscribe('pause')
+export const onError = subscribe('error')
+export const onLoadeddata = subscribe('loadeddata')
+export const onLoadstart = subscribe('loadstart')
+export const onCanplay = subscribe('canplay')
+export const onEmptied = subscribe('emptied')
+export const onTimeupdate = subscribe('timeupdate')
+export const onWaiting = subscribe('waiting')
 
 // 可见性改变
 export const onVisibilityChange = (callback: Noop) => {

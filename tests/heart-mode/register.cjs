@@ -11,7 +11,7 @@ Module._resolveFilename = function(id, ...args) {
 const js = require.extensions['.js']
 require.extensions['.ts'] = require.extensions['.js'] = (mod, file) => {
   if (!file.startsWith(root + '/')) return js(mod, file)
-  mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+  mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8').replaceAll('import.meta.url', 'require("node:url").pathToFileURL(__filename).href'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText, file)
 }

@@ -1,7 +1,9 @@
 
 declare namespace LX {
   namespace Player {
+    type PlaySource = 'list' | 'temp' | 'heart'
     interface PlayMusicInfo {
+      playSource: PlaySource
       /**
        * 当前播放歌曲的列表 id
        */

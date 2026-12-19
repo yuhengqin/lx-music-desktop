@@ -1,7 +1,8 @@
 import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import { onTimeupdate, getCurrentTime } from '@renderer/plugins/player'
 import { playProgress } from '@renderer/store/player/playProgress'
-import { musicInfo } from '@renderer/store/player/state'
+import { session, exiting } from '@renderer/store/heartMode/state'
+import { musicInfo, tempPlayList } from '@renderer/store/player/state'
 // import { getList } from '@renderer/store/utils'
 import { getNextPlayMusicInfo, resetRandomNextMusicInfo } from '@renderer/core/player'
 import { getMusicUrl } from '@renderer/core/music'
@@ -51,7 +52,9 @@ const preloadMusicInfo = {
   preProgress: 0,
   info: null as LX.Player.PlayMusicInfo | null,
 }
+let generation = 0
 const resetPreloadInfo = () => {
+  generation++
   preloadMusicInfo.preProgress = 0
   preloadMusicInfo.info = null
   preloadMusicInfo.isLoading = false
@@ -60,17 +63,20 @@ const preloadNextMusicUrl = async(curTime: number) => {
   if (preloadMusicInfo.isLoading || curTime - preloadMusicInfo.preProgress < 3) return
   preloadMusicInfo.isLoading = true
   console.log('preload next music url')
+  const token = generation
   const info = await getNextPlayMusicInfo()
+  if (token !== generation) return
   if (info) {
     preloadMusicInfo.info = info
     const url = await getMusicUrl({ musicInfo: info.musicInfo }).catch(() => '')
+    if (token !== generation) return
     if (url) {
-      console.log('preload url', url)
       const result = await checkMusicUrl(url)
+      if (token !== generation) return
       if (!result) {
         const url = await getMusicUrl({ musicInfo: info.musicInfo, isRefresh: true }).catch(() => '')
-        void checkMusicUrl(url)
-        console.log('preload url refresh', url)
+        if (token !== generation) return
+        if (url) void checkMusicUrl(url)
       }
     }
   }
@@ -87,12 +93,10 @@ export default () => {
     resetPreloadInfo()
   }
 
-  watch(() => appSetting['player.togglePlayMethod'], () => {
-    if (!preloadMusicInfo.info || preloadMusicInfo.info.isTempPlay) return
+  watch([() => appSetting['player.togglePlayMethod'], session, exiting, () => session.value?.queue, () => tempPlayList[0]], () => {
     resetRandomNextMusicInfo()
-    preloadMusicInfo.info = null
-    preloadMusicInfo.preProgress = playProgress.nowPlayTime
-  })
+    resetPreloadInfo()
+  }, { flush: 'sync' })
 
   window.app_event.on('setProgress', setProgress)
   window.app_event.on('musicToggled', handleSetPlayInfo)

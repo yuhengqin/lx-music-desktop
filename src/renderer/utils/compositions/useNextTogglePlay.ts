@@ -1,3 +1,4 @@
+import { exitHeart } from '@renderer/core/player/heartMode'
 import { appSetting, setTogglePlayMode } from '@renderer/store/setting'
 import {
   computed,
@@ -25,6 +26,7 @@ export default () => {
   })
 
   const toggleNextPlayMode = (mode: LX.AppSetting['player.togglePlayMethod']) => {
+    exitHeart()
     if (mode == appSetting['player.togglePlayMethod']) return
     // let index = playNextModes.indexOf(appSetting['player.togglePlayMethod'])
     // if (++index >= playNextModes.length) index = 0

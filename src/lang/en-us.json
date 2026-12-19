@@ -1,4 +1,12 @@
 {
+  "heart_page": "Could not load the entire playlist. Using this page.",
+  "heart_unsupported": "Choose a NetEase song with a valid ID.",
+  "heart_noSeed": "No usable NetEase songs in this playlist.",
+  "heart_empty": "No suggestions. Try a different song.",
+  "heart_filtered": "All songs filtered. Check your dislikes.",
+  "heart_detail": "Could not load song details. Retry.",
+  "heart_noNew": "No new suggestions. Try again later.",
+  "heart_source": "Auto-skip paused after repeated failures. Check the custom music source.",
   "heart_account": "NetEase Cloud Music",
   "heart_preference": "Heart Mode uses your NetEase listening preferences to recommend songs.",
   "heart_ready": "Heart Mode is ready",

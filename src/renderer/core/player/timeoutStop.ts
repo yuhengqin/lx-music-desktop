@@ -2,6 +2,7 @@ import { ref, computed, type ComputedRef } from '@common/utils/vueTools'
 import { isPlay } from '@renderer/store/player/state'
 import { appSetting } from '@renderer/store/setting'
 // import { interval, intervalCancel } from '@renderer/utils/ipc'
+import { suspendHeart } from './heartMode'
 import { pause } from './action'
 
 const time = ref(-1)
@@ -24,6 +25,7 @@ const timeoutTools: {
   interval: null,
   exit() {
     window.lx.isPlayedStop = true
+    suspendHeart()
     if (!appSetting['player.waitPlayEndStop'] && isPlay.value) {
       pause()
     }

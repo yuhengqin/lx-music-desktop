@@ -1,6 +1,6 @@
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
-import { musicInfo, playMusicInfo } from '@renderer/store/player/state'
+import { attempts, musicInfo, playMusicInfo } from '@renderer/store/player/state'
 import { setStop, isEmpty } from '@renderer/plugins/player'
 import { playNext, setMusicUrl } from '@renderer/core/player'
 import { setAllStatus } from '@renderer/store/player/action'
@@ -16,7 +16,9 @@ export default () => {
   const startLoadingTimeout = () => {
     // console.log('start load timeout')
     clearLoadingTimeout()
+    const attempt = attempts.current
     loadingTimeout = setTimeout(() => {
+      if (attempt !== attempts.current) return
       if (window.lx.isPlayedStop) {
         prevTimeoutId = null
         setAllStatus('')
@@ -26,7 +28,7 @@ export default () => {
       // 如果加载超时，则尝试刷新URL
       if (prevTimeoutId == musicInfo.id) {
         prevTimeoutId = null
-        void playNext(true)
+        void playNext(true, { errorAttempt: attempt })
       } else {
         prevTimeoutId = musicInfo.id
         if (playMusicInfo.musicInfo) setMusicUrl(playMusicInfo.musicInfo, true)
@@ -48,12 +50,14 @@ export default () => {
   }
   const addDelayNextTimeout = () => {
     clearDelayNextTimeout()
+    const attempt = attempts.current
     delayNextTimeout = setTimeout(() => {
+      if (attempt !== attempts.current) return
       if (window.lx.isPlayedStop) {
         setAllStatus('')
         return
       }
-      void playNext(true)
+      void playNext(true, { errorAttempt: attempt })
     }, 5000)
   }
 
@@ -68,6 +72,7 @@ export default () => {
   }
 
   const handlePlaying = () => {
+    clearDelayNextTimeout()
     setAllStatus('')
     clearLoadingTimeout()
   }
@@ -81,7 +86,8 @@ export default () => {
     setAllStatus(t('player__buffering'))
   }
 
-  const handleError = (errCode?: number) => {
+  const handleError = (errCode?: number, attempt?: number) => {
+    if (attempt !== attempts.current) return
     if (!musicInfo.id) return
     clearLoadingTimeout()
     if (window.lx.isPlayedStop) return
@@ -97,10 +103,10 @@ export default () => {
     if (appSetting['player.autoSkipOnError']) {
       if (document.hidden) {
         console.warn('error skip to next')
-        void playNext(true)
+        void playNext(true, { errorAttempt: attempt })
       } else {
         setAllStatus(t('player__error'))
-        setTimeout(addDelayNextTimeout)
+        addDelayNextTimeout()
       }
     }
   }
