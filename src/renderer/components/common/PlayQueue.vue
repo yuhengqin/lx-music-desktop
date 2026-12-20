@@ -59,9 +59,6 @@
                   <span data-queue-tip>{{ item.song.name }}</span>
                   <small data-queue-tip>{{ item.song.singer }}</small>
                 </span>
-                <small v-if="item.item.isTempPlay || item.track?.recommended" :class="$style.badge">
-                  {{ $t(item.item.isTempPlay ? 'heart_manual' : 'heart_recommended') }}
-                </small>
               </button>
               <small :class="$style.duration">{{ item.song.interval || '–' }}</small>
               <div :class="$style.actions">
@@ -519,7 +516,6 @@ onBeforeUnmount(unbind)
     height: 100%;
     padding-left: 3px;
     text-align: left;
-    gap: 8px;
     &:hover:not(:disabled) { background: transparent; }
   }
   .actions { display: none; }
@@ -527,7 +523,7 @@ onBeforeUnmount(unbind)
     .number { visibility: hidden; }
     .play svg { display: block; }
     .actions { display: flex; }
-    .duration, .badge { display: none; }
+    .duration { display: none; }
   }
 }
 .number, .duration { font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -539,7 +535,6 @@ onBeforeUnmount(unbind)
   > * { display: block; .mixin-ellipsis-1(); }
   small { font-size: 12px; font-weight: normal; opacity: .76; }
 }
-.badge { font-size: 11px; background: var(--color-primary-alpha-900); padding: 2px 4px; border-radius: 4px; }
 .panel footer { min-height: 38px; padding: 0 14px; border-top: 1px solid var(--color-primary-alpha-800); }
 .panel .empty {
   display: flex;
