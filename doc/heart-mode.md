@@ -76,7 +76,7 @@
 
 ### 心动列表面板
 
-点击播放模式旁的列表图标，打开[统一播放列表](play-queue.md)。普通播放和心动模式共用[非模态面板](../src/renderer/components/common/PlayQueue.vue)和[虚拟列表](../src/renderer/components/base/VirtualizedList.vue)。面板内可以查看种子和剩余曲数、定位当前歌曲、换一批或退出心动。准备期间仍可操作播放器，准备成功后面板会就地切换。
+点击播放模式旁的列表图标，打开[统一播放列表](play-queue.md)。普通播放和心动模式共用[非模态面板](../src/renderer/components/common/PlayQueue.vue)和[虚拟列表](../src/renderer/components/base/VirtualizedList.vue)。打开时自动定位到当前歌曲。面板内可以查看种子和剩余曲数、换一批或退出心动。准备期间仍可操作播放器，准备成功后面板会就地切换。
 
 - 鼠标移到待播歌曲上时，左侧序号变成播放按钮，右侧可收藏到本地列表、移除或打开更多操作。点击播放按钮、双击歌名或聚焦后按 Enter 可跳播，越过的新候选不写入播放历史。拖动排序、指定下一首、下载和不喜欢等操作见[管理歌曲](play-queue.md#管理歌曲)。
 - 歌曲行不显示「推荐」或「插播」标签。网易云红心状态以账号的「我喜欢的音乐」为准。

@@ -28,7 +28,6 @@
           <button v-if="session" :disabled="preparing || session.replacing || accountBusy" @click="replenish(true)">
             {{ $t(!account.ready ? account.nickname ? 'heart_refresh' : 'heart_scan' : 'heart_replace') }}
           </button>
-          <button v-else @click="locate">{{ $t('queue_locate') }}</button>
         </div>
         <p v-if="preparing || session?.loading || session?.error" role="status">
           {{ $t(preparing ? 'heart_preparing' : session.loading ? 'heart_loading' : 'heart_' + session.error) }}
@@ -87,12 +86,8 @@
         <p role="status">{{ $t('queue_empty') }}</p>
         <button ref="discoverButton" @click="discover">{{ $t('queue_discover') }}</button>
       </div>
-      <footer v-if="rows.length" :class="$style.line">
-        <template v-if="session">
-          <button @click="locate">{{ $t('queue_locate') }}</button>
-          <button :class="$style.end" @click="exitHeart()">{{ $t('heart_exit') }}</button>
-        </template>
-        <span v-else :class="$style.caption" data-queue-tip>{{ endStatus }}</span>
+      <footer v-if="session && rows.length" :class="$style.line">
+        <button :class="$style.end" @click="exitHeart()">{{ $t('heart_exit') }}</button>
       </footer>
       <div v-if="menu" ref="menuEl" tabindex="-1" :class="$style.menu" :style="position" @keydown="menuKeys" @click="hideMenu()">
         <button v-if="menu.context" @click="jumpQueue(menu.key)">{{ $t('player__play') }}</button>
@@ -178,12 +173,6 @@ const discover = async() => {
   setVisibleListDetail(false)
   await router.push({ name: 'SongList', query: { source, tagId, sortId, page: '1' } })
 }
-const endStatus = computed(() => {
-  const next = plan.value.next
-  if (!next) return t('queue_stop')
-  if (!next.isTempPlay && !rows.value[currentIndex.value]?.item.isTempPlay && next.musicInfo.id === rows.value[currentIndex.value]?.item.musicInfo.id) return t('queue_repeat')
-  return t('heart_next') + ' · ' + unwrapMusicInfo(next.musicInfo).name
-})
 let opener
 const menu = shallowRef(null)
 const menuEl = ref(null)
