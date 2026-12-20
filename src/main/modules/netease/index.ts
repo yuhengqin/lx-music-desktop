@@ -115,8 +115,9 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
         if (!cookies || !uid) return { error: 'login' }
         if (!liked) throw new RequestError('liked')
         if (command.op === 'likes') return getLikes(liked, uid, cookies, signal, command.details)
+        // 只修改主进程已核对归属的红心歌单，单次只提交用户点击的歌曲。
         const { body } = await post('setLike', {
-          trackId: command.id, like: command.like, alg: 'itembased', time: '3',
+          op: command.like ? 'add' : 'del', pid: liked, trackIds: JSON.stringify([command.id]), imme: 'true',
         }, cookies, signal)
         if (body.playlistId != null && heartId(body.playlistId) !== liked) throw new RequestError('invalid')
         break

@@ -37,13 +37,13 @@ const endpoints = {
   account: 'nuser/account/get',
   lists: 'user/playlist',
   seed: 'v6/playlist/detail',
-  setLike: 'radio/like',
+  setLike: 'playlist/manipulate/tracks',
   recommend: 'playmode/intelligence/list',
   detail: 'v3/song/detail',
 }
 
 export const post = async(op: keyof typeof endpoints, params: Record<string, unknown>, cookies: Cookies, signal: AbortSignal) => {
-  const encrypted = ['create', 'poll', 'seed', 'recommend'].includes(op)
+  const encrypted = ['create', 'poll', 'seed', 'recommend', 'setLike'].includes(op)
   const path = endpoints[op]
   const header = {
     os: 'pc',

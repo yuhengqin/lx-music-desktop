@@ -56,7 +56,7 @@ const mockService = async(t, handle) => {
   t.mock.method(http, 'request', async(url, opts) => {
     assert.match(opts.headers.Cookie, /MUSIC_U=sample/)
     const route = url.split(/\/(?:we|e)api\//)[1]
-    const item = await handle(route, opts.form, opts.signal)
+    const item = await handle(route, opts.form, opts.signal, url)
     return response({ code: 200, ...item })
   })
   assert.ok((await service({ op: 'status' })).account.ready)
@@ -247,16 +247,17 @@ test('点红心和取消绑定已验证账号，不允许错误参数、重复�
   const writes = []
   const pending = Promise.withResolvers()
   let outcome = pending.promise
-  const service = await mockService(t, (route, params) => {
+  const service = await mockService(t, (route, params, signal, url) => {
     if (route === 'nuser/account/get') return profile()
     if (route === 'user/playlist') return playlist(5)
     if (route === 'v6/playlist/detail') return { playlist: { trackIds: Array.from({ length: 51 }, (_, id) => ({ id: id + 1 })) } }
     if (route === 'v3/song/detail') return detail(JSON.parse(params.c).map(({ id }) => song(id)))
     if (route === 'playmode/intelligence/list') return { data: [{ id: 7, songInfo: song(7) }] }
-    writes.push([route, params])
+    const { header, ...payload } = params
+    writes.push([url, header?.os, payload])
     return outcome
   })
-  const add = { op: 'setLike', id: '5', like: true, revision: 1 }
+  const add = { op: 'setLike', id: '27', like: true, revision: 1, pid: '99', trackIds: '["98"]' }
   for (const invalid of [{ id: 5 }, { id: '05' }, { id: '0' }, { id: 'wy_5' }, { like: 'false' }, { revision: undefined }, { op: 'likes' }]) {
     assert.equal((await service({ ...add, ...invalid })).error, 'invalid')
   }
@@ -267,11 +268,15 @@ test('点红心和取消绑定已验证账号，不允许错误参数、重复�
   assert.equal((await service({ op: 'seed', cursor })).tracks.length, 1)
   assert.equal((await service({ op: 'recommend', id: '2' })).tracks[0].id, '7')
   await service({ op: 'cancel' })
-  pending.resolve({ playlistId: 5 })
+  pending.resolve({})
   assert.equal((await adding).error, undefined)
-  outcome = { code: 500 }
+  outcome = { code: 512 }
   assert.equal((await service({ ...add, like: false })).error, 'business')
-  assert.deepEqual(writes, [true, false].map(like => ['radio/like', { trackId: '5', like, alg: 'itembased', time: '3', csrf_token: '', e_r: false }]))
+  assert.deepEqual(writes, ['add', 'del'].map(op => [
+    'https://interface.music.163.com/eapi/playlist/manipulate/tracks',
+    'pc',
+    { op, pid: '5', trackIds: '["27"]', imme: 'true', e_r: false },
+  ]))
   outcome = { playlistId: 6 }
   assert.equal((await service(add)).error, 'invalid')
   outcome = { code: 301 }

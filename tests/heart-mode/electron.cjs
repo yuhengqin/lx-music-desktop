@@ -81,11 +81,11 @@ if (!process.versions.electron) {
     const tracks = likes ? likes.map(song) : [likedSong()]
     return { playlist: { id: uid + 10, specialType: 5, creator: { userId: uid }, trackIds: tracks.map(({ id }) => ({ id })), tracks } }
   })
-  api('/weapi/radio/like', () => {
+  api('/eapi/playlist/manipulate/tracks', () => {
     if (fail === 'writeLike') return { code: 500 }
     const { id, like } = writes.at(-1)
     likes = like ? [Number(id), ...likes] : likes.filter(value => String(value) !== id)
-    return { playlistId: uid + 10 }
+    return { code: 200 }
   })
   api('/weapi/v3/song/detail', () => ({ songs: [likedSong()], privileges: [likedSong().privilege] }))
   api('/eapi/playmode/intelligence/list', () => {

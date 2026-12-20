@@ -122,9 +122,11 @@
 | 查询账号 | `/api/nuser/account/get` | `weapi` | `POST https://music.163.com/weapi/nuser/account/get`，带 `Referer: https://music.163.com`、`csrf_token`、`Cookie` |
 | 分页获取用户歌单 | `/api/user/playlist` | `weapi` | 参数 `{ uid, limit, offset, includeVideo: true }`，按分页查找 `specialType === 5` 且 `creator.userId === currentUserId` 的红心歌单 |
 | 红心同步与随机取种 | `/api/v6/playlist/detail` | `eapi` | 请求 `{ id, n, s: 8 }`。读取红心状态和随机选种时用 `n: 0`，展示歌单用 `n: 100000`。按 `trackIds` 去重并保留顺序，匹配 `tracks` 和 `privileges`，缺项分批补全 |
-| 点亮或取消红心 | `/api/radio/like` | `weapi` | 参考本地 4.32.0 的 `module/like.js`，参数为 `{ trackId, like, alg: 'itembased', time: '3' }`。仅允许布尔值 `like`，响应若包含 `playlistId` 则核对本人红心歌单 ID |
+| 点亮或取消红心 | `/api/playlist/manipulate/tracks` | `eapi` | 参考本地 4.32.0 的 `module/playlist_tracks.js`。主进程将布尔值 `like` 映射为 `op: 'add'` 或 `'del'`，`pid` 固定为已验证的本人红心歌单 ID，`trackIds` 为单首歌曲 ID 数组的 JSON 字符串，`imme: 'true'`。写入失败不自动重发 |
 | 心动推荐 | `/api/playmode/intelligence/list` | `eapi` | `POST https://interface.music.163.com/eapi/playmode/intelligence/list` |
 | 缺失歌曲详情补全 | `/api/v3/song/detail` | `weapi` | 主进程带当前账号 `Cookie` 批量请求（单批不超过 1000 首），参数 `{ c: '[{"id":...},...]' }`，同时支持补全云盘歌曲（`item.pc`）和账号可见曲目 |
+
+**红心写入实测。** 同一账号使用 `/weapi/radio/like` 返回业务码 `-460`。改用本人红心歌单的增删接口后，在心动队列中点亮同一首歌再取消，歌单详情、喜欢列表和单曲喜欢状态的独立回读均与按钮一致，取消后歌单内容及顺序恢复。
 
 ### 主进程网络层与代理规范
 
