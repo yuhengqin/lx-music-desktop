@@ -79,7 +79,7 @@
           <button :class="$style.entry" @click="exit">{{ $t('heart_exit') }}</button>
         </template>
         <button v-else-if="preparing" :class="$style.entry" @click="exit">{{ $t('heart_cancel') }}</button>
-        <button v-else :class="$style.entry" @click="start">
+        <button v-else :class="$style.entry" :title="$t('heart_preference')" @click="start">
           <svg viewBox="0 0 24 24" width="18" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
           {{ $t('heart_mode') }}
         </button>

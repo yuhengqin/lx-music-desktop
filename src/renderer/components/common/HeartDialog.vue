@@ -1,6 +1,10 @@
 <template>
-  <material-modal :show="show" :close-btn="false" :width="width" max-width="92%" max-height="92%" @after-enter="focus" @after-leave="restore">
-    <section ref="panel" role="dialog" aria-modal="true" :aria-label="title" :class="$style.dialog" tabindex="-1">
+  <material-modal
+    :show="show" :close-btn="closeBtn" :width="width" max-width="92%" max-height="92%"
+    role="dialog" aria-modal="true" :aria-label="title" ignore-tip
+    @close="emit('close')" @after-enter="focus" @after-leave="restore"
+  >
+    <section ref="panel" :class="$style.dialog" tabindex="-1">
       <slot />
     </section>
   </material-modal>
@@ -9,11 +13,11 @@
 <script setup>
 import { ref, watch, onBeforeUnmount } from '@common/utils/vueTools'
 
-const props = defineProps({ show: Boolean, title: { type: String, required: true }, width: { type: String, required: true } })
+const props = defineProps({ show: Boolean, closeBtn: Boolean, title: { type: String, required: true }, width: { type: String, required: true } })
 const emit = defineEmits(['close'])
 const panel = ref(null)
 let previous
-const buttons = () => [...panel.value.querySelectorAll('button:enabled, [tabindex="0"]')].filter(el => el.offsetWidth)
+const buttons = () => [...panel.value.closest('[role="dialog"]').querySelectorAll('button:enabled, [tabindex="0"]:not(:disabled)')].filter(el => el.offsetWidth)
 const focus = () => {
   if (props.show && panel.value) (buttons()[0] ?? panel.value).focus()
 }

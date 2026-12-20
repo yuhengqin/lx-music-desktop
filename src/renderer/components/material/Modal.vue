@@ -4,9 +4,9 @@
       <transition enter-active-class="animated fadeIn" leave-active-class="animated fadeOut">
         <div v-show="showContent" :class="[$style.modal, {[$style.filter]: filter}]" @click="bgClose && close()">
           <transition :enter-active-class="inClass" :leave-active-class="outClass" @after-enter="$emit('after-enter', $event)" @after-leave="handleAfterLeave">
-            <div v-show="showContent" :class="$style.content" :style="contentStyle" @click.stop>
+            <div v-show="showContent" v-bind="$attrs" :class="$style.content" :style="contentStyle" @click.stop>
               <header :class="$style.header">
-                <button v-if="closeBtn" type="button" @click="close">
+                <button v-if="closeBtn" type="button" :aria-label="$t('btn_close')" @click="close">
                   <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 212.982 212.982" space="preserve">
                     <use xlink:href="#icon-delete" />
                   </svg>
@@ -28,6 +28,7 @@ import { appSetting } from '@renderer/store/setting'
 
 let modalCount = 0
 export default {
+  inheritAttrs: false,
   props: {
     show: {
       type: Boolean,
@@ -304,6 +305,10 @@ export default {
       height: .7em;
     }
 
+    &:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: -2px;
+    }
     &:hover {
       background-color: var(--color-primary-dark-100-alpha-600);
     }
