@@ -1,9 +1,14 @@
-// import { httpFetch } from '../../request'
-// import { weapi } from './utils/crypto'
-import { sizeFormate, formatPlayTime } from '../../index'
 import { heartId } from '@common/utils/heartId'
 import musicDetail from './musicDetail'
 import { eapiRequest } from './utils/index'
+
+const toList = (items) => {
+  const songs = items.filter(song => heartId(song?.id) && typeof song.name === 'string' && song.name.trim() && song.privilege)
+  const aliases = new Map(songs.map(song => [song.id, song.alia]))
+  const list = musicDetail.filterList({ songs, privileges: songs.map(song => song.privilege) })
+  for (const song of list) song.versionHints = aliases.get(song.songmid)
+  return list
+}
 
 export default {
   limit: 30,
@@ -17,113 +22,46 @@ export default {
       channel: 'typing',
       offset: limit * (page - 1),
       scene: 'normal',
-      total: page == 1,
+      total: true,
       limit,
     })
     return searchRequest.promise.then(({ body }) => body)
   },
-  async searchForMatch(str, limit) {
-    const result = await this.musicSearch(str, 1, limit)
+  async cloudSearch(str, page, limit) {
+    const { body } = await eapiRequest('/api/cloudsearch/pc', {
+      s: str, type: 1, limit, total: true, offset: (page - 1) * limit,
+    }).promise
+    return body
+  },
+  async loadPage(str, page, limit) {
+    const result = await this.musicSearch(str, page, limit)
     const resources = result?.data?.resources
-    let songs
-    // 单曲搜索有时返回业务码 400「搜索结果空」，仅定向匹配时补查一次云搜索。
     if (result?.code === 200 && Array.isArray(resources) && resources.length) {
-      songs = resources.map(item => item?.baseInfo?.simpleSongData)
-    } else if (result?.code === 200 || (result?.code === 400 && result.message?.includes('搜索结果空'))) {
-      const { body } = await eapiRequest('/api/cloudsearch/pc', { s: str, type: 1, limit, total: true, offset: 0 }).promise
-      songs = body?.code === 200 ? body.result?.songs : null
+      return { list: toList(resources.map(item => item?.baseInfo?.simpleSongData)), total: result.data.totalCount }
     }
-    if (!Array.isArray(songs)) return null
-    songs = songs.filter(song => heartId(song?.id) && typeof song.name === 'string' && song.name.trim() && song.privilege)
-    return { list: musicDetail.filterList({ songs, privileges: songs.map(song => song.privilege) }) }
+
+    // 只在明确的空结果上补查一次，保持同一页偏移，不把限流等错误当作空列表。
+    const empty = result?.code === 200 && (Array.isArray(resources) || (resources == null && result.data?.totalCount === 0))
+    const noResults = result?.code === 400 && typeof result.message === 'string' && result.message.includes('搜索结果空')
+    if (!empty && !noResults) return null
+    const cloud = await this.cloudSearch(str, page, limit)
+    if (cloud?.code !== 200) return null
+    const { songs, songCount } = cloud.result ?? {}
+    if (Array.isArray(songs)) return { list: toList(songs), total: songCount }
+    return songs == null && songCount === 0 ? { list: [], total: 0 } : null
   },
-  getSinger(singers) {
-    let arr = []
-    singers.forEach(singer => {
-      arr.push(singer.name)
-    })
-    return arr.join('、')
+  async searchForMatch(str, limit) {
+    const result = await this.loadPage(str, 1, limit)
+    return result && { list: result.list }
   },
-  handleResult(rawList) {
-    // console.log(rawList)
-    if (!rawList) return []
-    return rawList.map(item => {
-      item = item.baseInfo.simpleSongData
-      const types = []
-      const _types = {}
-      let size
-
-      if (item.privilege.maxBrLevel == 'hires') {
-        size = item.hr ? sizeFormate(item.hr.size) : null
-        types.push({ type: 'flac24bit', size })
-        _types.flac24bit = {
-          size,
-        }
-      }
-      switch (item.privilege.maxbr) {
-        case 999000:
-          size = item.sq ? sizeFormate(item.sq.size) : null
-          types.push({ type: 'flac', size })
-          _types.flac = {
-            size,
-          }
-        case 320000:
-          size = item.h ? sizeFormate(item.h.size) : null
-          types.push({ type: '320k', size })
-          _types['320k'] = {
-            size,
-          }
-        case 192000:
-        case 128000:
-          size = item.l ? sizeFormate(item.l.size) : null
-          types.push({ type: '128k', size })
-          _types['128k'] = {
-            size,
-          }
-      }
-
-      types.reverse()
-
-      return {
-        singer: this.getSinger(item.ar),
-        name: item.name,
-        versionHints: item.alia,
-        albumName: item.al.name,
-        albumId: item.al.id,
-        source: 'wy',
-        interval: formatPlayTime(item.dt / 1000),
-        songmid: item.id,
-        img: item.al.picUrl,
-        lrc: null,
-        types,
-        _types,
-        typeUrl: {},
-      }
-    })
-  },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
-    if (limit == null) limit = this.limit
-    return this.musicSearch(str, page, limit).then(result => {
-      // console.log(result)
-      if (!result || result.code !== 200) return this.search(str, page, limit, retryNum)
-      let list = this.handleResult(result.data.resources || [])
-      // console.log(list)
-
-      if (list == null) return this.search(str, page, limit, retryNum)
-
-      this.total = result.data.totalCount || 0
-      this.page = page
-      this.allPage = Math.ceil(this.total / this.limit)
-
-      return {
-        list,
-        allPage: this.allPage,
-        limit: this.limit,
-        total: this.total,
-        source: 'wy',
-      }
-      // return result.data
-    })
+  async search(str, page = 1, limit = this.limit) {
+    const result = await this.loadPage(str, page, limit)
+    if (!result) throw new Error('网易云歌曲搜索失败')
+    const { list, total } = result
+    if (!Number.isSafeInteger(total) || total < 0) throw new Error('网易云歌曲搜索缺少有效的结果总数')
+    this.total = total
+    this.page = page
+    this.allPage = Math.ceil(total / limit)
+    return { list, allPage: this.allPage, limit, total, source: 'wy' }
   },
 }

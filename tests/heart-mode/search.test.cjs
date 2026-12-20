@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { groupSongs, hasVersionHint, resolveGroup } = require('@renderer/store/search/music/groups')
+const { groupSongs, resolveGroup } = require('@renderer/store/search/music/groups')
 const { withPlaybackSources, getPlaybackSources, tryPlaybackSources } = require('@renderer/core/music/playbackSources')
 const { requestMsg } = require('@renderer/utils/message')
 
@@ -35,19 +35,95 @@ test('只统一全半角、大小写、空白和完整歌手名单的顺序', ()
   }
 })
 
-test('歌名、专辑、副标题或别名包含版本信息时保留独立结果，包括同名现场录音', () => {
+test('相同版本可以合并，标题、专辑或隐藏字段有额外版本限定时不能并入原版', () => {
   for (const marker of ['Live', '演唱会', '伴奏', 'Instrumental', '翻唱', 'Cover', 'DJ Remix', 'Remastered 2024', '重制版', 'Demo', '不插电', 'Acoustic', 'Radio Edit', '加速版', '清唱']) {
-    assert.equal(hasVersionHint(['', marker]), true, marker)
     for (const modified of [{ name: '平凡之路 (' + marker + ')' }, { album: '猎户星座 ' + marker }]) {
-      const second = song('wy', 2, modified)
-      assert.equal(groupSongs([song('kw', 1), second]).groups.size, 0)
-      assert.equal(groupSongs([song('kw', 1, modified), second]).groups.size, 0, marker)
+      assert.equal(groupSongs([song('kw', 1), song('wy', 2, modified)]).groups.size, 0, marker)
     }
+    const versions = new Map([['wy_2', { versionHints: ['', marker] }]])
+    assert.equal(groupSongs([song('kw', 1), song('wy', 2)], versions).groups.size, 0, marker)
   }
-  assert.equal(hasVersionHint(['Alive', 'Instinct']), false)
-  assert.equal(hasVersionHint([], '2018 特别收录'), true)
-  const excluded = new Set(['wy_2'])
-  assert.equal(groupSongs([song('kw', 1), song('wy', 2)], excluded).groups.size, 0)
+  const pair = [song('kw', 1), song('wy', 2)]
+  assert.equal(groupSongs(pair, new Map([['wy_2', { versionHints: ['Alive', 'Instinct'] }]])).groups.size, 1)
+  assert.equal(groupSongs(pair, new Map([['wy_2', { edition: '2018 特别收录' }]])).groups.size, 0)
+  const remixes = pair.map(track => ({ ...track, name: '平凡之路 (Remix)' }))
+  assert.equal(groupSongs(remixes).groups.size, 0)
+  const piano = song('kw', 1, { name: '平凡之路（钢琴版）', album: '爱哭的孩子有糖吃' })
+  const same = song('tx', 2, { name: '平凡之路 (钢琴版)', album: '爱哭的孩子有糖吃' })
+  const guitar = song('kg', 3, { name: '平凡之路 (吉他版)', album: '爱哭的孩子有糖吃' })
+  assert.deepEqual(groupSongs([piano, guitar, same]).list, [piano, guitar])
+  assert.equal(groupSongs([piano, same], new Map([[same.id, { versionHints: ['2024 Remaster'] }]])).groups.size, 0)
+})
+
+test('同节目按期数匹配，保留季、场次、串烧、额外版本和不同歌手', () => {
+  const live = (src, album, name = '平凡之路 (Live)') => song(src, 1, { name, album, singer: '华晨宇', interval: '06:53' })
+  const first = live('kw', '歌手第二季 第11期')
+  const second = live('kg', '歌手第二季 第十一期')
+  const third = live('tx', '歌手第二季第１１期', '平凡之路（现场版）')
+  const hints = new Map([[second.id, { versionHints: [second.name, 'Live'] }]])
+  assert.deepEqual(groupSongs([first, second, third], hints).groups.get(first.id), [first, second, third])
+  for (const other of [
+    live('wy', '歌手第三季 第11期'), live('wy', '歌手第二季 第十二期'), live('wy', '歌手2018 第11期'),
+    live('wy', first.meta.albumName, '平凡之路'), live('wy', first.meta.albumName, '平凡之路 + 另一首 (Live)'),
+    live('wy', first.meta.albumName, '平凡之路 (Live Remix)'), { ...second, singer: '朴树' },
+  ]) assert.equal(groupSongs([first, other]).groups.size, 0)
+  for (const [chinese, number] of [['十', '10'], ['九', '9'], ['二十', '20'], ['二十三', '23']]) {
+    assert.equal(groupSongs([live('tx', '节目 第' + chinese + '期'), live('kw', '节目 第' + number + '期')]).groups.size, 1)
+  }
+  const hidden = live('wy', first.meta.albumName, '平凡之路')
+  assert.equal(groupSongs([first, hidden], new Map([[hidden.id, { versionHints: ['(Live)'] }]])).groups.size, 1)
+  assert.equal(groupSongs([first, second], new Map([[second.id, null]])).groups.size, 0)
+  for (const album of ['', 'Live', '猎户星座', '演唱会', '单曲发行']) {
+    assert.equal(groupSongs([live('kw', album), live('kg', album)]).groups.size, 0, album)
+  }
+})
+
+test('同秒数的录音室、专场、跨年现场不互相折叠，保留同场的多平台版本', () => {
+  const show = '朴树 猎户星座·专场'
+  const party = '“用奋斗点亮幸福”江苏卫视2019跨年演唱会'
+  const tracks = [
+    song('kw', 1), song('kg', 2, { name: '平凡之路 (Live)', album: show }),
+    song('kw', 3, { name: '平凡之路 (Live)', album: party }),
+    song('wy', 4, { name: '平凡之路 (Live版)', album: show }),
+    song('tx', 5, { name: '平凡之路 (Live)', album: party }),
+    song('wy', 6, { name: '平凡之路 (Live)', album: '2015江苏卫视新年演唱会' }),
+  ]
+  const aliases = new Map([['kw_3', { versionHints: ['《江苏卫视2019用奋斗点亮幸福跨年演唱会》|《江苏卫视2019跨年演唱会》'] }]])
+  const result = groupSongs(tracks, aliases)
+  assert.deepEqual([...result.groups.values()], [[tracks[1], tracks[3]], [tracks[2], tracks[4]]])
+  assert.deepEqual(result.list, [tracks[0], tracks[1], tracks[2], tracks[5]])
+  aliases.set('kw_3', { versionHints: ['《其他卫视2019跨年演唱会》|《江苏卫视2019跨年演唱会》'] })
+  assert.equal(groupSongs([tracks[2], tracks[4]], aliases).groups.size, 0)
+})
+
+test('巡演专辑统一间隔号与括号前空格，保留城市与场次', () => {
+  const stop = (source, album) => song(source, 1, { name: '平凡之路 (Live)', album, interval: '05:04' })
+  const shanghai = stop('kg', '乐人·Live：朴树“好好地II”巡回演唱会上海站 (Live)')
+  const same = stop('wy', '乐人・Live：朴树“好好地II”巡回演唱会上海站(Live)')
+  const other = stop('kw', '乐人·Live：朴树“好好地II”巡回演唱会北京站 (Live)')
+  assert.deepEqual(groupSongs([shanghai, other, same]).groups.get(shanghai.id), [shanghai, same])
+})
+
+test('电影特别版核对片名、时长和文件规格，不能只靠歌名或相同电影名兜底', () => {
+  const track = (src, size, interval = '03:07') => {
+    const s = song(src, 1, { singer: '沈腾', album: '平凡之路', interval })
+    s.meta._qualitys = { '320k': { size: '7.17 MiB' }, flac: { size } }
+    return s
+  }
+  const hints = new Map([
+    ['kw_1', { versionHints: ['《飞驰人生》电影'] }],
+    ['kg_1', { versionHints: ['平凡之路', '', '《飞驰人生》电影特别版'] }],
+    ['tx_1', { versionHints: ['平凡之路', '《飞驰人生》电影特别版'] }],
+    ['mg_1', { versionHints: ['《另一部》电影特别版'] }],
+  ])
+  const kw = track('kw', '35.26MB')
+  const kg = track('kg', '18.05 MiB')
+  const tx = track('tx', '35.26 MiB')
+  const other = track('mg', '35.26 MiB')
+  assert.deepEqual(groupSongs([kw, kg, tx, other], hints).groups.get(kw.id), [kw, kg, tx])
+  for (const uncertain of [track('kw', null), track('kw', '35.25 MiB'), track('kw', '35.26MB', '03:08'), other, track('wy', '35.26MB')]) {
+    assert.equal(groupSongs([uncertain, tx], hints).groups.size, 0)
+  }
 })
 
 test('信息不足或候选存在歧义时不折叠，时长不通过中间曲目传递', () => {

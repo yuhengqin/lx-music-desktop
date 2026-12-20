@@ -3,16 +3,14 @@ import music from '@renderer/utils/musicSdk'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import { sortInsert, similar } from '@common/utils/common'
 
-import { groupSongs, hasVersionHint } from './groups'
+import { groupSongs, type VersionInfo } from './groups'
 import { sources, maxPages, listInfos } from './state'
 
-interface SearchHit {
+interface SearchHit extends VersionInfo {
   name: string
   singer: string
   source: LX.OnlineSource
   songmid: string | number
-  versionHints?: unknown[]
-  edition?: string
 }
 
 interface SearchResult {
@@ -55,10 +53,11 @@ const setLists = (results: SearchResult[], page: number, text: string): LX.Music
     pages.push(source.allPage)
     totals.push(source.total)
   }
-  const excluded = new Set<string>()
+  const versions = new Map<string, VersionInfo | null>()
   const songs = deduplicationList(list.map(raw => {
     const song = markRaw(toNewMusicInfo(raw))
-    if (hasVersionHint(raw.versionHints, raw.edition)) excluded.add(song.id)
+    // 同一 ID 重复出现时仍按原逻辑去重，但不让后一条的版本信息覆盖前一条。
+    versions.set(song.id, versions.has(song.id) ? null : raw)
     return song
   }))
   let listInfo = listInfos.all
@@ -68,7 +67,7 @@ const setLists = (results: SearchResult[], page: number, text: string): LX.Music
   else listInfo.total = limit * page
   // listInfo.limit = limit
   listInfo.page = page
-  const grouped = groupSongs(handleSortList(songs, text), excluded)
+  const grouped = groupSongs(handleSortList(songs, text), versions)
   listInfo.groups = markRaw(grouped.groups)
   listInfo.list = grouped.list
   if (text && !list.length && page == 1) listInfo.noItemLabel = window.i18n.t('no_item')

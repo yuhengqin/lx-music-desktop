@@ -42,7 +42,7 @@ test('坏云盘歌曲的歌手和歌名不进入不喜欢判断，保留前后�
   assert.deepEqual(normalize(items).map(t => t.musicInfo.singer), ['A', 'B'])
 })
 test('既有网易云搜索、歌单和歌词经原 SDK 加密请求', async() => {
-  bodies.push({ code: 200, data: { resources: [] } }, { code: 200, playlist: { trackIds: [], tracks: [], creator: { nickname: 'Test' } }, privileges: [] }, { code: 200, lrc: { lyric: '[00:01.00]test' } })
+  bodies.push({ code: 200, data: { resources: [] } }, { code: 200, result: { songCount: 0 } }, { code: 200, playlist: { trackIds: [], tracks: [], creator: { nickname: 'Test' } }, privileges: [] }, { code: 200, lrc: { lyric: '[00:01.00]test' } })
   assert.deepEqual((await require('@renderer/utils/musicSdk/wy/musicSearch').default.search('test')).list, [])
   assert.deepEqual((await require('@renderer/utils/musicSdk/wy/songList').default.getListDetail('9', 1)).list, [])
   assert.match((await require('@renderer/utils/musicSdk/wy/lyric').default(8).promise).lyric, /test/)
@@ -60,4 +60,38 @@ test('定向匹配优先使用单曲搜索，空结果补查一次云搜索，�
   assert.equal(await match(), null)
   assert.equal(bodies.length, 1)
   bodies.pop()
+})
+
+test('网易云正常单曲搜索不补查，空列表及指定 400 仅补查同一页，保留版本别名和总数', async t => {
+  const search = require('@renderer/utils/musicSdk/wy/musicSearch').default
+  const song = { id: 42, name: 'Title', ar: [{ name: 'Singer' }], al: { name: 'Album' }, alia: ['Live'], privilege: { id: 42 }, dt: 10000 }
+  const cloud = t.mock.method(search, 'cloudSearch', async() => ({
+    code: 200, result: { songs: [null, { ...song, id: -1 }, song], songCount: 61 },
+  }))
+  bodies.push({ code: 200, data: { resources: [{ baseInfo: { simpleSongData: song } }], totalCount: 61 } })
+  const normal = await search.search('Title', 2, 25)
+  assert.equal(normal.allPage, 3)
+  assert.equal(normal.limit, 25)
+  assert.deepEqual(normal.list[0].versionHints, ['Live'])
+  assert.equal(cloud.mock.callCount(), 0)
+  for (const body of [{ code: 400, message: '搜索结果空，请稍后重试' }, { code: 200, data: { resources: [] } }]) {
+    bodies.push(body)
+    assert.deepEqual(await search.search('Title', 2, 25), normal)
+  }
+  assert.deepEqual(cloud.mock.calls.map(c => c.arguments), [['Title', 2, 25], ['Title', 2, 25]])
+  for (const body of [{ code: 400, message: '参数错误' }, { code: 429 }, { code: 200, data: {} }]) {
+    bodies.push(body)
+    await assert.rejects(search.search('Title'), /搜索失败/)
+  }
+  assert.equal(cloud.mock.callCount(), 2)
+  assert.equal(bodies.length, 0)
+})
+
+test('网易云云搜索业务失败或缺少分页数据时不会静默返回成功', async() => {
+  const search = require('@renderer/utils/musicSdk/wy/musicSearch').default
+  for (const body of [{ code: 503 }, { code: 200, result: { songs: [] } }, { code: 200, result: { songCount: 3 } }]) {
+    bodies.push({ code: 400, message: '搜索结果空' }, body)
+    await assert.rejects(search.search('Title'), /搜索失败|结果总数/)
+    assert.equal(bodies.length, 0)
+  }
 })
