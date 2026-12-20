@@ -217,6 +217,9 @@ if (!process.versions.electron) {
       window.queueButton = () => document.querySelector('#player [data-queue-trigger]')
       window.queueClose = () => queue()?.querySelector('header [aria-label="' + i18n.t('btn_close') + '"]')
       window.row = i => queue()?.querySelector('[data-index="' + i + '"]')
+      window.rowSong = i => row(i)?.querySelector('button[aria-pressed]')
+      window.rowPlay = i => row(i)?.querySelector('button[aria-label="' + i18n.t('player__play') + '"]')
+      window.visibleTip = () => document.querySelector('#play-queue [role=tooltip], body > [role=presentation]')?.textContent.trim() || ''
       window.mode = () => document.querySelector('#player button[aria-expanded]')
       window.detailMode = () => document.querySelector('#container > :not(#right) button[aria-expanded]')
       window.accountButton = () => document.querySelector('#toolbar button[aria-expanded], #toolbar button[aria-haspopup=dialog]')
@@ -260,7 +263,24 @@ if (!process.versions.electron) {
       assert.ok(fs.readFileSync(new URL(await js('lxData.musicInfo.pic'))).equals(cover))
       console.log('PASS downloaded cover', heart ? 'heart' : 'list')
     }
-    if (process.argv.includes('queue')) return checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, open, playDownload })
+    const hover = async selector => {
+      // 虚拟列表在滚动期间仍会渲染歌曲，但会暂时禁用指针命中。
+      await wait(`getComputedStyle(${selector}).pointerEvents !== 'none'`)
+      const point = await js(`(() => {
+        const r = (${selector}).getBoundingClientRect()
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }
+      })()`)
+      // 与拖放测试一样，通过 Chromium 在后台窗口按坐标命中真实控件。
+      wc.debugger.attach()
+      try {
+        await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+      } finally {
+        wc.debugger.detach()
+      }
+      await wait(`(${selector}).matches(':hover')`)
+      return point
+    }
+    if (process.argv.includes('queue')) return checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, hover, open, playDownload })
     if (restart) {
       await wait('accountButton()?.textContent.trim() === "LX Test"')
       await js('accountButton().click()')
@@ -346,10 +366,23 @@ if (!process.versions.electron) {
     await delay(100)
     await wait('document.activeElement === findText("换一批")')
     wc.debugger.detach()
+    await hover('rowSong(1)')
+    const more = await hover('row(1).querySelector("[aria-label^=歌曲操作]")')
+    clickAt(more.x, more.y)
+    await wait('findText("下一首播放")')
+    assert.ok(await js('!findText("添加到...") && !findText("从队列移除")'))
+    await capture(wc, 'heart-more')
+    keyboard('Escape')
+    await wait('document.activeElement === row(1).querySelector("[aria-label^=歌曲操作]")')
     for (const [index, id] of [100, 101].entries()) {
-      await js(`document.querySelector('#play-queue button[aria-label="歌曲操作 · 测试歌曲 ${id}"]').click()`)
-      await wait('findText("添加到...")')
-      await js('findText("添加到...").click()')
+      const target = `document.querySelector('#play-queue button[aria-label="歌曲操作 · 测试歌曲 ${id}"]').closest('[data-index]')`
+      if (index === 0) {
+        await js(target + '.querySelector("[aria-label^=添加到]").click()')
+      } else {
+        await js('rightClick(' + target + ')')
+        await wait('findText("添加到...")')
+        await js('findText("添加到...").click()')
+      }
       const button = 'document.querySelector("[data-lx-modal] button[aria-label*=试听列表]")'
       await wait(button + '?.offsetWidth && !' + button + '.closest("[data-lx-modal]").querySelector(".animated")')
       await js(button + '.click()')
@@ -367,7 +400,7 @@ if (!process.versions.electron) {
     await openQueue()
     await wait('findText("换一批")')
     await delay(600)
-    await js('row(3).querySelector("button").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))')
+    await js('rowSong(3).dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))')
     await wait('songId() === "wy_104" && out.length === 4')
     await js('findText("换一批").click()')
     await wait('queue().innerText.includes("测试歌曲 200")')
@@ -458,6 +491,7 @@ if (!process.versions.electron) {
       await openQueue()
       await wait('row(1)')
       await delay(220)
+      await hover('rowSong(1)')
       assert.ok(await js('queue().scrollWidth <= queue().clientWidth && queue().getBoundingClientRect().bottom < document.querySelector("#player").getBoundingClientRect().top'))
       await capture(wc, 'queue-' + style)
       await js('queueClose().click()')
@@ -582,7 +616,7 @@ if (!process.versions.electron) {
     await wait('mode().ariaLabel.includes("剩余")')
     console.log('PASS sign out, standalone login and start before restart')
   }
-  async function checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, open, playDownload }) {
+  async function checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, hover, open, playDownload }) {
     const playing = async id => wait('songId() === "wy_' + id + '" && navigator.mediaSession.playbackState === "playing"')
     const command = async(index, action) => {
       await js('rightClick(document.querySelectorAll("#my-list .list-item")[' + index + '])')
@@ -591,11 +625,15 @@ if (!process.versions.electron) {
     }
     await openQueue()
     await wait('queue().innerText.includes("播放队列为空")')
+    await delay(200)
+    await hover('queue().querySelector("h2")')
+    await delay(950)
+    assert.equal(await js('visibleTip()'), '')
     await js('queueButton().click()')
     await wait('!queue()')
     await js(`
       window.songs = () => require('electron').ipcRenderer.invoke('player_list_music_get', 'default')
-      window.trackName = index => row(index)?.querySelector('button').title.split(' · ')[0]
+      window.trackName = index => rowSong(index)?.querySelector('span > span').textContent
       window.toggles = []
       app_event.on('musicToggled', () => toggles.push(songId()))
       window.endedSongs = []
@@ -616,10 +654,36 @@ if (!process.versions.electron) {
     for (const index of [3, 3, 5]) await command(index, '稍后播放')
     await openQueue()
     await wait('trackName(1) === "Song 4" && trackName(2) === "Song 4" && trackName(3) === "Song 6"')
-    await js('row(2).querySelector("button").click()')
+    await delay(200)
+    assert.ok(await js('!queue().querySelector("[title]") && !row(0).querySelector("[aria-label=从队列移除]")'))
+    assert.ok(await js('!rowPlay(2).querySelector("svg").getBoundingClientRect().width && rowPlay(2).innerText === "03"'))
+    await hover('rowSong(4).querySelector("small")')
+    await wait('visibleTip() === rowSong(4).querySelector("small").textContent.trim()')
+    assert.ok(await js(`(() => {
+      const tip = queue().querySelector('[role=tooltip]').getBoundingClientRect()
+      const song = row(4).getBoundingClientRect()
+      return (tip.bottom <= song.top || tip.top >= song.bottom) && tip.right <= queue().getBoundingClientRect().right
+    })()`))
+    await capture(wc, 'queue-long-tip')
+    await hover('queue().querySelector("[role=tooltip]")')
+    keyboard('Escape')
+    await wait('!visibleTip() && queue()')
+    const songPoint = await hover('rowSong(2).querySelector("span > span")')
+    await delay(950)
+    assert.equal(await js('visibleTip()'), '')
+    assert.ok(await js(`rowPlay(2).querySelector('svg').getBoundingClientRect().width &&
+      rowPlay(2).getBoundingClientRect().right <= rowSong(2).getBoundingClientRect().left &&
+      [...row(2).querySelectorAll('button[aria-label]')].every(b => b.offsetWidth >= 24)`))
+    await capture(wc, 'queue-hover')
+    clickAt(songPoint.x, songPoint.y)
+    await wait('rowSong(2).ariaPressed === "true"')
     assert.equal(await js('songId()'), 'wy_1')
-    await js('row(2).querySelector("[aria-label=从队列移除]").click()')
+    const removePoint = await hover('row(2).querySelector("[aria-label=从队列移除]")')
+    await wait('visibleTip() === "从队列移除"')
+    await capture(wc, 'queue-remove-tip')
+    clickAt(removePoint.x, removePoint.y)
     await wait('trackName(2) === "Song 6"')
+    assert.equal(await js('visibleTip()'), '')
     // 由 Chromium 根据实际坐标和 CSS 命中拖动源，截获后在同一窗口内完成投放。
     const [from, to] = await js(`[2, 1].map(i => {
       const r = row(i).getBoundingClientRect()
@@ -645,10 +709,19 @@ if (!process.versions.electron) {
     await wait('trackName(1) === "Song 6" && trackName(2) === "Song 4"')
     await js('rightClick(row(4))')
     await wait('findText("下一首播放")')
+    assert.ok(await js('findText("添加到...") && findText("从队列移除") && findText("播放")'))
+    await capture(wc, 'ordinary-context')
     keyboard('Escape')
-    await wait('!findText("下一首播放") && queue()')
-    await js('row(4).querySelector("[aria-label^=歌曲操作]").click()')
+    await wait('!findText("下一首播放") && document.activeElement === rowSong(4)')
+    const morePoint = await hover('row(4).querySelector("[aria-label^=歌曲操作]")')
+    clickAt(morePoint.x, morePoint.y)
     await wait('findText("下一首播放")')
+    assert.ok(await js('!findText("添加到...") && !findText("从队列移除") && document.activeElement === findText("下一首播放")'))
+    await delay(950)
+    assert.equal(await js('visibleTip()'), '')
+    await hover('row(4).querySelector("[aria-label=从队列移除]")')
+    await delay(950)
+    assert.equal(await js('visibleTip()'), '')
     await capture(wc, 'ordinary-menu')
     await js('findText("下一首播放").click()')
     await wait('trackName(1) === "Song 3" && trackName(2) === "Song 6"')
@@ -658,14 +731,23 @@ if (!process.versions.electron) {
       assert.ok(await js('queue() && queueButton().ariaExpanded === "true"'))
     }
     await wait('row(2)?.ariaCurrent === "true"')
-    await js('row(2).querySelector("[aria-label^=添加到]").click()')
+    await js('rightClick(row(2))')
+    await wait('findText("添加到...")')
+    assert.ok(await js('!findText("下一首播放") && !findText("从队列移除")'))
+    keyboard('Escape')
+    await wait('!findText("添加到...")')
+    await hover('rowSong(2)')
+    const addPoint = await hover('row(2).querySelector("[aria-label^=添加到]")')
+    await wait('visibleTip() === "添加到..."')
+    clickAt(addPoint.x, addPoint.y)
     await wait('document.querySelector("[data-lx-modal] header button")')
+    assert.equal(await js('visibleTip()'), '')
     await delay(450)
     keyboard('Escape')
     await wait('!document.querySelector("[data-lx-modal]") && queue()')
-    await js('row(2).querySelector("button").focus()')
+    await js('rowSong(2).focus()')
     keyboard('Down')
-    await wait('row(3)?.querySelector("button") === document.activeElement')
+    await wait('rowSong(3) === document.activeElement')
     keyboard('Enter')
     await playing(4)
     await js('queue().querySelector(".virtualized-list").scrollTop = 52000')
@@ -678,8 +760,15 @@ if (!process.versions.electron) {
     await wait('row(4)?.ariaCurrent === "true"')
     await js('queue().querySelector(".virtualized-list").scrollTop = 52000')
     await wait('row(1000)')
-    await js('row(1000).querySelector("button").dispatchEvent(new MouseEvent("dblclick",{ bubbles:true }))')
+    const playPoint = await hover('rowPlay(1000)')
+    await delay(450)
+    assert.equal(await js('visibleTip()'), '')
+    await wait('visibleTip() === "播放"')
+    await capture(wc, 'queue-play-tip')
+    clickAt(playPoint.x, playPoint.y)
     await playing(1001)
+    assert.equal(await js('visibleTip()'), '')
+    console.log('PASS queue shortcuts, menu contents, delayed tips and clipped text')
     await js('queue().querySelector(".virtualized-list").scrollTop = 0')
     await wait('row(0)')
     clickAt(340, 250)

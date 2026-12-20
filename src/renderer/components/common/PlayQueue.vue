@@ -1,21 +1,22 @@
 <template>
   <transition :enter-from-class="$style.hidden" :leave-to-class="$style.hidden">
     <section
-      v-if="queueOpen" id="play-queue" ref="panel" :aria-label="title" :class="[$style.panel, { [$style.detail]: isShowPlayerDetail }]"
-      @keydown.stop @keyup.stop @contextmenu.prevent
+      v-if="queueOpen" id="play-queue" ref="panel" ignore-tip :aria-label="title" :class="[$style.panel, { [$style.detail]: isShowPlayerDetail }]"
+      @keydown.stop="hideTip" @keyup.stop @contextmenu.prevent="hideTip"
+      @mousemove="hoverTip" @mouseleave="hideTip" @pointerdown.capture="hideTip" @click.capture="hideTip"
     >
       <header>
         <div :class="$style.line">
           <h2>{{ title }}</h2>
           <span v-if="session">{{ $t('heart_remaining', { count: remaining(session, allowed) }) }}</span>
           <span v-else>{{ rows.length }}</span>
-          <button v-if="!session && rows.length" :class="$style.end" :aria-label="$t('queue_more')" :aria-expanded="menu === 'queue'" @click="openMenu($event)">•••</button>
-          <button ref="closeButton" :class="{ [$style.end]: session || !rows.length }" :aria-label="$t('btn_close')" @click="close">
+          <button v-if="!session && rows.length" ignore-tip :class="$style.end" :aria-label="$t('queue_more')" :aria-expanded="menu === 'queue'" @click="openMenu($event)">•••</button>
+          <button ref="closeButton" ignore-tip :class="{ [$style.end]: session || !rows.length }" :aria-label="$t('btn_close')" @click="close">
             <svg :class="$style.removeIcon" viewBox="0 0 212.982 212.982"><use xlink:href="#icon-delete" /></svg>
           </button>
         </div>
         <div v-if="session || rows.length" :class="$style.line">
-          <span :class="$style.caption" :title="source">{{ source }}</span>
+          <span :class="$style.caption" data-queue-tip>{{ source }}</span>
           <button v-if="session" :disabled="preparing || session.replacing || accountBusy" @click="replenish(true)">
             {{ $t(!account.ready ? account.nickname ? 'heart_refresh' : 'heart_scan' : 'heart_replace') }}
           </button>
@@ -26,7 +27,7 @@
         </p>
       </header>
       <div v-if="rows.length" :class="$style.list">
-        <base-virtualized-list ref="list" :list="rows" key-name="key" :item-height="height" @scroll="hideMenu(false)">
+        <base-virtualized-list ref="list" :list="rows" key-name="key" :item-height="height" @scroll="hideTip(); hideMenu(false)">
           <template #default="{ item, index }">
             <div
               :class="[$style.row, { [$style.current]: item.current, [$style.selected]: selected === item.key,
@@ -36,16 +37,19 @@
               @contextmenu.stop.prevent="openMenu($event, item)" @keydown="navigate($event, index)"
             >
               <button
-                :class="$style.song" :aria-pressed="selected === item.key" :title="item.song.name + ' · ' + item.song.singer"
+                :class="$style.play" :aria-label="$t('player__play')" :aria-description="item.current ? $t('heart_now') + ' · ' + item.song.name : item.song.name"
+                ignore-tip data-queue-tip @click="jumpQueue(item.key)"
+              >
+                <span v-if="!item.current" :class="$style.number">{{ String(session ? index : index + 1).padStart(2, '0') }}</span>
+                <svg aria-hidden="true" viewBox="0 0 1024 1024"><use xlink:href="#icon-play" /></svg>
+              </button>
+              <button
+                :class="$style.song" :aria-pressed="selected === item.key"
                 @click="selected = item.key" @dblclick="jumpQueue(item.key)" @keydown.enter.prevent="jumpQueue(item.key)"
               >
-                <span :class="$style.number">
-                  <svg v-if="item.current" viewBox="0 0 1024 1024" :aria-label="$t('heart_now')"><use xlink:href="#icon-play" /></svg>
-                  <template v-else>{{ String(session ? index : index + 1).padStart(2, '0') }}</template>
-                </span>
                 <span :class="$style.info">
-                  <span>{{ item.song.name }}</span>
-                  <small>{{ item.song.singer }}</small>
+                  <span data-queue-tip>{{ item.song.name }}</span>
+                  <small data-queue-tip>{{ item.song.singer }}</small>
                 </span>
                 <small v-if="item.item.isTempPlay || item.track?.recommended" :class="$style.badge">
                   {{ $t(item.item.isTempPlay ? 'heart_manual' : 'heart_recommended') }}
@@ -53,16 +57,16 @@
               </button>
               <small :class="$style.duration">{{ item.song.interval || '–' }}</small>
               <div :class="$style.actions">
-                <button :aria-label="$t('player__play')" @click="jumpQueue(item.key)">
-                  <svg viewBox="0 0 1024 1024"><use xlink:href="#icon-play" /></svg>
-                </button>
-                <button :aria-label="$t('list__add_to')" @click="addSong(item)">
+                <button ignore-tip data-queue-tip :aria-label="$t('list__add_to')" @click="addSong(item)">
                   <svg viewBox="0 0 512 512"><use xlink:href="#icon-add-2" /></svg>
                 </button>
-                <button v-if="!item.current" :aria-label="$t('queue_remove')" @click="remove(item)">
+                <button v-if="!item.current" ignore-tip data-queue-tip :aria-label="$t('queue_remove')" @click="remove(item)">
                   <svg :class="$style.removeIcon" viewBox="0 0 212.982 212.982"><use xlink:href="#icon-delete" /></svg>
                 </button>
-                <button :aria-label="$t('heart_more') + ' · ' + item.song.name" @click="openMenu($event, item)">•••</button>
+                <button
+                  ignore-tip :aria-label="$t('heart_more') + ' · ' + item.song.name" :aria-expanded="menu?.key === item.key && !menu.context"
+                  @click="openMenu($event, item)"
+                >•••</button>
               </div>
             </div>
           </template>
@@ -74,19 +78,21 @@
           <button @click="locate">{{ $t('queue_locate') }}</button>
           <button :class="$style.end" @click="exitHeart()">{{ $t('heart_exit') }}</button>
         </template>
-        <span v-else :class="$style.caption" :title="endStatus">{{ endStatus }}</span>
+        <span v-else :class="$style.caption" data-queue-tip>{{ endStatus }}</span>
       </footer>
-      <div v-if="menu" ref="menuEl" :class="$style.menu" :style="position" @keydown="menuKeys" @click="hideMenu()">
+      <div v-if="menu" ref="menuEl" tabindex="-1" :class="$style.menu" :style="position" @keydown="menuKeys" @click="hideMenu()">
         <button v-if="menu === 'queue'" @click="clearPending">{{ $t('queue_clear') }}</button>
         <template v-else>
+          <button v-if="menu.context" @click="jumpQueue(menu.key)">{{ $t('player__play') }}</button>
           <button v-if="!menu.current" @click="moveQueueRow(menu.key)">{{ $t('queue_next') }}</button>
-          <button @click="addSong(menu)">{{ $t('list__add_to') }}</button>
+          <button v-if="menu.context" @click="addSong(menu)">{{ $t('list__add_to') }}</button>
           <button v-if="downloadable" @click="download = true">{{ $t('list__download') }}</button>
           <button v-if="musicSdk[actionSong.source]?.getMusicDetailPageUrl" @click="handleOpenMusicDetail(0)">{{ $t('list__source_detail') }}</button>
-          <button :disabled="hasDislike(actionSong)" @click="dislike">{{ $t('list__dislike') }}</button>
-          <button v-if="!menu.current" @click="remove(menu)">{{ $t('queue_remove') }}</button>
+          <button :class="$style.dislike" :disabled="hasDislike(actionSong)" @click="dislike">{{ $t('list__dislike') }}</button>
+          <button v-if="menu.context && !menu.current" @click="remove(menu)">{{ $t('queue_remove') }}</button>
         </template>
       </div>
+      <div v-if="tip" role="tooltip" :class="$style.tip" :style="tip.position" @mousemove.stop>{{ tip.text }}</div>
     </section>
   </transition>
   <common-list-add-modal v-model:show="add" :music-info="actionSong" />
@@ -165,7 +171,7 @@ const focusRow = index => {
   const top = index * height.value
   if (top < el.scrollTop || top + height.value > el.scrollTop + el.clientHeight) list.value.scrollToIndex(index, -height.value)
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    el.querySelector('[data-index="' + index + '"] button')?.focus({ preventScroll: true })
+    el.querySelector('[data-index="' + index + '"] button[aria-pressed]')?.focus({ preventScroll: true })
   }))
 }
 watch([add, download, confirming], ([adding, downloading, disliking]) => {
@@ -217,21 +223,63 @@ const drop = row => {
   endDrag()
 }
 
+// 队列用独立的悬停计时，避免全局提示从父节点取到面板名称或在点击后再次弹出。
+const tip = shallowRef(null)
+let tipTarget = null
+let tipTimer
+const hideTip = () => {
+  clearTimeout(tipTimer)
+  tipTarget = null
+  tip.value = null
+}
+const hoverTip = event => {
+  if (tip.value?.anchor.contains(event.target)) return
+  const target = event.target.closest('[data-queue-tip]')
+  if (target === tipTarget) return
+  hideTip()
+  if (!target || event.buttons || menu.value || dragging.value) return
+  tipTarget = target
+  tipTimer = setTimeout(() => {
+    if (!target.isConnected || !target.matches(':hover')) return
+    if (!target.ariaLabel && target.scrollWidth <= target.clientWidth) return
+    // 两行文本共用歌曲按钮的边界，展开长歌手名时不遮住歌名和行内操作。
+    const anchor = target.closest('button') ?? target
+    const bounds = panel.value.getBoundingClientRect()
+    const rect = anchor.getBoundingClientRect()
+    const above = rect.top - bounds.top > bounds.bottom - rect.bottom
+    const left = rect.left - bounds.left
+    const right = bounds.right - rect.right
+    const inset = Math.min(left, right)
+    tip.value = {
+      anchor,
+      text: anchor === target ? target.ariaLabel || target.textContent : [...anchor.querySelectorAll('[data-queue-tip]')]
+        .filter(el => el.scrollWidth > el.clientWidth).map(el => el.textContent).join('\n'),
+      position: {
+        [above ? 'bottom' : 'top']: (above ? bounds.bottom - rect.top : rect.bottom - bounds.top) + 'px',
+        [right < left ? 'right' : 'left']: inset + 'px',
+        maxWidth: bounds.width - inset - 8 + 'px',
+      },
+    }
+  }, 800)
+}
+
 const hideMenu = (restore = true) => {
   if (!menu.value) return
   menu.value = null
   if (restore && opener?.isConnected) opener.focus({ preventScroll: true })
 }
 const openMenu = async(event, row) => {
-  opener = event.currentTarget.closest('[data-index]')?.querySelector('button') ?? event.currentTarget
+  hideTip()
+  const context = event.type === 'contextmenu'
+  opener = context ? event.currentTarget.querySelector('button[aria-pressed]') : event.currentTarget
   if (row) {
     actionSong.value = row.song
     selected.value = row.key
   }
-  menu.value = row ?? 'queue'
+  menu.value = row ? { ...row, context } : 'queue'
   const rect = event.currentTarget.getBoundingClientRect()
-  const x = event.type === 'contextmenu' ? event.clientX : rect.right
-  const y = event.type === 'contextmenu' ? event.clientY : rect.bottom
+  const x = context ? event.clientX : rect.right
+  const y = context ? event.clientY : rect.bottom
   await nextTick()
   if (!menuEl.value) return
   const bounds = panel.value.getBoundingClientRect()
@@ -239,7 +287,8 @@ const openMenu = async(event, row) => {
     left: Math.max(4, Math.min(x - bounds.left, bounds.width - menuEl.value.offsetWidth - 6)) + 'px',
     top: Math.max(4, Math.min(y - bounds.top, bounds.height - menuEl.value.offsetHeight - 6)) + 'px',
   }
-  menuEl.value.querySelector('button:enabled')?.focus({ preventScroll: true })
+  const first = menuEl.value.querySelector('button:enabled') ?? menuEl.value
+  first.focus({ preventScroll: true })
 }
 const menuKeys = event => {
   if (event.key === 'Tab') {
@@ -249,6 +298,7 @@ const menuKeys = event => {
   if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault()
   const buttons = [...menuEl.value.querySelectorAll('button:enabled')]
+  if (!buttons.length) return
   const index = buttons.indexOf(document.activeElement)
   buttons[(index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length].focus()
 }
@@ -279,10 +329,14 @@ const escape = event => {
   if (document.querySelector('#root > [aria-hidden="false"]')) return
   event.preventDefault()
   event.stopImmediatePropagation()
-  if (menu.value) hideMenu()
+  if (tip.value) hideTip()
+  else if (menu.value) hideMenu()
   else close()
 }
 const unbind = () => {
+  hideTip()
+  window.removeEventListener('blur', hideTip)
+  window.removeEventListener('resize', hideTip)
   document.removeEventListener('click', outside, true)
   window.removeEventListener('keydown', escape, true)
 }
@@ -294,6 +348,8 @@ watch(queueOpen, async show => {
     unbind()
     return
   }
+  window.addEventListener('blur', hideTip)
+  window.addEventListener('resize', hideTip)
   document.addEventListener('click', outside, true)
   window.addEventListener('keydown', escape, true)
   await nextTick()
@@ -301,6 +357,7 @@ watch(queueOpen, async show => {
   closeButton.value?.focus()
 })
 watch(() => queueOpen.value && rows.value, items => {
+  hideTip()
   if (!items) return
   if (selected.value && !items.some(row => row.key === selected.value)) selected.value = null
   if (menu.value?.key && !items.some(row => row.key === menu.value.key && row.current === menu.value.current)) hideMenu(false)
@@ -380,28 +437,37 @@ onBeforeUnmount(unbind)
   &.current {
     background: var(--color-primary-alpha-800);
     font-weight: bold;
-    .number { color: var(--color-primary); }
+    .play { color: var(--color-primary); }
   }
   &.selected { box-shadow: inset 3px 0 var(--color-primary); }
   &[draggable="true"] { -webkit-user-drag: element; }
   &.above { box-shadow: inset 0 2px var(--color-primary); }
   &.below { box-shadow: inset 0 -2px var(--color-primary); }
+  .play {
+    position: relative;
+    min-width: 34px;
+    padding: 0 2px;
+    svg { position: absolute; display: none; }
+  }
+  &.current .play svg { display: block; }
   .song {
     flex: 1;
     min-width: 0;
     height: 100%;
+    padding-left: 3px;
     text-align: left;
     gap: 8px;
     &:hover:not(:disabled) { background: transparent; }
   }
   .actions { display: none; }
-  &:hover, &:focus-within {
+  &:hover, &:focus-within, &:has([aria-expanded="true"]) {
+    .number { visibility: hidden; }
+    .play svg { display: block; }
     .actions { display: flex; }
     .duration, .badge { display: none; }
   }
 }
 .number, .duration { font-size: 12px; font-variant-numeric: tabular-nums; }
-.number { min-width: 24px; text-align: center; }
 .duration { margin: 0 8px; }
 .info {
   flex: 1;
@@ -413,6 +479,21 @@ onBeforeUnmount(unbind)
 .badge { font-size: 11px; background: var(--color-primary-alpha-900); padding: 2px 4px; border-radius: 4px; }
 .panel footer { min-height: 38px; padding: 0 14px; border-top: 1px solid var(--color-primary-alpha-800); }
 .empty { text-align: center; margin: auto; padding: 20px; }
+.tip {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  max-height: 40%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  padding: 4px 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-radius: 4px;
+  background: var(--color-content-background);
+  box-shadow: 0 1px 8px rgba(0, 0, 0, .22);
+}
 .menu {
   position: absolute;
   display: flex;
@@ -424,6 +505,18 @@ onBeforeUnmount(unbind)
   max-height: 90%;
   overflow: auto;
   button { min-height: 32px; justify-content: flex-start; padding: 0 12px; }
+  button + .dislike {
+    position: relative;
+    margin-top: 6px;
+    &::before {
+      content: '';
+      position: absolute;
+      left: 6px;
+      right: 6px;
+      top: -3px;
+      border-top: 1px solid var(--color-primary-alpha-800);
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .panel { transition: none; }
