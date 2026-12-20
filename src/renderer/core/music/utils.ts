@@ -17,12 +17,17 @@ const getOtherSourcePromises = new Map()
 const otherSourceCache = new Map<LX.Music.MusicInfo | LX.Download.ListItem, LX.Music.MusicInfoOnline[]>()
 export const existTimeExp = /\[\d{1,2}:.*\d{1,4}\]/
 
-export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false): Promise<LX.Music.MusicInfoOnline[]> => {
+export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, targetSource?: LX.OnlineSource): Promise<LX.Music.MusicInfoOnline[]> => {
   // if (!isRefresh && musicInfo.id) {
   //   const cachedInfo = await getOtherSourceFromStore(musicInfo.id)
   //   if (cachedInfo.length) return cachedInfo
   // }
-  if (otherSourceCache.has(musicInfo)) return otherSourceCache.get(musicInfo)!
+  const cached = otherSourceCache.get(musicInfo)
+  if (cached) {
+    if (!targetSource) return cached
+    const matches = cached.filter(song => song.source === targetSource)
+    if (matches.length) return matches
+  }
   let key: string
   let searchMusicInfo: {
     name: string
@@ -50,6 +55,8 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
       interval: musicInfo.interval ?? '',
     }
   }
+  // 指定平台的搜索不能覆盖普通换源所需的完整结果。
+  if (targetSource) key = `${targetSource}:${key}`
   if (getOtherSourcePromises.has(key)) return getOtherSourcePromises.get(key)
 
   const promise = new Promise<LX.Music.MusicInfoOnline[]>((resolve, reject) => {
@@ -57,10 +64,12 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
       timeout = null
       reject(new Error('find music timeout'))
     }, 15_000)
-    musicSdk.findMusic(searchMusicInfo).then((otherSource) => {
-      if (otherSourceCache.size > 10) otherSourceCache.clear()
+    musicSdk.findMusic({ ...searchMusicInfo, targetSource }).then((otherSource) => {
       const source = otherSource.map(toNewMusicInfo) as LX.Music.MusicInfoOnline[]
-      otherSourceCache.set(musicInfo, source)
+      if (!targetSource) {
+        if (otherSourceCache.size > 10) otherSourceCache.clear()
+        otherSourceCache.set(musicInfo, source)
+      }
       resolve(source)
     }).catch(reject).finally(() => {
       if (timeout) clearTimeout(timeout)

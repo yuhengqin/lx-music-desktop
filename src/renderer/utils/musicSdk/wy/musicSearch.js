@@ -1,7 +1,8 @@
 // import { httpFetch } from '../../request'
 // import { weapi } from './utils/crypto'
 import { sizeFormate, formatPlayTime } from '../../index'
-// import musicDetailApi from './musicDetail'
+import { heartId } from '@common/utils/heartId'
+import musicDetail from './musicDetail'
 import { eapiRequest } from './utils/index'
 
 export default {
@@ -10,13 +11,6 @@ export default {
   page: 0,
   allPage: 1,
   musicSearch(str, page, limit) {
-    // const searchRequest = eapiRequest('/api/cloudsearch/pc', {
-    //   s: str,
-    //   type: 1, // 1: 单曲, 10: 专辑, 100: 歌手, 1000: 歌单, 1002: 用户, 1004: MV, 1006: 歌词, 1009: 电台, 1014: 视频
-    //   limit,
-    //   total: page == 1,
-    //   offset: limit * (page - 1),
-    // })
     const searchRequest = eapiRequest('/api/search/song/list/page', {
       keyword: str,
       needCorrect: '1',
@@ -27,6 +21,21 @@ export default {
       limit,
     })
     return searchRequest.promise.then(({ body }) => body)
+  },
+  async searchForMatch(str, limit) {
+    const result = await this.musicSearch(str, 1, limit)
+    const resources = result?.data?.resources
+    let songs
+    // 单曲搜索有时返回业务码 400「搜索结果空」，仅定向匹配时补查一次云搜索。
+    if (result?.code === 200 && Array.isArray(resources) && resources.length) {
+      songs = resources.map(item => item?.baseInfo?.simpleSongData)
+    } else if (result?.code === 200 || (result?.code === 400 && result.message?.includes('搜索结果空'))) {
+      const { body } = await eapiRequest('/api/cloudsearch/pc', { s: str, type: 1, limit, total: true, offset: 0 }).promise
+      songs = body?.code === 200 ? body.result?.songs : null
+    }
+    if (!Array.isArray(songs)) return null
+    songs = songs.filter(song => heartId(song?.id) && typeof song.name === 'string' && song.name.trim() && song.privilege)
+    return { list: musicDetail.filterList({ songs, privileges: songs.map(song => song.privilege) }) }
   },
   getSinger(singers) {
     let arr = []

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { createQueue, peekNext, previous, consumeNext, commitPlaying, failed } = require('@renderer/core/player/heartQueue')
 const seed = { id: '1' }
 test('当前种子、预览、失败回退、跳过及成功事件幂等', () => {
-  const s = createQueue(seed, [2, 3, 4, 5].map(id => ({ id: String(id) })), {}, true)
+  const s = createQueue(seed, [2, 3, 4, 5].map(id => ({ id: String(id) })), {}, seed)
   for (let i = 0; i < 3; i++) assert.equal(peekNext(s).id, '2')
   assert.equal(previous(s, false), null)
   s.pending = { ...consumeNext(s), attempt: 1 }
@@ -24,7 +24,7 @@ test('当前种子、预览、失败回退、跳过及成功事件幂等', () =>
   assert.equal(s.history.length, 3)
 })
 test('新种子在成功前不写历史，重复错误不重复计数', () => {
-  const s = createQueue(seed, [], {}, false)
+  const s = createQueue(seed, [], {}, null)
   s.pending = { track: seed, attempt: 3, isSeed: true }
   assert.equal(failed(s, 3), true)
   assert.equal(failed(s, 3), false)
@@ -37,7 +37,7 @@ test('新种子在成功前不写历史，重复错误不重复计数', () => {
   assert.deepEqual(s.history, [seed])
 })
 test('回退跳过新增的不喜欢规则，插播与待播从当前历史开始，起点不越界', () => {
-  const s = createQueue(seed, [], {}, true)
+  const s = createQueue(seed, [], {}, seed)
   s.history.push({ id: '2' }, { id: '3' })
   s.historyIndex = 2
   const allowed = t => t.id !== '2'

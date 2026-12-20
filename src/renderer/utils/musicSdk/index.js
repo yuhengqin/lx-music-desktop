@@ -60,20 +60,23 @@ export default {
   },
   supportQuality,
 
-  async searchMusic({ name, singer, source: s, limit = 25 }) {
+  async searchMusic({ name, singer, source: s, limit = 25, targetSource = '' }) {
     const trimStr = str => typeof str == 'string' ? str.trim() : str
-    const musicName = trimStr(name)
+    const query = `${trimStr(name)} ${singer || ''}`.trim()
     const tasks = []
     const excludeSource = ['xm']
     for (const source of sources.sources) {
-      if (!sources[source.id].musicSearch || source.id == s || excludeSource.includes(source.id)) continue
-      tasks.push(sources[source.id].musicSearch.search(`${musicName} ${singer || ''}`.trim(), 1, limit).catch(_ => null))
+      const search = sources[source.id].musicSearch
+      if (!search || excludeSource.includes(source.id)) continue
+      if (targetSource ? source.id !== targetSource : source.id === s) continue
+      const task = targetSource && search.searchForMatch ? search.searchForMatch(query, limit) : search.search(query, 1, limit)
+      tasks.push(task.catch(_ => null))
     }
     return (await Promise.all(tasks)).filter(s => s)
   },
 
-  async findMusic({ name, singer, albumName, interval, source: s }) {
-    const lists = await this.searchMusic({ name, singer, source: s, limit: 25 })
+  async findMusic({ name, singer, albumName, interval, source: s, targetSource = '' }) {
+    const lists = await this.searchMusic({ name, singer, source: s, limit: 25, targetSource })
     // console.log(lists)
     // console.log({ name, singer, albumName, interval, source: s })
 

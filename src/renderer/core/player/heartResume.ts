@@ -9,7 +9,7 @@ import { attempts, isPlay, playMusicInfo, tempPlayList } from '@renderer/store/p
 import { playProgress } from '@renderer/store/player/playProgress'
 import { appSetting } from '@renderer/store/setting'
 import { clearHeartResume, getHeartProgress, saveHeartProgress, saveHeartQueue } from '@renderer/utils/ipc'
-import { unwrapMusicInfo, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
+import { seedId, unwrapMusicInfo, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
 import { restoreHeartMusic } from './action'
 import { createQueue, type Original, type Track } from './heartQueue'
 import { insertionAfter, queueRevision, restoreInsertions, restoreOriginal } from './playQueue'
@@ -19,7 +19,7 @@ interface SavedMusic {
   downloadId?: string
 }
 interface SavedTrack extends SavedMusic {
-  id: string
+  id: string | null
   replay?: boolean
   recommended?: boolean
   alg?: string
@@ -129,12 +129,14 @@ const validQueue = (data: SavedHeartQueue) => {
     !Array.isArray(queue) || !Array.isArray(data.seen) || !data.seen.every(id => typeof id === 'string' && heartId(id) === id) ||
     !Array.isArray(data.insertions) || !data.insertions.every(validInsertion)) return false
   const seen = new Set(data.seen)
-  const validTrack = (t: SavedTrack) => validMusic(t) && t.musicInfo.source === 'wy' &&
-    heartId(t.musicInfo.meta.songId) === t.id && seen.has(t.id)
-  if (!validTrack(data.seed) || !history.every(validTrack) || !queue.every(validTrack)) return false
+  const validTrack = (t: SavedTrack) => validMusic(t) && t.id !== null && seedId(t.musicInfo) === t.id && seen.has(t.id)
+  // 无网易云 ID 的原曲只能出现在历史起点或该曲的待提交记录中。
+  const validHistory = (t: SavedTrack, index: number) => validTrack(t) ||
+    (index === 0 && validMusic(t) && t.id === null && !seedId(t.musicInfo))
+  if (!validTrack(data.seed) || !history.every(validHistory) || !queue.every(validTrack)) return false
   if (currentTemp !== null) return pending === null && validInsertion(currentTemp)
   if (pending === null) return historyIndex >= 0
-  return !!pending && validTrack(pending.track) && (pending.historyIndex === undefined ||
+  return !!pending && validHistory(pending.track, pending.historyIndex ?? history.length) && (pending.historyIndex === undefined ||
     (Number.isInteger(pending.historyIndex) && history[pending.historyIndex]?.id === pending.track.id))
 }
 
@@ -165,7 +167,7 @@ const restoreQueue = async(data: SavedHeartQueue) => {
   }
   const { original, pending, currentTemp } = data
   const downloads = original.listId === LIST_IDS.DOWNLOAD || !!data.seed.downloadId || !!currentTemp?.downloadId ||
-    data.insertions.some(item => item.downloadId)
+    !!data.history[0]?.downloadId || !!pending?.track.downloadId || data.insertions.some(item => item.downloadId)
   const [progress, tasks] = await Promise.all([
     getHeartProgress(),
     downloads ? getDownloadList() : [],
@@ -177,12 +179,12 @@ const restoreQueue = async(data: SavedHeartQueue) => {
     return task ? toRaw(task) : markRaw(musicInfo)
   }
   const track = (item: SavedTrack): Track => ({
-    id: item.id, musicInfo: music(item) as Track['musicInfo'], replay: item.replay, recommended: item.recommended, alg: item.alg,
+    id: item.id, musicInfo: music(item), replay: item.replay, recommended: item.recommended, alg: item.alg,
   })
   const temporary = (item: Insertion): LX.Player.PlayMusicInfo => ({
     musicInfo: music(item), listId: item.listId, isTempPlay: true, playSource: 'temp',
   })
-  const s = createQueue(track(data.seed), data.queue.map(track), original, false, account.value.revision)
+  const s = createQueue(track(data.seed), data.queue.map(track), original, null, account.value.revision)
   s.seen = new Set(data.seen)
   s.history = data.history.map(track)
   s.historyIndex = data.historyIndex

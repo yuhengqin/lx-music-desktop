@@ -1,12 +1,14 @@
 import type { HeartError } from '../../../common/types/heartMode'
 
 export interface Track {
-  id: string
-  musicInfo: LX.Music.MusicInfoOnline | LX.Download.ListItem
+  // 跨平台启动时保留的原曲没有网易云 ID，只用于回退和续播。
+  id: string | null
+  musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   replay?: boolean
   recommended?: boolean
   alg?: string
 }
+export type NeteaseTrack = Track & { id: string }
 export interface Original {
   listId: string | null
   musicId: string | null
@@ -19,14 +21,14 @@ export interface Selection {
   isSeed?: boolean
 }
 
-export const createQueue = (seed: Track, tracks: Track[], original: Original, played: boolean, owner = 0) => ({
+export const createQueue = (seed: Track, tracks: Track[], original: Original, played: Track | null, owner = 0) => ({
   owner,
   original,
   seed,
   status: 'active' as 'active' | 'exhausted',
   queue: tracks,
-  seen: new Set([seed.id, ...tracks.map(t => t.id)]),
-  history: played ? [seed] : [],
+  seen: new Set([seed, ...tracks].map(t => t.id).filter(id => id !== null)),
+  history: played ? [played] : [],
   historyIndex: played ? 0 : -1,
   pending: null as (Selection & { attempt: number }) | null,
   lastCommitted: -1,
@@ -109,7 +111,7 @@ export const cancelRefill = (s: Session) => {
   s.replacing = false
 }
 
-type Fetch = (id: string, seen: ReadonlySet<string>, lastAttempt: boolean) => Promise<{ tracks: Track[], error?: HeartError, retried?: boolean }>
+type Fetch = (id: string, seen: ReadonlySet<string>, lastAttempt: boolean) => Promise<{ tracks: NeteaseTrack[], error?: HeartError, retried?: boolean }>
 
 export const refill = async(s: Session, fetch: Fetch, replace = false, allowed: Allowed = allowAll) => {
   if (s.loading && (!replace || s.replacing)) return s.loading
@@ -119,8 +121,8 @@ export const refill = async(s: Session, fetch: Fetch, replace = false, allowed: 
   s.error = null
   const load = async() => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const seed = attempt === 0 ? s.seed : s.history.slice(0, s.historyIndex + 1).reverse().find(t => t.id !== s.seed.id && allowed(t))
-      if (!seed) break
+      const seed = attempt === 0 ? s.seed : s.history.slice(0, s.historyIndex + 1).reverse().find(t => t.id && t.id !== s.seed.id && allowed(t))
+      if (!seed?.id) break
       const result = await fetch(seed.id, s.seen, attempt === 1)
       if (s.request !== request) return
       const fresh = result.tracks.filter(t => !s.seen.has(t.id) && allowed(t))

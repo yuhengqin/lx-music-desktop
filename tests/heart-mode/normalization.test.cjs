@@ -47,3 +47,17 @@ test('既有网易云搜索、歌单和歌词经原 SDK 加密请求', async() =
   assert.deepEqual((await require('@renderer/utils/musicSdk/wy/songList').default.getListDetail('9', 1)).list, [])
   assert.match((await require('@renderer/utils/musicSdk/wy/lyric').default(8).promise).lyric, /test/)
 })
+
+test('定向匹配优先使用单曲搜索，空结果补查一次云搜索，其他业务错误不重试', async() => {
+  const search = require('@renderer/utils/musicSdk/wy/musicSearch').default
+  const song = { id: 42, name: 'Title', ar: [{ name: 'Singer' }], privilege: { id: 42 }, dt: 10000 }
+  const match = async() => search.searchForMatch('Title Singer', 25)
+  bodies.push({ code: 200, data: { resources: [{ baseInfo: { simpleSongData: song } }] } })
+  assert.equal((await match()).list[0].songmid, 42)
+  bodies.push({ code: 200, data: { resources: [] } }, { code: 200, result: { songs: [null, { ...song, id: 0 }, song] } })
+  assert.deepEqual((await match()).list.map(t => t.songmid), [42])
+  bodies.push({ code: 400, message: '参数错误' }, { code: 200, result: { songs: [song] } })
+  assert.equal(await match(), null)
+  assert.equal(bodies.length, 1)
+  bodies.pop()
+})

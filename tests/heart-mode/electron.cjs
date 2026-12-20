@@ -9,7 +9,7 @@ if (!process.versions.electron) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
   try {
     const profiles = new Map()
-    for (const pass of ['likes', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'queue-restart', 'start', 'restart']) {
+    for (const pass of ['match', 'likes', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'queue-restart', 'start', 'restart']) {
       const group = pass === 'restart' ? 'start' : pass.split('-')[0]
       if (!profiles.has(group)) profiles.set(group, fs.mkdtempSync(path.join(root, 'lx-heart-')))
       const dir = profiles.get(group)
@@ -305,6 +305,7 @@ if (!process.versions.electron) {
       await wait(`(${selector}).matches(':hover')`)
       return point
     }
+    if (process.argv.includes('match')) return checkMatch({ js, wait, open, openQueue })
     if (process.argv.includes('likes')) {
       likes = [1]
       await js(`
@@ -838,6 +839,72 @@ if (!process.versions.electron) {
     await js('clickKey("player__next")')
     await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
     await wait(async() => (await read('playInfo'))?.listId === 'default' && (await read('heartQueue'))?.history.length === 2)
+  }
+  async function checkMatch({ js, wait, open, openQueue }) {
+    await js('accountButton().click()')
+    await wait('accountButton()?.textContent.trim() === "LX Test" && !document.querySelector("[data-lx-modal]")', 11000)
+    // 只替换搜索响应。经真实 SDK 匹配，跳过同名但时长不同的版本。
+    const songs = [{ ...song(72), name: song(73).name, dt: 52000 }, song(73)]
+    const responses = [
+      { code: 400, message: '搜索结果空，请稍后重试' },
+      { code: 200, result: { songs } },
+      { code: 200, data: { resources: songs.map(simpleSongData => ({ baseInfo: { simpleSongData } })) } },
+    ]
+    const server = require('node:http').createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify(responses.shift()))
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      await js(`
+        const http = require('node:http')
+        const request = http.request
+        window.searchHosts = []
+        http.request = require('node:https').request = (opt, cb) => {
+          searchHosts.push(opt.hostname || opt.host)
+          return request({ hostname:'127.0.0.1', port:${server.address().port}, path:'/', method:'POST' }, cb)
+        }
+        require('electron').ipcRenderer.invoke('player_list_music_add', {
+          id: 'default', addMusicLocationType: 'bottom',
+          musicInfos: ['测试歌曲 73', '无匹配曲目'].map((name, index) => ({
+            id: 'kw_' + (index + 8), source: 'kw', name, singer: 'LX Test', interval: '00:45',
+            meta: { songId: index + 8, picUrl: '${song(1).al.picUrl}', albumName: 'Album', qualitys: [], _qualitys: {} }
+          }))
+        })
+      `)
+      await wait('document.querySelectorAll("#my-list .list-item").length === 2')
+      await js('rightClick(document.querySelector("#my-list .list-item"))')
+      await wait('findText("播放")')
+      await js('findText("播放").click()')
+      await wait('songId() === "kw_8" && navigator.mediaSession.playbackState === "playing"')
+      await js('app_event.setProgress(12)')
+      await wait(() => global.lx.player_status.progress >= 12)
+      const plays = await js('out.length')
+      await open('心动模式')
+      await wait('mode().ariaLabel.includes("剩余")')
+      assert.deepEqual(recommendationSeeds, ['73'])
+      assert.equal(await js('out.length'), plays)
+      assert.ok(global.lx.player_status.progress >= 12)
+      assert.ok(await js('songId() === "kw_8" && !document.querySelector("[data-lx-modal]")'))
+      await js('app_event.setProgress(44)')
+      await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
+      await open('退出心动模式')
+      await js('clickKey("player__next")')
+      await wait('songId() === "kw_9" && navigator.mediaSession.playbackState === "playing"')
+      await js('clickKey("player__pause"); app_event.setProgress(17)')
+      await wait('navigator.mediaSession.playbackState === "paused"')
+      await open('心动模式')
+      await wait('mode().ariaLabel.includes("剩余")')
+      assert.deepEqual(recommendationSeeds, ['73', '1'])
+      assert.deepEqual(await js('searchHosts'), Array(3).fill('interface.music.163.com'))
+      assert.ok(await js('songId() === "kw_9" && navigator.mediaSession.playbackState === "paused" && document.querySelector("#player").innerText.includes("00:17")'))
+      await openQueue()
+      await wait('queue()?.innerText.includes("初夏 · 演示") && rowSong(0)?.innerText.includes("无匹配曲目") && rowSong(1)?.innerText.includes("测试歌曲 200")')
+      await js('queueClose().click(); clickKey("player__next")')
+      await wait('songId() === "wy_200" && navigator.mediaSession.playbackState === "playing"')
+    } finally {
+      server.close()
+    }
   }
   async function checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, hover, open, playDownload }) {
     const playing = async id => wait('songId() === "wy_' + id + '" && navigator.mediaSession.playbackState === "playing"')

@@ -1,6 +1,7 @@
 import { shallowReactive, watch } from '@common/utils/vueTools'
 import type { HeartError } from '@common/types/heartMode'
-import { normalize, seedId, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
+import { normalize, seedId, unwrapMusicInfo, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
+import { getOtherSource } from '@renderer/core/music/utils'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { hasDislike } from '@renderer/core/dislikeList'
 import { appSetting } from '@renderer/store/setting'
@@ -12,7 +13,7 @@ import { session, exiting, preparing, starting, restoring, deferredOwner } from 
 import { account, call, checkAccount, openLogin, closeLogin, loginOpen } from '@renderer/store/heartMode/account'
 import { clearHeartResume } from '@renderer/utils/ipc'
 import { dialog } from '@renderer/plugins/Dialog'
-import { cancelRefill, commitPlaying, createQueue, refill, type Track } from './heartQueue'
+import { cancelRefill, commitPlaying, createQueue, refill, type NeteaseTrack, type Track } from './heartQueue'
 import { originalMusicId } from './playQueue'
 import { playHeart } from './action'
 
@@ -68,7 +69,7 @@ export const onHeartPlaying = (attempt: number) => {
   if (playMusicInfo.playSource === 'heart') commitPlaying(s, attempt)
 }
 
-const batch = async(id: string, seen: ReadonlySet<string>, lastAttempt = false): Promise<{ tracks: Track[], error?: HeartError, retried?: boolean }> => {
+const batch = async(id: string, seen: ReadonlySet<string>, lastAttempt = false): Promise<{ tracks: NeteaseTrack[], error?: HeartError, retried?: boolean }> => {
   const result = await call(lastAttempt ? { op: 'recommend', id, lastAttempt } : { op: 'recommend', id })
   if (result.error) return { tracks: [], error: result.error }
   if (!result.tracks?.length) return { tracks: [], error: 'empty', retried: result.retried }
@@ -139,7 +140,21 @@ const choose = async(target: Target, current: Music | null, token: number): Prom
   }
 }
 
-export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
+const matchCurrent = async(current: Music) => {
+  const { meta: { toggleMusicInfo }, name } = unwrapMusicInfo(current)
+  if (toggleMusicInfo && seedId(toggleMusicInfo) && !hasDislike(toggleMusicInfo)) return toggleMusicInfo
+  if (!name.trim()) return null
+  try {
+    const matches = await getOtherSource(current, false, 'wy')
+    return matches.find(song => seedId(song) && !hasDislike(song)) ?? null
+  } catch (err) {
+    if (err instanceof Error && err.message === 'find music timeout') return null
+    throw err
+  }
+}
+
+// 无参由播放模式菜单触发，保留当前曲目。显式 null 是从红心歌单选歌并播放。
+export const startHeart = async(target?: Target) => {
   if (target && !('online' in target) && !('local' in target) && !seedId(target)) return dialog(window.i18n.t('heart_unsupported'))
   suspendHeart()
   window.lx.isPlayedStop = false
@@ -163,8 +178,11 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
       if (!status.account.ready && !await openLogin()) return
       if (!valid()) return
     }
+    const retained = target === undefined && current && !seedId(current) ? current : null
+    const source = retained ? await matchCurrent(retained) : target === undefined ? current : target
+    if (!valid()) return
     const pickSeed = async() => {
-      const song = await choose(target, current, token)
+      const song = await choose(source, current, token)
       const id = seedId(song)
       if (!song || !id || ('source' in song && song.source !== 'wy')) throw new Error('noSeed')
       return { song, id }
@@ -181,8 +199,8 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
     let result = await batch(selected.id, new Set([selected.id]))
     if (result.error === 'login' && valid()) {
       if (!await openLogin() || !valid()) return
-      // 空播种子来自当前账号的红心歌单。扫码可能换号，显式选择的歌曲和歌单则不变。
-      if (!target) {
+      // 扫码可能换号，从红心歌单随机选出的种子需要重新获取。
+      if (!source) {
         selected = await pickSeed()
         if (!valid()) return
       }
@@ -200,16 +218,17 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
       original = { listId, musicId, index: position < 0 ? index : position, playMethod: appSetting['player.togglePlayMethod'] }
     }
     const same = seedId(current) === id
-    const seed: Track = { id, musicInfo: same && current && (!('source' in current) || current.source === 'wy') ? current : song }
-    const played = same && attempts.played === attempts.current
+    const seed: NeteaseTrack = { id, musicInfo: same && current ? current : song }
+    const first = retained ? { id: null, musicInfo: retained } : same ? seed : null
+    const played = attempts.played === attempts.current ? first : null
     const s = shallowReactive(createQueue(seed, result.tracks, original, played, account.value.revision))
     session.value = s
     exiting.value = null
     starting.value = false
-    if (same) {
+    if (first) {
       playMusicInfo.playSource = 'heart'
       playMusicInfo.isTempPlay = false
-      if (!played) s.pending = { track: seed, attempt: attempts.current, isSeed: true }
+      if (!played) s.pending = { track: first, attempt: attempts.current, isSeed: same }
     } else playHeart({ track: seed, isSeed: true })
   } catch (err) {
     error = err instanceof Error && ['login', 'noSeed', 'detail', 'liked', 'invalid', 'business', 'http'].includes(err.message)

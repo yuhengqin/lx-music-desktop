@@ -17,6 +17,7 @@ class Audio extends EventTarget {
 const { AppEvent } = require('@renderer/event/appEvent')
 const bus = new AppEvent()
 const track = id => ({ id: 'wy_' + id, name: 'T' + id, singer: '', source: 'wy', meta: { songId: id } })
+const kuwo = () => ({ ...track(2), source: 'kw', id: 'kw_2', singer: 'Artist', interval: '03:51' })
 const raw = id => ({ id: String(id), songInfo: { id, name: 'T' + id, dt: 10000, privilege: { id, maxbr: 0 } } })
 let list
 let fail = false
@@ -43,6 +44,8 @@ stub('@renderer/utils/music', {})
 stub('@renderer/utils/index', { getRandom: () => 0, formatPlayTime: () => '00:10' })
 stub('@renderer/utils/request', {})
 stub('@renderer/utils/ipc', ipc)
+const sources = { getOtherSource: async() => [] }
+stub('@renderer/core/music/utils', sources)
 stub('@renderer/core/music', {
   getMusicUrl: async() => { if (fail) throw new Error('offline'); return 'memory' },
   getPicPath: async() => '',
@@ -1488,6 +1491,118 @@ const watchResume = t => {
   })
 }
 
+for (const matched of [true, false]) {
+  test('酷我曲目开启心动，' + (matched ? '匹配网易云同曲' : '无有效匹配改用红心') + '，续播、回退和退出保留原曲', async t => {
+    watchResume(t)
+    const current = list[1] = kuwo()
+    const calls = []
+    t.mock.method(sources, 'getOtherSource', async(song, refresh, target) => {
+      assert.equal(song, current)
+      assert.equal(target, 'wy')
+      return [kuwo(), track(0), ...(matched ? [track(42)] : [])]
+    })
+    reply = cmd => { calls.push(cmd.id ?? cmd.op); return normal(cmd) }
+    playList('list', 1)
+    await playing()
+    bus.setProgress(5, 10)
+    const attempt = attempts.current
+    await startHeart()
+    assert.deepEqual(calls, matched ? ['42'] : ['seed', '87'])
+    assert.equal(session.value.seed.id, matched ? '42' : '87')
+    assert.equal(playMusicInfo.musicInfo, current)
+    assert.equal(attempts.current, attempt)
+    assert.equal(playProgress.nowPlayTime, 5)
+    assert.equal(await nextId(), 'wy_10')
+    assert.equal(await restartHeart(), true)
+    await flush()
+    assert.equal(playMusicInfo.musicInfo.id, 'kw_2')
+    assert.equal(playProgress.nowPlayTime, 5)
+    assert.equal(await nextId(), 'wy_10')
+    await playNext(true)
+    await playing()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_10')
+    await playPrev()
+    await playing()
+    assert.equal(playMusicInfo.musicInfo.id, 'kw_2')
+    assert.equal(await nextId(), 'wy_10')
+    exitHeart()
+    await playNext(true)
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+  })
+}
+
+test('已指定网易云换源时直接用其 ID，原曲和红心状态仍按原平台识别', async t => {
+  const match = t.mock.method(sources, 'getOtherSource')
+  const current = list[1] = kuwo()
+  current.meta.toggleMusicInfo = track(43)
+  playList('list', 1)
+  await playing()
+  await startHeart()
+  assert.equal(match.mock.callCount(), 0)
+  assert.equal(session.value.seed.id, '43')
+  assert.equal(playMusicInfo.musicInfo, current)
+  assert.equal(require('@renderer/utils/musicSdk/wy/heartMode').seedId(current), null)
+})
+
+test('下载的酷我歌曲匹配超时后从红心选种，换号重选，换批不会拿酷我 ID 重试', async t => {
+  const current = list[1] = { id: 'download', isComplate: true, progress: 1, metadata: { musicInfo: kuwo() } }
+  const match = t.mock.method(sources, 'getOtherSource', async() => { throw new Error('find music timeout') })
+  const calls = []
+  const other = { ...account, revision: 2 }
+  reply = cmd => {
+    calls.push(cmd.id ?? cmd.op)
+    if (cmd.op === 'seed') return calls.length === 1 ? normal(cmd) : { account: other, tracks: [raw(88)] }
+    if (cmd.op === 'create') return { code: 803, account: other }
+    if (cmd.id === '87') return { error: 'login', account: { ...account, nickname: null, ready: false } }
+    return { account: other, ...normal(cmd) }
+  }
+  playList('list', 1)
+  await startHeart()
+  await playing()
+  assert.equal(playMusicInfo.musicInfo, current)
+  assert.equal(session.value.history[0].musicInfo, current)
+  assert.equal(await nextId(), 'wy_10')
+  await replenish(true)
+  assert.deepEqual(calls, ['seed', '87', 'create', 'seed', '88', '88'])
+  assert.equal(match.mock.callCount(), 1)
+})
+
+test('跨平台匹配期间切歌，迟到的空结果不再触发红心请求', async t => {
+  const pending = Promise.withResolvers()
+  const match = t.mock.method(sources, 'getOtherSource', async() => pending.promise)
+  const calls = []
+  reply = cmd => { calls.push(cmd.op); return normal(cmd) }
+  list[1] = kuwo()
+  playList('list', 1)
+  await playing()
+  const starting = startHeart()
+  await flush()
+  assert.equal(match.mock.callCount(), 1)
+  await playNext()
+  pending.resolve([])
+  await starting
+  assert.deepEqual(calls, ['cancel'])
+  assert.equal(session.value, null)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+})
+
+test('跨平台匹配与红心取种均无结果时保留普通播放，显式红心入口仍播放选中的种子', async t => {
+  const dialog = t.mock.method(require('@renderer/plugins/Dialog'), 'dialog')
+  const current = list[1] = kuwo()
+  playList('list', 1)
+  await playing()
+  reply = () => ({ tracks: [] })
+  await startHeart()
+  assert.equal(dialog.mock.calls[0].arguments[0], 'heart_noSeed')
+  assert.equal(playMusicInfo.musicInfo, current)
+  assert.equal(playMusicInfo.playSource, 'list')
+  assert.equal(session.value, null)
+  assert.equal(await nextId(), 'wy_3')
+  reply = normal
+  await startHeart(null)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_87')
+})
+
 test('心动断点续播从空播恢复队列编辑、播放进度、回退历史和去重记录', async t => {
   watchResume(t)
   await startHeart()
@@ -1575,7 +1690,11 @@ test('心动断点续播拒绝其他账号、无效队列、损坏的历史和�
   stop()
   setPlayMusicInfo(null, null)
   await flush()
-  for (const patch of [{ owner: 'account-B' }, { queue: [null] }, { historyIndex: 888 }, { version: 999 }]) {
+  const other = { musicInfo: kuwo(), id: null }
+  for (const patch of [
+    { owner: 'account-B' }, { queue: [null] }, { historyIndex: 888 }, { version: 999 },
+    { seed: other }, { queue: [other] }, { history: [snapshot.seed, other] },
+  ]) {
     assert.equal(await require('@renderer/core/player/heartResume').restoreHeart({ ...snapshot, ...patch }), false)
     assert.equal(session.value, null)
     assert.equal(playMusicInfo.musicInfo, null)

@@ -1,8 +1,9 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { createQueue, refill, consumeNext, cancelRefill } = require('@renderer/core/player/heartQueue')
+const seed = { id: '1' }
 test('剩余 10 与 9，合并、两轮去重及换批失败保留队列', async() => {
-  const s = createQueue({ id: '1' }, Array.from({ length: 10 }, (_, i) => ({ id: String(i + 2) })), {}, true)
+  const s = createQueue(seed, Array.from({ length: 10 }, (_, i) => ({ id: String(i + 2) })), {}, seed)
   const ids = []
   const fetch = async id => { ids.push(id); return { tracks: [{ id: '4' }] } }
   await refill(s, fetch)
@@ -21,7 +22,7 @@ test('剩余 10 与 9，合并、两轮去重及换批失败保留队列', async
   assert.equal(s.status, 'active')
 })
 test('换批及退出令在途结果失效', async() => {
-  const s = createQueue({ id: '1' }, [], {}, true)
+  const s = createQueue(seed, [], {}, seed)
   let finish
   const fetch = () => new Promise(resolve => { finish = resolve })
   const old = refill(s, fetch)
@@ -35,7 +36,7 @@ test('换批及退出令在途结果失效', async() => {
   assert.deepEqual(s.queue, [{ id: '8' }])
 })
 test('第一轮重复、第二轮有新增时清除旧错误，不递归补充', async() => {
-  const s = createQueue({ id: '1' }, [], {}, true)
+  const s = createQueue(seed, [], {}, seed)
   s.history.push({ id: '5' })
   s.historyIndex++
   s.seen.add('5')
@@ -45,7 +46,7 @@ test('第一轮重复、第二轮有新增时清除旧错误，不递归补充',
 })
 test('按有效待播数触发补充，第二次只用仍可播的历史，失败保留原队列', async() => {
   const queue = Array.from({ length: 11 }, (_, i) => ({ id: String(i + 4) }))
-  const s = createQueue({ id: '1' }, queue, {}, true)
+  const s = createQueue(seed, queue, {}, seed)
   s.history.push({ id: '2' }, { id: '3' })
   s.historyIndex = 2
   const blocked = new Set(['3', '14'])
@@ -63,7 +64,7 @@ test('按有效待播数触发补充，第二次只用仍可播的历史，失�
 })
 test('歌单刷新已重试时不追加第三次，第二次推荐也不能再重试', async() => {
   for (const retried of [true, false]) {
-    const s = createQueue({ id: '1' }, [], {}, true)
+    const s = createQueue(seed, [], {}, seed)
     s.history.push({ id: '2' })
     s.historyIndex++
     const calls = []
