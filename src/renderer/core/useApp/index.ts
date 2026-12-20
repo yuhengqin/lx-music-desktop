@@ -1,4 +1,5 @@
 import { checkUpdate, getEnvParams, getViewPrevState, sendInited } from '@renderer/utils/ipc'
+import { DEFAULT_SETTING } from '@common/constants'
 
 import { proxy, isFullscreen, themeId } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
@@ -57,7 +58,12 @@ export default () => {
     }
 
     void getViewPrevState().then(state => {
-      void router.push({ path: state.url, query: state.query })
+      let query = state.query ?? {}
+      // 单平台的页码不适用于重启后的聚合结果。
+      if (state.url == '/search' && 'source' in query && query.source != DEFAULT_SETTING.search.source) {
+        query = { ...query, source: DEFAULT_SETTING.search.source, page: '1' }
+      }
+      void router.push({ path: state.url, query })
     })
 
     // 初始化我的列表、下载列表等数据
