@@ -5,9 +5,9 @@
         <use xlink:href="#icon-testPlay" />
       </svg>
     </button>
-    <button v-if="listAddBtn" type="button" :aria-label="$t('list__add_to')" @contextmenu.capture.stop @click.stop="handleClick('listAdd')">
-      <svg v-once version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 42 42" space="preserve">
-        <use xlink:href="#icon-addTo" />
+    <button v-if="listAddBtn" type="button" :aria-label="$t('list__collect')" @contextmenu.capture.stop @click.stop="handleClick('listAdd')">
+      <svg v-once version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 24 24" aria-hidden="true" space="preserve">
+        <use xlink:href="#icon-collect" />
       </svg>
     </button>
     <button v-if="downloadBtn && appSetting['download.enable']" type="button" :aria-label="$t('list__download')" @contextmenu.capture.stop @click.stop="handleClick('download')">

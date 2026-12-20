@@ -66,7 +66,7 @@ export default ({
         disabled: !itemMenuControl.playLater,
       },
       {
-        name: t('list__add_to'),
+        name: t('list__collect'),
         action: 'addTo',
         disabled: !itemMenuControl.addTo,
       },

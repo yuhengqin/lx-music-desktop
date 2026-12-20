@@ -58,8 +58,8 @@
               <small :class="$style.duration">{{ item.song.interval || '–' }}</small>
               <div :class="$style.actions">
                 <common-netease-like-btn :music="item.song" compact ignore-tip data-queue-tip />
-                <button ignore-tip data-queue-tip :aria-label="$t('list__add_to')" @click="addSong(item)">
-                  <svg viewBox="0 0 512 512"><use xlink:href="#icon-add-2" /></svg>
+                <button ignore-tip data-queue-tip :aria-label="$t('list__collect')" @click="addSong(item)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-collect" /></svg>
                 </button>
                 <button v-if="!item.current" ignore-tip data-queue-tip :aria-label="$t('queue_remove')" @click="remove(item)">
                   <svg :class="$style.removeIcon" viewBox="0 0 212.982 212.982"><use xlink:href="#icon-delete" /></svg>
@@ -86,7 +86,7 @@
         <template v-else>
           <button v-if="menu.context" @click="jumpQueue(menu.key)">{{ $t('player__play') }}</button>
           <button v-if="!menu.current" @click="moveQueueRow(menu.key)">{{ $t('queue_next') }}</button>
-          <button v-if="menu.context" @click="addSong(menu)">{{ $t('list__add_to') }}</button>
+          <button v-if="menu.context" @click="addSong(menu)">{{ $t('list__collect') }}</button>
           <button v-if="downloadable" @click="download = true">{{ $t('list__download') }}</button>
           <button v-if="musicSdk[actionSong.source]?.getMusicDetailPageUrl" @click="handleOpenMusicDetail(0)">{{ $t('list__source_detail') }}</button>
           <button :class="$style.dislike" :disabled="hasDislike(actionSong)" @click="dislike">{{ $t('list__dislike') }}</button>

@@ -181,6 +181,7 @@ if (!process.versions.electron) {
         'player.isSavePlayTime': !!resume,
         'player.startupAutoPlay': resume === 'resume-auto',
         'list.addMusicLocationType': 'bottom',
+        'list.actionButtonsVisible': process.argv.includes('likes'),
       })
     }
     if (name === 'winMain_netease') console.log('mock', data.op, result.error || result.code || 'ok')
@@ -274,6 +275,7 @@ if (!process.versions.electron) {
       await js('rightClick([...document.querySelectorAll("#view .list-item")].find(el=>el.innerText.includes("Download test")))')
       const label = heart ? '以此歌曲开启心动模式' : '播放'
       await wait('findText("' + label + '")')
+      assert.ok(await js('findText("收藏")'))
       await js('findText("' + label + '").click()')
       await wait('songId()==="download_74" && navigator.mediaSession.playbackState === "playing"')
       assert.equal(await js('lxData.playMusicInfo.playSource'), heart ? 'heart' : 'list')
@@ -316,6 +318,19 @@ if (!process.versions.electron) {
       await wait('cloudRows().length === 1 && !document.querySelector("[role=dialog]")', 11000)
       await js('findText("心动播放").click()')
       await wait('likesBtn()?.ariaPressed === "true" && songId() === "wy_1" && out.length')
+      for (const [name, selector] of [
+        ['player', 'document.querySelector("#player button[aria-label=收藏]")'],
+        ['song', 'cloudRows()[0].querySelector("button[aria-label=收藏]")'],
+      ]) {
+        assert.equal(await js(selector + '.querySelector("use").getAttribute("xlink:href")'), '#icon-collect')
+        await js(selector + '.click()')
+        await wait('document.querySelector("[data-lx-modal] h2")?.textContent.startsWith("收藏") && document.querySelector(\'[data-lx-modal] button[aria-label="把该歌曲收藏到「我的收藏」"]\')')
+        await wait('!document.querySelector("[data-lx-modal] .animated")')
+        assert.equal(await js('document.querySelector("[data-lx-modal] button[aria-label=新建列表] use").getAttribute("xlink:href")'), '#icon-addTo')
+        await capture(wc, name + '-collect')
+        await js('document.querySelector("[data-lx-modal] header button").click()')
+        await wait('!document.querySelector("[data-lx-modal]")')
+      }
       const point = await hover('cloudRows()[0].querySelector("[data-netease-like]")')
       clickAt(point.x, point.y)
       await wait('likesBtn().ariaPressed === "false" && likedView().innerText.includes("还没有红心歌曲")')
@@ -462,20 +477,21 @@ if (!process.versions.electron) {
     const more = await hover('row(1).querySelector("[aria-label^=歌曲操作]")')
     clickAt(more.x, more.y)
     await wait('findText("下一首播放")')
-    assert.ok(await js('!findText("添加到...") && !findText("从队列移除")'))
+    assert.ok(await js('!findText("收藏") && !findText("从队列移除")'))
     await capture(wc, 'heart-more')
     keyboard('Escape')
     await wait('document.activeElement === row(1).querySelector("[aria-label^=歌曲操作]")')
     for (const [index, id] of [100, 101].entries()) {
       const target = `document.querySelector('#play-queue button[aria-label="歌曲操作 · 测试歌曲 ${id}"]').closest('[data-index]')`
       if (index === 0) {
-        await js(target + '.querySelector("[aria-label^=添加到]").click()')
+        assert.equal(await js(target + '.querySelector("button[aria-label=收藏] use").getAttribute("xlink:href")'), '#icon-collect')
+        await js(target + '.querySelector("[aria-label=收藏]").click()')
       } else {
         await js('rightClick(' + target + ')')
-        await wait('findText("添加到...")')
-        await js('findText("添加到...").click()')
+        await wait('findText("收藏")')
+        await js('findText("收藏").click()')
       }
-      const button = 'document.querySelector("[data-lx-modal] button[aria-label*=试听列表]")'
+      const button = 'document.querySelector(\'[data-lx-modal] button[aria-label="把该歌曲收藏到「试听列表」"]\')'
       await wait(button + '?.offsetWidth && !' + button + '.closest("[data-lx-modal]").querySelector(".animated")')
       await js(button + '.click()')
       await wait('document.querySelectorAll("#my-list .list-item").length === ' + (index + 1))
@@ -544,6 +560,12 @@ if (!process.versions.electron) {
     await js('clickKey("player__pic_tip")')
     await wait('detailMode()')
     await delay(700)
+    assert.equal(await js('document.querySelector("[data-detail-controls] button[aria-label=收藏] use").getAttribute("xlink:href")'), '#icon-collect')
+    await js('document.querySelector("[data-detail-controls] button[aria-label=收藏]").click()')
+    await wait('document.querySelector("[data-lx-modal] h2")?.textContent.startsWith("收藏") && !document.querySelector("[data-lx-modal] .animated")')
+    await capture(wc, 'detail-collect')
+    await js('document.querySelector("[data-lx-modal] header button").click()')
+    await wait('!document.querySelector("[data-lx-modal]")')
     await js('document.querySelector("[data-detail-controls] [data-queue-trigger]").click()')
     await wait('queue() && row(0)')
     await delay(300)
@@ -830,6 +852,25 @@ if (!process.versions.electron) {
     `)
     await wait('document.querySelectorAll("#my-list .list-item").length > 5')
     const snapshot = await js('songs()')
+    await js(`
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, bubbles: true }))
+      document.querySelectorAll('#my-list .list-item')[0].click()
+      document.querySelectorAll('#my-list .list-item')[1].click()
+      document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }))
+      true
+    `)
+    await wait('document.querySelectorAll("#my-list .list-item.active").length === 2')
+    for (const [action, title, target] of [
+      ['收藏', '收藏已选的 2 首歌曲到...', '把这些歌曲收藏到「我的收藏」'],
+      ['移动到...', '移动已选的 2 首歌曲到...', '把这些歌曲移动到「我的收藏」'],
+    ]) {
+      await command(0, action)
+      await wait(`document.querySelector('[data-lx-modal] h2')?.textContent.trim() === ${JSON.stringify(title)} && document.querySelector('[data-lx-modal] button[aria-label="${target}"]') && !document.querySelector('[data-lx-modal] .animated')`)
+      await capture(wc, action === '收藏' ? 'multiple-collect' : 'multiple-move')
+      await js('document.querySelector("[data-lx-modal] header button").click()')
+      await wait('!document.querySelector("[data-lx-modal]")')
+    }
+    await js('document.querySelectorAll("#my-list .list-item")[2].click()')
     await command(0, '播放')
     await playing(1)
     for (const index of [3, 3, 5]) await command(index, '稍后播放')
@@ -890,14 +931,14 @@ if (!process.versions.electron) {
     await wait('trackName(1) === "Song 6" && trackName(2) === "Song 4"')
     await js('rightClick(row(4))')
     await wait('findText("下一首播放")')
-    assert.ok(await js('findText("添加到...") && findText("从队列移除") && findText("播放")'))
+    assert.ok(await js('findText("收藏") && findText("从队列移除") && findText("播放")'))
     await capture(wc, 'ordinary-context')
     keyboard('Escape')
     await wait('!findText("下一首播放") && document.activeElement === rowSong(4)')
     const morePoint = await hover('row(4).querySelector("[aria-label^=歌曲操作]")')
     clickAt(morePoint.x, morePoint.y)
     await wait('findText("下一首播放")')
-    assert.ok(await js('!findText("添加到...") && !findText("从队列移除") && document.activeElement === findText("下一首播放")'))
+    assert.ok(await js('!findText("收藏") && !findText("从队列移除") && document.activeElement === findText("下一首播放")'))
     await delay(950)
     assert.equal(await js('visibleTip()'), '')
     await hover('row(4).querySelector("[aria-label=从队列移除]")')
@@ -913,13 +954,14 @@ if (!process.versions.electron) {
     }
     await wait('row(2)?.ariaCurrent === "true"')
     await js('rightClick(row(2))')
-    await wait('findText("添加到...")')
+    await wait('findText("收藏")')
     assert.ok(await js('!findText("下一首播放") && !findText("从队列移除")'))
     keyboard('Escape')
-    await wait('!findText("添加到...")')
+    await wait('!findText("收藏")')
     await hover('rowSong(2)')
-    const addPoint = await hover('row(2).querySelector("[aria-label^=添加到]")')
-    await wait('visibleTip() === "添加到..."')
+    const addPoint = await hover('row(2).querySelector("[aria-label=收藏]")')
+    await wait('visibleTip() === "收藏"')
+    await capture(wc, 'queue-collect-tip')
     clickAt(addPoint.x, addPoint.y)
     await wait('document.querySelector("[data-lx-modal] header button")')
     assert.equal(await js('visibleTip()'), '')

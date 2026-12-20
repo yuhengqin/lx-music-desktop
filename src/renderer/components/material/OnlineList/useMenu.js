@@ -62,7 +62,7 @@ export default ({
         disabled: !itemMenuControl.search,
       },
       {
-        name: t('list__add_to'),
+        name: t('list__collect'),
         action: 'addTo',
         disabled: !itemMenuControl.addTo,
       },

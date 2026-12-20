@@ -20,9 +20,9 @@ div(:class="$style.footerLeftControlBtns")
   common-toggle-play-mode-btn
   common-play-queue-btn
   common-netease-like-btn(:music="playMusicInfo.musicInfo")
-  button(:class="$style.footerLeftControlBtn" :aria-label="$t('player__add_music_to')" @click="isShowAddMusicTo = true")
-    svg(version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" space="preserve")
-      use(xlink:href="#icon-add-2")
+  button(:class="$style.footerLeftControlBtn" :aria-label="$t('list__collect')" @click="isShowAddMusicTo = true")
+    svg(version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" aria-hidden="true" space="preserve")
+      use(xlink:href="#icon-collect")
   common-list-add-modal(v-model:show="isShowAddMusicTo" :music-info="playMusicInfo.musicInfo")
 
 </template>
