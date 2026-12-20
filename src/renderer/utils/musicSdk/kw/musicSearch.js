@@ -79,6 +79,7 @@ export default {
 
       result.push({
         name: decodeName(info.SONGNAME),
+        versionHints: [info.SUBTITLE, info.ALIAS],
         singer: formatSinger(decodeName(info.ARTIST)),
         source: 'kw',
         // img = (info.album.name === '' || info.album.name === '空')

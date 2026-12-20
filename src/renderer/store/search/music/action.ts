@@ -3,10 +3,20 @@ import music from '@renderer/utils/musicSdk'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import { sortInsert, similar } from '@common/utils/common'
 
+import { groupSongs, hasVersionHint } from './groups'
 import { sources, maxPages, listInfos } from './state'
 
+interface SearchHit {
+  name: string
+  singer: string
+  source: LX.OnlineSource
+  songmid: string | number
+  versionHints?: unknown[]
+  edition?: string
+}
+
 interface SearchResult {
-  list: LX.Music.MusicInfo[]
+  list: SearchHit[]
   allPage: number
   limit: number
   total: number
@@ -45,7 +55,12 @@ const setLists = (results: SearchResult[], page: number, text: string): LX.Music
     pages.push(source.allPage)
     totals.push(source.total)
   }
-  list = deduplicationList(list.map(s => markRaw(toNewMusicInfo(s))))
+  const excluded = new Set<string>()
+  const songs = deduplicationList(list.map(raw => {
+    const song = markRaw(toNewMusicInfo(raw))
+    if (hasVersionHint(raw.versionHints, raw.edition)) excluded.add(song.id)
+    return song
+  }))
   let listInfo = listInfos.all
   listInfo.maxPage = Math.max(0, ...pages)
   const total = Math.max(0, ...totals)
@@ -53,7 +68,9 @@ const setLists = (results: SearchResult[], page: number, text: string): LX.Music
   else listInfo.total = limit * page
   // listInfo.limit = limit
   listInfo.page = page
-  listInfo.list = handleSortList(list, text)
+  const grouped = groupSongs(handleSortList(songs, text), excluded)
+  listInfo.groups = markRaw(grouped.groups)
+  listInfo.list = grouped.list
   if (text && !list.length && page == 1) listInfo.noItemLabel = window.i18n.t('no_item')
   else listInfo.noItemLabel = ''
   return listInfo.list
@@ -76,6 +93,7 @@ const setList = (datas: SearchResult, page: number, text: string): LX.Music.Musi
 export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
   let listInfo = listInfos[sourceId]
   if (!listInfo) return []
+  listInfo.groups = undefined
   listInfo.list = []
   listInfo.page = 0
   listInfo.maxPage = 0

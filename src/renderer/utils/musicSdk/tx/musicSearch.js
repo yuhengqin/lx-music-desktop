@@ -106,8 +106,9 @@ export default {
       }
       list.push({
         singer: formatSingerName(item.singer, 'name'),
-        // name: item.name + (item.title_extra ?? ''),
         name: item.title,
+        edition: item.title_extra,
+        versionHints: [item.name, item.subtitle],
         albumName,
         albumId,
         source: 'tx',

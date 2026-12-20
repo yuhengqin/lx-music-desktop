@@ -1,3 +1,4 @@
+import { getPlaybackSources } from './playbackSources'
 import { qualityList } from '@renderer/store'
 import { assertApiSupport } from '@renderer/store/utils'
 import musicSdk from '@renderer/utils/musicSdk'
@@ -22,7 +23,9 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
   //   const cachedInfo = await getOtherSourceFromStore(musicInfo.id)
   //   if (cachedInfo.length) return cachedInfo
   // }
-  const cached = otherSourceCache.get(musicInfo)
+  // 封面、歌词优先使用同组候选。指定平台的心动模式仍沿用下方的定向匹配。
+  const sources = !('progress' in musicInfo) && musicInfo.source !== 'local' ? getPlaybackSources(musicInfo) : undefined
+  const cached = sources ? sources.slice(1).map(item => item.song) : otherSourceCache.get(musicInfo)
   if (cached) {
     if (!targetSource) return cached
     const matches = cached.filter(song => song.source === targetSource)

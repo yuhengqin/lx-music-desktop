@@ -4,6 +4,8 @@ import { getListMusics, addListMusics } from '@renderer/store/list/action'
 import { addTempPlayList } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
 import { type Ref } from '@common/utils/vueTools'
+import { type SourceGroup } from '@renderer/store/search/music/groups'
+import { withPlaybackSources } from '@renderer/core/music/playbackSources'
 import { playList } from '@renderer/core/player'
 import { LIST_IDS } from '@common/constants'
 
@@ -11,6 +13,7 @@ export default ({ selectedList, props, removeAllSelect, emit }: {
   selectedList: Ref<LX.Music.MusicInfoOnline[]>
   props: {
     list: LX.Music.MusicInfoOnline[]
+    sourceGroups?: Map<string, SourceGroup>
   }
   removeAllSelect: () => void
   emit: (event: 'show-menu' | 'play-list' | 'togglePage', ...args: any[]) => void
@@ -19,7 +22,9 @@ export default ({ selectedList, props, removeAllSelect, emit }: {
   let clickIndex = -1
 
   const handlePlayMusic = async(index: number, single: boolean) => {
-    let targetSong = props.list[index]
+    const targetSong = props.list[index]
+    const group = props.sourceGroups?.get(targetSong.id)
+    if (group && !group.selected.quality) return
     const defaultListMusics = await getListMusics(defaultList.id)
     if (selectedList.value.length && !single) {
       await addListMusics(defaultList.id, [...selectedList.value])
@@ -29,17 +34,20 @@ export default ({ selectedList, props, removeAllSelect, emit }: {
     }
     let targetIndex = defaultListMusics.findIndex(s => s.id === targetSong.id)
     if (targetIndex > -1) {
-      playList(defaultList.id, targetIndex)
+      playList(defaultList.id, targetIndex, undefined, group?.playback)
     }
   }
 
   const handlePlayMusicLater = (index: number, single: boolean) => {
-    if (selectedList.value.length && !single) {
-      addTempPlayList(selectedList.value.map(s => ({ listId: LIST_IDS.PLAY_LATER, musicInfo: s })))
-      removeAllSelect()
-    } else {
-      addTempPlayList([{ listId: LIST_IDS.PLAY_LATER, musicInfo: props.list[index] }])
-    }
+    const multiple = selectedList.value.length && !single
+    const songs = multiple ? selectedList.value : [props.list[index]]
+    const items = songs.flatMap(song => {
+      const group = props.sourceGroups?.get(song.id)
+      if (group && !group.selected.quality) return []
+      return [{ listId: LIST_IDS.PLAY_LATER, musicInfo: withPlaybackSources(song, group?.playback) }]
+    })
+    if (items.length) addTempPlayList(items)
+    if (multiple) removeAllSelect()
   }
 
   const doubleClickPlay = (index: number) => {

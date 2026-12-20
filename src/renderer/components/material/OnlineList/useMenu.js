@@ -80,12 +80,13 @@ export default ({
   })
 
   const showMenu = (event, musicInfo) => {
-    heartTarget = musicInfo
+    const group = props.sourceGroups?.get(musicInfo.id)
+    heartTarget = group?.netease ?? musicInfo
     itemMenuControl.heart = selectedList.value.length < 2 && !!seedId(heartTarget)
     itemMenuControl.sourceDetail = !!musicSdk[musicInfo.source]?.getMusicDetailPageUrl
     // this.listMenu.itemMenuControl.play =
     //   this.listMenu.itemMenuControl.playLater =
-    itemMenuControl.download = assertApiSupport(musicInfo.source)
+    itemMenuControl.download = group ? !!group.selected.quality : assertApiSupport(musicInfo.source)
 
     itemMenuControl.dislike = !hasDislike(musicInfo)
 

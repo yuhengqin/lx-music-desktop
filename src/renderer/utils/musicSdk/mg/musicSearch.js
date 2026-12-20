@@ -176,6 +176,7 @@ export default {
         list.push({
           singer: formatSingerName(data.singerList),
           name: data.name,
+          versionHints: [data.subName, data.version],
           albumName: data.album,
           albumId: data.albumId,
           songmid: data.songId,

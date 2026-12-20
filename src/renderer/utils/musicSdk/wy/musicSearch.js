@@ -87,6 +87,7 @@ export default {
       return {
         singer: this.getSinger(item.ar),
         name: item.name,
+        versionHints: item.alia,
         albumName: item.al.name,
         albumId: item.al.id,
         source: 'wy',

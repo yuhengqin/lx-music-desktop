@@ -25,7 +25,7 @@
       </div>
       <div :class="$style.content">
         <div v-show="!noItem" ref="dom_listContent" :class="$style.content">
-          <base-virtualized-list v-if="actionButtonsVisible" ref="listRef" :list="list" key-name="id" :item-height="listItemHeight" container-class="scroll" content-class="list" @contextmenu.capture="handleListRightClick">
+          <base-virtualized-list ref="listRef" :list="list" :key-name="rowKey" :item-height="listItemHeight" container-class="scroll" content-class="list" @contextmenu.capture="handleListRightClick">
             <template #default="{ item, index }">
               <div
                 class="list-item" :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
@@ -33,45 +33,25 @@
               >
                 <div class="list-item-cell no-select num" style="flex: 0 0 5%;" @click.stop>{{ index + 1 }}</div>
                 <div class="list-item-cell auto name">
-                  <common-netease-like-btn :music="item" compact />
+                  <common-netease-like-btn :music="sourceGroups?.get(item.id)?.netease ?? item" compact />
                   <span class="select name" :aria-label="item.name">{{ item.name }}</span>
-                  <span v-if="item.meta._qualitys.flac24bit" class="no-select badge badge-theme-primary">{{ $t('tag__lossless_24bit') }}</span>
-                  <span v-else-if="item.meta._qualitys.ape || item.meta._qualitys.flac || item.meta._qualitys.wav" class="no-select badge badge-theme-primary">{{ $t('tag__lossless') }}</span>
-                  <span v-else-if="item.meta._qualitys['320k']" class="no-select badge badge-theme-secondary">{{ $t('tag__high_quality') }}</span>
-                  <span v-if="sourceTag" class="no-select badge badge-theme-tertiary">{{ item.source }}</span>
+                  <source-select
+                    v-if="sourceGroups?.has(item.id)" :group="sourceGroups.get(item.id)"
+                    @change="$emit('select-source', sourceGroups.get(item.id).id, $event)"
+                  />
+                  <template v-else>
+                    <span v-if="item.meta._qualitys.flac24bit" class="no-select badge badge-theme-primary">{{ $t('tag__lossless_24bit') }}</span>
+                    <span v-else-if="item.meta._qualitys.ape || item.meta._qualitys.flac || item.meta._qualitys.wav" class="no-select badge badge-theme-primary">{{ $t('tag__lossless') }}</span>
+                    <span v-else-if="item.meta._qualitys['320k']" class="no-select badge badge-theme-secondary">{{ $t('tag__high_quality') }}</span>
+                    <span v-if="sourceTag" class="no-select badge badge-theme-tertiary">{{ item.source }}</span>
+                  </template>
                 </div>
-                <div class="list-item-cell" style="flex: 0 0 22%;"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
-                <div class="list-item-cell" style="flex: 0 0 22%;"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
-                <div class="list-item-cell" style="flex: 0 0 9%;"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
-                <div class="list-item-cell" style="flex: 0 0 16%; padding-left: 0; padding-right: 0;">
-                  <material-list-buttons :index="index" :remove-btn="false" :download-btn="assertApiSupport(item.source)" :play-btn="checkApiSource ? assertApiSupport(item.source) : true" @btn-click="handleListBtnClick" />
+                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 22%' : '0 0 24%' }"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
+                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 22%' : '0 0 27%' }"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
+                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 9%' : '0 0 10%' }"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
+                <div v-if="actionButtonsVisible" class="list-item-cell" style="flex: 0 0 16%; padding-left: 0; padding-right: 0;">
+                  <material-list-buttons :index="index" :remove-btn="false" :download-btn="canPlay(item)" :play-btn="checkApiSource ? canPlay(item) : true" @btn-click="handleListBtnClick" />
                 </div>
-              </div>
-            </template>
-            <template #footer>
-              <div :class="$style.pagination">
-                <material-pagination :count="total" :limit="limit" :page="page" @btn-click="$emit('togglePage', $event)" />
-              </div>
-            </template>
-          </base-virtualized-list>
-          <base-virtualized-list v-else ref="listRef" :list="list" key-name="id" :item-height="listItemHeight" container-class="scroll" content-class="list" @contextmenu.capture="handleListRightClick">
-            <template #default="{ item, index }">
-              <div
-                class="list-item" :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
-                @click="handleListItemClick($event, index)" @contextmenu="handleListItemRightClick($event, index)"
-              >
-                <div class="list-item-cell no-select num" style="flex: 0 0 5%;" @click.stop>{{ index + 1 }}</div>
-                <div class="list-item-cell auto name">
-                  <common-netease-like-btn :music="item" compact />
-                  <span class="select name" :aria-label="item.name">{{ item.name }}</span>
-                  <span v-if="item.meta._qualitys.flac24bit" class="no-select badge badge-theme-primary">{{ $t('tag__lossless_24bit') }}</span>
-                  <span v-else-if="item.meta._qualitys.ape || item.meta._qualitys.flac || item.meta._qualitys.wav" class="no-select badge badge-theme-primary">{{ $t('tag__lossless') }}</span>
-                  <span v-else-if="item.meta._qualitys['320k']" class="no-select badge badge-theme-secondary">{{ $t('tag__high_quality') }}</span>
-                  <span v-if="sourceTag" class="no-select badge badge-theme-tertiary">{{ item.source }}</span>
-                </div>
-                <div class="list-item-cell" style="flex: 0 0 24%;"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
-                <div class="list-item-cell" style="flex: 0 0 27%;"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
-                <div class="list-item-cell" style="flex: 0 0 10%;"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
               </div>
             </template>
             <template #footer>
@@ -104,6 +84,7 @@
 import { clipboardWriteText } from '@common/utils/electron'
 import { assertApiSupport } from '@renderer/store/utils'
 import { ref } from '@common/utils/vueTools'
+import SourceSelect from './SourceSelect.vue'
 import useList from './useList'
 import useMenu from './useMenu'
 import usePlay from './usePlay'
@@ -113,6 +94,7 @@ import useMusicActions from './useMusicActions'
 import { appSetting } from '@renderer/store/setting'
 export default {
   name: 'MaterialOnlineList',
+  components: { SourceSelect },
   props: {
     list: {
       type: Array,
@@ -132,6 +114,7 @@ export default {
       type: Number,
       required: true,
     },
+    sourceGroups: Map,
     sourceTag: {
       type: Boolean,
       default: false,
@@ -145,8 +128,13 @@ export default {
       default: false,
     },
   },
-  emits: ['show-menu', 'play-list', 'togglePage'],
+  emits: ['select-source', 'show-menu', 'play-list', 'togglePage'],
   setup(props, { emit }) {
+    const rowKey = item => props.sourceGroups?.get(item.id)?.id ?? item.id
+    const canPlay = item => {
+      const group = props.sourceGroups?.get(item.id)
+      return group ? !!group.selected.quality : assertApiSupport(item.source)
+    }
     const actionButtonsVisible = appSetting['list.actionButtonsVisible']
     const rightClickSelectedIndex = ref(-1)
     const dom_listContent = ref(null)
@@ -270,7 +258,8 @@ export default {
       handleMenuClick,
 
       handleListRightClick,
-      assertApiSupport,
+      rowKey,
+      canPlay,
 
       isShowListAdd,
       isShowListAddMultiple,

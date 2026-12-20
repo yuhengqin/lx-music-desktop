@@ -51,6 +51,7 @@ export default {
       singer: decodeName(formatSingerName(rawData.Singers, 'name')),
       name: decodeName(`${rawData.OriSongName}${rawData.Suffix ? ` ${rawData.Suffix}` : ''}`),
       albumName: decodeName(rawData.AlbumName),
+      versionHints: [rawData.SongName, rawData.Subtitle],
       albumId: rawData.AlbumID,
       songmid: rawData.Audioid,
       albumAudioId: rawData.MixSongID,

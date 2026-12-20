@@ -117,7 +117,7 @@ export default {
       required: true,
     },
     keyName: {
-      type: String,
+      type: [String, Function],
       required: true,
     },
     list: {
@@ -150,7 +150,7 @@ export default {
           top,
           style: { position: 'absolute', left: 0, right: 0, top: top + 'px', height: props.itemHeight + 'px' },
           index,
-          key: item[props.keyName],
+          key: typeof props.keyName === 'function' ? props.keyName(item) : item[props.keyName],
         }
       })
       return list

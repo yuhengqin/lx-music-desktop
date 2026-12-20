@@ -52,6 +52,7 @@ const useKeyEvent = ({ handleSelectAllData, listRef }: {
 export default ({ props, listRef }: {
   props: {
     list: LX.Music.MusicInfoOnline[]
+    sourceGroups?: Map<string, { id: string }>
   }
   listRef: Ref<any>
 }) => {
@@ -104,7 +105,17 @@ export default ({ props, listRef }: {
     }
   }
 
-  watch(() => props.list, removeAllSelect)
+  watch([() => props.list, () => props.sourceGroups], ([list, groups], [previous, oldGroups]) => {
+    if (!selectedList.value.length) return
+    if (!groups || !oldGroups || list.length !== previous.length) { removeAllSelect(); return }
+    const updated = []
+    for (const song of selectedList.value) {
+      const next = list[previous.indexOf(song)]
+      if (!next || (groups.get(next.id)?.id ?? next.id) !== (oldGroups.get(song.id)?.id ?? song.id)) { removeAllSelect(); return }
+      updated.push(next)
+    }
+    selectedList.value = updated
+  })
 
   return {
     selectedList,

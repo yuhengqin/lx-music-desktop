@@ -5,6 +5,7 @@ import music from '@renderer/utils/musicSdk'
 
 export declare interface ListInfo {
   list: LX.Music.MusicInfo[]
+  groups?: Map<string, LX.Music.MusicInfoOnline[]>
   total: number
   page: number
   maxPage: number

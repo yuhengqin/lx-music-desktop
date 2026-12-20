@@ -14,6 +14,7 @@ import {
   setPlayListId,
 } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
+import { withPlaybackSources, type PlaybackSource } from '../music/playbackSources'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
 import { acceptCandidate, jumpOrdinary, ordinaryCandidate, queuePlan, queueRevision, resetQueue } from './playQueue'
 import { requestMsg } from '@renderer/utils/message'
@@ -216,7 +217,7 @@ export const playListById = (listId: string, id: string) => {
   if (index >= 0) playList(listId, index)
 }
 
-export const playList = (listId: string, index: number, resume?: ResumeProgress) => {
+export const playList = (listId: string, index: number, resume?: ResumeProgress, sources?: PlaybackSource[]) => {
   const music = getList(listId)[index]
   if (!music) return
   if (!resume) exitHeart(true)
@@ -225,7 +226,8 @@ export const playList = (listId: string, index: number, resume?: ResumeProgress)
   if (appSetting['player.isAutoCleanPlayedList'] || prevListId !== listId) clearPlayedList()
   clearTempPlayeList()
   resetQueue(music)
-  setPlayMusicInfo(listId, music)
+  const current = sources && !('progress' in music) && music.source !== 'local' ? withPlaybackSources(music, sources) : music
+  setPlayMusicInfo(listId, current)
   handlePlay(resume)
 }
 

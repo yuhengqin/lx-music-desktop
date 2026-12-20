@@ -5,10 +5,12 @@
       :page="listInfo.page"
       :limit="listInfo.limit"
       :total="listInfo.total"
-      :list="listInfo.list"
+      :list="results.list"
+      :source-groups="results.sourceGroups"
       :no-item="listInfo.noItemLabel"
       :source-tag="sourceId == 'all'"
       check-api-source
+      @select-source="selectSource"
       @toggle-page="handleTogglePage"
       @play-list="handlePlayList"
     />
@@ -33,6 +35,8 @@ const route = useRoute()
 const {
   listRef,
   listInfo,
+  results,
+  selectSource,
   search,
   handlePlayList,
 } = useList()
