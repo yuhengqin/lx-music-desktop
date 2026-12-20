@@ -233,7 +233,8 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 1. **手动插播 `tempPlayList`**（仅 `getNextPlayMusicInfo()` 与 `playNext()`）。
 2. **心动模式活跃会话。** `active` 和 `exhausted` 都能继续播放。上一首沿心动历史回退，下一首和预加载优先走回退后可前进的历史，再选仍可播放的新候选。
 3. **退出收尾。** 判断 `exiting.value`，不要求当前来源为 `heart`。例如在 R3 之后插播 X 并退出，X 播完才恢复原列表。
-   - 预览在历史副本上过滤失效项和计算随机下一轮。只允许缓存随机候选，不能清理实际历史、改变位置、结束会话或停播。
+   - **预加载只读。** 插播队列为空时，`getNextPlayMusicInfo()` 按 `exiting.value` 计算恢复候选，无候选时返回 `null`。随机模式可以缓存候选供实际切歌复用。预览不得修改 `playedList`、`playInfo` 中的播放位置或心动会话状态，也不得停止播放。
+   - 基线 `84b46381` 的选曲逻辑会调用 `removePlayedList()` 移除失效历史，也会在随机轮次耗尽时通过过滤逻辑调用 `clearPlayedList()`。当前的[选曲逻辑](../src/renderer/core/player/action.ts)和[过滤逻辑](../src/renderer/core/player/utils.ts)仅在局部历史副本上跳过失效项、计算下一轮候选，实际切歌时再提交历史变更。
    - `playNext()` / `playPrev()` 在实际切歌时才提交恢复结果。没有原列表或原列表已删除时停止。
 4. **普通播放列表 `playInfo.playerListId` 非空检查**。
 5. **普通播放逻辑。** 手动前后切歌时，除随机模式外均按列表循环选择。自然结束按[退出与恢复](#退出与恢复)中的模式处理。
@@ -243,7 +244,8 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 ### 播放事件与历史提交
 
 - **按资源校验播放编号。** 方案中的 `playAttemptId` 对应 `attempts.current`。新播放尝试递增编号，并将当次值传给资源和回调。停止后资源失效。在异步设置输出设备后、写入播放地址前再次核对元素、资源编号和当前播放尝试。
-  - [播放器插件](../src/renderer/plugins/player/index.ts)为每次加载创建独立音频元素。[事件桥接](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)在分发成功、失败、结束及关联状态事件前校验资源和播放编号。
+  - [播放器插件](../src/renderer/plugins/player/index.ts) 在 `setResource(src, attempt, isCurrent)` 中为每次加载创建独立音频元素并绑定播放编号，`setStop()` 时将 `activeResourceAttemptId` 置为 `null`。事件保留所属资源加载时的编号，不能在回调执行时用最新编号替代。
+  - **先校验，再分发。** [usePlayerEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts) 在向 [appEvent.ts](../src/renderer/event/appEvent.ts) 分发任何关联事件前，先确认资源编号仍有效且与当前播放尝试一致。旧资源的整组事件直接丢弃，包括 `playing` 对应的 `playerPlaying` 和 `play`、`error` 对应的 `error` 和 `playerError`，以及 `ended` 对应的 `playerEnded`。有效编号作为可选尾参传给 `playerPlaying(attemptId)`、`playerError(errCode, attemptId)` 和 `playerEnded(attemptId)`，避免旧事件改变播放状态或触发额外切歌。
   - 取源、延迟切歌、加载超时与缓冲超时都捕获播放编号，回调时检查是否仍为当前尝试。`playerEnded` 按编号防重，下一次有效 `playing` 允许同一资源重播后再次结束。
   - `pending.attempt` 匹配且本次尚未提交时写入历史，`lastCommitted` 防止暂停恢复、缓冲恢复重复追加。历史前进或回退只移动游标，不发起新推荐。
   - 新歌失败不写入历史。此时按上一首，从上次成功播放的位置向前找。新种子尚未成功时，历史可为空。
@@ -344,7 +346,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [主进程请求封装](../src/common/utils/request.ts) | 复用全局代理配置；网易云调用层显式传 `{ retryNum: 0, maxRedirect: 0 }` 并自行处理响应解析 |
 | [IPC 名称](../src/common/ipcNames.ts)、[主窗口事件注册](../src/main/modules/winMain/rendererEvent/index.ts)、[渲染进程 IPC](../src/renderer/utils/ipc.ts) | 增加专用账号、红心随机取种及推荐（含补全）操作 |
 | [播放器核心](../src/renderer/core/player/action.ts)、[选曲过滤](../src/renderer/core/player/utils.ts)、[状态](../src/renderer/store/player/state.ts)、[状态更新](../src/renderer/store/player/action.ts)、[类型](../src/renderer/types/player.d.ts) | 播放来源、预览与实际切歌、退出恢复、随机历史、取源和错误跳过 |
-| [播放器插件](../src/renderer/plugins/player/index.ts)、[播放器事件桥接](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)、[应用事件](../src/renderer/event/appEvent.ts) | 为音频元素绑定播放编号，在分发事件前校验来源，防止过期事件触发切歌 |
+| [播放器插件](../src/renderer/plugins/player/index.ts)、[播放器事件桥接](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)、[应用事件](../src/renderer/event/appEvent.ts) | 按资源绑定并透传 `playAttemptId`，在分发 `playerPlaying`、`playerError`、`playerEnded` 及关联的 `play`、`error` 前校验编号 |
 | [预加载](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts)、[播放事件](../src/renderer/core/useApp/usePlayer/usePlayer.ts)、[错误处理](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts)、[定时停止](../src/renderer/core/player/timeoutStop.ts) | 预览失效、普通历史保护、错误计数和停止时中止准备与补充 |
 | [进度保存](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts)、[列表监听](../src/renderer/core/useApp/usePlayer/useWatchList.ts) | 保护原播放进度，避免收藏误切歌，校验缓冲超时回调 |
 | [音频设备](../src/renderer/core/useApp/usePlayer/useMediaDevice.ts)、[系统媒体信息](../src/renderer/core/useApp/usePlayer/useMediaSessionInfo.ts) | 避免过期设备选择覆盖新选择，清空播放时同步清理系统媒体信息 |
@@ -384,8 +386,10 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 
 ### 阶段四　播放器集成
 
-- [x] 播放来源、原列表位置和进度保护已接入。覆盖空播、当前曲目、下载项、指定单曲和两种歌单入口。
-- [x] 播放事件分发前校验编号，覆盖旧资源成功、失败、结束和超时回调。退出预览不清理历史或提交恢复，包含随机历史存在失效项、轮次耗尽和原列表删除。
+- [x] 用 `playMusicInfo.playSource` 区分播放来源。`useWatchList`、`usePlayProgress`、`usePlayer` 和播放器 `action.ts` 通过 `isVirtualPlay()` 保护原列表位置、进度和随机历史。`usePreloadNextMusic` 监听会话和退出状态变化，使旧预览失效。
+- [x] 在 `plugins/player/index.ts` 绑定资源的 `playAttemptId`，在 `usePlayerEvent.ts` 分发前校验，向 `appEvent.ts` 透传有效编号。确认旧资源的成功、错误和结束事件均不能改变新曲目的状态、历史或队列。
+- [x] 支持从当前歌曲、已下载的网易云歌曲、指定单曲和歌单启动。歌单入口优先沿用歌单内符合条件的当前歌曲，否则随机选种。空播时从本人红心歌单随机选种。
+- [x] 在 `exiting` 下隔离 `getNextPlayMusicInfo()` 的候选计算与历史清理。验证预加载不调用 `removePlayedList()` 或 `clearPlayedList()`，不改变播放位置与会话状态。插播结束后由实际切歌提交恢复。
 - [x] 取源、音频加载及缓冲跳过共用失败计数。拦截真实歌曲的音频加载，连续三首失败后停止自动跳过，手动切歌成功后恢复。
 - [x] 在五种普通模式中验证进入、退出和恢复。覆盖插播 X 后退出、X 播完再恢复、切回同一模式使预加载失效、收藏不打断歌曲、不覆盖原播放记录。
 
@@ -416,6 +420,11 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [audio.test.cjs](../tests/heart-mode/audio.test.cjs) | 设备继承、失败重试、切换与迟到请求、下载文件 URL 和换源 |
 | [cover.test.cjs](../tests/heart-mode/cover.test.cjs) | 400,000 和 400,001 字节边界、特殊文件名、跨目录同名音频的不同大封面、同名 JPG 与 PNG、无封面 |
 | [electron.cjs](../tests/heart-mode/electron.cjs) | 窗口交互与重启、队列添加后持久化、开放 API、系统停止后恢复、空播及活跃会话重新选种时换号、曲尾退出与换批、两种播放来源的下载大封面 |
+
+[playback.test.cjs](../tests/heart-mode/playback.test.cjs) 对以下两组场景检查事件顺序和播放状态。
+
+- **迟到事件。** 从 A 切到 B 后，模拟 A 的 `playing`、`error`、`ended` 和超时回调迟到。断言不分发 A 的 `playerPlaying`、`play`、`error`、`playerError`、`playerEnded`，B 的播放状态、历史、失败计数和队列保持不变。B 连续收到两次 `ended` 时只切歌一次。
+- **退出预览。** 分别构造随机历史含已删除歌曲、随机轮次耗尽、原末曲已删除但仍有后续历史、原列表已删除的场景。在 `exiting` 下连续预览三次，断言 `playedList`、`playInfo`、`exiting.value` 和 `playMusicInfo` 与预览前一致。实际切歌时才恢复原列表或按规则停止。
 
 ### 验收记录
 
