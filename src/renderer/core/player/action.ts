@@ -1,4 +1,5 @@
 import { watch } from '@common/utils/vueTools'
+import { savePlayProgress } from '@renderer/store/player/playProgress'
 import { isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
 import { attempts, isVirtualPlay, isPlay, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
@@ -238,6 +239,13 @@ const handleToggleStop = () => {
   clearPlayedList()
   setPlayMusicInfo(null, null)
   resetQueue(null)
+}
+
+export const clearPlayQueue = () => {
+  if (session.value) return
+  clearTempPlayeList()
+  handleToggleStop()
+  savePlayProgress(null)
 }
 
 export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | null> => {

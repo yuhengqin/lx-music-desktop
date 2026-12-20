@@ -17,8 +17,9 @@ export default () => {
   let collect = false
 
   const updateCollectStatus = async() => {
-    let status = !!playMusicInfo.musicInfo && await checkListExistMusic(loveList.id, playMusicInfo.musicInfo.id)
-    if (collect == status) return false
+    const music = playMusicInfo.musicInfo
+    const status = !!music && await checkListExistMusic(loveList.id, music.id)
+    if (music !== playMusicInfo.musicInfo || collect === status) return false
     collect = status
     return true
   }
@@ -31,7 +32,27 @@ export default () => {
   }
   const handleStop = () => {
     // 系统停止可能保留当前歌曲，托盘和任务栏仍可恢复播放。
-    sendPlayerStatus({ status: 'stoped', name: musicInfo.name })
+    if (playMusicInfo.musicInfo) {
+      sendPlayerStatus({ status: 'stoped', name: musicInfo.name })
+      return
+    }
+    collect = false
+    sendPlayerStatus({
+      status: 'stoped',
+      collect,
+      name: '',
+      singer: '',
+      albumName: '',
+      picUrl: '',
+      progress: 0,
+      duration: 0,
+      lyric: '',
+      tlyric: '',
+      rlyric: '',
+      lxlyric: '',
+      lyricLineText: '',
+      lyricLineAllText: '',
+    })
   }
   const handleError = () => {
     sendPlayerStatus({ status: 'error' })

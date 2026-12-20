@@ -194,7 +194,7 @@ export const getLastStartInfo = async() => {
   return rendererInvoke<string, string | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_data, DATA_KEYS.lastStartInfo)
 }
 
-export const savePlayInfo = (playInfo: LX.Player.SavedPlayInfo) => {
+export const savePlayInfo = (playInfo: LX.Player.SavedPlayInfo | null) => {
   rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.save_data, {
     path: DATA_KEYS.playInfo,
     data: playInfo,

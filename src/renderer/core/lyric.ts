@@ -46,29 +46,13 @@ export const sendDesktopLyricInfo = (info: LX.DesktopLyric.LyricActions, transfe
 const handleDesktopLyricMessage = (action: LX.DesktopLyric.WinMainActions) => {
   switch (action) {
     case 'get_info':
-      sendDesktopLyricInfo({
-        action: 'set_info',
-        data: {
-          id: musicInfo.id,
-          singer: musicInfo.singer,
-          name: musicInfo.name,
-          album: musicInfo.album,
-          lrc: musicInfo.lrc,
-          tlrc: musicInfo.tlrc,
-          rlrc: musicInfo.rlrc,
-          lxlrc: musicInfo.lxlrc,
-          // pic: musicInfo.pic,
-          isPlay: isPlay.value,
-          line: lyric.line,
-          played_time: getCurrentTime(),
-        },
-      })
+      sendInfo()
       break
     case 'get_status':
       sendDesktopLyricInfo({
         action: 'set_status',
         data: {
-          isPlay: isPlay.value,
+          isPlay: musicInfo.id != null && isPlay.value,
           line: lyric.line,
           played_time: getCurrentTime(),
         },
@@ -218,8 +202,8 @@ export const pause = () => {
 export const stop = () => {
   lrc.setLyric('')
   sendDesktopLyricInfo({ action: 'set_stop' })
-  // setLines([])
   setText('', 0)
+  if (!musicInfo.id) sendInfo()
 }
 
 export const sendInfo = () => {
@@ -235,7 +219,7 @@ export const sendInfo = () => {
       rlrc: musicInfo.rlrc,
       lxlrc: musicInfo.lxlrc,
       // pic: musicInfo.pic,
-      isPlay: isPlay.value,
+      isPlay: musicInfo.id != null && isPlay.value,
       line: lyric.line,
       played_time: getCurrentTime(),
     },

@@ -1,5 +1,20 @@
+import { throttle } from '@common/utils'
+import { savePlayInfo } from '@renderer/utils/ipc'
 import { reactive } from '@common/utils/vueTools'
 import { formatPlayTime2 } from '@common/utils/common'
+
+// 普通播放进度合并写入。主动清空时立即删除恢复记录，旧定时器不能再写回上一首。
+let pending: LX.Player.SavedPlayInfo | null = null
+const flushProgress = throttle(() => {
+  if (pending) savePlayInfo(pending)
+  pending = null
+}, 2000)
+
+export const savePlayProgress = (info: LX.Player.SavedPlayInfo | null) => {
+  pending = info
+  if (info) flushProgress()
+  else savePlayInfo(null)
+}
 
 export const playProgress = reactive({
   nowPlayTime: 0,

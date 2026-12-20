@@ -1,16 +1,12 @@
 import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import { formatPlayTime2, getRandom } from '@common/utils/common'
-import { throttle } from '@common/utils'
-import { savePlayInfo } from '@renderer/utils/ipc'
 import { onTimeupdate, getCurrentTime, getDuration, setCurrentTime, onVisibilityChange } from '@renderer/plugins/player'
-import { playProgress, setNowPlayTime, setMaxplayTime } from '@renderer/store/player/playProgress'
+import { playProgress, savePlayProgress, setNowPlayTime, setMaxplayTime } from '@renderer/store/player/playProgress'
 import { attempts, isVirtualPlay, musicInfo, playMusicInfo, playInfo } from '@renderer/store/player/state'
 // import { getList } from '@renderer/store/utils'
 import { appSetting } from '@renderer/store/setting'
 import { playNext } from '@renderer/core/player'
 import { updateListMusics } from '@renderer/store/list/action'
-
-const delaySavePlayInfo = throttle(savePlayInfo, 2000)
 
 export default () => {
   let restorePlayTime = 0
@@ -80,6 +76,8 @@ export default () => {
   }
 
   const handleStop = () => {
+    clearBufferTimeout()
+    restorePlayTime = 0
     setNowPlayTime(0)
     setMaxplayTime(0)
   }
@@ -128,42 +126,26 @@ export default () => {
     clearBufferTimeout()
   }
 
+  const saveProgress = () => {
+    if (isVirtualPlay(playMusicInfo) || !playMusicInfo.listId) return
+    savePlayProgress({
+      time: playProgress.nowPlayTime,
+      maxTime: playProgress.maxPlayTime,
+      listId: playMusicInfo.listId,
+      index: playInfo.playIndex,
+    })
+  }
   const handleSetPlayInfo = () => {
-    // restorePlayTime = playProgress.nowPlayTime
     setCurrentTime(restorePlayTime = playProgress.nowPlayTime)
-    // setMaxplayTime(playProgress.maxPlayTime)
     handlePause()
-    if (!isVirtualPlay(playMusicInfo) && playMusicInfo.listId) {
-      delaySavePlayInfo({
-        time: playProgress.nowPlayTime,
-        maxTime: playProgress.maxPlayTime,
-        listId: playMusicInfo.listId,
-        index: playInfo.playIndex,
-      })
-    }
+    saveProgress()
   }
 
   watch(() => playProgress.nowPlayTime, (newValue, oldValue) => {
     if (Math.abs(newValue - oldValue) > 2) window.app_event.activePlayProgressTransition()
-    if (appSetting['player.isSavePlayTime'] && !isVirtualPlay(playMusicInfo) && playMusicInfo.listId) {
-      delaySavePlayInfo({
-        time: newValue,
-        maxTime: playProgress.maxPlayTime,
-        listId: playMusicInfo.listId,
-        index: playInfo.playIndex,
-      })
-    }
+    if (appSetting['player.isSavePlayTime']) saveProgress()
   })
-  watch(() => playProgress.maxPlayTime, maxPlayTime => {
-    if (!isVirtualPlay(playMusicInfo) && playMusicInfo.listId) {
-      delaySavePlayInfo({
-        time: playProgress.nowPlayTime,
-        maxTime: maxPlayTime,
-        listId: playMusicInfo.listId,
-        index: playInfo.playIndex,
-      })
-    }
-  })
+  watch(() => playProgress.maxPlayTime, saveProgress)
 
   // window.app_event.on('play', handlePlay)
   window.app_event.on('pause', handlePause)

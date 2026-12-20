@@ -28,7 +28,6 @@ const ordinary = shallowReactive({
   shuffled: [] as string[],
   nextRound: [] as string[],
   lastRound: [] as string[],
-  cleared: false,
 })
 export const originalMusicId = () => ordinary.anchor
 
@@ -74,7 +73,6 @@ export const resetQueue = (music: Music | null) => {
   ordinary.sourceOrder = music ? getList(playInfo.playerListId).map(m => m.id) : []
   ordinary.order = []
   ordinary.removed = new Set()
-  ordinary.cleared = false
   prepareRounds()
   resetInsertions()
 }
@@ -163,7 +161,7 @@ const ordinaryPlan = () => {
   const original = exiting.value
   const anchor = ordinary.anchor
   const list = getList(playInfo.playerListId)
-  const source = list.filter(m => !ordinary.removed.has(m.id) && (!ordinary.cleared || m.id === anchor))
+  const source = list.filter(m => !ordinary.removed.has(m.id))
   const playable = (m: Music) => 'progress' in m ? m.isComplate : !dislikeInfo.rules || !hasDislike(m)
   const available = source.filter(playable)
   const ids = new Set(available.map(m => m.id))
@@ -185,13 +183,13 @@ const ordinaryPlan = () => {
   const current = index >= 0 && ids.has(ordered[index].id) ? ordered[index] : null
   const virtual = playMusicInfo.isTempPlay || (original && playMusicInfo.musicInfo?.id !== anchor)
   const past = before.map(listRow)
-  if (virtual && current && !ordinary.cleared) past.push(listRow(current))
+  if (virtual && current) past.push(listRow(current))
   const pending = insertTemps(rest.map(listRow))
   const round = random && !rest.length ? inOrder(ordinary.nextRound, available) : []
   if (round.length > 1 && round[0].id === anchor) round.push(round.shift()!)
   const choose = (next: boolean, automatic: boolean) => {
     if (next && pending[0]?.item.isTempPlay) return { item: pending[0].item }
-    if (!available.length || ordinary.cleared) return { item: null, stop: !ordinary.cleared }
+    if (!available.length) return { item: null, stop: true }
     if (automatic && mode === 'none') return { item: null }
     // 心动退出时原曲和旧位置均已失效，只能沿已有历史恢复，不能把随机待播当成历史。
     if (random && original && index < 0 && anchor === original.musicId && !list[original.index]) {
@@ -266,16 +264,6 @@ export const acceptCandidate = ({ plan, rollover, rewind }: ReturnType<typeof or
 }
 export const jumpOrdinary = (music: Music) => {
   ordinary.anchor = music.id
-  ordinary.cleared = false
-}
-
-export const clearPending = () => {
-  if (session.value) return
-  clearTempPlayeList()
-  ordinary.cleared = true
-  if (playMusicInfo.isTempPlay || exiting.value) ordinary.anchor = null
-  exiting.value = null
-  resetInsertions()
 }
 
 const arrangeInsertions = (pending: QueueRow[]) => {

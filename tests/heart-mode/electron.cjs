@@ -8,9 +8,11 @@ const { setTimeout: delay } = require('node:timers/promises')
 if (!process.versions.electron) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
   try {
-    const resumeDir = fs.mkdtempSync(path.join(root, 'lx-heart-'))
-    for (const pass of ['likes', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'start', 'restart']) {
-      const dir = pass.startsWith('resume-') ? resumeDir : ['queue', 'likes'].includes(pass) ? fs.mkdtempSync(path.join(root, 'lx-heart-')) : root
+    const profiles = new Map()
+    for (const pass of ['likes', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'queue-restart', 'start', 'restart']) {
+      const group = pass === 'restart' ? 'start' : pass.split('-')[0]
+      if (!profiles.has(group)) profiles.set(group, fs.mkdtempSync(path.join(root, 'lx-heart-')))
+      const dir = profiles.get(group)
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 90000, env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_HEART_DIR: dir }, stdio: 'inherit' })
@@ -178,8 +180,8 @@ if (!process.versions.electron) {
         'download.enable': true,
         'player.waitPlayEndStop': false,
         'player.togglePlayMethod': 'listLoop',
-        'player.isSavePlayTime': !!resume,
-        'player.startupAutoPlay': resume === 'resume-auto',
+        'player.isSavePlayTime': !!resume || process.argv.includes('queue'),
+        'player.startupAutoPlay': resume === 'resume-auto' || process.argv.includes('queue-restart'),
         'list.addMusicLocationType': 'bottom',
         'list.actionButtonsVisible': process.argv.includes('likes'),
       })
@@ -387,6 +389,24 @@ if (!process.versions.electron) {
       return
     }
     if (resume) return checkResume({ wc, js, wait, openQueue, open })
+    if (process.argv.includes('queue-restart')) {
+      assert.equal((await js('defaultSongs()')).length, 1200)
+      assert.equal(await js('require("electron").ipcRenderer.invoke("winMain_get_data","playInfo")'), null)
+      await openQueue()
+      await wait('findText("发现音乐") && findText("清空")?.disabled')
+      assert.ok(await js('!songId() && !out.length && !navigator.mediaSession.metadata'))
+      const win = BrowserWindow.fromWebContents(wc)
+      win.setResizable(true)
+      win.setContentSize(740, 510)
+      const theme = require('../../src/common/theme/index.json').find(t => t.id === 'black').config
+      await js('setTheme(' + JSON.stringify({ ...theme.themeColors, ...theme.extInfo }) + '); i18n.setLanguage("en-us")')
+      await wait('findText("Discover music") && findText("Clear")?.disabled')
+      await delay(400)
+      assert.ok(await js('queue().scrollWidth <= queue().clientWidth && queue().scrollHeight <= queue().clientHeight'))
+      await capture(wc, 'playlist-empty-dark')
+      console.log('PASS empty playlist after restart with autoplay enabled')
+      return
+    }
     if (process.argv.includes('queue')) return checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, hover, open, playDownload })
     if (restart) {
       await wait('accountButton()?.textContent.trim() === "LX Test"')
@@ -477,7 +497,7 @@ if (!process.versions.electron) {
     const more = await hover('row(1).querySelector("[aria-label^=歌曲操作]")')
     clickAt(more.x, more.y)
     await wait('findText("下一首播放")')
-    assert.ok(await js('!findText("收藏") && !findText("从队列移除")'))
+    assert.ok(await js('!findText("收藏") && !findText("从播放列表移除")'))
     await capture(wc, 'heart-more')
     keyboard('Escape')
     await wait('document.activeElement === row(1).querySelector("[aria-label^=歌曲操作]")')
@@ -642,7 +662,7 @@ if (!process.versions.electron) {
     await js(`
       const http = require('node:http')
       const request = http.request
-      http.request = (opt, cb) => request({ hostname:'127.0.0.1', port:${server.address().port}, path:'/', method:'POST' }, cb)
+      http.request = require('node:https').request = (opt, cb) => request({ hostname:'127.0.0.1', port:${server.address().port}, path:'/', method:'POST' }, cb)
       location.hash = '#/songList/detail?source=wy&id=17'
     `)
     await wait('findText("心动播放")')
@@ -752,7 +772,7 @@ if (!process.versions.electron) {
       await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
       await openQueue()
       await wait('rowSong(1)?.innerText.includes("测试歌曲 101")')
-      await js('row(1).querySelector("[aria-label=从队列移除]").click()')
+      await js('row(1).querySelector("[aria-label=从播放列表移除]").click()')
       await wait('rowSong(1)?.innerText.includes("测试歌曲 102")')
       await pauseAt(17)
       assert.equal((await read('heartQueue')).queue.length, 28)
@@ -827,7 +847,10 @@ if (!process.versions.electron) {
       await js('findText("' + action + '").click()')
     }
     await openQueue()
-    await wait('queue().innerText.includes("播放队列为空")')
+    await wait('queue().innerText.includes("播放列表空空如也") && findText("发现音乐")')
+    assert.ok(await js('findText("清空").disabled && queueButton().ariaLabel === "播放列表"'))
+    await js('findText("清空").click()')
+    assert.ok(!await js('document.querySelector("[data-lx-modal]")'))
     await delay(200)
     await hover('queue().querySelector("h2")')
     await delay(950)
@@ -877,7 +900,7 @@ if (!process.versions.electron) {
     await openQueue()
     await wait('trackName(1) === "Song 4" && trackName(2) === "Song 4" && trackName(3) === "Song 6"')
     await delay(200)
-    assert.ok(await js('!queue().querySelector("[title]") && !row(0).querySelector("[aria-label=从队列移除]")'))
+    assert.ok(await js('!queue().querySelector("[title]") && !row(0).querySelector("[aria-label=从播放列表移除]")'))
     assert.ok(await js('!rowPlay(2).querySelector("svg").getBoundingClientRect().width && rowPlay(2).innerText === "03"'))
     await hover('rowSong(4).querySelector("small")')
     await wait('visibleTip() === rowSong(4).querySelector("small").textContent.trim()')
@@ -900,8 +923,8 @@ if (!process.versions.electron) {
     clickAt(songPoint.x, songPoint.y)
     await wait('rowSong(2).ariaPressed === "true"')
     assert.equal(await js('songId()'), 'wy_1')
-    const removePoint = await hover('row(2).querySelector("[aria-label=从队列移除]")')
-    await wait('visibleTip() === "从队列移除"')
+    const removePoint = await hover('row(2).querySelector("[aria-label=从播放列表移除]")')
+    await wait('visibleTip() === "从播放列表移除"')
     await capture(wc, 'queue-remove-tip')
     clickAt(removePoint.x, removePoint.y)
     await wait('trackName(2) === "Song 6"')
@@ -931,17 +954,17 @@ if (!process.versions.electron) {
     await wait('trackName(1) === "Song 6" && trackName(2) === "Song 4"')
     await js('rightClick(row(4))')
     await wait('findText("下一首播放")')
-    assert.ok(await js('findText("收藏") && findText("从队列移除") && findText("播放")'))
+    assert.ok(await js('findText("收藏") && findText("从播放列表移除") && findText("播放")'))
     await capture(wc, 'ordinary-context')
     keyboard('Escape')
     await wait('!findText("下一首播放") && document.activeElement === rowSong(4)')
     const morePoint = await hover('row(4).querySelector("[aria-label^=歌曲操作]")')
     clickAt(morePoint.x, morePoint.y)
     await wait('findText("下一首播放")')
-    assert.ok(await js('!findText("收藏") && !findText("从队列移除") && document.activeElement === findText("下一首播放")'))
+    assert.ok(await js('!findText("收藏") && !findText("从播放列表移除") && document.activeElement === findText("下一首播放")'))
     await delay(950)
     assert.equal(await js('visibleTip()'), '')
-    await hover('row(4).querySelector("[aria-label=从队列移除]")')
+    await hover('row(4).querySelector("[aria-label=从播放列表移除]")')
     await delay(950)
     assert.equal(await js('visibleTip()'), '')
     await capture(wc, 'ordinary-menu')
@@ -955,7 +978,7 @@ if (!process.versions.electron) {
     await wait('row(2)?.ariaCurrent === "true"')
     await js('rightClick(row(2))')
     await wait('findText("收藏")')
-    assert.ok(await js('!findText("下一首播放") && !findText("从队列移除")'))
+    assert.ok(await js('!findText("下一首播放") && !findText("从播放列表移除")'))
     keyboard('Escape')
     await wait('!findText("收藏")')
     await hover('rowSong(2)')
@@ -1046,27 +1069,136 @@ if (!process.versions.electron) {
     await js('clickKey("player__next")')
     await playing(({ 1: 3, 3: 2, 2: 4 })[predicted] ?? predicted % 1200 + 1)
     await open('心动模式')
-    await wait('queue()?.ariaLabel === "心动队列" && row(1) && !document.querySelector("[data-lx-modal]")', 15000)
+    await wait('queue()?.ariaLabel === "心动列表" && row(1) && !document.querySelector("[data-lx-modal]")', 15000)
+    assert.ok(!await js('findText("清空")'))
     await js('findText("退出心动模式").click()')
-    await wait('queue()?.ariaLabel === "播放队列"')
-    await js('queue().querySelector("[aria-label=更多]").click()')
-    await wait('findText("清空待播")')
-    await js('findText("清空待播").click()')
-    await wait('queue().innerText.includes("播完停止") && row(0) && !row(1)')
-    await end(null)
+    // 面板标题先于虚拟列表更新，等普通曲目重新定位后再比较取消前后的列表。
+    await wait('queue()?.ariaLabel === "播放列表" && queue().querySelector("[aria-current=true]") && !queue().innerText.includes("测试歌曲")')
+    const { port1, port2 } = new (require('electron').MessageChannelMain)()
+    let lyricInfo
+    port1.on('message', ({ data }) => {
+      if (data.action === 'set_info') lyricInfo = data.data
+    })
+    port1.start()
+    wc.postMessage('winMain_process_new_desktop_lyric_client', null, [port2])
+    port1.postMessage({ action: 'get_info' })
+    await wait(() => !!lyricInfo?.id)
+    const askClear = async() => {
+      await js('findText("清空").focus()')
+      keyboard('Enter')
+      await wait('document.querySelector("[role=dialog]")?.ariaLabel === "清空播放列表？" && document.activeElement === findText("取消")')
+      assert.deepEqual(await js('[...document.querySelectorAll("[role=dialog] button")].map(el => el.innerText)'), ['取消', '确认'])
+    }
+    const confirmClear = async() => {
+      await askClear()
+      await js('findText("确认").click()')
+      await wait('!document.querySelector("[data-lx-modal]") && findText("清空")?.disabled && document.activeElement === findText("发现音乐")')
+      await wait('!songId() && !navigator.mediaSession.metadata && navigator.mediaSession.playbackState === "none"')
+      assert.ok(await js('!lxData.musicInfo.pic && !lxData.musicInfo.lrc && !row(0) && !queue().querySelector("footer") && !findText("定位当前")'))
+      assert.equal(await js('queue().querySelector("header span").textContent'), '0')
+      await wait(() => lyricInfo.id === null && !lyricInfo.name && !lyricInfo.lrc && !lyricInfo.isPlay)
+      assert.ok(!global.lx.player_status.name && !global.lx.player_status.lyric && !global.lx.player_status.duration)
+    }
+    const snapshotPlayback = () => js(`[songId(), out.length, navigator.mediaSession.playbackState,
+      queue().querySelector('header span').textContent, queue().querySelector('footer').innerText,
+      [...queue().querySelectorAll('[data-index]')].map(row => row.querySelector('button[aria-pressed]').textContent)]`)
+    const before = await snapshotPlayback()
+    const point = await hover('findText("清空")')
+    await capture(wc, 'playlist-clear-hover')
+    clickAt(point.x, point.y)
+    await wait('document.activeElement === findText("取消")')
+    await capture(wc, 'playlist-confirm')
+    keyboard('Tab')
+    await wait('document.activeElement === findText("确认")')
+    keyboard('Tab')
+    await wait('document.activeElement === findText("取消")')
+    keyboard('Escape')
+    await wait('!document.querySelector("[data-lx-modal]") && document.activeElement === findText("清空")')
+    await askClear()
+    keyboard('Enter')
+    await wait('!document.querySelector("[data-lx-modal]") && document.activeElement === findText("清空")')
+    assert.deepEqual(await snapshotPlayback(), before)
+    await confirmClear()
+    await capture(wc, 'playlist-empty')
     assert.deepEqual(await js('songs()'), snapshot)
     await js('queueClose().click()')
     await wait('!queue()')
     await playDownload(false)
-    await openQueue()
-    await wait('row(0)?.ariaCurrent === "true" && queue().innerText.includes("下载列表")')
-    await js('queue().querySelector("[aria-label=更多]").click()')
-    await wait('findText("清空待播")')
-    await js('findText("清空待播").click()')
-    await wait('queue().innerText.includes("播完停止")')
+    await js('clickKey("player__pause")')
+    await wait('navigator.mediaSession.playbackState === "paused"')
+    const readProgress = () => js('require("electron").ipcRenderer.invoke("winMain_get_data","playInfo")')
+    await wait(async() => (await readProgress())?.listId === 'download')
+    await js('clickKey("player__pic_tip")')
+    await wait('document.querySelector("[data-detail-controls] [data-queue-trigger]")')
+    await delay(500)
+    await js('document.querySelector("[data-detail-controls] [data-queue-trigger]").click()')
+    await wait('row(0)?.ariaCurrent === "true" && !row(1) && queue().innerText.includes("下载列表")')
+    await js('app_event.setProgress(16)')
+    await confirmClear()
     assert.ok(await js('document.querySelector("#view .list-item").innerText.includes("Download test")'))
     assert.ok(fs.existsSync(file))
+    assert.equal(await readProgress(), null)
+    await wait('!document.querySelector("[data-detail-controls]") && queue()')
+    await capture(wc, 'playlist-detail-empty')
+    port1.close()
+    await checkDiscover({ wc, js, wait, openQueue, hover, clickAt })
+    await delay(2100)
+    assert.equal(await readProgress(), null)
     console.log('PASS ordinary queue, 1200 tracks, edits, five real ended events and source protection')
+  }
+  async function checkDiscover({ wc, js, wait, openQueue, hover, clickAt }) {
+    const discover = async() => {
+      await wait('queue()?.getAnimations().length === 0 && findText("发现音乐")')
+      const point = await hover('findText("发现音乐")')
+      clickAt(point.x, point.y)
+      await wait('!queue()')
+    }
+    const item = song(73)
+    const playlist = {
+      id: 17,
+      name: 'Discovery test',
+      creator: { nickname: 'Test' },
+      coverImgUrl: 'data:image/jpeg;base64,' + avatarImage.toString('base64'),
+      playCount: 10,
+      trackCount: 1,
+      tracks: [item],
+      trackIds: [{ id: 73 }],
+    }
+    const server = require('node:http').createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({
+        code: 200, playlist, playlists: [playlist], total: 1, privileges: [item.privilege], sub: [], categories: {}, tags: [],
+      }))
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      await js(`
+        const http = require('node:http')
+        const request = http.request
+        http.request = require('node:https').request = (opt, cb) => request({ hostname:'127.0.0.1', port:${server.address().port}, path:'/', method:'POST' }, cb)
+        require('electron').ipcRenderer.send('winMain_save_data', { path: 'songListSetting', data: { source: 'wy', tagId: '民谣', sortId: 'hot' } })
+        true
+      `)
+      await discover()
+      const home = 'location.hash.startsWith("#/songList/list?") && !queue() && !detailMode() && document.querySelector("#view h4")?.textContent === "Discovery test"'
+      await wait(home)
+      const route = await js('decodeURIComponent(location.hash)')
+      for (const part of ['source=wy', 'tagId=民谣', 'sortId=hot', 'page=1']) assert.ok(route.includes(part))
+      await capture(wc, 'playlist-discover')
+      await openQueue()
+      await discover()
+      await wait(home)
+      assert.equal(await js('decodeURIComponent(location.hash)'), route)
+      await js('document.querySelector("#view h4").click()')
+      await wait('location.hash.startsWith("#/songList/detail?") && findText("心动播放")')
+      await openQueue()
+      await discover()
+      await wait(home)
+      assert.ok(await js('!songId() && !navigator.mediaSession.metadata && !mode().ariaLabel.includes("心动模式")'))
+      console.log('PASS discover from downloads, browse page and saved playlist detail')
+    } finally {
+      server.close()
+    }
   }
   async function checkRecovery({ js, wait, open, openQueue }) {
     fail = 'switch'
@@ -1116,7 +1248,7 @@ if (!process.versions.electron) {
         old.resolve()
         await wait('songId() === "wy_101" && navigator.mediaSession.playbackState === "playing"')
         assert.equal(await js('lxData.playMusicInfo.playSource'), 'list')
-        assert.equal(await js('queue().ariaLabel'), '播放队列')
+        assert.equal(await js('queue().ariaLabel'), '播放列表')
         await js('queueClose().click()')
         await wait('!queue()')
       }

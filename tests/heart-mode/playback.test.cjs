@@ -1017,7 +1017,22 @@ test('系统停止保留歌曲时同步外部状态，再次播放恢复 playing
   await playNext()
   t.mock.timers.tick(1)
   assert.equal(playMusicInfo.musicInfo, null)
-  assert.deepEqual(updates.at(-1), { status: 'stoped', name: '' })
+  assert.deepEqual(updates.at(-1), {
+    status: 'stoped',
+    collect: false,
+    name: '',
+    singer: '',
+    albumName: '',
+    picUrl: '',
+    progress: 0,
+    duration: 0,
+    lyric: '',
+    tlyric: '',
+    rlyric: '',
+    lxlyric: '',
+    lyricLineText: '',
+    lyricLineAllText: '',
+  })
 })
 
 const withHeadset = async(t, apply) => {
@@ -1128,8 +1143,8 @@ test('提交前切出再切回随机模式时，预览和曲尾都不能沿用�
   assert.deepEqual(playedList.map(item => item.musicInfo.id), ['wy_2', 'wy_1'])
 })
 
-const { queuePlan, moveQueueRow, removeQueueRow, clearPending } = require('@renderer/core/player/playQueue')
-const { jumpQueue } = require('@renderer/core/player')
+const { queuePlan, moveQueueRow, removeQueueRow } = require('@renderer/core/player/playQueue')
+const { jumpQueue, clearPlayQueue } = require('@renderer/core/player')
 const ids = () => queuePlan().rows.map(row => row.item.musicInfo.id)
 const nextId = async() => (await getNextPlayMusicInfo())?.musicInfo.id
 const insert = (...songs) => addTempPlayList(songs.map(musicInfo => ({ musicInfo, listId: null })))
@@ -1274,31 +1289,84 @@ test('下载队列只包含已完成记录，忽略失效菜单，调整队列�
   assert.equal(await nextId(), 'd3')
   await playNext()
   assert.equal(playInfo.playIndex, 3)
-  clearPending()
+  clearPlayQueue()
   await playNext(true)
-  assert.equal(playMusicInfo.musicInfo.id, 'd3')
+  assert.equal(playMusicInfo.musicInfo, null)
+  assert.deepEqual(ids(), [])
   assert.deepEqual(downloadList, snapshot)
 })
 
 for (const mode of ['listLoop', 'singleLoop', 'random', 'none', 'list']) {
-  test(mode + ' 单曲清空待播后保留当前播放，曲尾停止，重新点播恢复', async() => {
+  test(mode + ' 清空单曲立即停止，丢弃旧曲尾和进度，重新点播恢复', async() => {
     appSetting['player.togglePlayMethod'] = mode
     list = [track(1)]
     playList('list', 0)
     await playing()
-    insert(track(2))
-    const attempt = attempts.current
-    clearPending()
-    assert.deepEqual(ids(), ['wy_1'])
-    assert.equal(await nextId(), undefined)
-    audio.at(-1).fire('ended')
+    const current = audio.at(-1)
+    bus.setProgress(5, 40)
+    const next = playNext(true)
+    clearPlayQueue()
+    current.fire('ended')
+    await next
     await flush()
-    assert.equal(attempts.current, attempt)
-    assert.equal(playMusicInfo.musicInfo.id, 'wy_1')
+    assert.equal(current.src, '')
+    assert.deepEqual(ids(), [])
+    assert.equal(await nextId(), undefined)
+    assert.equal(playMusicInfo.musicInfo, null)
+    assert.equal(playInfo.playerListId, null)
+    assert.equal(playInfo.playIndex, -1)
+    assert.equal(playedList.length, 0)
+    assert.equal(require('@renderer/store/player/playProgress').playProgress.nowPlayTime, 0)
+    assert.equal(saves.at(-1), null)
     playList('list', 0)
     assert.equal(await nextId(), ['list', 'none'].includes(mode) ? undefined : 'wy_1')
+    assert.equal(saves.at(-1).listId, 'list')
   })
 }
+
+test('清空时取消取源、预加载与插播，旧结果不再触发播放', async t => {
+  playList('list', 0)
+  await playing()
+  const current = audio.at(-1)
+  require('@renderer/store/player/playProgress').playProgress.maxPlayTime = 40
+  current.currentTime = 35
+  const pending = Promise.withResolvers()
+  const calls = []
+  t.mock.method(require('@renderer/core/music'), 'getMusicUrl', async({ musicInfo }) => {
+    calls.push(musicInfo.id)
+    return pending.promise
+  })
+  current.fire('timeupdate')
+  await flush()
+  insert(track(70), track(71))
+  await playNext()
+  await flush()
+  assert.deepEqual(calls, ['wy_2', 'wy_70'])
+  assert.deepEqual(ids().slice(0, 3), ['wy_1', 'wy_70', 'wy_71'])
+  const count = audio.length
+  clearPlayQueue()
+  pending.resolve('stale')
+  await flush()
+  assert.deepEqual(ids(), [])
+  assert.equal(audio.length, count)
+  assert.equal(require('@renderer/plugins/player').isEmpty(), true)
+  assert.equal(saves.at(-1), null)
+})
+
+test('清空不影响心动模式，退出心动后清空不再恢复原列表', async() => {
+  playList('list', 1)
+  await playing()
+  await startHeart()
+  const before = ids()
+  clearPlayQueue()
+  assert.deepEqual(ids(), before)
+  assert.ok(session.value)
+  exitHeart()
+  clearPlayQueue()
+  await playNext()
+  assert.equal(exiting.value, null)
+  assert.deepEqual(ids(), [])
+})
 
 test('普通编辑期间预加载失效，曲尾提交使用最新顺序', async t => {
   playList('list', 0)

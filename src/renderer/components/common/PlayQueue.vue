@@ -10,8 +10,16 @@
           <h2>{{ title }}</h2>
           <span v-if="session">{{ $t('heart_remaining', { count: remaining(session, allowed) }) }}</span>
           <span v-else>{{ rows.length }}</span>
-          <button v-if="!session && rows.length" ignore-tip :class="$style.end" :aria-label="$t('queue_more')" :aria-expanded="menu === 'queue'" @click="openMenu($event)">•••</button>
-          <button ref="closeButton" ignore-tip :class="{ [$style.end]: session || !rows.length }" :aria-label="$t('btn_close')" @click="close">
+          <button
+            v-if="!session" ignore-tip :class="[$style.end, $style.clear]" :disabled="!rows.length" aria-haspopup="dialog"
+            @click="confirmClear = true"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7" />
+            </svg>
+            {{ $t('queue_clear') }}
+          </button>
+          <button ref="closeButton" ignore-tip :class="{ [$style.end]: session }" :aria-label="$t('btn_close')" @click="close">
             <svg :class="$style.removeIcon" viewBox="0 0 212.982 212.982"><use xlink:href="#icon-delete" /></svg>
           </button>
         </div>
@@ -73,7 +81,15 @@
           </template>
         </base-virtualized-list>
       </div>
-      <p v-else-if="!preparing" :class="$style.empty">{{ $t('queue_empty') }}</p>
+      <div v-else-if="!preparing && !session" :class="$style.empty">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <path d="M18 34V12l21-5v22M18 19l21-5" />
+          <ellipse cx="12" cy="35" rx="6" ry="5" />
+          <ellipse cx="33" cy="30" rx="6" ry="5" />
+        </svg>
+        <p role="status">{{ $t('queue_empty') }}</p>
+        <button ref="discoverButton" @click="discover">{{ $t('queue_discover') }}</button>
+      </div>
       <footer v-if="rows.length" :class="$style.line">
         <template v-if="session">
           <button @click="locate">{{ $t('queue_locate') }}</button>
@@ -82,29 +98,41 @@
         <span v-else :class="$style.caption" data-queue-tip>{{ endStatus }}</span>
       </footer>
       <div v-if="menu" ref="menuEl" tabindex="-1" :class="$style.menu" :style="position" @keydown="menuKeys" @click="hideMenu()">
-        <button v-if="menu === 'queue'" @click="clearPending">{{ $t('queue_clear') }}</button>
-        <template v-else>
-          <button v-if="menu.context" @click="jumpQueue(menu.key)">{{ $t('player__play') }}</button>
-          <button v-if="!menu.current" @click="moveQueueRow(menu.key)">{{ $t('queue_next') }}</button>
-          <button v-if="menu.context" @click="addSong(menu)">{{ $t('list__collect') }}</button>
-          <button v-if="downloadable" @click="download = true">{{ $t('list__download') }}</button>
-          <button v-if="musicSdk[actionSong.source]?.getMusicDetailPageUrl" @click="handleOpenMusicDetail(0)">{{ $t('list__source_detail') }}</button>
-          <button :class="$style.dislike" :disabled="hasDislike(actionSong)" @click="dislike">{{ $t('list__dislike') }}</button>
-          <button v-if="menu.context && !menu.current" @click="remove(menu)">{{ $t('queue_remove') }}</button>
-        </template>
+        <button v-if="menu.context" @click="jumpQueue(menu.key)">{{ $t('player__play') }}</button>
+        <button v-if="!menu.current" @click="moveQueueRow(menu.key)">{{ $t('queue_next') }}</button>
+        <button v-if="menu.context" @click="addSong(menu)">{{ $t('list__collect') }}</button>
+        <button v-if="downloadable" @click="download = true">{{ $t('list__download') }}</button>
+        <button v-if="musicSdk[actionSong.source]?.getMusicDetailPageUrl" @click="handleOpenMusicDetail(0)">{{ $t('list__source_detail') }}</button>
+        <button :class="$style.dislike" :disabled="hasDislike(actionSong)" @click="dislike">{{ $t('list__dislike') }}</button>
+        <button v-if="menu.context && !menu.current" @click="remove(menu)">{{ $t('queue_remove') }}</button>
       </div>
       <div v-if="tip" role="tooltip" :class="$style.tip" :style="tip.position" @mousemove.stop>{{ tip.text }}</div>
     </section>
   </transition>
+  <HeartDialog
+    :show="confirmClear" :title="$t('queue_clear_prompt')" width="300px"
+    @close="confirmClear = false" @after-leave="discoverButton?.focus()"
+  >
+    <h3 :class="$style.question">{{ $t('queue_clear_prompt') }}</h3>
+    <div :class="$style.choices">
+      <base-btn @click="confirmClear = false">{{ $t('btn_cancel') }}</base-btn>
+      <base-btn :class="$style.danger" @click="clear">{{ $t('queue_confirm') }}</base-btn>
+    </div>
+  </HeartDialog>
   <common-list-add-modal v-model:show="add" :music-info="actionSong" />
   <common-download-modal v-model:show="download" :music-info="actionSong" />
 </template>
 
 <script setup>
 import { computed, markRaw, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, watch } from '@common/utils/vueTools'
+import { useRouter } from '@common/utils/vueRouter'
+import HeartDialog from './HeartDialog.vue'
 import { session, preparing } from '@renderer/store/heartMode/state'
 import { account, accountBusy } from '@renderer/store/heartMode/account'
 import { playInfo, isShowPlayerDetail } from '@renderer/store/player/state'
+import { setShowPlayerDetail } from '@renderer/store/player/action'
+import { setVisibleListDetail } from '@renderer/store/songList/action'
+import { getSongListSetting } from '@renderer/utils/data'
 import { userLists } from '@renderer/store/list/state'
 import { appSetting } from '@renderer/store/setting'
 import { qualityList, isFullscreen } from '@renderer/store'
@@ -115,14 +143,17 @@ import musicSdk from '@renderer/utils/musicSdk'
 import { hasDislike } from '@renderer/core/dislikeList'
 import { allowed, exitHeart, replenish } from '@renderer/core/player/heartMode'
 import { remaining } from '@renderer/core/player/heartQueue'
-import { queueOpen, queuePlan, moveQueueRow, removeQueueRow, clearPending } from '@renderer/core/player/playQueue'
-import { jumpQueue } from '@renderer/core/player'
+import { queueOpen, queuePlan, moveQueueRow, removeQueueRow } from '@renderer/core/player/playQueue'
+import { clearPlayQueue, jumpQueue } from '@renderer/core/player'
 import useMusicActions from '@renderer/components/material/OnlineList/useMusicActions'
 
 const t = useI18n()
+const router = useRouter()
 const panel = ref(null)
 const list = ref(null)
 const closeButton = ref(null)
+const discoverButton = ref(null)
+const confirmClear = ref(false)
 const height = computed(() => Math.ceil((isFullscreen.value ? getFontSizeWithScreen() : appSetting['common.fontSize']) * 3.25))
 const title = computed(() => t(session.value ? 'heart_queue' : 'queue_title'))
 const source = computed(() => {
@@ -135,6 +166,21 @@ const source = computed(() => {
 const plan = computed(queuePlan)
 const rows = computed(() => plan.value.rows.map(row => markRaw({ ...row, song: unwrapMusicInfo(row.item.musicInfo) })))
 const currentIndex = computed(() => rows.value.findIndex(r => r.current))
+const clear = () => {
+  if (!confirmClear.value) return
+  confirmClear.value = false
+  clearPlayQueue()
+  setShowPlayerDetail(false)
+}
+const discover = async() => {
+  setShowPlayerDetail(false)
+  close()
+  if (router.currentRoute.value.name === 'SongList') return
+  const { source, tagId, sortId } = await getSongListSetting()
+  // 侧栏会恢复上次浏览的歌单详情，发现音乐始终打开歌单浏览首页。
+  setVisibleListDetail(false)
+  await router.push({ name: 'SongList', query: { source, tagId, sortId, page: '1' } })
+}
 const endStatus = computed(() => {
   const next = plan.value.next
   if (!next) return t('queue_stop')
@@ -273,11 +319,9 @@ const openMenu = async(event, row) => {
   hideTip()
   const context = event.type === 'contextmenu'
   opener = context ? event.currentTarget.querySelector('button[aria-pressed]') : event.currentTarget
-  if (row) {
-    actionSong.value = row.song
-    selected.value = row.key
-  }
-  menu.value = row ? { ...row, context } : 'queue'
+  actionSong.value = row.song
+  selected.value = row.key
+  menu.value = { ...row, context }
   const rect = event.currentTarget.getBoundingClientRect()
   const x = context ? event.clientX : rect.right
   const y = context ? event.clientY : rect.bottom
@@ -359,6 +403,7 @@ watch(queueOpen, async show => {
 })
 watch(() => queueOpen.value && rows.value, items => {
   hideTip()
+  if (!items?.length || session.value) confirmClear.value = false
   if (!items) return
   if (selected.value && !items.some(row => row.key === selected.value)) selected.value = null
   if (menu.value?.key && !items.some(row => row.key === menu.value.key && row.current === menu.value.current)) hideMenu(false)
@@ -416,7 +461,24 @@ onBeforeUnmount(unbind)
     &:disabled { opacity: .5; cursor: default; }
   }
   svg { width: 15px; height: 15px; fill: currentColor; }
-  header svg, .actions .removeIcon { width: 11px; height: 11px; }
+  .removeIcon { width: 11px; height: 11px; }
+  .clear svg, .empty svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  button.clear {
+    gap: 4px;
+    margin-right: 6px;
+    padding: 0 8px;
+    color: color-mix(in srgb, var(--color-font) 80%, transparent);
+    &:hover:not(:disabled) {
+      color: color-mix(in srgb, @red-500 60%, var(--color-font));
+      background: fade(@red-500, 10%);
+    }
+  }
 }
 .line {
   display: flex;
@@ -479,7 +541,38 @@ onBeforeUnmount(unbind)
 }
 .badge { font-size: 11px; background: var(--color-primary-alpha-900); padding: 2px 4px; border-radius: 4px; }
 .panel footer { min-height: 38px; padding: 0 14px; border-top: 1px solid var(--color-primary-alpha-800); }
-.empty { text-align: center; margin: auto; padding: 20px; }
+.panel .empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  margin: auto;
+  padding: 20px;
+  svg { width: 48px; height: 48px; color: var(--color-primary); stroke-width: 2.5; }
+  p { font-size: 14px; }
+  button {
+    min-height: 32px;
+    padding: 0 18px;
+    margin-top: 5px;
+    background: var(--color-primary-alpha-800);
+    color: color-mix(in srgb, var(--color-primary-font) 30%, var(--color-font));
+    &:hover:not(:disabled) { background: var(--color-primary-alpha-700); }
+  }
+}
+.question { text-align: center; padding: 6px 0; }
+.choices {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  button { min-width: 86px; color: var(--color-font); }
+  .danger {
+    color: white;
+    background: @red-700;
+    &:hover { background: @red-800; }
+    &:active { background: @red-900; }
+  }
+}
 .tip {
   position: absolute;
   z-index: 1;
