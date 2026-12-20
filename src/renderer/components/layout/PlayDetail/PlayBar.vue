@@ -1,5 +1,5 @@
 <template>
-  <div :class="$style.footer">
+  <div data-detail-controls :class="$style.footer">
     <div :class="$style.footerLeft">
       <control-btns />
       <div :class="$style.progressContainer">

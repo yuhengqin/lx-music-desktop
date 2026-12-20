@@ -1,13 +1,18 @@
-import { onBeforeUnmount } from '@common/utils/vueTools'
+import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 
 import { isVirtualPlay, playInfo, playMusicInfo } from '@renderer/store/player/state'
 import { setPlayMusicInfo, updatePlayIndex } from '@renderer/store/player/action'
 import { throttle } from '@common/utils'
+import { appSetting } from '@renderer/store/setting'
+import { session } from '@renderer/store/heartMode/state'
+import { changeQueueMode, syncQueuePosition, resetQueue, resetInsertions } from '@renderer/core/player/playQueue'
 import { playNext, stop } from '@renderer/core/player'
 
 const changedListIds = new Set<string | null>()
 
 export default () => {
+  watch(session, resetInsertions, { flush: 'sync' })
+  watch(() => appSetting['player.togglePlayMethod'], changeQueueMode, { flush: 'sync' })
   const throttleListChange = throttle(() => {
     const isSkip = playMusicInfo.listId && !changedListIds.has(playInfo.playerListId) && !changedListIds.has(playMusicInfo.listId)
     changedListIds.clear()
@@ -23,6 +28,7 @@ export default () => {
       if (window.lx.isPlayedStop) {
         stop()
         setPlayMusicInfo(null, null)
+        resetQueue(null)
       } else {
         console.log('current music removed')
         void playNext(true)
@@ -34,6 +40,7 @@ export default () => {
     for (const id of listIds) {
       changedListIds.add(id)
     }
+    if (playInfo.playerListId && changedListIds.has(playInfo.playerListId)) syncQueuePosition()
     throttleListChange()
   }
 

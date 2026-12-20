@@ -216,6 +216,20 @@ test('心动退出时原末曲已删除，先预览并恢复后续随机历史',
   assert.equal(exiting.value, null)
   assert.deepEqual(playedList.map(p => p.musicInfo.id), ['wy_1', 'wy_2'])
 })
+test('心动退出时原末曲已删除且随机历史没有后继，不能误播本轮其他歌曲', async() => {
+  appSetting['player.togglePlayMethod'] = 'random'
+  playList('list', 3)
+  await playing()
+  await startHeart()
+  list.pop()
+  bus.myListUpdate(['list'])
+  exitHeart()
+  assert.equal((await getNextPlayMusicInfo())?.musicInfo.id, undefined)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_4')
+  await playNext(true)
+  assert.equal(exiting.value, null)
+  assert.equal(playMusicInfo.musicInfo, null)
+})
 test('原列表删除后预览不停止，实际切歌才结束退出状态', async() => {
   appSetting['player.togglePlayMethod'] = 'random'
   playList('list', 1)
@@ -913,24 +927,15 @@ test('退出后无原列表，清空系统媒体信息并忽略迟到封面', as
 })
 
 for (const [mode, expected] of [['none', 2], ['list', 3], ['singleLoop', 2]]) {
-  test('随机播放曲尾等待过滤时切到 ' + mode + '，按新模式处理且不恢复旧历史', async t => {
+  test('随机播放曲尾提交前切到 ' + mode + '，按新模式处理且不恢复旧历史', async t => {
     t.mock.method(require('@renderer/utils/index'), 'getRandom', (_, length) => length - 1)
     appSetting['player.togglePlayMethod'] = 'random'
     playList('list', 1)
     await playing()
     const current = audio.at(-1)
-    const pending = Promise.withResolvers()
-    const filter = window.lx.worker.main.filterMusicList
-    t.mock.method(window.lx.worker.main, 'filterMusicList', async params => {
-      await pending.promise
-      return filter(params)
-    })
     current.fire('ended')
     assert.deepEqual(playedList.map(item => item.musicInfo.id), ['wy_2'])
     require('@renderer/utils/compositions/useNextTogglePlay').default().toggleNextPlayMode(mode)
-    // usePlayer 在普通模式变更时清空随机历史。
-    playedList.splice(0)
-    pending.resolve()
     await flush()
     assert.equal(playMusicInfo.musicInfo.id, 'wy_' + expected)
     assert.deepEqual([...playedList], [])
@@ -1100,27 +1105,254 @@ test('输出设备持续失败时提示且不从默认设备出声，恢复后�
   assert.equal(session.value.history.length, 1)
 })
 
-test('过滤期间切出再切回随机模式时，预览和曲尾都不能沿用已清空的历史', async t => {
+test('提交前切出再切回随机模式时，预览和曲尾都不能沿用已清空的历史', async() => {
   appSetting['player.togglePlayMethod'] = 'random'
   playList('list', 1)
   await playing()
   const current = playedList[0]
   playedList.unshift({ ...current, musicInfo: list[0] })
-  const pending = Promise.withResolvers()
-  const filter = window.lx.worker.main.filterMusicList
-  t.mock.method(window.lx.worker.main, 'filterMusicList', async params => {
-    await pending.promise
-    return filter(params)
-  })
   const preview = getNextPlayMusicInfo()
   const ended = playNext(true)
   appSetting['player.togglePlayMethod'] = 'list'
-  playedList.splice(0)
   appSetting['player.togglePlayMethod'] = 'random'
-  playedList.push({ ...current })
-  pending.resolve()
   assert.equal(await preview, null)
   await ended
   assert.equal(playMusicInfo.musicInfo.id, 'wy_1')
   assert.deepEqual(playedList.map(item => item.musicInfo.id), ['wy_2', 'wy_1'])
+})
+
+const { queuePlan, moveQueueRow, removeQueueRow, clearPending } = require('@renderer/core/player/playQueue')
+const { jumpQueue } = require('@renderer/core/player')
+const ids = () => queuePlan().rows.map(row => row.item.musicInfo.id)
+const nextId = async() => (await getNextPlayMusicInfo())?.musicInfo.id
+const insert = (...songs) => addTempPlayList(songs.map(musicInfo => ({ musicInfo, listId: null })))
+
+test('普通队列移动、移除和跳播只改变会话，原列表重新点播重建队列', async() => {
+  const snapshot = structuredClone(list)
+  playList('list', 1)
+  await playing()
+  const attempt = attempts.current
+  moveQueueRow('list:wy_4', 'list:wy_3')
+  assert.deepEqual(ids(), ['wy_1', 'wy_2', 'wy_4', 'wy_3'])
+  moveQueueRow('list:wy_1')
+  removeQueueRow('list:wy_4')
+  assert.deepEqual(ids(), ['wy_2', 'wy_1', 'wy_3'])
+  assert.equal(await nextId(), 'wy_1')
+  assert.equal(attempts.current, attempt)
+  jumpQueue('list:wy_3')
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+  assert.equal(playInfo.playIndex, 2)
+  await playPrev()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_1')
+  list = [list[2], list[1], list[3], list[0], track(5)]
+  bus.myListUpdate(['list'])
+  assert.equal(await nextId(), 'wy_3')
+  assert.deepEqual(ids(), ['wy_2', 'wy_1', 'wy_3', 'wy_5'])
+  playList('list', 1)
+  assert.deepEqual(ids(), list.map(m => m.id))
+  assert.equal(await nextId(), 'wy_4')
+  assert.deepEqual([list[3], list[1], list[0], list[2]], snapshot)
+})
+
+test('同一对象多次插播可分别删除、与主队列交错拖动并真实消费', async() => {
+  playList('list', 0)
+  await playing()
+  const song = list[1]
+  insert(song, song, track(70))
+  const [first, second, last] = queuePlan().pending
+  assert.notEqual(first.key, second.key)
+  removeQueueRow(second.key)
+  moveQueueRow(last.key, first.key)
+  moveQueueRow(first.key, 'list:wy_3', true)
+  moveQueueRow('list:wy_4')
+  assert.deepEqual(ids(), ['wy_1', 'wy_4', 'wy_70', 'wy_2', 'wy_3', 'wy_2'])
+  for (const [id, temp] of [[4, false], [70, true], [2, false], [3, false], [2, true]]) {
+    assert.equal(await nextId(), 'wy_' + id)
+    await playNext(true)
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_' + id)
+    assert.equal(playMusicInfo.isTempPlay, temp)
+  }
+  assert.equal(state.tempPlayList.length, 0)
+  assert.equal(await nextId(), undefined)
+})
+
+test('随机整轮只在切入或实际换轮时洗牌，预览、手动、自动和跨轮回退保持一致', async t => {
+  const random = t.mock.method(require('@renderer/utils/index'), 'getRandom', (_, length) => length - 1)
+  playList('list', 1)
+  appSetting['player.togglePlayMethod'] = 'random'
+  const first = ids()
+  const draws = random.mock.callCount()
+  assert.equal(first[0], 'wy_2')
+  assert.deepEqual(first.slice().sort(), list.map(m => m.id))
+  for (let index = 1; index < first.length; index++) {
+    assert.deepEqual(ids(), first)
+    assert.equal(await nextId(), first[index])
+    assert.equal(await nextId(), first[index])
+    await playNext(index % 2 === 0)
+    assert.equal(playMusicInfo.musicInfo.id, first[index])
+  }
+  const next = await nextId()
+  assert.equal(random.mock.callCount(), draws)
+  await playNext(true)
+  assert.equal(playMusicInfo.musicInfo.id, next)
+  assert.notEqual(next, first.at(-1))
+  const second = ids()
+  await playPrev()
+  assert.equal(playMusicInfo.musicInfo.id, first.at(-1))
+  assert.deepEqual(ids(), first)
+  await playNext()
+  assert.deepEqual(ids(), second)
+  assert.equal(playMusicInfo.musicInfo.id, next)
+})
+
+test('随机调整下一首、跳播和模式切换保留移除结果与插播，不伪造跳过的历史', async() => {
+  playList('list', 0)
+  appSetting['player.togglePlayMethod'] = 'random'
+  jumpQueue('list:wy_4')
+  assert.deepEqual(playedList.map(p => p.musicInfo.id), ['wy_1', 'wy_4'])
+  await playPrev()
+  moveQueueRow('list:wy_3')
+  assert.deepEqual(ids(), ['wy_1', 'wy_3', 'wy_4', 'wy_2'])
+  await playNext()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+  removeQueueRow('list:wy_2')
+  insert(track(80))
+  appSetting['player.togglePlayMethod'] = 'list'
+  assert.deepEqual(ids(), ['wy_1', 'wy_3', 'wy_80', 'wy_4'])
+  await playNext()
+  assert.equal(await nextId(), 'wy_4')
+})
+
+test('下载队列只包含已完成记录，忽略失效菜单，调整队列不修改下载记录', async t => {
+  const { downloadList } = require('@renderer/store/download/state')
+  t.after(() => downloadList.splice(0))
+  downloadList.push(...list.map((m, i) => ({ id: 'd' + i, progress: 100, isComplate: i !== 1, metadata: { musicInfo: m } })))
+  const snapshot = structuredClone(downloadList)
+  playList('download', 0)
+  assert.deepEqual(ids(), ['d0', 'd2', 'd3'])
+  moveQueueRow('list:d3')
+  removeQueueRow('list:d2')
+  jumpQueue('list:d2')
+  assert.equal(await nextId(), 'd3')
+  await playNext()
+  assert.equal(playInfo.playIndex, 3)
+  clearPending()
+  await playNext(true)
+  assert.equal(playMusicInfo.musicInfo.id, 'd3')
+  assert.deepEqual(downloadList, snapshot)
+})
+
+for (const mode of ['listLoop', 'singleLoop', 'random', 'none', 'list']) {
+  test(mode + ' 单曲清空待播后保留当前播放，曲尾停止，重新点播恢复', async() => {
+    appSetting['player.togglePlayMethod'] = mode
+    list = [track(1)]
+    playList('list', 0)
+    await playing()
+    insert(track(2))
+    const attempt = attempts.current
+    clearPending()
+    assert.deepEqual(ids(), ['wy_1'])
+    assert.equal(await nextId(), undefined)
+    audio.at(-1).fire('ended')
+    await flush()
+    assert.equal(attempts.current, attempt)
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_1')
+    playList('list', 0)
+    assert.equal(await nextId(), ['list', 'none'].includes(mode) ? undefined : 'wy_1')
+  })
+}
+
+test('普通编辑期间预加载失效，曲尾提交使用最新顺序', async t => {
+  playList('list', 0)
+  await playing()
+  const current = audio.at(-1)
+  require('@renderer/store/player/playProgress').playProgress.maxPlayTime = 40
+  current.currentTime = 35
+  const pending = Promise.withResolvers()
+  const calls = []
+  const mock = t.mock.method(require('@renderer/core/music'), 'getMusicUrl', async({ musicInfo }) => {
+    calls.push(musicInfo.id)
+    return calls.length === 1 ? pending.promise : ''
+  })
+  current.fire('timeupdate')
+  await flush()
+  moveQueueRow('list:wy_4')
+  current.fire('timeupdate')
+  await flush()
+  pending.resolve('stale')
+  await flush()
+  assert.deepEqual(calls, ['wy_2', 'wy_4'])
+  mock.mock.restore()
+  current.fire('ended')
+  removeQueueRow('list:wy_4')
+  await flush()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+})
+
+test('心动调整前进历史与新候选、插播、移除、换批和退出不损坏普通编辑', async() => {
+  const { remaining } = require('@renderer/core/player/heartQueue')
+  playList('list', 0)
+  await playing()
+  moveQueueRow('list:wy_4')
+  removeQueueRow('list:wy_2')
+  await startHeart()
+  const s = session.value
+  await playNext()
+  await playing()
+  await playNext()
+  await playing()
+  await playPrev()
+  await playing()
+  assert.equal(remaining(s, () => true), 13)
+  insert(track(71), track(72))
+  moveQueueRow('heart:14')
+  assert.equal(await nextId(), 'wy_14')
+  assert.equal(remaining(s, () => true), 13)
+  removeQueueRow('heart:12')
+  assert.equal(remaining(s, () => true), 12)
+  await playNext()
+  await playing()
+  assert.deepEqual(s.history.map(t => t.id), ['1', '10', '14'])
+  reply = () => ({ tracks: [raw(80), raw(81)] })
+  await replenish(true)
+  assert.deepEqual(ids(), ['wy_14', 'wy_71', 'wy_72', 'wy_11', 'wy_80', 'wy_81'])
+  assert.equal(remaining(s, () => true), 2)
+  removeQueueRow('heart:11')
+  jumpQueue(queuePlan().pending[1].key)
+  await playing()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_72')
+  assert.equal(await nextId(), 'wy_80')
+  exitHeart()
+  assert.deepEqual(ids(), ['wy_1', 'wy_72', 'wy_4', 'wy_3'])
+  await playNext()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_4')
+  assert.equal(playInfo.playIndex, 3)
+})
+
+test('插播期间切入随机，原曲保留在本轮已播区，插播不进历史', async() => {
+  playList('list', 1)
+  insert(track(71))
+  await playNext()
+  appSetting['player.togglePlayMethod'] = 'random'
+  const order = ids()
+  assert.deepEqual(order.slice(0, 2), ['wy_2', 'wy_71'])
+  await playNext()
+  assert.deepEqual(ids(), order.filter(id => id !== 'wy_71'))
+  assert.deepEqual(playedList.map(p => p.musicInfo.id), ['wy_2', order[2]])
+})
+
+test('移除插播前的指定歌曲时保持其余相对位置，插播中可把原曲放到下一首', async() => {
+  playList('list', 0)
+  insert(track(70))
+  moveQueueRow(queuePlan().pending[0].key, 'list:wy_3', true)
+  removeQueueRow('list:wy_3')
+  assert.deepEqual(ids(), ['wy_1', 'wy_2', 'wy_70', 'wy_4'])
+  await playNext()
+  await playNext()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_70')
+  moveQueueRow('list:wy_2')
+  assert.deepEqual(ids(), ['wy_1', 'wy_70', 'wy_2', 'wy_4'])
+  assert.equal(await nextId(), 'wy_2')
+  await playNext(true)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
 })

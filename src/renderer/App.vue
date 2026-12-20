@@ -13,7 +13,7 @@
     <layout-sync-mode-modal />
     <layout-sync-auth-code-modal />
     <layout-play-detail />
-    <common-heart-mode-queue-modal />
+    <common-play-queue />
     <NeteaseLoginModal />
   </div>
 </template>

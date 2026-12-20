@@ -3,6 +3,7 @@ import type { HeartError } from '../../../common/types/heartMode'
 export interface Track {
   id: string
   musicInfo: LX.Music.MusicInfoOnline | LX.Download.ListItem
+  replay?: boolean
   recommended?: boolean
   alg?: string
 }
@@ -40,6 +41,8 @@ export type Session = ReturnType<typeof createQueue>
 type Allowed = (t: Track) => boolean
 const allowAll = () => true
 
+export const remaining = (s: Session, allowed: Allowed) => s.queue.filter(t => !t.replay && allowed(t)).length
+
 const forwardHistory = (s: Session) => s.history.slice((s.pending?.historyIndex ?? s.historyIndex) + 1)
 
 export const upcoming = (s: Session, allowed: Allowed = allowAll) =>
@@ -47,6 +50,21 @@ export const upcoming = (s: Session, allowed: Allowed = allowAll) =>
 
 export const peekNext = (s: Session, allowed: Allowed = allowAll) =>
   forwardHistory(s).find(allowed) ?? s.queue.find(allowed)
+
+export const moveHeart = (s: Session, track: Track, before?: Track) => {
+  // 与前进历史交错时，把那部分历史转为待回放项。它们不参与新推荐计数，换批也保留。
+  const cursor = s.pending?.historyIndex ?? s.historyIndex
+  const forward = forwardHistory(s)
+  let queue = s.queue
+  if (forward.includes(track) || (before && forward.includes(before))) {
+    s.history = s.history.slice(0, cursor + 1)
+    s.historyIndex = Math.min(s.historyIndex, cursor)
+    queue = [...forward, ...queue]
+  }
+  const ordered = queue.filter(t => t !== track)
+  ordered.splice(before ? ordered.indexOf(before) : ordered.length, 0, track)
+  s.queue = ordered.map(t => forward.includes(t) ? { ...t, replay: true } : t)
+}
 
 export const consumeNext = (s: Session, allowed: Allowed = allowAll, target?: Track): Selection | null => {
   const track = target ?? peekNext(s, allowed)
@@ -95,7 +113,7 @@ type Fetch = (id: string, seen: ReadonlySet<string>, lastAttempt: boolean) => Pr
 
 export const refill = async(s: Session, fetch: Fetch, replace = false, allowed: Allowed = allowAll) => {
   if (s.loading && (!replace || s.replacing)) return s.loading
-  if (!replace && (s.status === 'exhausted' || s.queue.filter(allowed).length >= 10)) return
+  if (!replace && (s.status === 'exhausted' || remaining(s, allowed) >= 10)) return
   const request = ++s.request
   s.replacing = replace
   s.error = null
@@ -108,7 +126,7 @@ export const refill = async(s: Session, fetch: Fetch, replace = false, allowed: 
       const fresh = result.tracks.filter(t => !s.seen.has(t.id) && allowed(t))
       if (fresh.length) {
         for (const track of fresh) s.seen.add(track.id)
-        s.queue = replace ? fresh : [...s.queue, ...fresh]
+        s.queue = [...(replace ? s.queue.filter(t => t.replay) : s.queue), ...fresh]
         s.error = null
         s.status = 'active'
         return

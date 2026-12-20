@@ -1,6 +1,6 @@
 import { watch } from '@common/utils/vueTools'
 import { isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
-import { attempts, isVirtualPlay, isPlay, playedList, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
+import { attempts, isVirtualPlay, isPlay, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
   getList,
   clearPlayedList,
@@ -14,7 +14,7 @@ import {
 } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
-import { filterList } from './utils'
+import { acceptCandidate, jumpOrdinary, ordinaryCandidate, queuePlan, queueRevision, resetQueue } from './playQueue'
 import { requestMsg } from '@renderer/utils/message'
 import { getRandom } from '@renderer/utils/index'
 import { addListMusics, removeListMusics } from '@renderer/store/list/action'
@@ -199,7 +199,7 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
 const handlePlay = () => {
   window.lx.isPlayedStop &&= false
 
-  resetRandomNextMusicInfo()
+  queueRevision.value++
   attempts.current++
   gettingUrlId = ''
   if (window.lx.restorePlayInfo) {
@@ -251,31 +251,20 @@ const handlePlay = () => {
  * @param id 歌曲id
  */
 export const playListById = (listId: string, id: string) => {
-  exitHeart(true)
-  const prevListId = playInfo.playerListId
-  setPlayListId(listId)
-  // pause()
-  const musicInfo = getList(listId).find(m => m.id == id)
-  if (!musicInfo) return
-  setPlayMusicInfo(listId, musicInfo)
-  if (appSetting['player.isAutoCleanPlayedList'] || prevListId != listId) clearPlayedList()
-  clearTempPlayeList()
-  handlePlay()
+  const index = getList(listId).findIndex(m => m.id === id)
+  if (index >= 0) playList(listId, index)
 }
 
-/**
- * 播放列表内歌曲
- * @param listId 列表id
- * @param index 播放的歌曲位置
- */
 export const playList = (listId: string, index: number) => {
+  const music = getList(listId)[index]
+  if (!music) return
   exitHeart(true)
   const prevListId = playInfo.playerListId
   setPlayListId(listId)
-  // pause()
-  setPlayMusicInfo(listId, getList(listId)[index])
-  if (appSetting['player.isAutoCleanPlayedList'] || prevListId != listId) clearPlayedList()
+  if (appSetting['player.isAutoCleanPlayedList'] || prevListId !== listId) clearPlayedList()
   clearTempPlayeList()
+  resetQueue(music)
+  setPlayMusicInfo(listId, music)
   handlePlay()
 }
 
@@ -283,81 +272,13 @@ const handleToggleStop = () => {
   stop()
   clearPlayedList()
   setPlayMusicInfo(null, null)
-}
-
-let randomNext: LX.Player.PlayMusicInfo | null = null
-let candidateVersion = 0
-export const resetRandomNextMusicInfo = () => {
-  // 切出再切回同一模式时，旧请求拿到的历史也已经失效。
-  candidateVersion++
-  randomNext = null
-}
-
-const ordinaryCandidate = async(next: boolean, automatic: boolean) => {
-  const original = exiting.value
-  const listId = original ? original.listId : playInfo.playerListId
-  if (!listId) return null
-  const list = getList(listId)
-  if (!list.length) return null
-  let index = original ? list.findIndex(m => m.id === original.musicId) : playInfo.playerPlayIndex
-  const removed = original && index < 0
-  if (removed) index = original.index
-  let mode = appSetting['player.togglePlayMethod']
-  if (!automatic && mode !== 'random') mode = 'listLoop'
-  const current = list[index]
-  // 预览和实际切歌使用同一份候选逻辑。历史清理只作用于副本，切歌时再提交。
-  const available = new Set(list.map(m => m.id))
-  const isAvailable = (item: LX.Player.PlayMusicInfo) => item.listId !== listId || available.has(item.musicInfo.id)
-  const history = playedList.filter(isAvailable)
-  if (mode === 'random') {
-    // 心动退出时保留已删原曲作为历史定位点，跳过其余失效项，再检查原下标能否兜底。
-    const currentId = original?.musicId ?? (isVirtualPlay(playMusicInfo) ? current?.id : playMusicInfo.musicInfo?.id)
-    const path = removed
-      ? playedList.filter(m => m.musicInfo.id === currentId || isAvailable(m))
-      : currentId && !available.has(currentId) ? playedList : history
-    const cursor = path.findIndex(m => m.musicInfo.id === currentId)
-    if (cursor >= 0) {
-      const item = path[cursor + (next ? 1 : -1)]
-      if (item && isAvailable(item)) return { item, history }
-    }
-  }
-  if (removed && !current) return null
-  const { filteredList, playerIndex } = await filterList({
-    listId, list, playedList: history, playerMusicInfo: current, isNext: next,
-  })
-  if (!filteredList.length) return null
-  // 普通播放自然结束时保留当前曲目，只有列表无可播放项时才清空。
-  if (mode === 'none') return { item: null, history }
-  let position = Math.max(0, playerIndex)
-  // 普通插播没有更早的历史可退时，沿用过滤后的位置，不再随机抽取。
-  const resumeFromTemp = !next && !original && playMusicInfo.isTempPlay
-  if (mode === 'random' && !resumeFromTemp) {
-    const cached = next && randomNext?.listId === listId ? filteredList.findIndex(m => m.id === randomNext?.musicInfo.id) : -1
-    position = cached < 0 ? getRandom(0, filteredList.length) : cached
-  } else if (mode !== 'singleLoop' && !(next && removed) && !resumeFromTemp) {
-    position += next ? 1 : -1
-    if (position === filteredList.length && mode === 'list') return { item: null, history }
-    position = (position + filteredList.length) % filteredList.length
-  }
-  const item: LX.Player.PlayMusicInfo = { musicInfo: filteredList[position], listId, isTempPlay: false, playSource: 'list' }
-  return { item, history }
+  resetQueue(null)
 }
 
 export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | null> => {
-  if (tempPlayList.length) return tempPlayList[0]
-  if (session.value) {
-    const track = peekNext(session.value, allowed)
-    return track ? { listId: null, musicInfo: track.musicInfo, playSource: 'heart', isTempPlay: false } : null
-  }
-  if (!exiting.value && !playMusicInfo.musicInfo) return null
-  const attempt = attempts.current
-  const original = exiting.value
-  const version = candidateVersion
-  const mode = appSetting['player.togglePlayMethod']
-  const result = await ordinaryCandidate(true, true)
-  if (!result?.item || attempt !== attempts.current || original !== exiting.value || session.value || version !== candidateVersion || mode !== appSetting['player.togglePlayMethod']) return null
-  if (mode === 'random') randomNext = result.item
-  return result.item
+  const version = queueRevision.value
+  await Promise.resolve()
+  return version === queueRevision.value ? queuePlan().next : null
 }
 
 export const playHeart = (selection: Selection, refilled = false) => {
@@ -366,7 +287,7 @@ export const playHeart = (selection: Selection, refilled = false) => {
   s.pending = { ...selection, attempt: -1 }
   setPlayMusicInfo(null, selection.track.musicInfo, false, 'heart')
   handlePlay()
-  if (!refilled && !selection.isSeed && selection.historyIndex == null) void replenish()
+  if (!refilled && !selection.isSeed && !selection.track.replay && selection.historyIndex == null) void replenish()
 }
 
 export const jumpHeart = (track: Track) => {
@@ -376,14 +297,39 @@ export const jumpHeart = (track: Track) => {
   if (selection) playHeart(selection)
 }
 
+export const jumpQueue = (key: string) => {
+  const row = queuePlan().rows.find(r => r.key === key)
+  if (!row) return
+  if (row.current) {
+    play()
+    return
+  }
+  if (row.track) {
+    jumpHeart(row.track)
+    return
+  }
+  cancelPreparation()
+  const { item } = row
+  if (item.isTempPlay) {
+    tempPlayList.splice(0, tempPlayList.indexOf(item) + 1)
+    if (session.value) session.value.pending = null
+  } else {
+    exiting.value = null
+    jumpOrdinary(item.musicInfo)
+  }
+  setPlayMusicInfo(item.listId, item.musicInfo, item.isTempPlay)
+  handlePlay()
+}
+
 let changeId = 0
 const toggleTrack = async(next: boolean, automatic: boolean) => {
   cancelPreparation()
   const change = ++changeId
   const attempt = attempts.current
-  if (next && tempPlayList.length) {
-    const item = tempPlayList[0]
-    removeTempPlayList(0)
+  const insertion = next && tempPlayList.length ? queuePlan().next : null
+  if (insertion?.isTempPlay) {
+    const item = insertion
+    removeTempPlayList(tempPlayList.indexOf(item))
     if (session.value) session.value.pending = null
     setPlayMusicInfo(item.listId, item.musicInfo, true)
     handlePlay()
@@ -428,17 +374,17 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
     exitHeart()
   }
   const original = exiting.value
-  const version = candidateVersion
-  const mode = appSetting['player.togglePlayMethod']
-  const result = await ordinaryCandidate(next, automatic)
+  // 同一事件中可能紧接着点播、编辑队列或切换模式。提交前读取最新顺序。
+  await Promise.resolve()
   if (change !== changeId || attempt !== attempts.current || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
-  if (version !== candidateVersion || mode !== appSetting['player.togglePlayMethod'] || (next && tempPlayList.length)) return toggleTrack(next, automatic)
+  const result = ordinaryCandidate(next, automatic)
+  if (result.item?.isTempPlay) return toggleTrack(next, automatic)
   exiting.value = null
-  if (!result?.item) {
-    if (original || !result) handleToggleStop()
+  if (!result.item) {
+    if (original || result.stop) handleToggleStop()
     return
   }
-  if (playedList.length !== result.history.length) playedList.splice(0, playedList.length, ...result.history)
+  acceptCandidate(result, result.item.musicInfo)
   setPlayListId(result.item.listId)
   setPlayMusicInfo(result.item.listId, result.item.musicInfo, result.item.isTempPlay)
   handlePlay()

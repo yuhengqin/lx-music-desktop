@@ -5,7 +5,8 @@ import { session, exiting } from '@renderer/store/heartMode/state'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { musicInfo, tempPlayList } from '@renderer/store/player/state'
 // import { getList } from '@renderer/store/utils'
-import { getNextPlayMusicInfo, resetRandomNextMusicInfo } from '@renderer/core/player'
+import { getNextPlayMusicInfo } from '@renderer/core/player'
+import { queueRevision } from '@renderer/core/player/playQueue'
 import { getMusicUrl } from '@renderer/core/music'
 import { appSetting } from '@renderer/store/setting'
 
@@ -95,10 +96,10 @@ export default () => {
   }
 
   watch([
-    () => appSetting['player.togglePlayMethod'], session, exiting,
-    () => session.value?.queue, () => session.value && dislikeInfo.rules, () => tempPlayList[0],
+    queueRevision, () => appSetting['player.togglePlayMethod'], session, exiting,
+    () => session.value?.queue, () => session.value?.history, () => session.value?.historyIndex,
+    () => dislikeInfo.rules, () => tempPlayList[0], () => tempPlayList.length,
   ], () => {
-    resetRandomNextMusicInfo()
     resetPreloadInfo()
   }, { flush: 'sync' })
 

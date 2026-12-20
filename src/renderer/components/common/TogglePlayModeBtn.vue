@@ -74,10 +74,7 @@
             </svg>
           </button>
         </div>
-        <template v-if="session">
-          <button :class="$style.entry" @click="showQueue">{{ $t('heart_queue') }}</button>
-          <button :class="$style.entry" @click="exit">{{ $t('heart_exit') }}</button>
-        </template>
+        <button v-if="session" :class="$style.entry" @click="exit">{{ $t('heart_exit') }}</button>
         <button v-else-if="preparing" :class="$style.entry" @click="exit">{{ $t('heart_cancel') }}</button>
         <button v-else :class="$style.entry" :title="$t('heart_preference')" @click="start">
           <svg viewBox="0 0 24 24" width="18" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
@@ -95,7 +92,8 @@ import { appSetting } from '@renderer/store/setting'
 import useNextTogglePlay from '@renderer/utils/compositions/useNextTogglePlay'
 
 import { useI18n } from '@renderer/plugins/i18n'
-import { session, preparing, queueOpen } from '@renderer/store/heartMode/state'
+import { session, preparing } from '@renderer/store/heartMode/state'
+import { remaining } from '@renderer/core/player/heartQueue'
 import { startHeart, exitHeart, allowed } from '@renderer/core/player/heartMode'
 
 const t = useI18n()
@@ -103,7 +101,7 @@ const btn_ref = ref(null)
 const trigger = ref(null)
 const popup = ref(null)
 const label = computed(() => session.value
-  ? t('heart_mode') + ' · ' + t('heart_remaining', { count: session.value.queue.filter(allowed).length })
+  ? t('heart_mode') + ' · ' + t('heart_remaining', { count: remaining(session.value, allowed) })
   : preparing.value ? t('heart_preparing') : nextTogglePlayName.value)
 const open = () => {
   btn_ref.value.show()
@@ -115,10 +113,6 @@ const hide = () => {
 }
 const leave = event => {
   if (event.relatedTarget && !popup.value.contains(event.relatedTarget)) btn_ref.value.hide()
-}
-const showQueue = () => {
-  hide()
-  queueOpen.value = true
 }
 const exit = () => {
   hide()

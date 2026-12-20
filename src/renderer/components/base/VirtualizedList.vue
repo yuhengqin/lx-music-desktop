@@ -156,8 +156,8 @@ export default {
       return list
     }
 
-    const updateView = (currentScrollTop = dom_scrollContainer.value.scrollTop) => {
-      // const currentScrollTop = this.$refs.dom_scrollContainer.scrollTop
+    const updateView = (currentScrollTop = dom_scrollContainer.value?.scrollTop) => {
+      if (!dom_scrollContainer.value) return
       const itemHeight = props.itemHeight
       const currentStartIndex = Math.floor(currentScrollTop / itemHeight)
       const scrollContainerHeight = dom_scrollContainer.value.clientHeight
@@ -253,9 +253,7 @@ export default {
       return isAutoScrolling ? scrollToValue : dom_scrollContainer.value.scrollTop
     }
 
-    const handleResize = () => {
-      window.setTimeout(updateView)
-    }
+    const observer = new ResizeObserver(() => { updateView() })
 
     const contentStyle = computed(() => {
       const style = {
@@ -304,11 +302,11 @@ export default {
           })
         })
       }
-      window.addEventListener('resize', handleResize)
+      observer.observe(dom_scrollContainer.value)
     })
     onBeforeUnmount(() => {
       dom_scrollContainer.value.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', handleResize)
+      observer.disconnect()
       if (cancelScroll) cancelScroll()
     })
 

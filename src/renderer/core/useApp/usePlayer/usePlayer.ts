@@ -1,4 +1,4 @@
-import { onBeforeUnmount, watch } from '@common/utils/vueTools'
+import { onBeforeUnmount } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
 import { setTitle } from '@renderer/utils'
 
@@ -14,18 +14,13 @@ import usePlayEvent from './usePlayEvent'
 
 import {
   musicInfo,
-  playMusicInfo,
-  playedList, isVirtualPlay, attempts,
+  attempts,
 } from '@renderer/store/player/state'
 import {
   setPlay,
   setAllStatus,
-  addPlayedList,
-  clearPlayedList,
   // resetPlayerMusicInfo,
 } from '@renderer/store/player/action'
-
-import { appSetting } from '@renderer/store/setting'
 
 import useLyric from './useLyric'
 import useVolume from './useVolume'
@@ -127,15 +122,6 @@ export default () => {
   }
 
   watchHeartAccount()
-
-  watch(() => appSetting['player.togglePlayMethod'], newValue => {
-    // setLoopPlay(newValue == 'singleLoop')
-    if (playedList.length) clearPlayedList()
-    if (newValue == 'random' && playMusicInfo.musicInfo && !isVirtualPlay(playMusicInfo)) addPlayedList({ ...(playMusicInfo as LX.Player.PlayMusicInfo) })
-  })
-
-  // setLoopPlay(appSetting['player.togglePlayMethod'] == 'singleLoop')
-
 
   window.key_event.on(HOTKEY_PLAYER.next.action, handlePlayNext)
   window.key_event.on(HOTKEY_PLAYER.prev.action, handlePlayPrev)

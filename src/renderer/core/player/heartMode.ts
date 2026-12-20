@@ -8,10 +8,11 @@ import { getListMusics } from '@renderer/store/list/action'
 import { getListDetailAll } from '@renderer/store/songList/action'
 import { getList } from '@renderer/store/player/action'
 import { attempts, playInfo, playMusicInfo } from '@renderer/store/player/state'
-import { session, exiting, preparing, queueOpen } from '@renderer/store/heartMode/state'
+import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { account, call, checkAccount, openLogin, closeLogin, loginOpen } from '@renderer/store/heartMode/account'
 import { dialog } from '@renderer/plugins/Dialog'
 import { cancelRefill, commitPlaying, createQueue, refill, type Track } from './heartQueue'
+import { originalMusicId } from './playQueue'
 import { playHeart } from './action'
 
 let intent = 0
@@ -36,7 +37,6 @@ const closeSession = (direct = false) => {
   if (direct) exiting.value = null
   else if (session.value) exiting.value = session.value.original
   session.value = null
-  queueOpen.value = false
 }
 export const watchHeartAccount = () => watch(account, value => {
   const s = session.value
@@ -141,7 +141,7 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
   // 列表更新有节流，准备期间下标可能已指向另一首。插播时提前记住原列表歌曲。
   const listId = playInfo.playerListId
   const index = playInfo.playerPlayIndex
-  const musicId = (playMusicInfo.isTempPlay ? getList(listId)[index] : current)?.id ?? null
+  const musicId = originalMusicId()
   const valid = () => token === intent && playMusicInfo.musicInfo === current && !window.lx.isPlayedStop
   preparing.value = true
   let error: HeartError | undefined
