@@ -20,7 +20,7 @@ export interface ResponseBody {
   message?: string
   msg?: string
   unikey?: string
-  profile?: { userId: number, nickname: string } | null
+  profile?: { userId: number, nickname: string, avatarUrl?: string } | null
   playlist?: Playlist[] | Playlist
   more?: boolean
   data?: Array<{ id: number, recommended?: boolean, alg?: string, songInfo?: Song }>

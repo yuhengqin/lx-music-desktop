@@ -9,12 +9,19 @@ export const createCode = async(signal: AbortSignal) => {
   return { key: unikey, qr: await toDataURL(qrUrl(unikey), { width: 216 }) }
 }
 
+const avatarThumbnail = (value?: string) => {
+  if (typeof value !== 'string' || !URL.canParse(value)) return
+  const url = new URL(value)
+  if (!['http:', 'https:'].includes(url.protocol) || !/^p\d+\.music\.126\.net$/.test(url.hostname)) return
+  return `https://${url.hostname}${url.pathname}?param=64y64`
+}
+
 export const verify = async(cookies: Cookies, signal: AbortSignal) => {
   const { body: { profile } } = await post('account', {}, cookies, signal)
   if (profile === null) throw new RequestError('login')
   const id = heartId(profile?.userId)
   if (!id || typeof profile?.nickname !== 'string') throw new RequestError('invalid')
-  return { userId: Number(id), nickname: profile.nickname }
+  return { userId: Number(id), nickname: profile.nickname, avatarUrl: avatarThumbnail(profile.avatarUrl) }
 }
 
 export const findLiked = async(uid: number, cookies: Cookies, signal: AbortSignal) => {

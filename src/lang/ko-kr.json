@@ -25,6 +25,7 @@
   "heart_noNew": "새 추천이 없습니다. 나중에 다시 시도하세요.",
   "heart_source": "연속 재생 실패로 자동 건너뛰기를 중지했습니다. 사용자 지정 음원을 확인하세요.",
   "heart_account": "넷이즈 클라우드 뮤직",
+  "heart_signIn": "넷이즈 로그인",
   "heart_preference": "하트 모드는 넷이즈 음악 취향에 따라 곡을 추천합니다.",
   "heart_ready": "하트 모드 준비 완료",
   "heart_unready": "로그인됨. 좋아요 목록을 불러오지 못했습니다.",

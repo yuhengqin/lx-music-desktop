@@ -25,6 +25,7 @@
   "heart_noNew": "No new suggestions. Try again later.",
   "heart_source": "Auto-skip paused after repeated failures. Check the custom music source.",
   "heart_account": "NetEase Cloud Music",
+  "heart_signIn": "Sign in to NetEase",
   "heart_preference": "Heart Mode uses your NetEase listening preferences to recommend songs.",
   "heart_ready": "Heart Mode is ready",
   "heart_unready": "Signed in. Liked Songs unavailable.",

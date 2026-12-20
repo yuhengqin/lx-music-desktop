@@ -1,6 +1,7 @@
 <template>
   <HeartDialog :show="loginOpen" :title="$t('heart_account')" width="360px" @close="closeLogin()">
     <h3>{{ $t('heart_account') }}</h3>
+    <p>{{ $t('heart_preference') }}</p>
     <img v-if="qr" :src="qr" :class="$style.code" :alt="$t('heart_wait')">
     <p role="status">{{ $t('heart_' + (scan === 'error' ? accountError : scan)) }}</p>
     <div :class="$style.actions">

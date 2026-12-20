@@ -26,16 +26,26 @@ if (!process.versions.electron) {
   app.commandLine.appendSwitch('disable-background-timer-throttling')
   app.commandLine.appendSwitch('disable-renderer-backgrounding')
   globalShortcut.register = () => false
-  safeStorage.isAsyncEncryptionAvailable = async() => false
   const restart = process.argv.includes('restart')
+  const credentialPath = path.join(dir, 'netease.session')
+  // 重启时模拟本地已有会话，始终与系统钥匙串隔离。
+  safeStorage.isAsyncEncryptionAvailable = async() => restart && fs.existsSync(credentialPath)
+  if (restart) {
+    fs.writeFileSync(credentialPath, 'test-only')
+    safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret'
+    safeStorage.decryptStringAsync = async() => ({ result: JSON.stringify({ MUSIC_U: 'sample' }), shouldReEncrypt: false })
+  }
   const { MockAgent, setGlobalDispatcher } = require('undici')
   const mock = new MockAgent()
   mock.disableNetConnect()
   setGlobalDispatcher(mock)
   let batch = 0
-  let fail = ''
+  let fail = restart ? 'liked' : ''
   let scans = 0
   let uid = 8
+  let nickname = 'LX Test'
+  const avatar = 'https://p1.music.126.net/test/avatar.jpg'
+  const avatarImage = fs.readFileSync(path.join(__dirname, '../../src/renderer/assets/images/defaultUser.jpg'))
   let batchSize = 30
   const recommendationSeeds = []
   const delayedBatches = []
@@ -56,8 +66,8 @@ if (!process.versions.electron) {
   api('/eapi/login/qrcode/unikey', () => ({ unikey: 'test-only' }))
   api('/eapi/login/qrcode/client/login', () => ({ code: ++scans === 1 ? 802 : 803 }), { 'set-cookie': ['MUSIC_U=sample; Path=/'] })
   const likedSong = () => song(uid === 8 ? 1 : 2)
-  api('/weapi/nuser/account/get', () => ({ profile: { nickname: 'LX Test', userId: uid } }))
-  api('/weapi/user/playlist', () => ({ playlist: [{ specialType: 5, creator: { userId: uid }, id: uid + 10 }] }))
+  api('/weapi/nuser/account/get', () => ({ profile: { nickname, userId: uid, avatarUrl: avatar } }))
+  api('/weapi/user/playlist', () => ({ playlist: fail === 'liked' ? [] : [{ specialType: 5, creator: { userId: uid }, id: uid + 10 }] }))
   api('/eapi/v6/playlist/detail', () => ({ playlist: { trackIds: [{ id: likedSong().id }] } }))
   api('/weapi/v3/song/detail', () => ({ songs: [likedSong()], privileges: [likedSong().privilege] }))
   api('/eapi/playmode/intelligence/list', () => {
@@ -117,7 +127,12 @@ if (!process.versions.electron) {
     if (name === 'winMain_netease' && fail === 'offline' && data.op === 'recommend') {
       return { account: { nickname: 'LX Test', ready: true, persistent: false, revision: 1 }, error: 'network' }
     }
-    const result = await callback(event, data)
+    let result = await callback(event, data)
+    if (name === 'winMain_netease' && result.account.avatarUrl && fail !== 'avatar') {
+      assert.equal(result.account.avatarUrl, avatar + '?param=64y64')
+      // 保持外网请求全部禁用，只替换本次 IPC 返回的缩略图。
+      result = { ...result, account: { ...result.account, avatarUrl: 'data:image/jpeg;base64,' + avatarImage.toString('base64') } }
+    }
     if (name === 'winMain_netease' && data.op === 'recommend') {
       recommendationSeeds.push(data.id)
       await delayedBatches.shift()?.promise
@@ -164,6 +179,7 @@ if (!process.versions.electron) {
   })
   async function capture(wc, name) {
     if (process.env.LX_HEART_SHOTS && !await wc.executeJavaScript('!!document.querySelector("[role=dialog] img")')) {
+      await wc.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
       fs.writeFileSync(path.join(process.env.LX_HEART_SHOTS, name + '.png'), (await wc.capturePage()).toPNG())
     }
   }
@@ -176,7 +192,13 @@ if (!process.versions.electron) {
     const js = code => wc.executeJavaScript(code, true).catch(err => { throw new Error(code.slice(0, 100) + ' – ' + err.message) })
     const keyboard = keyCode => {
       wc.sendInputEvent({ type: 'keyDown', keyCode })
+      if (keyCode === 'Enter') wc.sendInputEvent({ type: 'char', keyCode: '\r' })
       wc.sendInputEvent({ type: 'keyUp', keyCode })
+    }
+    const clickAt = (x, y) => {
+      wc.sendInputEvent({ type: 'mouseMove', x, y })
+      wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
+      wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
     }
     const wait = async(code, timeout = 7000) => {
       const end = Date.now() + timeout
@@ -191,6 +213,9 @@ if (!process.versions.electron) {
     await js(`
       window.findText = text => [...document.querySelectorAll('button,li')].find(el => el.textContent.trim() === text && el.offsetWidth && !el.closest('[aria-hidden=true]'))
       window.mode = () => document.querySelector('#player button[aria-expanded]')
+      window.detailMode = () => document.querySelector('#container > :not(#right) button[aria-expanded]')
+      window.accountButton = () => document.querySelector('#toolbar button[aria-expanded], #toolbar button[aria-haspopup=dialog]')
+      window.accountPanel = () => document.querySelector('#netease-account')
       window.songId = () => lxData.playMusicInfo.musicInfo?.id
       window.fire = (el,key) => el.dispatchEvent(new KeyboardEvent('keydown', {key,bubbles:true,cancelable:true}))
       window.clickKey = key => document.querySelector('#player [aria-label="'+i18n.t(key)+'"]').click()
@@ -225,6 +250,19 @@ if (!process.versions.electron) {
       console.log('PASS downloaded cover', heart ? 'heart' : 'list')
     }
     if (restart) {
+      await wait('accountButton()?.textContent.trim() === "LX Test"')
+      await js('accountButton().click()')
+      await wait('accountPanel()?.innerText.includes(i18n.t("heart_unready")) && findText("重新获取")')
+      assert.equal(scans, 0)
+      fail = ''
+      await js('findText("重新获取").click()')
+      await wait('accountPanel()?.innerText.includes(i18n.t("heart_ready")) && !findText("重新获取")')
+      assert.ok(!await js('accountPanel().innerText.includes(i18n.t("heart_memory"))'))
+      await capture(wc, 'account-restored')
+      await js('findText("退出登录").click()')
+      await wait('!accountPanel() && accountButton().textContent.trim() === "登录网易云"')
+      assert.ok(!fs.existsSync(credentialPath))
+      console.log('PASS toolbar restore, refresh and sign out')
       assert.equal(await js('mode().getAttribute("aria-label").includes("心动")'), false)
       assert.equal(await js('lxData.playMusicInfo.playSource'), 'list')
       assert.equal(batch, 0)
@@ -252,6 +290,14 @@ if (!process.versions.electron) {
       console.log('PASS active account switch, system stop and resume')
       return
     }
+    await wait('accountButton()?.textContent.trim() === "登录网易云"')
+    await capture(wc, 'signed-out')
+    await js('accountButton().focus()')
+    keyboard('Enter')
+    await wait('document.querySelector("[role=dialog] img") && document.activeElement === findText("取消")')
+    keyboard('Escape')
+    await wait('document.activeElement === accountButton() && !document.querySelector("[role=dialog]")')
+    assert.equal(await js('songId()'), undefined)
     await open('心动模式')
     await wait('findText("取消") && document.querySelector("[role=dialog] img")')
     await wait('document.activeElement === findText("取消")')
@@ -262,6 +308,26 @@ if (!process.versions.electron) {
     await open('心动模式')
     await wait('out.length && songId() === "wy_1"', 10000)
     await wait('!document.querySelector("[role=dialog]")')
+    await wait('accountButton().querySelector("img")?.naturalWidth > 0 && accountButton().textContent.trim() === "LX Test"')
+    await js('accountButton().focus()')
+    keyboard('Space')
+    await wait('accountButton().ariaExpanded === "true" && accountPanel()?.innerText.includes("心动模式已就绪")')
+    assert.equal(await js('navigator.mediaSession.playbackState'), 'playing')
+    keyboard('Tab')
+    await wait('document.activeElement === findText("退出登录")')
+    keyboard('Escape')
+    await wait('document.activeElement === accountButton() && !accountPanel()')
+    // 后台测试窗口接收 Tab 但不产生 focusin。只为隔离窗口模拟前台焦点。
+    wc.debugger.attach()
+    await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+    await js('accountButton().click()')
+    await wait('accountPanel()')
+    keyboard('Tab')
+    await wait('document.activeElement === findText("退出登录")')
+    keyboard('Tab')
+    await wait('!accountPanel()')
+    wc.debugger.detach()
+    console.log('PASS toolbar login, avatar, keyboard and focus')
     await open('查看心动队列')
     await wait('findText("换一批") && document.activeElement === findText("关闭")')
     await delay(180)
@@ -341,14 +407,14 @@ if (!process.versions.electron) {
     await delay(500)
     assert.equal(await js('songId()'), 'wy_104')
     await js('clickKey("player__pic_tip")')
-    await wait('document.querySelectorAll("button[aria-expanded]").length === 2')
+    await wait('detailMode()')
     await delay(700)
-    await js('fire([...document.querySelectorAll("button[aria-expanded]")].at(-1), "Enter")')
+    await js('fire(detailMode(), "Enter")')
     await wait('findText("查看心动队列")')
     await delay(300)
     await capture(wc, 'detail')
     await js('fire(document.activeElement, "Escape"); [...document.querySelectorAll("button")].find(b => b.ariaLabel===i18n.t("player__hide_detail_tip")).click()')
-    await wait('document.querySelectorAll("button[aria-expanded]").length === 1')
+    await wait('!detailMode()')
     await wait('!document.querySelector("[role=dialog]")')
     const win = BrowserWindow.fromWebContents(wc)
     win.setResizable(true)
@@ -359,7 +425,18 @@ if (!process.versions.electron) {
       const colors = { ...theme.themeColors, ...theme.extInfo }
       if (style === 'mini') colors['--color-primary'] = '#75469b'
       await js('setTheme(' + JSON.stringify(colors) + '); lxData.appSetting["common.playBarProgressStyle"]="' + style + '"; i18n.setLanguage("' + lang + '")')
+      await js('lxData.appSetting["common.controlBtnPosition"]="' + (style === 'middle' ? 'right' : 'left') + '"')
       await delay(420)
+      const [x, y] = await js('(() => { const r = accountButton().getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)] })()')
+      clickAt(x, y)
+      await wait('accountPanel()?.innerText.includes(i18n.t("heart_ready"))')
+      assert.ok(await js('accountPanel().getBoundingClientRect().left >= 0 && accountPanel().getBoundingClientRect().right <= innerWidth && accountPanel().scrollWidth <= accountPanel().clientWidth'))
+      if (style === 'middle') {
+        assert.ok(await js(`accountButton().getBoundingClientRect().right < document.querySelector('#toolbar button[aria-label="' + i18n.t("min") + '"]').getBoundingClientRect().left`))
+        await capture(wc, 'account-right')
+      }
+      clickAt(330, 300)
+      await wait('!accountPanel()')
       await js('mode().focus(); fire(mode(),"Enter")')
       await wait('findText(i18n.t("heart_queue"))')
       await delay(250)
@@ -459,11 +536,13 @@ if (!process.versions.electron) {
     await js('location.hash="#/list?id=default"')
     await wait('document.querySelector("#my-list")')
     await js('location.hash="#/setting?name=SettingPlay"')
-    await wait('findText("退出登录")')
+    await wait('document.querySelector("#view #play")')
     await delay(450)
+    assert.ok(!await js('document.querySelector("#view").innerText.includes("网易云音乐") || findText("退出登录")'))
+    await js('accountButton().click()')
+    await wait('findText("退出登录") && accountPanel().innerText.includes(i18n.t("heart_memory"))')
     await capture(wc, 'account')
     // 内存会话没有凭据文件，在隔离目录内用同名空目录模拟删除失败。
-    const credentialPath = path.join(dir, 'netease.session')
     fs.mkdirSync(credentialPath)
     try {
       await js('findText("退出登录").click()')
@@ -473,9 +552,19 @@ if (!process.versions.electron) {
       fs.rmdirSync(credentialPath)
     }
     await js('findText("重试清除").click()')
-    await wait('findText("扫码登录") && !findText("重试清除")')
-    await js('findText("扫码登录").click()')
-    await wait('findText("退出登录") && !document.querySelector("[role=dialog]")')
+    await wait('!accountPanel() && accountButton().textContent.trim() === "登录网易云"')
+    nickname = '超长昵称示例'.repeat(6)
+    fail = 'avatar'
+    await js('accountButton().click()')
+    await wait('accountButton().ariaExpanded === "false" && !document.querySelector("[role=dialog]")')
+    await wait('!accountButton().querySelector("img") && accountButton().querySelector("svg")')
+    fail = ''
+    assert.ok(await js('accountButton().querySelector("bdi").scrollWidth > accountButton().querySelector("bdi").clientWidth'))
+    await js('accountButton().click()')
+    await wait('findText("退出登录")')
+    assert.equal(await js('accountPanel().querySelector("bdi").textContent'), nickname)
+    await capture(wc, 'account-long')
+    await js('accountButton().click()')
     assert.ok(!await js('mode().ariaLabel.includes("心动模式")'))
     await open('心动模式')
     await wait('mode().ariaLabel.includes("剩余")')

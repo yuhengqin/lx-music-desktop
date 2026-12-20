@@ -67,6 +67,24 @@ test('扫码过期、刷新、取消迟到响应、分页查找本人红心与�
   assert.equal(saved, null)
   assert.equal((await invoke('status')).account.ready, false)
 })
+test('恢复账号时只传递网易云头像，注销清除头像，异常地址不影响登录', async t => {
+  let avatarUrl
+  t.mock.method(http, 'request', async url => {
+    const data = url.endsWith('account/get') ? { profile: { nickname: 'Test', userId: 9, avatarUrl } }
+      : { playlist: [{ id: 5, creator: { userId: 9 }, specialType: 5 }] }
+    return { statusCode: 200, headers: {}, raw: Buffer.from(JSON.stringify({ code: 200, ...data })) }
+  })
+  const service = createService({ load: async() => ({ cookies: extract(headers), persistent: true }), clear() {} })
+  avatarUrl = 'http://p1.music.126.net/a==/1.jpg?param=200y200#foo'
+  const { account } = await service({ op: 'status' })
+  assert.equal(account.avatarUrl, 'https://p1.music.126.net/a==/1.jpg?param=64y64')
+  assert.equal((await service({ op: 'logout' })).account.avatarUrl, undefined)
+  for (avatarUrl of [undefined, 42, 'invalid', 'file:///tmp/1.jpg', 'https://p1.music.126.net.example.org/1.jpg', 'https://p1.music.126.net@localhost/1.jpg']) {
+    const { account } = await service({ op: 'refresh' })
+    assert.ok(account.ready)
+    assert.equal(account.avatarUrl, undefined)
+  }
+})
 test('拒绝任意地址与无效种子参数，恢复后更换账号不复用旧歌单', async() => {
   const service = createService({ load: async() => ({ cookies: extract(headers), persistent: true }), clear() {}, save: async() => false })
   let uid = 17

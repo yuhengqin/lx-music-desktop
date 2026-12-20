@@ -1,6 +1,5 @@
 <template lang="pug">
 dt#play {{ $t('setting__play') }}
-NeteaseAccount
 dd
   .gap-top
     base-checkbox(id="setting_player_startup_auto_play" :model-value="appSetting['player.startupAutoPlay']" :label="$t('setting__play_startup_auto_play')" @update:model-value="updateSetting({'player.startupAutoPlay': $event})")
@@ -49,7 +48,6 @@ dd(:aria-label="$t('setting__play_mediaDevice_title')")
 </template>
 
 <script>
-import NeteaseAccount from './NeteaseAccount.vue'
 import { ref, onBeforeUnmount, watch } from '@common/utils/vueTools'
 import { hasInitedAdvancedAudioFeatures, setMediaDeviceId } from '@renderer/plugins/player'
 import { dialog } from '@renderer/plugins/Dialog'
@@ -63,7 +61,6 @@ import { isMac } from '@common/utils'
 
 export default {
   name: 'SettingPlay',
-  components: { NeteaseAccount },
   setup() {
     const t = useI18n()
     const playQualityList = [...TRY_QUALITYS_LIST, '128k'].reverse()

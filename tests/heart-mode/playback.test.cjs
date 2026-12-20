@@ -82,6 +82,42 @@ test.beforeEach(() => {
   reply = normal
   fail = false
 })
+test('顶栏恢复登录期间开启心动模式，复用同一次账号检查', async() => {
+  const { account: current, checkAccount, accountBusy } = require('@renderer/store/heartMode/account')
+  current.value = { nickname: null, ready: false, persistent: false, revision: 0 }
+  const status = Promise.withResolvers()
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.op)
+    return cmd.op === 'status' ? status.promise : normal(cmd)
+  }
+  const restoring = checkAccount()
+  const starting = startHeart(track(40))
+  assert.equal(accountBusy.value, true)
+  status.resolve({})
+  await Promise.all([restoring, starting])
+  assert.deepEqual(calls, ['status', 'recommend'])
+  assert.equal(accountBusy.value, false)
+  assert.equal(session.value.seed.id, '40')
+})
+test('取消启动检查后重新查询账号，旧响应不会覆盖新账号或提前结束检查', async() => {
+  const { account: current, checkAccount, accountBusy, call } = require('@renderer/store/heartMode/account')
+  const old = Promise.withResolvers()
+  const fresh = Promise.withResolvers()
+  const checks = [old, fresh]
+  reply = cmd => cmd.op === 'status' ? checks.shift().promise : {}
+  const first = checkAccount()
+  await call({ op: 'cancel' })
+  const second = checkAccount()
+  old.resolve({ account: { ...account, nickname: 'old' } })
+  assert.equal((await first).error, 'cancel')
+  assert.equal(accountBusy.value, true)
+  assert.equal(current.value.nickname, 'Test')
+  fresh.resolve({ account: { ...account, nickname: 'new' } })
+  await second
+  assert.equal(accountBusy.value, false)
+  assert.equal(current.value.nickname, 'new')
+})
 test('空播连续播放、回退、收藏、预览、进度保护，退出无列表时停止', async() => {
   await startHeart()
   await playing()

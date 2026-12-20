@@ -1,6 +1,7 @@
 export type HeartError = 'network' | 'http' | 'business' | 'invalid' | 'login' | 'liked' | 'empty' | 'filtered' | 'detail' | 'cancel' | 'storage' | 'noSeed' | 'noNew'
 export interface Account {
   nickname: string | null
+  avatarUrl?: string
   ready: boolean
   persistent: boolean
   revision: number

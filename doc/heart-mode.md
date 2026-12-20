@@ -48,7 +48,9 @@
 
 ### 账号与扫码弹窗
 
-「设置 → 播放设置 → 网易云音乐」显示登录状态、昵称、心动模式是否可用和退出入口。从设置单独登录不会自动播放。仅在内存保存的会话、退出时未清除的凭据都有对应提示。
+主窗口右上角的「登录网易云」直接打开扫码弹窗，单独登录不会自动播放。登录后，点击头像或昵称展开账号浮层，查看完整昵称、心动模式状态和退出入口。按 Esc 收起并返回账号按钮。窗口控制按钮在右侧时，账号入口位于它们左边。
+
+顶栏初始化时检查已保存的登录状态。此时开启心动模式会复用正在进行的账号检查，取消或换号后重新查询。头像来自账号响应，仅使用网易云图片域名下的 HTTPS 缩略图，缺失或加载失败时显示默认用户图标。仅在内存保存的会话、退出时未清除的凭据都有对应提示。
 
 | 阶段 | 文案与操作 |
 | --- | --- |
@@ -139,7 +141,7 @@
 3. [专用 IPC](../src/main/modules/winMain/rendererEvent/netease.ts)校验主窗口、主框架和页面来源。[命令类型](../src/common/types/heartMode.d.ts)限定 `status`、`refresh`、`create`、`poll`、`cancel`、`logout`、`seed`、`recommend`。服务校验 ID、游标及重试标志，不接受调用方指定 URL，不返回原始凭据或响应头。
 4. [session.ts](../src/main/modules/netease/session.ts) 用 Electron 异步 `safeStorage` 加密用户数据目录下的 `netease.session`，与设置、备份和列表数据分开。读取 `decryptStringAsync()` 的 `result`，遇到 `shouldReEncrypt` 则重新加密。加密不可用或 Linux 后端为 `basic_text`、`unknown` 时，新登录只在内存保留。无法解密已有凭据时提示存储错误。
 5. 登录凭据、二维码内容和原始账号响应不进入路由、日志、同步数据或自定义音源。新账号模块不复用原有歌单链接中的凭据拼接方式，也不将凭据交给现有的 [HTTP 批量请求入口](../src/renderer/utils/musicSdk/wy/utils/index.js)。
-6. 登录自然过期时停止补充，保留当前队列。空播首次推荐遇到登录过期时，重新扫码后从新账号重新取种。主动退出登录会取消请求、清空推荐和心动历史并尝试删除密文。原列表恢复位置保留至下一次切歌。删除失败时以 `clearPending` 标记未清除状态，本进程拒绝恢复旧凭据，同时尝试写入 `netease.session.logout` 标记。如果连标记也无法写入，跨重启保护无法保证，须在重启前到播放设置点击「重试清除」。
+6. 登录自然过期时停止补充，保留当前队列。空播首次推荐遇到登录过期时，重新扫码后从新账号重新取种。主动退出登录会取消请求、清空推荐和心动历史并尝试删除密文。原列表恢复位置保留至下一次切歌。删除失败时以 `clearPending` 标记未清除状态，本进程拒绝恢复旧凭据，同时尝试写入 `netease.session.logout` 标记。如果连标记也无法写入，跨重启保护无法保证，须在重启前点击右上角的「网易云音乐」，选择「重试清除」。
 
 安全实现参考 [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage) 和 [Electron IPC 调用来源校验](https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages)。[当前主窗口](../src/main/modules/winMain/main.ts) 已启用 Node 集成，固定 IPC 可以缩小新增接口范围，不能据此假定渲染进程已经完全隔离。
 
@@ -336,7 +338,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [heartQueue.ts](../src/renderer/core/player/heartQueue.ts) | 纯队列逻辑，含历史、待提交歌曲、失败计数、预览、消费、补充和换批 |
 | [player/heartMode.ts](../src/renderer/core/player/heartMode.ts) | 选择种子、协调登录与启动、检查可播性、补充推荐和退出 |
 | [HeartDialog.vue](../src/renderer/components/common/HeartDialog.vue)、[NeteaseLoginModal.vue](../src/renderer/components/common/NeteaseLoginModal.vue)、[HeartModeQueueModal.vue](../src/renderer/components/common/HeartModeQueueModal.vue) | 弹窗焦点和键盘处理、扫码、待播列表、单曲操作及换批 |
-| [NeteaseAccount.vue](../src/renderer/views/Setting/components/NeteaseAccount.vue) | 展示账号、可用状态和登录管理入口 |
+| [NeteaseAccount.vue](../src/renderer/components/layout/Toolbar/NeteaseAccount.vue) | 展示账号、可用状态和登录管理入口 |
 
 ### 现有接入点
 
@@ -356,7 +358,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [我的列表菜单](../src/renderer/views/List/MyList/useMenu.js) | 保留列表级右键「心动播放」入口；点击后通过异步 `getListMusics(listId)` 读取完整列表再选种校验 |
 | [在线歌曲菜单](../src/renderer/components/material/OnlineList/useMenu.js)、[本地歌曲菜单](../src/renderer/views/List/MusicList/useMenu.js)、[下载列表菜单](../src/renderer/views/Download/useMenu.js) | 提供有效网易云单曲入口（含 `LX.Download.ListItem` 解包），保存右键目标的稳定身份 |
 | [Modal.vue](../src/renderer/components/material/Modal.vue)、[Popup.vue](../src/renderer/components/base/Popup.vue)、[PopupBtn.vue](../src/renderer/components/material/PopupBtn.vue)、[Menu.vue](../src/renderer/components/base/Menu.vue) | 标记弹窗层级，处理键盘打开、隐藏内容焦点与动态定位 |
-| [播放设置](../src/renderer/views/Setting/components/SettingPlay.vue)、[应用入口](../src/renderer/App.vue) | 接入账号管理，统一挂载弹窗，避免不同播放栏重复创建轮询 |
+| [主窗口顶栏](../src/renderer/components/layout/Toolbar/index.vue)、[应用入口](../src/renderer/App.vue) | 接入账号管理，统一挂载弹窗，避免不同播放栏重复创建轮询 |
 | [语言文件](../src/lang/) | 简体中文、繁体中文、英语、韩语使用一致的心动模式文案键 |
 | [依赖与脚本](../package.json)、[锁文件](../package-lock.json) | `qrcode`、Electron 43、Node 和 Electron 测试入口 |
 
@@ -411,7 +413,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 
 | 测试文件 | 主要覆盖范围 |
 | --- | --- |
-| [auth.test.cjs](../tests/heart-mode/auth.test.cjs) | 二维码、响应 Cookie、轮询取消与迟到、歌单归属、凭据保存与重加密、退出失败和重试 |
+| [auth.test.cjs](../tests/heart-mode/auth.test.cjs) | 头像地址校验、二维码、响应 Cookie、轮询取消与迟到、歌单归属、凭据保存与重加密、退出失败和重试 |
 | [recommendation.test.cjs](../tests/heart-mode/recommendation.test.cjs) | 取种游标、请求参数、补全乱序与部分失败、歌单外种子、失效重试和账号隔离 |
 | [normalization.test.cjs](../tests/heart-mode/normalization.test.cjs) | 下载项解包、云盘、权限缺项、重复与不喜欢过滤，原搜索、歌单和歌词 SDK |
 | [queue.test.cjs](../tests/heart-mode/queue.test.cjs) | 两类种子、历史游标、待提交歌曲、重复事件、跳过和预览 |
@@ -419,7 +421,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [playback.test.cjs](../tests/heart-mode/playback.test.cjs) | 五种模式和切换竞争、插播回退、设备与停止状态、重排与删除、迟到事件、退出预览、换批与曲尾等待、扫码换号、选种与不喜欢过滤、三类错误及定时停止 |
 | [audio.test.cjs](../tests/heart-mode/audio.test.cjs) | 设备继承、失败重试、切换与迟到请求、下载文件 URL 和换源 |
 | [cover.test.cjs](../tests/heart-mode/cover.test.cjs) | 400,000 和 400,001 字节边界、特殊文件名、跨目录同名音频的不同大封面、同名 JPG 与 PNG、无封面 |
-| [electron.cjs](../tests/heart-mode/electron.cjs) | 窗口交互与重启、队列添加后持久化、开放 API、系统停止后恢复、空播及活跃会话重新选种时换号、曲尾退出与换批、两种播放来源的下载大封面 |
+| [electron.cjs](../tests/heart-mode/electron.cjs) | 顶栏账号与两种窗口按钮布局、键盘和焦点、长昵称和头像降级、重启、队列添加后持久化、开放 API、系统停止后恢复、空播及活跃会话重新选种时换号、曲尾退出与换批、两种播放来源的下载大封面 |
 
 [playback.test.cjs](../tests/heart-mode/playback.test.cjs) 对以下两组场景检查事件顺序和播放状态。
 
@@ -465,7 +467,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | 场景 | 修复后的行为与验证 |
 | --- | --- |
 | [曲尾重新选种](../src/renderer/core/player/action.ts) | 最后一首结束且正在等补充时，换种失败或取消会重启原补充。实测延迟旧响应后，两条路径均只切歌一次。补充也失败时回原列表，新种子成功时服从新选择 |
-| [曲尾注销](../src/renderer/core/player/heartMode.ts) | 取消旧请求，清除心动队列，保留原列表位置。隔离客户端在等待补充时从设置退出登录，原列表在旧响应返回前恢复，旧响应返回后没有再次切歌 |
+| [曲尾注销](../src/renderer/core/player/heartMode.ts) | 取消旧请求，清除心动队列，保留原列表位置。当时的隔离客户端在等待补充时从旧版播放设置退出登录，原列表在旧响应返回前恢复，旧响应返回后没有再次切歌 |
 | [重新选种时换号](../src/renderer/core/player/heartMode.ts) | 切换账号时隔离旧队列，保留正在等待授权的指定种子。隔离 Electron 使用两个模拟账号，登录后只重试一次指定种子。空播换号仍从新账号红心歌单重新选种 |
 | [准备期间重排](../src/renderer/core/player/heartMode.ts) | 在列表监听更新前完成准备时按原曲 ID 定位。实测将 B 移到 A 前，旧下标仍为 1 时会话已定位至 0，退出后播放 A。插播场景另有自动化覆盖 |
 | [删除原末曲](../src/renderer/core/player/action.ts) | 删除原歌曲后，先从随机历史中找可用的相邻曲目。实测三次预览结果相同且无副作用，切歌回到预览的历史后继 |

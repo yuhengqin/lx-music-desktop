@@ -21,12 +21,20 @@ export const call = async(command: Command): Promise<Reply> => {
   return result
 }
 
+let checking: { id: number, result: Promise<Reply> } | undefined
 export const checkAccount = async(refresh = false) => {
+  // 启动时顶栏和心动模式可能同时查询账号。取消或换号后不再复用旧请求。
+  if (!refresh && checking?.id === requestId) return checking.result
   accountBusy.value = true
+  const result = call({ op: refresh ? 'refresh' : 'status' })
+  const current = checking = { id: requestId, result }
   try {
-    return await call({ op: refresh ? 'refresh' : 'status' })
+    return await result
   } finally {
-    accountBusy.value = false
+    if (checking === current) {
+      checking = undefined
+      accountBusy.value = false
+    }
   }
 }
 

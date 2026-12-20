@@ -52,7 +52,7 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
     liked = playlist
     const revision = account.revision + Number(uid !== profile.userId)
     uid = profile.userId
-    account = { nickname: profile.nickname, ready: !!liked, persistent, revision }
+    account = { nickname: profile.nickname, avatarUrl: profile.avatarUrl, ready: !!liked, persistent, revision }
     if (unavailable) throw unavailable
   }
 
