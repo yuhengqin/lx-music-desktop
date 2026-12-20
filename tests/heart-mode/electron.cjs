@@ -63,7 +63,7 @@ if (!process.versions.electron) {
   api('/eapi/playmode/intelligence/list', () => {
     if (fail === 'switch') {
       fail = ''
-      uid = 9
+      uid++
       return { code: 301 }
     }
     if (fail === 'login') return { code: 301 }
@@ -123,6 +123,17 @@ if (!process.versions.electron) {
       await delayedBatches.shift()?.promise
     }
     if (name === 'common_get_app_setting') {
+      if (restart && !event.sender.isDestroyed()) {
+        await event.sender.executeJavaScript(`if (!window.mediaCommands) {
+          window.mediaCommands = {}
+          const media = navigator.mediaSession
+          const register = media.setActionHandler.bind(media)
+          media.setActionHandler = (key, fn) => {
+            window.mediaCommands[key] = fn
+            register(key, fn)
+          }
+        }; true`)
+      }
       Object.assign(result, {
         'common.isAgreePact': true,
         'common.langId': 'zh-cn',
@@ -221,7 +232,24 @@ if (!process.versions.electron) {
       await checkRecovery({ js, wait, open })
       await js('findText("关闭").click()')
       await wait('!document.querySelector("[role=dialog]")')
+      // 活跃会话中重新指定种子，换号后只用新账号重试一次。
+      const before = recommendationSeeds.length
+      fail = 'switch'
+      await js('rightClick(document.querySelectorAll("#my-list .list-item")[1])')
+      await wait('findText("以此歌曲开启心动模式")')
+      await js('findText("以此歌曲开启心动模式").click()')
+      await wait('songId() === "wy_101" && mode().ariaLabel.includes("剩余") && navigator.mediaSession.playbackState === "playing"', 12000)
+      assert.deepEqual(recommendationSeeds.slice(before), ['101', '101'])
       await playDownload(false)
+      await wait(() => global.lx.player_status.status === 'playing')
+      await js('mediaCommands.stop({ action: "stop" })')
+      await wait('navigator.mediaSession.playbackState === "none"')
+      await wait(() => global.lx.player_status.status === 'stoped')
+      assert.equal(await js('songId()'), 'download_74')
+      await js('mediaCommands.play({ action: "play" })')
+      await wait('navigator.mediaSession.playbackState === "playing"')
+      await wait(() => global.lx.player_status.status === 'playing')
+      console.log('PASS active account switch, system stop and resume')
       return
     }
     await open('心动模式')

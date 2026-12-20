@@ -1,7 +1,7 @@
-import { shallowReactive } from '@common/utils/vueTools'
+import { shallowReactive, watch } from '@common/utils/vueTools'
 import type { HeartError } from '@common/types/heartMode'
 import { normalize, seedId, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
-import { dislikeRuleCount } from '@renderer/store/dislikeList'
+import { dislikeInfo } from '@renderer/store/dislikeList'
 import { hasDislike } from '@renderer/core/dislikeList'
 import { appSetting } from '@renderer/store/setting'
 import { getListMusics } from '@renderer/store/list/action'
@@ -15,7 +15,7 @@ import { cancelRefill, commitPlaying, createQueue, refill, type Track } from './
 import { playHeart } from './action'
 
 let intent = 0
-export const allowed = (track: Track) => !dislikeRuleCount.value || !hasDislike(track.musicInfo)
+export const allowed = (track: Track) => !dislikeInfo.rules || !hasDislike(track.musicInfo)
 
 export const cancelPreparation = () => {
   if (!preparing.value) return
@@ -32,15 +32,25 @@ export const suspendHeart = () => {
     void call({ op: 'cancel' })
   }
 }
-export const exitHeart = (direct = false) => {
-  suspendHeart()
+const closeSession = (direct = false) => {
   if (direct) exiting.value = null
   else if (session.value) exiting.value = session.value.original
   session.value = null
   queueOpen.value = false
 }
+export const watchHeartAccount = () => watch(account, value => {
+  const s = session.value
+  if (!s || value.nickname === null || s.owner === value.revision) return
+  // 扫码换号只丢弃旧账号的队列，保留正在等待扫码结果的选种操作。
+  if (s.loading) cancelRefill(s)
+  closeSession()
+}, { flush: 'sync' })
+export const exitHeart = (direct = false) => {
+  suspendHeart()
+  closeSession(direct)
+}
 export const logout = async() => {
-  exitHeart(true)
+  exitHeart()
   await call({ op: 'logout' })
 }
 
@@ -80,9 +90,14 @@ export const replenish = async(replace = false) => {
 
 type Target = Music | { local: string } | { online: string, page: Music[] } | null
 
+const currentInList = (list: Music[], current: Music) => {
+  const id = seedId(current)
+  return id !== null && !hasDislike(current) && list.some(m => seedId(m) === id && !hasDislike(m))
+}
+
 const fromList = (list: Music[], current: Music | null) => {
+  if (current && currentInList(list, current)) return current
   const valid = list.filter(m => seedId(m) && !hasDislike(m))
-  if (current && valid.some(m => seedId(m) === seedId(current))) return current
   return valid[Math.floor(Math.random() * valid.length)]
 }
 
@@ -101,7 +116,7 @@ const choose = async(target: Target, current: Music | null, token: number): Prom
   }
   if ('local' in target) return fromList(await getListMusics(target.local), current)
   if (!('online' in target)) return target
-  if (current && seedId(current) && target.page.some(m => seedId(m) === seedId(current))) return current
+  if (current && currentInList(target.page, current)) return current
   let timer: NodeJS.Timeout | undefined
   try {
     const list = await Promise.race([
@@ -123,6 +138,10 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
   window.lx.isPlayedStop = false
   const token = ++intent
   const current = playMusicInfo.musicInfo
+  // 列表更新有节流，准备期间下标可能已指向另一首。插播时提前记住原列表歌曲。
+  const listId = playInfo.playerListId
+  const index = playInfo.playerPlayIndex
+  const musicId = (playMusicInfo.isTempPlay ? getList(listId)[index] : current)?.id ?? null
   const valid = () => token === intent && playMusicInfo.musicInfo === current && !window.lx.isPlayedStop
   preparing.value = true
   let error: HeartError | undefined
@@ -168,10 +187,10 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
       return
     }
     const { song, id } = selected
-    const listId = playInfo.playerListId
-    const index = playInfo.playerPlayIndex
-    const original = session.value?.original ?? exiting.value ?? {
-      listId, index, musicId: getList(listId)[index]?.id ?? null, playMethod: appSetting['player.togglePlayMethod'],
+    let original = session.value?.original ?? exiting.value
+    if (!original) {
+      const position = getList(listId).findIndex(m => m.id === musicId)
+      original = { listId, musicId, index: position < 0 ? index : position, playMethod: appSetting['player.togglePlayMethod'] }
     }
     const same = seedId(current) === id
     const seed: Track = { id, musicInfo: same && current && (!('source' in current) || current.source === 'wy') ? current : song }

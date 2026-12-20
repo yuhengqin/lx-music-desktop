@@ -1,9 +1,9 @@
-import { markRaw, ref } from '@common/utils/vueTools'
+import { markRaw, ref, shallowReactive } from '@common/utils/vueTools'
 
 // import { deduplicationList } from '@common/utils/renderer'
 
 
-export const dislikeInfo: LX.Dislike.DislikeInfo = markRaw({
+export const dislikeInfo: LX.Dislike.DislikeInfo = shallowReactive({
   names: markRaw(new Set()),
   musicNames: markRaw(new Set()),
   singerNames: markRaw(new Set()),

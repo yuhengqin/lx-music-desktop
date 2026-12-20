@@ -301,10 +301,7 @@ const ordinaryCandidate = async(next: boolean, automatic: boolean) => {
   if (!list.length) return null
   let index = original ? list.findIndex(m => m.id === original.musicId) : playInfo.playerPlayIndex
   const removed = original && index < 0
-  if (removed) {
-    index = original.index
-    if (!list[index]) return null
-  }
+  if (removed) index = original.index
   let mode = appSetting['player.togglePlayMethod']
   if (!automatic && mode !== 'random') mode = 'listLoop'
   const current = list[index]
@@ -313,15 +310,18 @@ const ordinaryCandidate = async(next: boolean, automatic: boolean) => {
   const isAvailable = (item: LX.Player.PlayMusicInfo) => item.listId !== listId || available.has(item.musicInfo.id)
   const history = playedList.filter(isAvailable)
   if (mode === 'random') {
-    // 当前歌曲被删时用原历史定位相邻项。两首都已删除则重新随机选曲。
+    // 心动退出时保留已删原曲作为历史定位点，跳过其余失效项，再检查原下标能否兜底。
     const currentId = original?.musicId ?? (isVirtualPlay(playMusicInfo) ? current?.id : playMusicInfo.musicInfo?.id)
-    const path = currentId && !available.has(currentId) ? playedList : history
+    const path = removed
+      ? playedList.filter(m => m.musicInfo.id === currentId || isAvailable(m))
+      : currentId && !available.has(currentId) ? playedList : history
     const cursor = path.findIndex(m => m.musicInfo.id === currentId)
     if (cursor >= 0) {
       const item = path[cursor + (next ? 1 : -1)]
       if (item && isAvailable(item)) return { item, history }
     }
   }
+  if (removed && !current) return null
   const { filteredList, playerIndex } = await filterList({
     listId, list, playedList: history, playerMusicInfo: current, isNext: next,
   })
@@ -400,21 +400,25 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
     const empty = !peekNext(s, allowed)
     if (empty) {
       if (!s.loading) void replenish()
-      // 换批和退出都会替换或清空 loading。不能等已取消的旧请求返回后才继续。
-      while (s.loading) {
+      // 换批、退出、重新选种都会取消原补充。等最新准备结束，再决定这次切歌的去向。
+      const request = s.request
+      while (s.loading || preparing.value) {
         await new Promise<void>(resolve => {
-          const unwatch = watch(() => s.loading, () => {
+          const unwatch = watch([() => s.loading, preparing], () => {
             unwatch()
             resolve()
           })
         })
-        if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop || preparing.value) return
+        if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop) return
+        if (preparing.value) continue
         if (session.value !== s) {
-          if (exiting.value === s.original) return toggleTrack(true, automatic)
+          if (exiting.value === s.original || session.value?.original === s.original) return toggleTrack(true, automatic)
           return
         }
         if (tempPlayList.length) return toggleTrack(true, automatic)
       }
+      // 选种失败或取消，原会话仍有效，刚才被取消的补充需要重启一次。
+      if (s.request !== request && s.status === 'active' && !peekNext(s, allowed)) return toggleTrack(true, automatic)
     }
     const selection = consumeNext(s, allowed)
     if (selection) {

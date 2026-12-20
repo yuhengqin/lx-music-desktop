@@ -2,6 +2,7 @@ import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import { onTimeupdate, getCurrentTime } from '@renderer/plugins/player'
 import { playProgress } from '@renderer/store/player/playProgress'
 import { session, exiting } from '@renderer/store/heartMode/state'
+import { dislikeInfo } from '@renderer/store/dislikeList'
 import { musicInfo, tempPlayList } from '@renderer/store/player/state'
 // import { getList } from '@renderer/store/utils'
 import { getNextPlayMusicInfo, resetRandomNextMusicInfo } from '@renderer/core/player'
@@ -93,7 +94,10 @@ export default () => {
     resetPreloadInfo()
   }
 
-  watch([() => appSetting['player.togglePlayMethod'], session, exiting, () => session.value?.queue, () => tempPlayList[0]], () => {
+  watch([
+    () => appSetting['player.togglePlayMethod'], session, exiting,
+    () => session.value?.queue, () => session.value && dislikeInfo.rules, () => tempPlayList[0],
+  ], () => {
     resetRandomNextMusicInfo()
     resetPreloadInfo()
   }, { flush: 'sync' })

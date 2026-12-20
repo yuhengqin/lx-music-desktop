@@ -160,6 +160,26 @@ test('随机轮次耗尽时三次预览都不清理历史，实际切歌才开�
   assert.equal(exiting.value, null)
   assert.deepEqual(playedList.map(p => p.musicInfo.id), ['wy_1'])
 })
+test('心动退出时原末曲已删除，先预览并恢复后续随机历史', async() => {
+  appSetting['player.togglePlayMethod'] = 'random'
+  playList('list', 3)
+  await playing()
+  playedList.splice(0, playedList.length, ...[1, 4, 2].map(id => ({ listId: 'list', musicInfo: track(id) })))
+  await startHeart()
+  list.pop()
+  bus.myListUpdate(['list'])
+  exitHeart()
+  const snapshot = () => JSON.stringify([playedList, playInfo, exiting.value, playMusicInfo, attempts.current])
+  const before = snapshot()
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await getNextPlayMusicInfo())?.musicInfo.id, 'wy_2')
+    assert.equal(snapshot(), before)
+  }
+  await playNext(true)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+  assert.equal(exiting.value, null)
+  assert.deepEqual(playedList.map(p => p.musicInfo.id), ['wy_1', 'wy_2'])
+})
 test('原列表删除后预览不停止，实际切歌才结束退出状态', async() => {
   appSetting['player.togglePlayMethod'] = 'random'
   playList('list', 1)
@@ -244,6 +264,45 @@ test('随机播放同时删除当前和相邻历史时，按剩余列表开始�
   assert.equal(playMusicInfo.musicInfo.id, 'wy_1')
   await playNext()
   assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+})
+for (const inserted of [false, true]) {
+  test('心动准备期间重排，列表监听尚未执行时按原曲恢复' + (inserted ? '（插播中）' : ''), async() => {
+    playList('list', 1)
+    await playing()
+    if (inserted) {
+      addTempPlayList([{ listId: null, musicInfo: track(70) }])
+      await playNext()
+      await playing()
+    }
+    const pending = Promise.withResolvers()
+    reply = () => pending.promise
+    const preparing = startHeart()
+    await flush()
+    list = [2, 1, 3].map(track)
+    pending.resolve(normal({ op: 'recommend' }))
+    await preparing
+    bus.myListUpdate(['list'])
+    assert.equal(session.value.original.musicId, 'wy_2')
+    assert.equal(session.value.original.index, 0)
+    assert.equal(session.value.seed.id, inserted ? '70' : '2')
+    exitHeart()
+    assert.equal((await getNextPlayMusicInfo()).musicInfo.id, 'wy_1')
+    await playNext(true)
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_1')
+  })
+}
+test('在线当前页、完整歌单与本地列表都跳过已不喜欢的当前曲目', async t => {
+  const songs = [track(1), track(2)]
+  t.mock.method(require('@renderer/store/songList/action'), 'getListDetailAll', async() => songs)
+  t.mock.method(require('@renderer/store/list/action'), 'getListMusics', async() => songs)
+  dislikes.addDislikeInfo([{ name: 'T1' }])
+  for (const target of [{ online: 'id', page: songs }, { online: 'id', page: [track(2)] }, { local: 'list' }]) {
+    playList('list', 0)
+    await playing()
+    await startHeart(target)
+    assert.equal(session.value.seed.id, '2')
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+  }
 })
 test('完整在线歌单、未缓存列表、下载歌曲及重新选种失败', async() => {
   await startHeart({ online: 'id', page: [track(1)] })
@@ -458,6 +517,42 @@ test('最后十首被过滤后预览不发请求，切歌只补一轮，回退�
   assert.equal(playMusicInfo.musicInfo.id, 'wy_40')
   assert.deepEqual(calls, ['40', '40', '10'])
 })
+test('等量替换不喜欢规则，待播顺序、剩余数、预加载和实际切歌同步更新', async t => {
+  const { computed } = require('vue')
+  const { allowed } = require('@renderer/core/player/heartMode')
+  const { upcoming } = require('@renderer/core/player/heartQueue')
+  await startHeart(track(40))
+  await playing()
+  const rows = computed(() => upcoming(session.value, allowed).map(track => track.id))
+  const remaining = computed(() => session.value.queue.filter(allowed).length)
+  const current = audio.at(-1)
+  require('@renderer/store/player/playProgress').playProgress.maxPlayTime = 40
+  current.currentTime = 35
+  const urls = []
+  const preload = t.mock.method(require('@renderer/core/music'), 'getMusicUrl', async({ musicInfo }) => {
+    urls.push(musicInfo.id)
+    return ''
+  })
+  const check = async(rule, next, count) => {
+    dislikes.overwirteDislikeInfo(rule)
+    assert.equal(rows.value[0], next)
+    assert.equal(remaining.value, count)
+    assert.equal((await getNextPlayMusicInfo()).musicInfo.id, 'wy_' + next)
+    current.fire('timeupdate')
+    await flush()
+  }
+  await check('t10', '11', 14)
+  await check('t11', '10', 14)
+  assert.deepEqual(urls, ['wy_11', 'wy_10'])
+  await check('t99', '10', 15)
+  await check('t10', '11', 14)
+  assert.equal(urls.at(-1), 'wy_11')
+  preload.mock.restore()
+  await playNext(true)
+  await playing()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_11')
+  assert.equal(session.value.history.at(-1).id, '11')
+})
 test('切回同一普通模式使正在取源的预加载失效', async() => {
   const urls = require('@renderer/core/music')
   const saved = urls.getMusicUrl
@@ -505,6 +600,34 @@ test('空播推荐遇到登录失效，扫码换号后重新从新账号取种',
   assert.equal(session.value.owner, other.revision)
   assert.equal(playMusicInfo.musicInfo.id, 'wy_88')
 })
+test('已有心动会话时扫码换号，旧队列立即隔离，新账号仅重试一次指定种子', async t => {
+  t.after(require('@renderer/core/player/heartMode').watchHeartAccount())
+  playList('list', 1)
+  await playing()
+  await startHeart()
+  const original = session.value.original
+  const other = { ...account, nickname: 'B', revision: 2 }
+  const pending = Promise.withResolvers()
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.id ?? cmd.op)
+    if (cmd.op === 'create') return { code: 803, account: other }
+    if (calls.length === 1) return { error: 'login', account: { ...account, nickname: null, ready: false } }
+    return pending.promise
+  }
+  const starting = startHeart(track(51))
+  await flush()
+  assert.deepEqual(calls, ['51', 'create', '51'])
+  assert.equal(session.value, null)
+  assert.equal(exiting.value, original)
+  pending.resolve({ account: other, tracks: [raw(60)] })
+  await starting
+  assert.equal(session.value.owner, other.revision)
+  assert.equal(session.value.original, original)
+  assert.equal(session.value.seed.id, '51')
+  assert.deepEqual(session.value.queue.map(t => t.id), ['60'])
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_51')
+})
 test('重新取种期间点播其他歌曲，不再发起推荐', async() => {
   const seed = Promise.withResolvers()
   const calls = []
@@ -537,6 +660,105 @@ const endDuringRefill = async() => {
   audio.at(-1).fire('ended')
   return pending
 }
+for (const cancel of [true, false]) {
+  test('末首结束后重新选种' + (cancel ? '取消' : '失败') + '，重新补充并仅切歌一次，丢弃迟到结果', async() => {
+    const old = await endDuringRefill()
+    const previous = session.value
+    const seed = Promise.withResolvers()
+    const calls = []
+    reply = cmd => {
+      if (cmd.op !== 'recommend') return {}
+      calls.push(cmd.id)
+      return cmd.id === '51' ? seed.promise : { tracks: [raw(60), raw(61)] }
+    }
+    const starting = startHeart(track(51))
+    await flush()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_24')
+    if (cancel) require('@renderer/core/player/heartMode').cancelPreparation()
+    else seed.resolve({ error: 'network' })
+    await flush()
+    assert.deepEqual(calls, ['51', '1'])
+    assert.equal(session.value, previous)
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_60')
+    const attempt = attempts.current
+    old.resolve({ tracks: [raw(50)] })
+    if (cancel) seed.resolve({ tracks: [raw(52)] })
+    await starting
+    await flush()
+    assert.equal(attempts.current, attempt)
+    assert.deepEqual(session.value.queue.map(t => t.id), ['61'])
+  })
+}
+test('末首结束后重新选种和恢复补充均失败，只恢复原列表一次', async() => {
+  const old = await endDuringRefill()
+  const calls = []
+  reply = cmd => {
+    if (cmd.op !== 'recommend') return {}
+    calls.push(cmd.id)
+    return { error: 'network' }
+  }
+  await startHeart(track(51))
+  await flush()
+  assert.deepEqual(calls, ['51', '1'])
+  assert.equal(session.value, null)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+  const attempt = attempts.current
+  old.resolve({ tracks: [raw(50)] })
+  await flush()
+  assert.equal(attempts.current, attempt)
+})
+test('末首结束后换号重试失败，恢复原列表且不用新账号补充旧队列', async t => {
+  t.after(require('@renderer/core/player/heartMode').watchHeartAccount())
+  const old = await endDuringRefill()
+  const other = { ...account, nickname: 'B', revision: 2 }
+  const calls = []
+  reply = cmd => {
+    if (cmd.op === 'cancel') return {}
+    calls.push(cmd.id ?? cmd.op)
+    if (cmd.op === 'create') return { code: 803, account: other }
+    if (calls.length === 1) return { error: 'login', account: { ...account, nickname: null, ready: false } }
+    return { error: 'network', account: other }
+  }
+  await startHeart(track(51))
+  old.resolve({ tracks: [raw(50)] })
+  await flush()
+  assert.deepEqual(calls, ['51', 'create', '51'])
+  assert.equal(session.value, null)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+})
+for (const [seed, expected] of [[24, 60], [51, 51]]) {
+  test('末首结束后重新选中' + (seed === 24 ? '已结束的原曲，继续新推荐' : '其他种子，只播放指定歌曲'), async() => {
+    const old = await endDuringRefill()
+    reply = () => ({ tracks: Array.from({ length: 12 }, (_, i) => raw(60 + i)) })
+    await startHeart(track(seed))
+    await flush()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_' + expected)
+    const attempt = attempts.current
+    old.resolve({ tracks: [raw(50)] })
+    await flush()
+    assert.equal(attempts.current, attempt)
+    assert.equal(session.value.queue[0].id, seed === 24 ? '61' : '60')
+  })
+}
+test('末首结束等待补充时注销，立即恢复原列表，迟到推荐不再次切歌', async() => {
+  const pending = await endDuringRefill()
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.op)
+    return { account: { ...account, nickname: null, ready: false } }
+  }
+  await require('@renderer/core/player/heartMode').logout()
+  await flush()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+  assert.equal(session.value, null)
+  assert.equal(exiting.value, null)
+  const attempt = attempts.current
+  pending.resolve({ tracks: [raw(50)] })
+  await flush()
+  assert.equal(attempts.current, attempt)
+  assert.equal(calls.includes('logout'), true)
+  assert.equal(calls.includes('recommend'), false)
+})
 test('末首结束等待补充时退出，立即恢复原列表，旧请求迟到不再次切歌', async() => {
   const pending = await endDuringRefill()
   exitHeart()
