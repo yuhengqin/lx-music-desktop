@@ -8,8 +8,9 @@ const { setTimeout: delay } = require('node:timers/promises')
 if (!process.versions.electron) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
   try {
-    for (const pass of ['queue', 'start', 'restart']) {
-      const dir = pass === 'queue' ? fs.mkdtempSync(path.join(root, 'lx-heart-')) : root
+    const resumeDir = fs.mkdtempSync(path.join(root, 'lx-heart-'))
+    for (const pass of ['resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'start', 'restart']) {
+      const dir = pass.startsWith('resume-') ? resumeDir : pass === 'queue' ? fs.mkdtempSync(path.join(root, 'lx-heart-')) : root
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 90000, env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_HEART_DIR: dir }, stdio: 'inherit' })
@@ -24,14 +25,18 @@ if (!process.versions.electron) {
   const { app, ipcMain, globalShortcut, safeStorage, BrowserWindow } = require('electron')
   for (const key of ['appData', 'userData', 'sessionData', 'logs', 'downloads']) app.setPath(key, dir)
   app.setAsDefaultProtocolClient = () => false
+  // 测试只通过 webContents 驱动，不让多次重启的窗口抢占桌面键盘输入。
+  app.on('browser-window-created', (_, win) => { win.show = () => {} })
   app.commandLine.appendSwitch('disable-background-timer-throttling')
   app.commandLine.appendSwitch('disable-renderer-backgrounding')
   globalShortcut.register = () => false
   const restart = process.argv.includes('restart')
+  const resume = process.argv.at(-1).startsWith('resume-') ? process.argv.at(-1) : ''
+  const checking = resume === 'resume-paused' ? Promise.withResolvers() : null
   const credentialPath = path.join(dir, 'netease.session')
   // 重启时模拟本地已有会话，始终与系统钥匙串隔离。
-  safeStorage.isAsyncEncryptionAvailable = async() => restart && fs.existsSync(credentialPath)
-  if (restart) {
+  safeStorage.isAsyncEncryptionAvailable = async() => !!(restart || resume) && fs.existsSync(credentialPath)
+  if (restart || resume) {
     fs.writeFileSync(credentialPath, 'test-only')
     safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret'
     safeStorage.decryptStringAsync = async() => ({ result: JSON.stringify({ MUSIC_U: 'sample' }), shouldReEncrypt: false })
@@ -43,7 +48,7 @@ if (!process.versions.electron) {
   let batch = 0
   let fail = restart ? 'liked' : ''
   let scans = 0
-  let uid = 8
+  let uid = resume === 'resume-other' ? 9 : 8
   let nickname = 'LX Test'
   const avatar = 'https://p1.music.126.net/test/avatar.jpg'
   const avatarImage = fs.readFileSync(path.join(__dirname, '../../src/renderer/assets/images/defaultUser.jpg'))
@@ -129,6 +134,7 @@ if (!process.versions.electron) {
       return { account: { nickname: 'LX Test', ready: true, persistent: false, revision: 1 }, error: 'network' }
     }
     let result = await callback(event, data)
+    if (checking && name === 'winMain_netease' && data.op === 'status') await checking.promise
     if (name === 'winMain_netease' && result.account.avatarUrl && fail !== 'avatar') {
       assert.equal(result.account.avatarUrl, avatar + '?param=64y64')
       // 保持外网请求全部禁用，只替换本次 IPC 返回的缩略图。
@@ -159,6 +165,8 @@ if (!process.versions.electron) {
         'download.enable': true,
         'player.waitPlayEndStop': false,
         'player.togglePlayMethod': 'listLoop',
+        'player.isSavePlayTime': !!resume,
+        'player.startupAutoPlay': resume === 'resume-auto',
         'list.addMusicLocationType': 'bottom',
       })
     }
@@ -204,7 +212,7 @@ if (!process.versions.electron) {
     const wait = async(code, timeout = 7000) => {
       const end = Date.now() + timeout
       do {
-        if (typeof code === 'function' ? code() : await js('!!(' + code + ')')) return
+        if (typeof code === 'function' ? await code() : await js('!!(' + code + ')')) return
         await delay(100)
       } while (Date.now() < end)
       throw new Error('Timeout: ' + code)
@@ -280,6 +288,7 @@ if (!process.versions.electron) {
       await wait(`(${selector}).matches(':hover')`)
       return point
     }
+    if (resume) return checkResume({ wc, js, wait, openQueue, open })
     if (process.argv.includes('queue')) return checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, hover, open, playDownload })
     if (restart) {
       await wait('accountButton()?.textContent.trim() === "LX Test"')
@@ -615,6 +624,95 @@ if (!process.versions.electron) {
     await open('心动模式')
     await wait('mode().ariaLabel.includes("剩余")')
     console.log('PASS sign out, standalone login and start before restart')
+  }
+  async function checkResume({ wc, js, wait, openQueue, open }) {
+    if (checking) {
+      await openQueue()
+      await wait('queue()?.innerText.includes(i18n.t("heart_preparing"))')
+      assert.ok(!await js('queue().innerText.includes(i18n.t("queue_empty"))'))
+      checking.resolve()
+    }
+    await wait('accountButton()?.textContent.trim() === "LX Test"')
+    const read = key => js('require("electron").ipcRenderer.invoke("winMain_get_data","' + key + '")')
+    const pauseAt = async time => {
+      await js('clickKey("player__pause")')
+      await wait('navigator.mediaSession.playbackState === "paused"')
+      await js('app_event.setProgress(' + time + ')')
+      await wait(async() => (await read('heartProgress'))?.time === time)
+    }
+    if (resume === 'resume-start') {
+      await open('心动模式')
+      await wait('songId() === "wy_1" && navigator.mediaSession.playbackState === "playing"')
+      await js('clickKey("player__next")')
+      await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
+      await openQueue()
+      await wait('rowSong(1)?.innerText.includes("测试歌曲 101")')
+      await js('row(1).querySelector("[aria-label=从队列移除]").click()')
+      await wait('rowSong(1)?.innerText.includes("测试歌曲 102")')
+      await pauseAt(17)
+      assert.equal((await read('heartQueue')).queue.length, 28)
+      assert.ok(!await read('playInfo'))
+      return
+    }
+    if (resume === 'resume-other') {
+      // 昵称相同但账号不同，只恢复普通列表。
+      await wait('songId() === "wy_72" && lxData.playMusicInfo.playSource === "list"')
+      assert.ok(!await read('heartQueue'))
+      assert.ok(!await read('heartProgress'))
+      assert.equal(batch, 0)
+      return
+    }
+    if (resume === 'resume-list') {
+      await wait('songId() === "wy_100" && lxData.playMusicInfo.playSource === "heart"')
+      assert.equal(batch, 0)
+      await open('退出心动模式')
+      await js('clickKey("player__next")')
+      await wait('songId() === "wy_72" && navigator.mediaSession.playbackState === "playing"')
+      await open('心动模式')
+      await wait('mode().ariaLabel.includes("剩余")')
+      await js('clickKey("player__next")')
+      await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
+      await wait(async() => (await read('playInfo'))?.index === 1 && (await read('heartQueue'))?.history.length === 2)
+      return
+    }
+    await wait('songId() === "wy_100" && mode().ariaLabel.includes("剩余 28 首")')
+    assert.equal(batch, 0)
+    assert.equal(await js('lxData.playMusicInfo.playSource'), 'heart')
+    if (resume === 'resume-paused') {
+      assert.equal(await js('navigator.mediaSession.playbackState'), 'paused')
+      assert.ok(await js('document.querySelector("#player").innerText.includes("00:17")'))
+      await wait('rowSong(0)?.innerText.includes("测试歌曲 100") && rowSong(1)?.innerText.includes("测试歌曲 102")')
+      await capture(wc, 'heart-resumed')
+      await js('queueClose().click(); clickKey("player__play")')
+      await wait(() => global.lx.player_status.progress > 17 && global.lx.player_status.progress < 20)
+      await pauseAt(23)
+      return
+    }
+    await wait('navigator.mediaSession.playbackState === "playing"')
+    await wait(() => global.lx.player_status.progress > 23 && global.lx.player_status.progress < 27)
+    await js('clickKey("player__next")')
+    await wait('songId() === "wy_102" && navigator.mediaSession.playbackState === "playing"')
+    await open('退出心动模式')
+    await wait(async() => !await read('heartQueue') && !await read('heartProgress'))
+    await js('clickKey("player__next")')
+    await wait('!songId()')
+    await js(`require('electron').ipcRenderer.invoke('player_list_music_add', {
+      id: 'default', addMusicLocationType: 'bottom',
+      musicInfos: [71, 72].map(id => ({
+        id: 'wy_' + id, source: 'wy', name: 'Song ' + id, singer: 'LX Test', interval: '00:45',
+        meta: { songId: id, picUrl: '${song(1).al.picUrl}', albumName: 'Album', qualitys: [], _qualitys: {} }
+      }))
+    })`)
+    await wait('document.querySelector("#my-list .list-item")')
+    await js('rightClick(document.querySelector("#my-list .list-item"))')
+    await wait('findText("播放")')
+    await js('findText("播放").click()')
+    await wait('songId() === "wy_71" && navigator.mediaSession.playbackState === "playing"')
+    await open('心动模式')
+    await wait('mode().ariaLabel.includes("剩余")')
+    await js('clickKey("player__next")')
+    await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
+    await wait(async() => (await read('playInfo'))?.listId === 'default' && (await read('heartQueue'))?.history.length === 2)
   }
   async function checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, hover, open, playDownload }) {
     const playing = async id => wait('songId() === "wy_' + id + '" && navigator.mediaSession.playbackState === "playing"')

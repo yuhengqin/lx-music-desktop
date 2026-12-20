@@ -39,6 +39,8 @@ const runingTask = new Map<string, LX.Download.ListItem>()
 export const getDownloadList = async(): Promise<LX.Download.ListItem[]> => {
   if (!downloadList.length) {
     const list = await downloadTasksGet()
+    // 启动恢复与下载页可能同时请求同一列表，只装载一次。
+    if (downloadList.length) return downloadList
     for (const downloadInfo of list) {
       markRaw(downloadInfo.metadata)
       switch (downloadInfo.status) {

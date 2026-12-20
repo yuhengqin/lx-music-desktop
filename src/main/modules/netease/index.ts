@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Account, Command, Reply } from '@common/types/heartMode'
 import { heartId } from '@common/utils/heartId'
 import { post, RequestError, type Cookies } from './request'
@@ -52,7 +53,9 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
     liked = playlist
     const revision = account.revision + Number(uid !== profile.userId)
     uid = profile.userId
-    account = { nickname: profile.nickname, avatarUrl: profile.avatarUrl, ready: !!liked, persistent, revision }
+    // revision 仅在本进程内有效，重启时用已验证账号的稳定标识匹配本地播放记录。
+    const resumeKey = createHash('sha256').update('lx-heart:' + uid).digest('hex')
+    account = { nickname: profile.nickname, avatarUrl: profile.avatarUrl, ready: !!liked, persistent, revision, resumeKey }
     if (unavailable) throw unavailable
   }
 

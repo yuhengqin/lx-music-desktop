@@ -32,6 +32,7 @@ import useSoundEffect from './useSoundEffect'
 import useMaxOutputChannelCount from './useMaxOutputChannelCount'
 import { setPowerSaveBlocker } from '@renderer/core/player/utils'
 import { watchHeartAccount } from '@renderer/core/player/heartMode'
+import { watchHeartResume } from '@renderer/core/player/heartResume'
 import usePreloadNextMusic from './usePreloadNextMusic'
 
 
@@ -122,6 +123,7 @@ export default () => {
   }
 
   watchHeartAccount()
+  watchHeartResume()
 
   window.key_event.on(HOTKEY_PLAYER.next.action, handlePlayNext)
   window.key_event.on(HOTKEY_PLAYER.prev.action, handlePlayPrev)

@@ -157,61 +157,21 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   })
 }
 
-// 恢复上次播放的状态
-const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
-  const musicInfo = playMusicInfo.musicInfo
-  if (!musicInfo) return
+type ResumeProgress = Pick<LX.Player.SavedPlayInfo, 'time' | 'maxTime'>
 
-  setImmediate(() => {
-    if (musicInfo.id != playMusicInfo.musicInfo?.id) return
-    window.app_event.setProgress(appSetting['player.isSavePlayTime'] ? restorePlayInfo.time : 0, restorePlayInfo.maxTime)
-    window.app_event.pause()
-  })
-
-
-  void getPicPath({ musicInfo, listId: playMusicInfo.listId }).then((url: string) => {
-    if (musicInfo.id != playMusicInfo.musicInfo?.id || url == _musicInfo.pic) return
-    setMusicInfo({ pic: url })
-    window.app_event.picUpdated()
-  }).catch(_ => _)
-
-  void getLyricInfo({ musicInfo }).then((lyricInfo) => {
-    if (musicInfo.id != playMusicInfo.musicInfo?.id) return
-    setMusicInfo({
-      lrc: lyricInfo.lyric,
-      tlrc: lyricInfo.tlyric,
-      lxlrc: lyricInfo.lxlyric,
-      rlrc: lyricInfo.rlyric,
-      rawlrc: lyricInfo.rawlrcInfo.lyric,
-    })
-    window.app_event.lyricUpdated()
-  }).catch((err) => {
-    console.log(err)
-    if (musicInfo.id != playMusicInfo.musicInfo?.id) return
-    setAllStatus(window.i18n.t('lyric__load_error'))
-  })
-
-  if (appSetting['player.togglePlayMethod'] == 'random' && !isVirtualPlay(playMusicInfo)) addPlayedList({ ...playMusicInfo as LX.Player.PlayMusicInfo })
-}
-
-
-// 处理音乐播放
-const handlePlay = () => {
+// 恢复时只装载歌曲、进度和媒体信息，是否开始取源由启动播放设置决定。
+const handlePlay = (resume?: ResumeProgress) => {
   window.lx.isPlayedStop &&= false
 
   queueRevision.value++
   attempts.current++
   gettingUrlId = ''
-  if (window.lx.restorePlayInfo) {
-    void handleRestorePlay(window.lx.restorePlayInfo)
-    window.lx.restorePlayInfo = null
-    return
-  }
   const musicInfo = playMusicInfo.musicInfo
 
   if (!musicInfo) return
 
-  setStop()
+  if (resume) window.app_event.setProgress(appSetting['player.isSavePlayTime'] ? resume.time : 0, resume.maxTime)
+  else setStop()
   window.app_event.pause()
 
   clearDelayNextTimeout()
@@ -220,7 +180,7 @@ const handlePlay = () => {
 
   if (appSetting['player.togglePlayMethod'] == 'random' && !isVirtualPlay(playMusicInfo)) addPlayedList({ ...(playMusicInfo as LX.Player.PlayMusicInfo) })
 
-  setMusicUrl(musicInfo)
+  if (!resume) setMusicUrl(musicInfo)
 
   void getPicPath({ musicInfo, listId: playMusicInfo.listId }).then((url: string) => {
     if (musicInfo.id != playMusicInfo.musicInfo?.id || url == _musicInfo.pic) return
@@ -255,17 +215,22 @@ export const playListById = (listId: string, id: string) => {
   if (index >= 0) playList(listId, index)
 }
 
-export const playList = (listId: string, index: number) => {
+export const playList = (listId: string, index: number, resume?: ResumeProgress) => {
   const music = getList(listId)[index]
   if (!music) return
-  exitHeart(true)
+  if (!resume) exitHeart(true)
   const prevListId = playInfo.playerListId
   setPlayListId(listId)
   if (appSetting['player.isAutoCleanPlayedList'] || prevListId !== listId) clearPlayedList()
   clearTempPlayeList()
   resetQueue(music)
   setPlayMusicInfo(listId, music)
-  handlePlay()
+  handlePlay(resume)
+}
+
+export const restoreHeartMusic = (item: LX.Player.PlayMusicInfo, progress: ResumeProgress) => {
+  setPlayMusicInfo(item.listId, item.musicInfo, item.isTempPlay, item.playSource)
+  handlePlay(progress)
 }
 
 const handleToggleStop = () => {

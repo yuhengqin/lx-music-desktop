@@ -22,7 +22,6 @@ window.lx = {
     songlistKey: '',
     songlistPosition: 0,
   },
-  restorePlayInfo: null,
   worker: createWorkers(),
   isProd: process.env.NODE_ENV == 'production',
   rootOffset: window.dt ? 0 : 8,

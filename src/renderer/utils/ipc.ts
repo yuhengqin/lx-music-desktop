@@ -1,4 +1,5 @@
 import type { Command, Reply } from '@common/types/heartMode'
+import type { SavedHeartQueue, SavedHeartProgress } from '@renderer/core/player/heartResume'
 import { rendererSend, rendererInvoke, rendererOn, rendererOff } from '@common/rendererIpc'
 import { HOTKEY_RENDERER_EVENT_NAME, WIN_MAIN_RENDERER_EVENT_NAME, CMMON_EVENT_NAME } from '@common/ipcNames'
 import { type ProgressInfo, type UpdateDownloadedEvent, type UpdateInfo } from 'electron-updater'
@@ -202,6 +203,25 @@ export const savePlayInfo = (playInfo: LX.Player.SavedPlayInfo) => {
 // 获取上次关闭时的当前歌曲播放信息
 export const getPlayInfo = async() => {
   return rendererInvoke<string, LX.Player.SavedPlayInfo | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_data, DATA_KEYS.playInfo)
+}
+
+export const clearHeartResume = () => {
+  saveHeartQueue(null)
+  saveHeartProgress(null)
+}
+
+export const getHeartQueue = async() =>
+  rendererInvoke<string, SavedHeartQueue | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_data, DATA_KEYS.heartQueue)
+
+export const getHeartProgress = async() =>
+  rendererInvoke<string, SavedHeartProgress | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_data, DATA_KEYS.heartProgress)
+
+export const saveHeartQueue = (data: SavedHeartQueue | null) => {
+  rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.save_data, { path: DATA_KEYS.heartQueue, data })
+}
+
+export const saveHeartProgress = (data: SavedHeartProgress | null) => {
+  rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.save_data, { path: DATA_KEYS.heartProgress, data })
 }
 
 export const saveSearchHistoryList = (list: LX.List.SearchHistoryList) => {

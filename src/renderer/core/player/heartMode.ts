@@ -8,8 +8,9 @@ import { getListMusics } from '@renderer/store/list/action'
 import { getListDetailAll } from '@renderer/store/songList/action'
 import { getList } from '@renderer/store/player/action'
 import { attempts, playInfo, playMusicInfo } from '@renderer/store/player/state'
-import { session, exiting, preparing } from '@renderer/store/heartMode/state'
+import { session, exiting, preparing, starting, restoring, deferredOwner } from '@renderer/store/heartMode/state'
 import { account, call, checkAccount, openLogin, closeLogin, loginOpen } from '@renderer/store/heartMode/account'
+import { clearHeartResume } from '@renderer/utils/ipc'
 import { dialog } from '@renderer/plugins/Dialog'
 import { cancelRefill, commitPlaying, createQueue, refill, type Track } from './heartQueue'
 import { originalMusicId } from './playQueue'
@@ -19,9 +20,15 @@ let intent = 0
 export const allowed = (track: Track) => !dislikeInfo.rules || !hasDislike(track.musicInfo)
 
 export const cancelPreparation = () => {
-  if (!preparing.value) return
+  // 恢复与顶栏共用登录检查，取消恢复不能中断顶栏的请求。
+  if (restoring.value || deferredOwner.value) {
+    restoring.value = false
+    deferredOwner.value = undefined
+    clearHeartResume()
+  }
+  if (!starting.value) return
   intent++
-  preparing.value = false
+  starting.value = false
   if (loginOpen.value) closeLogin()
   else void call({ op: 'cancel' })
 }
@@ -143,7 +150,7 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
   const index = playInfo.playerPlayIndex
   const musicId = originalMusicId()
   const valid = () => token === intent && playMusicInfo.musicInfo === current && !window.lx.isPlayedStop
-  preparing.value = true
+  starting.value = true
   let error: HeartError | undefined
   try {
     if (!account.value.ready) {
@@ -198,7 +205,7 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
     const s = shallowReactive(createQueue(seed, result.tracks, original, played, account.value.revision))
     session.value = s
     exiting.value = null
-    preparing.value = false
+    starting.value = false
     if (same) {
       playMusicInfo.playSource = 'heart'
       playMusicInfo.isTempPlay = false
@@ -209,7 +216,7 @@ export const startHeart = async(target: Target = playMusicInfo.musicInfo) => {
       ? err.message as HeartError : 'network'
   } finally {
     if (token === intent) {
-      preparing.value = false
+      starting.value = false
       if (error && error !== 'cancel') void dialog(window.i18n.t(`heart_${error}`))
     }
   }

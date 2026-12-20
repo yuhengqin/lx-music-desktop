@@ -72,7 +72,7 @@
           </template>
         </base-virtualized-list>
       </div>
-      <p v-else :class="$style.empty">{{ $t('queue_empty') }}</p>
+      <p v-else-if="!preparing" :class="$style.empty">{{ $t('queue_empty') }}</p>
       <footer v-if="rows.length" :class="$style.line">
         <template v-if="session">
           <button @click="locate">{{ $t('queue_locate') }}</button>

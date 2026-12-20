@@ -23,10 +23,16 @@ let fail = false
 let reply
 let saves = []
 const appSetting = require('vue').reactive({ 'player.togglePlayMethod': 'list', 'player.isSavePlayTime': true })
-const account = { nickname: 'Test', ready: true, revision: 1 }
+const account = { nickname: 'Test', ready: true, revision: 1, persistent: true, resumeKey: 'account-A' }
+let savedQueue
+let savedProgress
 const ipc = {
   netease: async cmd => ({ account, ...await reply(cmd) }),
   savePlayInfo: info => saves.push(info),
+  saveHeartQueue: info => { savedQueue = structuredClone(info) },
+  saveHeartProgress: info => { savedProgress = structuredClone(info) },
+  getHeartProgress: async() => structuredClone(savedProgress),
+  clearHeartResume: () => { savedQueue = savedProgress = null },
 }
 global.window = { lxData: {}, lx: { worker: {} }, app_event: bus, i18n: { t: k => k }, Audio }
 global.document = { addEventListener() {}, hidden: false }
@@ -53,6 +59,7 @@ stub('@renderer/store/list/action', {
 stub('@renderer/store/songList/action', { getListDetailAll: async() => [track(88)] })
 stub('@renderer/store/list/state', { loveList: { id: 'love' } })
 stub('@renderer/store/download/state', { downloadList: [] })
+stub('@renderer/store/download/action', { getDownloadList: async() => require('@renderer/store/download/state').downloadList })
 const { action: dislikes } = require('@renderer/store/dislikeList')
 stub('@renderer/core/dislikeList', dislikes)
 window.lx.worker.main = require('@renderer/worker/main/list')
@@ -1386,4 +1393,207 @@ test('移除插播前的指定歌曲时保持其余相对位置，插播中可�
   assert.equal(await nextId(), 'wy_2')
   await playNext(true)
   assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+})
+
+const { playProgress } = require('@renderer/store/player/playProgress')
+const { account: currentAccount } = require('@renderer/store/heartMode/account')
+const restartHeart = async() => {
+  const resume = require('@renderer/core/player/heartResume')
+  await flush()
+  const data = structuredClone(savedQueue)
+  const progress = structuredClone(savedProgress)
+  assert.ok(data)
+  stop()
+  setPlayMusicInfo(null, null)
+  state.tempPlayList.splice(0)
+  await flush()
+  currentAccount.value = { ...account, revision: 42 }
+  ipc.saveHeartProgress(progress)
+  return resume.restoreHeart(data)
+}
+const watchResume = t => {
+  savedQueue = savedProgress = null
+  const unwatch = require('@renderer/core/player/heartResume').watchHeartResume()
+  t.after(() => {
+    unwatch()
+    appSetting['player.isSavePlayTime'] = true
+  })
+}
+
+test('心动断点续播从空播恢复队列编辑、播放进度、回退历史和去重记录', async t => {
+  watchResume(t)
+  await startHeart()
+  await playing()
+  await playNext()
+  await playing()
+  await playNext()
+  await playing()
+  await playPrev()
+  await playing()
+  moveQueueRow('heart:15', 'heart:12')
+  removeQueueRow('heart:14')
+  insert(track(70), track(70))
+  moveQueueRow(queuePlan().pending[0].key, 'heart:12', true)
+  bus.setProgress(4.5, 10)
+  const order = ids()
+  const seen = [...session.value.seen]
+  const history = session.value.history.map(t => t.id)
+  saves = []
+  reply = () => assert.fail('恢复队列时不应请求推荐')
+  assert.equal(await restartHeart(), true)
+  await flush()
+  assert.deepEqual(ids(), order)
+  assert.equal(playProgress.nowPlayTime, 4.5)
+  assert.equal(playProgress.maxPlayTime, 10)
+  assert.equal(session.value.owner, 42)
+  assert.equal(session.value.historyIndex, 1)
+  assert.deepEqual([...session.value.seen], seen)
+  require('@renderer/core/player').play()
+  await playing()
+  assert.deepEqual(session.value.history.map(t => t.id), history)
+  assert.equal(audio.at(-1).currentTime, 4.5)
+  assert.deepEqual(saves, [])
+  exitHeart()
+  await flush()
+  assert.equal(savedQueue, null)
+  assert.equal(savedProgress, null)
+})
+
+test('心动断点续播保留插播中的当前曲和原歌单位置，关闭进度记忆从零开始', async t => {
+  watchResume(t)
+  playList('list', 1)
+  await playing()
+  await startHeart()
+  insert(track(70))
+  await playNext()
+  await playing()
+  bus.setProgress(6, 10)
+  list = [track(2), track(3), track(4), track(1)]
+  appSetting['player.isSavePlayTime'] = false
+  assert.equal(await restartHeart(), true)
+  await flush()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_70')
+  assert.equal(playMusicInfo.isTempPlay, true)
+  assert.equal(playInfo.playerPlayIndex, 0)
+  assert.equal(playProgress.nowPlayTime, 0)
+  assert.equal(await nextId(), 'wy_10')
+  exitHeart()
+  await playNext(true)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+})
+
+test('心动断点续播保留刚切到但还未起播的歌曲，成功后只入一次历史', async t => {
+  watchResume(t)
+  await startHeart()
+  await playing()
+  await playNext()
+  assert.equal(await restartHeart(), true)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_10')
+  assert.deepEqual(session.value.history.map(t => t.id), ['87'])
+  require('@renderer/core/player').play()
+  await playing()
+  await playing()
+  assert.deepEqual(session.value.history.map(t => t.id), ['87', '10'])
+  playList('list', 2)
+  await flush()
+  assert.equal(savedQueue, null)
+})
+
+test('心动断点续播拒绝其他账号、无效队列、损坏的历史和未知版本', async t => {
+  watchResume(t)
+  await startHeart()
+  await playing()
+  const snapshot = structuredClone(savedQueue)
+  stop()
+  setPlayMusicInfo(null, null)
+  await flush()
+  for (const patch of [{ owner: 'account-B' }, { queue: [null] }, { historyIndex: 888 }, { version: 999 }]) {
+    assert.equal(await require('@renderer/core/player/heartResume').restoreHeart({ ...snapshot, ...patch }), false)
+    assert.equal(session.value, null)
+    assert.equal(playMusicInfo.musicInfo, null)
+  }
+})
+
+test('账号验证期间的新点播优先，迟到的恢复不会覆盖普通歌曲或在下次启动复活', async t => {
+  watchResume(t)
+  await startHeart()
+  await playing()
+  const data = savedQueue
+  stop()
+  setPlayMusicInfo(null, null)
+  await flush()
+  ipc.saveHeartQueue(data)
+  const pending = Promise.withResolvers()
+  currentAccount.value = { nickname: null, ready: false, persistent: false, revision: 0 }
+  reply = cmd => cmd.op === 'status' ? pending.promise : normal(cmd)
+  const restore = require('@renderer/core/player/heartResume').restoreHeart(data)
+  assert.equal(require('@renderer/store/heartMode/state').preparing.value, true)
+  playList('list', 2)
+  await playing()
+  pending.resolve({})
+  assert.equal(await restore, false)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+  assert.equal(session.value, null)
+  assert.equal(savedQueue, null)
+})
+
+test('下载种子按任务 ID 恢复，记录不含下载地址，注销后清除心动记录', async t => {
+  watchResume(t)
+  const downloads = require('@renderer/store/download/state').downloadList
+  t.after(() => downloads.splice(0))
+  downloads.push({
+    id: 'download_100',
+    progress: 100,
+    isComplate: true,
+    metadata: { musicInfo: track(100), filePath: '/old', url: 'temporary-url' },
+  })
+  playList('download', 0)
+  await playing()
+  await startHeart()
+  await flush()
+  assert.doesNotMatch(JSON.stringify(savedQueue), /temporary-url|\/old/)
+  downloads[0].metadata.filePath = '/new'
+  assert.equal(await restartHeart(), true)
+  assert.equal(playMusicInfo.musicInfo.metadata.filePath, '/new')
+  await require('@renderer/core/player/heartMode').logout()
+  await flush()
+  assert.equal(savedQueue, null)
+  assert.equal(savedProgress, null)
+})
+
+test('进度不属于本次队列时从头开始，暂停恢复后拖到零也从头播放', async t => {
+  watchResume(t)
+  await startHeart()
+  await playing()
+  bus.setProgress(5, 10)
+  await flush()
+  savedProgress.key = 'previous'
+  assert.equal(await restartHeart(), true)
+  assert.equal(playProgress.nowPlayTime, 0)
+  bus.setProgress(5, 10)
+  assert.equal(await restartHeart(), true)
+  assert.equal(playProgress.nowPlayTime, 5)
+  bus.setProgress(0)
+  require('@renderer/core/player').play()
+  await playing()
+  assert.equal(audio.at(-1).currentTime ?? 0, 0)
+})
+
+test('启动时断网不展示旧队列，主动改播普通列表后不再恢复旧会话', async t => {
+  watchResume(t)
+  await startHeart()
+  await playing()
+  const data = savedQueue
+  stop()
+  setPlayMusicInfo(null, null)
+  await flush()
+  ipc.saveHeartQueue(data)
+  currentAccount.value = { nickname: null, ready: false, persistent: true, revision: 0 }
+  reply = () => ({ account: currentAccount.value, error: 'network' })
+  assert.equal(await require('@renderer/core/player/heartResume').restoreHeart(data), false)
+  assert.equal(session.value, null)
+  assert.deepEqual(savedQueue, data)
+  playList('list', 1)
+  await playing()
+  assert.equal(savedQueue, null)
 })

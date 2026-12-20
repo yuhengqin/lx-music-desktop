@@ -1,32 +1,44 @@
-import { getPlayInfo } from '@renderer/utils/ipc'
+import { clearHeartResume, getHeartQueue, getPlayInfo } from '@renderer/utils/ipc'
 import music from '@renderer/utils/musicSdk'
 import { log } from '@common/utils'
 import { getListMusics, getUserLists, registerAction } from '@renderer/store/list/action'
-
-
+import { LIST_IDS } from '@common/constants'
+import { getDownloadList } from '@renderer/store/download/action'
 import useInitUserApi from './useInitUserApi'
 import { play, playList } from '@renderer/core/player'
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
-import { playMusicInfo } from '@renderer/store/player/state'
+import { attempts, playMusicInfo } from '@renderer/store/player/state'
+import { preparing, session } from '@renderer/store/heartMode/state'
+import { restoreHeart } from '@renderer/core/player/heartResume'
 import { initDislikeInfo, registerRemoteDislikeAction } from '@renderer/core/dislikeList'
 
 const initPrevPlayInfo = async() => {
-  const info = await getPlayInfo()
-  window.lx.restorePlayInfo = null
-  if (!info?.listId || info.index < 0) return
-  const list = await getListMusics(info.listId)
-  if (!list[info.index]) return
-  window.lx.restorePlayInfo = info
-  playList(info.listId, info.index)
-
-  if (appSetting['player.startupAutoPlay']) {
-    const musicInfo = playMusicInfo.musicInfo
-    if (!musicInfo) return
-    setTimeout(() => {
-      if (musicInfo.id == playMusicInfo.musicInfo?.id) play()
-    })
+  const interrupted = () => attempts.current !== 0 || preparing.value || !!session.value
+  const saved = await getHeartQueue().catch(err => { log.error(err) })
+  if (interrupted()) {
+    if (saved && !session.value && attempts.current) clearHeartResume()
+    return
   }
+  const restore = async() => {
+    if (!saved || !await restoreHeart(saved).catch(err => { log.error(err) })) {
+      if (interrupted()) return
+      const info = await getPlayInfo()
+      if (!info?.listId || info.index < 0) return
+      const list = info.listId === LIST_IDS.DOWNLOAD ? await getDownloadList() : await getListMusics(info.listId)
+      if (interrupted() || !list[info.index]) return
+      playList(info.listId, info.index, info)
+    }
+    if (appSetting['player.startupAutoPlay'] && playMusicInfo.musicInfo) {
+      const attempt = attempts.current
+      setTimeout(() => {
+        if (attempt === attempts.current) play()
+      })
+    }
+  }
+  // 有心动记录时要等账号校验，不能因此阻塞启动参数、外部点播和窗口初始化。
+  if (saved) void restore().catch(err => { log.error(err) })
+  else await restore()
 }
 
 export default () => {

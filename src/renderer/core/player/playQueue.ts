@@ -6,7 +6,7 @@ import { addPlayedList, clearPlayedList, clearTempPlayeList, getList } from '@re
 import { playedList, playInfo, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
 import { appSetting } from '@renderer/store/setting'
 import { getRandom } from '@renderer/utils/index'
-import { moveHeart, upcoming, type Track } from './heartQueue'
+import { moveHeart, upcoming, type Original, type Track } from './heartQueue'
 
 type Item = LX.Player.PlayMusicInfo
 type Music = Item['musicInfo']
@@ -79,12 +79,39 @@ export const resetQueue = (music: Music | null) => {
   resetInsertions()
 }
 
+export const restoreOriginal = (original: Original) => {
+  playInfo.playerListId = original.listId
+  const list = getList(original.listId)
+  const index = list.findIndex(m => m.id === original.musicId)
+  playInfo.playerPlayIndex = index < 0 ? original.index : index
+  clearPlayedList()
+  resetQueue(list[index] ?? null)
+  if (index >= 0) {
+    if (appSetting['player.togglePlayMethod'] === 'random') addPlayedList(listItem(list[index]))
+    original.index = index
+  } else if (original.musicId && original.index >= 0) {
+    // 原曲已删除，保留旧位置，让下一首从原位置的后继开始。
+    ordinary.anchor = original.musicId
+    ordinary.sourceOrder = list.map(m => m.id)
+    ordinary.sourceOrder.splice(original.index, 0, original.musicId)
+  }
+}
+
 // 同一首歌可以插播多次，每个请求按对象身份区分。默认紧跟当前曲目，拖动后才有前置曲目。
 const tempKeys = new WeakMap<Item, string>()
 let sequence = 0
 let after = new WeakMap<Item, string>()
 export const resetInsertions = () => {
   after = new WeakMap()
+  queueRevision.value++
+}
+export const insertionAfter = (item: Item) => after.get(item) ?? ''
+export const restoreInsertions = (insertions: Array<{ item: Item, after: string }>) => {
+  clearTempPlayeList()
+  for (const entry of insertions) {
+    tempPlayList.push(entry.item)
+    after.set(entry.item, entry.after)
+  }
   queueRevision.value++
 }
 const insertTemps = (songs: QueueRow[]) => {

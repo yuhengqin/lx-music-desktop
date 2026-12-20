@@ -14,7 +14,6 @@ interface Lx {
   isEditingHotKey: boolean
   isPlayedStop: boolean
   appHotKeyConfig: LX.HotKeyConfigAll
-  restorePlayInfo: LX.Player.SavedPlayInfo | null
   worker: {
     main: MainTypes
     download: DownloadTypes

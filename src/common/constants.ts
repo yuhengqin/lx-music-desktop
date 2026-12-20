@@ -8,6 +8,7 @@ export const SPLIT_CHAR = {
 export const STORE_NAMES = {
   APP_SETTINGS: 'config_v2',
   DATA: 'data',
+  HEART_QUEUE: 'heart_queue',
   SYNC: 'sync',
   HOTKEY: 'hot_key',
   USER_API: 'user_api',
@@ -34,6 +35,8 @@ export const LIST_IDS = {
 export const DATA_KEYS = {
   viewPrevState: 'viewPrevState',
   playInfo: 'playInfo',
+  heartQueue: 'heartQueue',
+  heartProgress: 'heartProgress',
   searchHistoryList: 'searchHistoryList',
   listScrollPosition: 'listScrollPosition',
   listPrevSelectId: 'listPrevSelectId',

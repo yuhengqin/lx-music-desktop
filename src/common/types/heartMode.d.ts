@@ -5,6 +5,7 @@ export interface Account {
   ready: boolean
   persistent: boolean
   revision: number
+  resumeKey?: string
   clearPending?: boolean
 }
 export interface Song {
