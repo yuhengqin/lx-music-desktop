@@ -9,6 +9,8 @@ import { encodePath } from '@common/utils/electron'
 
 let browserWindow: Electron.BrowserWindow | null = null
 
+export const getMainWindowSession = () => session.fromPartition('persist:win-main')
+
 const winEvent = () => {
   if (!browserWindow) return
 
@@ -88,7 +90,7 @@ export const createWindow = () => {
   const windowSizeInfo = getWindowSizeInfo(global.lx.appSetting['common.windowSizeId'])
 
   const { shouldUseDarkColors, theme } = global.lx.theme
-  const ses = session.fromPartition('persist:win-main')
+  const ses = getMainWindowSession()
   const proxy = getProxy()
   setSesProxy(ses, proxy?.host, proxy?.port)
 

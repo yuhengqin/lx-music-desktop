@@ -138,6 +138,8 @@
 
 如果项目根目录存在 `.dev-data/`，`npm run dev` 会使用它作为 Electron 用户数据目录。音源与歌单存储在其中的 `LxDatas/` 目录，开发数据已通过 Git 忽略规则保护。
 
+开发环境会按 Electron 内置 Chromium 的版本从 Chrome 网上应用店下载 Vue DevTools，并在主窗口和桌面歌词窗口加载页面之前装载扩展。下载完成后会缓存到用户数据目录的 `extensions/` 下，安装失败时仍可启动应用并使用原生 DevTools。可执行 `npm run test:devtools` 检查安装和缓存的回归行为。
+
 ## 项目协议
 
 本项目基于 [Apache License 2.0](https://github.com/lyswhut/lx-music-desktop/blob/master/LICENSE) 许可证发行，以下协议是对于 Apache License 2.0 的补充，如有冲突，以以下协议为准。

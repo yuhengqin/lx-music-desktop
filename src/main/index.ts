@@ -16,7 +16,15 @@ import registerModules from '@main/modules'
 // 初始化应用
 const init = () => {
   console.log('init')
-  void initAppSetting().then(() => {
+  void initAppSetting().then(async() => {
+    if (process.env.NODE_ENV !== 'production') {
+      try {
+        const { installVueDevTools } = await import('./vueDevTools')
+        await installVueDevTools()
+      } catch (err) {
+        console.error('[Vue DevTools] Installation failed:', err)
+      }
+    }
     registerModules()
     global.lx.event_app.app_inited()
   })
