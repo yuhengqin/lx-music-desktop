@@ -298,8 +298,10 @@ export const jumpHeart = (track: Track) => {
 }
 
 export const jumpQueue = (key: string) => {
-  const row = queuePlan().rows.find(r => r.key === key)
-  if (!row) return
+  const { rows } = queuePlan()
+  const index = rows.findIndex(r => r.key === key)
+  if (index < 0) return
+  const row = rows[index]
   if (row.current) {
     play()
     return
@@ -311,7 +313,9 @@ export const jumpQueue = (key: string) => {
   cancelPreparation()
   const { item } = row
   if (item.isTempPlay) {
-    tempPlayList.splice(0, tempPlayList.indexOf(item) + 1)
+    // 拖动后再插播，加入顺序可能与面板顺序不同。只跳过目标之前的插播。
+    const remaining = rows.slice(index + 1).filter(r => r.item.isTempPlay).map(r => r.item)
+    tempPlayList.splice(0, tempPlayList.length, ...remaining)
     if (session.value) session.value.pending = null
   } else {
     exiting.value = null

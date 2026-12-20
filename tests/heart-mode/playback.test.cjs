@@ -1176,6 +1176,37 @@ test('同一对象多次插播可分别删除、与主队列交错拖动并真�
   assert.equal(await nextId(), undefined)
 })
 
+for (const heart of [false, true]) {
+  test((heart ? '心动' : '普通') + '队列跳播按面板顺序跳过插播，保留已移到后面的插播', async() => {
+    playList('list', 0)
+    await playing()
+    if (heart) await startHeart()
+    insert(track(71))
+    moveQueueRow(queuePlan().pending[0].key, heart ? 'heart:11' : 'list:wy_3', true)
+    insert(track(72), track(73))
+    const expected = heart ? ['wy_10', 'wy_11', 'wy_71'] : ['wy_2', 'wy_3', 'wy_71']
+    assert.deepEqual(ids().slice(1, 6), ['wy_72', 'wy_73', ...expected])
+    jumpQueue(queuePlan().pending[1].key)
+    await playing()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_73')
+    for (const id of expected) {
+      assert.equal(await nextId(), id)
+      await playNext(true)
+      await playing()
+      assert.equal(playMusicInfo.musicInfo.id, id)
+    }
+    assert.equal(state.tempPlayList.length, 0)
+  })
+}
+
+test('拖动按面板的可见歌曲定位，跳过已过滤歌曲', () => {
+  list = [1, 2, 3, 4, 5, 6].map(track)
+  playList('list', 0)
+  dislikes.overwirteDislikeInfo('T2')
+  moveQueueRow('list:wy_6', 'list:wy_4', true)
+  assert.deepEqual(ids(), ['wy_1', 'wy_3', 'wy_4', 'wy_6', 'wy_5'])
+})
+
 test('随机整轮只在切入或实际换轮时洗牌，预览、手动、自动和跨轮回退保持一致', async t => {
   const random = t.mock.method(require('@renderer/utils/index'), 'getRandom', (_, length) => length - 1)
   playList('list', 1)
