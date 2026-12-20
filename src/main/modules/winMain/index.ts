@@ -72,7 +72,7 @@ export default () => {
           break
         case 'stoped':
           taskBarButtonFlags.play &&= false
-          taskBarButtonFlags.empty = true
+          taskBarButtonFlags.empty = !status.name
           progressStatus.status = 'none'
           progressStatus.progress = 0
           break

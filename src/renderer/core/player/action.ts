@@ -136,8 +136,14 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   if (cancelDelayRetry) cancelDelayRetry()
   gettingUrlId = createGettingUrlId(musicInfo)
   void getMusicPlayUrl(musicInfo, isRefresh).then((url) => {
-    if (!url || attempt !== attempts.current || window.lx.isPlayedStop) return
-    setResource(url, attempt)
+    const isCurrent = () => attempt === attempts.current && !window.lx.isPlayedStop
+    if (!url || !isCurrent()) return
+    void setResource(url, attempt, isCurrent).catch(() => {
+      if (!isCurrent()) return
+      // 输出设备不可用时保留选择，避免从默认设备播放或触发音源跳过。
+      setAllStatus(window.i18n.t('media_device__output_failed'))
+      window.app_event.error()
+    })
   }).catch((err: any) => {
     if (attempt !== attempts.current || window.lx.isPlayedStop) return
     setAllStatus(session.value && err.message === 'source init failed' ? window.i18n.t('heart_noSource') : err.message)
@@ -280,7 +286,12 @@ const handleToggleStop = () => {
 }
 
 let randomNext: LX.Player.PlayMusicInfo | null = null
-export const resetRandomNextMusicInfo = () => { randomNext = null }
+let candidateVersion = 0
+export const resetRandomNextMusicInfo = () => {
+  // 切出再切回同一模式时，旧请求拿到的历史也已经失效。
+  candidateVersion++
+  randomNext = null
+}
 
 const ordinaryCandidate = async(next: boolean, automatic: boolean) => {
   const original = exiting.value
@@ -318,10 +329,12 @@ const ordinaryCandidate = async(next: boolean, automatic: boolean) => {
   // 普通播放自然结束时保留当前曲目，只有列表无可播放项时才清空。
   if (mode === 'none') return { item: null, history }
   let position = Math.max(0, playerIndex)
-  if (mode === 'random') {
+  // 普通插播没有更早的历史可退时，沿用过滤后的位置，不再随机抽取。
+  const resumeFromTemp = !next && !original && playMusicInfo.isTempPlay
+  if (mode === 'random' && !resumeFromTemp) {
     const cached = next && randomNext?.listId === listId ? filteredList.findIndex(m => m.id === randomNext?.musicInfo.id) : -1
     position = cached < 0 ? getRandom(0, filteredList.length) : cached
-  } else if (mode !== 'singleLoop' && !(next && removed) && !(!next && !original && playMusicInfo.isTempPlay)) {
+  } else if (mode !== 'singleLoop' && !(next && removed) && !resumeFromTemp) {
     position += next ? 1 : -1
     if (position === filteredList.length && mode === 'list') return { item: null, history }
     position = (position + filteredList.length) % filteredList.length
@@ -339,9 +352,10 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
   if (!exiting.value && !playMusicInfo.musicInfo) return null
   const attempt = attempts.current
   const original = exiting.value
+  const version = candidateVersion
   const mode = appSetting['player.togglePlayMethod']
   const result = await ordinaryCandidate(true, true)
-  if (!result?.item || attempt !== attempts.current || original !== exiting.value || session.value || mode !== appSetting['player.togglePlayMethod']) return null
+  if (!result?.item || attempt !== attempts.current || original !== exiting.value || session.value || version !== candidateVersion || mode !== appSetting['player.togglePlayMethod']) return null
   if (mode === 'random') randomNext = result.item
   return result.item
 }
@@ -410,9 +424,11 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
     exitHeart()
   }
   const original = exiting.value
+  const version = candidateVersion
+  const mode = appSetting['player.togglePlayMethod']
   const result = await ordinaryCandidate(next, automatic)
   if (change !== changeId || attempt !== attempts.current || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
-  if (next && tempPlayList.length) return toggleTrack(true, automatic)
+  if (version !== candidateVersion || mode !== appSetting['player.togglePlayMethod'] || (next && tempPlayList.length)) return toggleTrack(next, automatic)
   exiting.value = null
   if (!result?.item) {
     if (original || !result) handleToggleStop()

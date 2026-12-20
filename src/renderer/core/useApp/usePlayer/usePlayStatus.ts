@@ -30,8 +30,8 @@ export default () => {
     sendPlayerStatus({ status: 'paused' })
   }
   const handleStop = () => {
-    if (playMusicInfo.musicInfo != null) return
-    sendPlayerStatus({ status: 'stoped' })
+    // 系统停止可能保留当前歌曲，托盘和任务栏仍可恢复播放。
+    sendPlayerStatus({ status: 'stoped', name: musicInfo.name })
   }
   const handleError = () => {
     sendPlayerStatus({ status: 'error' })

@@ -401,27 +401,39 @@ export let activeResourceAttemptId: number | null = null
 const listeners = new Map<string, Set<(attempt: number) => void>>()
 let outputDevice: { id: string, applied?: Promise<void> } = { id: '' }
 
-const applyOutputDevice = async(element: HTMLAudioElementChrome): Promise<void> => {
+const applyOutputDevice = async(element: HTMLAudioElementChrome, isCurrentResource?: () => boolean): Promise<void> => {
   const target = outputDevice
-  const request = target.applied = element.setSinkId(target.id)
+  // 新元素继承已选设备时允许重试一次。重试也属于同一次选择，供等待中的旧元素核对。
+  const request = target.applied = element.setSinkId(target.id).catch(async(err) => {
+    if (target !== outputDevice || !isCurrentResource?.()) throw err
+    await element.setSinkId(target.id)
+  })
   try {
     await request
   } catch (err) {
     // 切歌会在新元素上重新应用同一选择，旧元素的成败不能决定设置是否回退。
     if (target.applied !== request) return target.applied
-    if (element === audio && target === outputDevice) outputDevice = { id: element.sinkId }
-    throw err
+    if (target === outputDevice) {
+      if (element === audio && !isCurrentResource) outputDevice = { id: element.sinkId }
+      throw err
+    }
   }
   if (target.applied !== request) return target.applied
-  // 同一元素上的旧切换也可能晚于新切换完成，按最新选择纠正实际输出。
-  if (element === audio && target !== outputDevice) {
-    const latest = outputDevice
-    await latest.applied
-    if (element === audio && latest === outputDevice && element.sinkId !== latest.id) await applyOutputDevice(element)
+  // 无论旧切换成功还是失败，都要等待用户最新的选择，并纠正迟到的输出变化。
+  let latest = target
+  while (latest !== outputDevice) {
+    if (element !== audio) return
+    latest = outputDevice
+    try {
+      await latest.applied
+    } catch (err) {
+      if (latest === outputDevice) throw err
+    }
   }
+  if (element === audio && latest !== target && element.sinkId !== latest.id) await applyOutputDevice(element, isCurrentResource)
 }
 
-export const setResource = (src: string, attempt: number) => {
+export const setResource = async(src: string, attempt: number, isCurrent: () => boolean = () => true) => {
   if (!audio) return
   const previous = audio
   setStop()
@@ -448,11 +460,17 @@ export const setResource = (src: string, attempt: number) => {
       for (const callback of callbacks) callback(attempt)
     })
   }
-  const load = () => {
-    if (attempt === activeResourceAttemptId && element === audio) element.src = src
+  const valid = () => attempt === activeResourceAttemptId && element === audio && isCurrent()
+  if (outputDevice.id && outputDevice.id !== 'default') {
+    try {
+      await applyOutputDevice(element, valid)
+    } catch (err) {
+      if (!valid()) return
+      activeResourceAttemptId = null
+      throw err
+    }
   }
-  if (outputDevice.id && outputDevice.id !== 'default') void applyOutputDevice(element).then(load, load)
-  else load()
+  if (valid()) element.src = src
 }
 
 export const setPlay = () => {

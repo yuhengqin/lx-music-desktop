@@ -425,7 +425,7 @@ export default () => {
           break
         case 'stoped':
           playerState.play &&= false
-          playerState.empty = true
+          playerState.empty = !status.name
           setLyric('')
           break
       }

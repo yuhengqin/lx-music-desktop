@@ -1,4 +1,5 @@
 import { getLocalMusicFileLyric, getLocalMusicFilePic } from '@renderer/utils/music'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs/promises'
@@ -20,7 +21,9 @@ export const getMusicFilePic = async(filePath: string) => {
   if (picture.data.length > 400_000) {
     try {
       const tempDir = await getTempDir()
-      const tempFile = path.join(tempDir, path.basename(filePath) + '.' + picture.format.split('/')[1])
+      const digest = createHash('sha256').update(picture.data).digest('hex')
+      const extension = /^image\/([\w.+-]+)$/i.exec(picture.format)?.[1] ?? 'img'
+      const tempFile = path.join(tempDir, `${digest}.${extension}`)
       await fs.writeFile(tempFile, picture.data)
       return encodePath(tempFile)
     } catch (err) {

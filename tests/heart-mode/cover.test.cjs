@@ -48,3 +48,24 @@ test('无封面时返回空值，同名 PNG 和 JPG 在开发、生产页面均�
   await fs.writeFile(file.replace(/\.mp3$/, '.jpg'), jpg)
   await checkFile(await getMusicFilePic(file), jpg)
 })
+
+test('不同目录下同名歌曲的大封面在切歌和回退后仍分别对应原图', async t => {
+  const first = await fixture(t)
+  const second = path.join(path.dirname(first), '另一张专辑', path.basename(first))
+  await fs.mkdir(path.dirname(second))
+  await fs.copyFile(first, second)
+  const { updateFile } = await import('music-metadata/node')
+  const jpg = await fs.readFile(require.resolve('@renderer/assets/images/defaultUser.jpg'))
+  const [a, b] = [1, 2].map(byte => Buffer.concat([jpg, Buffer.alloc(400_001, byte)]))
+  for (const [file, data] of [[first, a], [second, b]]) {
+    await updateFile(file, { picture: [{ format: 'image/jpeg', data, type: 'Cover (front)' }] })
+  }
+  const firstUrl = await getMusicFilePic(first)
+  await checkFile(firstUrl, a)
+  const secondUrl = await getMusicFilePic(second)
+  await checkFile(secondUrl, b)
+  assert.notEqual(firstUrl, secondUrl)
+  await checkFile(firstUrl, a)
+  await checkFile(await getMusicFilePic(first), a)
+  await checkFile(secondUrl, b)
+})

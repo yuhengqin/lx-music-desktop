@@ -233,6 +233,7 @@
   "lyric_menu__size_dec": "글자 크기 줄이기\n(우클릭하여 세밀 조정)",
   "lyric_menu__size_reset": "초기화",
   "media_device__empty_device_tip": "오디오 출력 장치가 비어 있습니다. 재생이 되지 않는다면 사운드 카드 드라이버가 설치되어 있는지 확인해 주세요. \n또는 소프트웨어를 제거한 후 재설치할 때 \"나만 사용\"을 선택하고 기본 설치 경로를 유지해 보세요.",
+  "media_device__output_failed": "선택한 오디오 출력 장치를 사용할 수 없습니다. 다시 시도하거나 다른 장치를 선택해 주세요.",
   "min": "최소화",
   "music_album": "앨범",
   "music_duplicate": "중복된 곡",

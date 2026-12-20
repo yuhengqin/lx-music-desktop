@@ -118,6 +118,22 @@ test('旧设备请求迟到，无论成功或失败都不改写新选择或触�
   await flush()
   assert.deepEqual(saved, ['headset'])
   assert.equal(current.sinkId, 'headset')
+
+  saved.length = 0
+  const requests = []
+  const setSinkId = Audio.prototype.setSinkId
+  t.mock.method(Audio.prototype, 'setSinkId', async function(id) {
+    requests.push(id)
+    if (requests.length === 1) throw new Error('temporary failure')
+    await setSinkId.call(this, id)
+  })
+  for (const attempt of [10, 11]) {
+    await setResource('song-' + attempt, attempt)
+    assert.equal(current.sinkId, appSetting['player.mediaDeviceId'])
+    assert.equal(current.src, 'song-' + attempt)
+  }
+  assert.deepEqual(requests, ['headset', 'headset', 'headset'])
+  assert.deepEqual(saved, [])
 })
 
 test('已下载歌曲在开发和生产页面都从本地播放，刷新或文件丢失时仍可换源', async() => {
@@ -140,4 +156,24 @@ test('已下载歌曲在开发和生产页面都从本地播放，刷新或文�
   assert.equal(await getMusicUrl({ musicInfo, isRefresh: true }), 'wy_74')
   musicInfo.metadata.filePath = ''
   assert.equal(await getMusicUrl({ musicInfo, isRefresh: false }), 'wy_74')
+})
+
+test('切歌时继承的设备失效，等待同一元素上用户新选的设备就绪再加载', async t => {
+  await setMediaDeviceId('headset')
+  const old = Promise.withResolvers()
+  const latest = Promise.withResolvers()
+  t.mock.method(Audio.prototype, 'setSinkId', async function(id) {
+    await (id === 'headset' ? old : latest).promise
+    this.sinkId = id
+  })
+  const loading = setResource('song-12', 12)
+  const switching = setMediaDeviceId('speaker')
+  old.reject(new Error('removed'))
+  await flush()
+  assert.equal(current.src, '')
+  latest.resolve()
+  await switching
+  await loading
+  assert.equal(current.sinkId, 'speaker')
+  assert.equal(current.src, 'song-12')
 })

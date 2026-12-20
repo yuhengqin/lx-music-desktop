@@ -653,3 +653,216 @@ test('退出后无原列表，清空系统媒体信息并忽略迟到封面', as
   cover.onload()
   assert.equal(navigator.mediaSession.metadata, null)
 })
+
+for (const [mode, expected] of [['none', 2], ['list', 3], ['singleLoop', 2]]) {
+  test('随机播放曲尾等待过滤时切到 ' + mode + '，按新模式处理且不恢复旧历史', async t => {
+    t.mock.method(require('@renderer/utils/index'), 'getRandom', (_, length) => length - 1)
+    appSetting['player.togglePlayMethod'] = 'random'
+    playList('list', 1)
+    await playing()
+    const current = audio.at(-1)
+    const pending = Promise.withResolvers()
+    const filter = window.lx.worker.main.filterMusicList
+    t.mock.method(window.lx.worker.main, 'filterMusicList', async params => {
+      await pending.promise
+      return filter(params)
+    })
+    current.fire('ended')
+    assert.deepEqual(playedList.map(item => item.musicInfo.id), ['wy_2'])
+    require('@renderer/utils/compositions/useNextTogglePlay').default().toggleNextPlayMode(mode)
+    // usePlayer 在普通模式变更时清空随机历史。
+    playedList.splice(0)
+    pending.resolve()
+    await flush()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_' + expected)
+    assert.deepEqual([...playedList], [])
+    assert.equal(audio.at(-1) === current, mode === 'none')
+  })
+}
+
+test('普通随机插播回退先走历史，无上项时沿用过滤后的列表位置', async t => {
+  t.mock.method(require('@renderer/utils/index'), 'getRandom', (_, length) => length - 1)
+  appSetting['player.togglePlayMethod'] = 'random'
+  for (const [start, expected] of [[1, 2], [2, 1], [4, 1]]) {
+    playedList.splice(0)
+    playList('list', start - 1)
+    await playing()
+    addTempPlayList([{ listId: null, musicInfo: track(70) }])
+    await playNext()
+    await playing()
+    await playPrev()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_' + expected)
+    assert.equal(playInfo.playerPlayIndex, expected - 1)
+    await playing()
+    addTempPlayList([{ listId: null, musicInfo: track(71) }])
+    await playNext()
+    await playing()
+    await playPrev()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_' + start)
+  }
+})
+
+test('系统停止保留歌曲时同步外部状态，再次播放恢复 playing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const handlers = {}
+  global.Audio = class { async play() {} }
+  window.MediaMetadata = class {}
+  navigator.mediaSession = {
+    setActionHandler(name, fn) { handlers[name] = fn },
+    setPositionState() {},
+  }
+  const updates = []
+  ipc.onPlayerAction = () => () => {}
+  ipc.sendPlayerStatus = update => { if (update.status) updates.push(update) }
+  const lists = require('@renderer/store/list/action')
+  lists.checkListExistMusic = async() => false
+  const scope = require('vue').effectScope()
+  t.after(() => {
+    scope.stop()
+    delete lists.checkListExistMusic
+    delete ipc.onPlayerAction
+    delete ipc.sendPlayerStatus
+    delete global.Audio
+    delete window.MediaMetadata
+    delete navigator.mediaSession
+  })
+  stub('@renderer/assets/medias/Silence02s.mp3', 'silence')
+  t.mock.method(require('@common/utils/vueTools'), 'onBeforeUnmount', callback => t.after(callback))
+  scope.run(require('@renderer/core/useApp/usePlayer/useMediaSessionInfo').default)
+  scope.run(require('@renderer/core/useApp/usePlayer/usePlayStatus').default)
+  playList('list', 1)
+  await playing()
+  assert.equal(updates.at(-1).status, 'playing')
+  handlers.stop()
+  t.mock.timers.tick(1)
+  await flush()
+  assert.equal(navigator.mediaSession.playbackState, 'none')
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+  assert.deepEqual(updates.at(-1), { status: 'stoped', name: 'T2' })
+  handlers.play()
+  await playing()
+  assert.equal(navigator.mediaSession.playbackState, 'playing')
+  assert.equal(updates.at(-1).status, 'playing')
+  list = []
+  await playNext()
+  t.mock.timers.tick(1)
+  assert.equal(playMusicInfo.musicInfo, null)
+  assert.deepEqual(updates.at(-1), { status: 'stoped', name: '' })
+})
+
+const withHeadset = async(t, apply) => {
+  const { setMediaDeviceId } = require('@renderer/plugins/player')
+  Audio.prototype.setSinkId = async function(id) {
+    if (id === 'headset') await apply(this)
+    this.sinkId = id
+  }
+  t.after(async() => {
+    await setMediaDeviceId('default')
+    delete Audio.prototype.setSinkId
+  })
+  await setMediaDeviceId('headset')
+}
+
+test('输出设备就绪时已重新取源，旧元素不能加载或自动播放旧地址', async t => {
+  const pending = Promise.withResolvers()
+  const next = Promise.withResolvers()
+  const urls = require('@renderer/core/music')
+  const initial = audio.at(-1)
+  await withHeadset(t, async element => {
+    if (element !== initial) await pending.promise
+  })
+  playList('list', 0)
+  await flush()
+  const old = audio.at(-1)
+  const attempt = attempts.current
+  t.mock.method(urls, 'getMusicUrl', async() => next.promise)
+  require('@renderer/core/player').play()
+  await flush()
+  assert.ok(attempts.current > attempt)
+  pending.resolve()
+  await flush()
+  assert.ok(!old.src)
+  next.resolve('new-url')
+  await flush()
+  assert.equal(audio.at(-1).src, 'new-url')
+  assert.equal(audio.at(-1).sinkId, 'headset')
+  assert.ok(!old.src)
+})
+
+for (const heart of [false, true]) {
+  test((heart ? '心动' : '普通') + '切歌时新元素切换输出失败一次，加载前恢复原设备并沿用到下一首', async t => {
+    let failures = 0
+    await withHeadset(t, async() => {
+      if (failures > 0) {
+        failures--
+        throw new Error('temporary failure')
+      }
+    })
+    playList('list', 1)
+    await playing()
+    if (heart) await startHeart()
+    failures = 1
+    await playNext()
+    await flush()
+    assert.equal(audio.at(-1).sinkId, 'headset')
+    assert.equal(audio.at(-1).src, 'memory')
+    await playing()
+    await playNext()
+    await flush()
+    assert.equal(audio.at(-1).sinkId, 'headset')
+    assert.equal(audio.at(-1).src, 'memory')
+    assert.equal(playMusicInfo.playSource, heart ? 'heart' : 'list')
+  })
+}
+
+test('输出设备持续失败时提示且不从默认设备出声，恢复后重试当前心动歌曲', async t => {
+  let offline = false
+  let calls = 0
+  await withHeadset(t, async() => {
+    if (offline) {
+      calls++
+      throw new Error('unavailable')
+    }
+  })
+  offline = true
+  appSetting['player.autoSkipOnError'] = true
+  await startHeart(track(45))
+  await flush()
+  assert.ok(!audio.at(-1).src)
+  assert.equal(calls, 2)
+  assert.equal(state.status.value, 'media_device__output_failed')
+  assert.equal(session.value.failures, 0)
+  offline = false
+  require('@renderer/core/player').play()
+  await playing()
+  assert.equal(audio.at(-1).sinkId, 'headset')
+  assert.equal(audio.at(-1).src, 'memory')
+  assert.equal(state.status.value, '')
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_45')
+  assert.equal(session.value.history.length, 1)
+})
+
+test('过滤期间切出再切回随机模式时，预览和曲尾都不能沿用已清空的历史', async t => {
+  appSetting['player.togglePlayMethod'] = 'random'
+  playList('list', 1)
+  await playing()
+  const current = playedList[0]
+  playedList.unshift({ ...current, musicInfo: list[0] })
+  const pending = Promise.withResolvers()
+  const filter = window.lx.worker.main.filterMusicList
+  t.mock.method(window.lx.worker.main, 'filterMusicList', async params => {
+    await pending.promise
+    return filter(params)
+  })
+  const preview = getNextPlayMusicInfo()
+  const ended = playNext(true)
+  appSetting['player.togglePlayMethod'] = 'list'
+  playedList.splice(0)
+  appSetting['player.togglePlayMethod'] = 'random'
+  playedList.push({ ...current })
+  pending.resolve()
+  assert.equal(await preview, null)
+  await ended
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_1')
+  assert.deepEqual(playedList.map(item => item.musicInfo.id), ['wy_2', 'wy_1'])
+})
