@@ -65,15 +65,24 @@ jobs:
           git status --porcelain
           npm run build
 
-      - name: Release package
+      - name: Build packages
         run: |
-          npm run publish:win:7z:x64
-          npm run publish:win:7z:arm64
-          npm run publish:win:setup:arm64
-          npm run publish:win:setup:x64
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BT_TOKEN: ${{ secrets.BT_TOKEN }}
+          npm run pack:win:7z:x64
+          npm run pack:win:7z:arm64
+          npm run pack:win:setup:arm64
+          npm run pack:win:setup:x64
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: lx-music-desktop-windows
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            build/*.exe
+            build/*.7z
+            build/latest*.yml
+            build/*.blockmap
 
       - name: Generate file MD5
         run: |
@@ -108,13 +117,21 @@ jobs:
           git status --porcelain
           npm run build
 
-      - name: Release package
+      - name: Build packages
         run: |
-          npm run publish:mac:dmg
-          npm run publish:mac:dmg:arm64
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BT_TOKEN: ${{ secrets.BT_TOKEN }}
+          npm run pack:mac:dmg
+          npm run pack:mac:dmg:arm64
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: lx-music-desktop-macos
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            build/*.dmg
+            build/latest*.yml
+            build/*.blockmap
 
       - name: Generate file MD5
         run: |
@@ -148,17 +165,27 @@ jobs:
           git status --porcelain
           npm run build
 
-      - name: Release package
+      - name: Build packages
         run: |
-          npm run publish:linux:deb:amd64
-          npm run publish:linux:deb:arm64
-          npm run publish:linux:deb:armv7l
-          npm run publish:linux:appImage
-          npm run publish:linux:rpm
-          npm run publish:linux:pacman
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BT_TOKEN: ${{ secrets.BT_TOKEN }}
+          npm run pack:linux:deb:amd64
+          npm run pack:linux:deb:arm64
+          npm run pack:linux:deb:armv7l
+          npm run pack:linux:appImage
+          npm run pack:linux:rpm
+          npm run pack:linux:pacman
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: lx-music-desktop-linux
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            build/*.deb
+            build/*.AppImage
+            build/*.rpm
+            build/*.pacman
+            build/latest*.yml
 
       - name: Generate file MD5
         run: |

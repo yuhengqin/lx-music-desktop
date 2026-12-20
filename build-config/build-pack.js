@@ -49,7 +49,7 @@ const options = {
   publish: [
     {
       provider: 'github',
-      owner: 'lyswhut',
+      owner: 'yuhengqin',
       repo: 'lx-music-desktop',
     },
   ],
