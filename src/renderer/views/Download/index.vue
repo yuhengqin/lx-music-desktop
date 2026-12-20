@@ -39,6 +39,7 @@
               </transition>
             </div>
             <div class="list-item-cell auto name">
+              <common-netease-like-btn v-if="item.isComplate" :music="item" compact />
               <span class="select name" :aria-label="getName(item)">{{ getName(item) }}</span>
             </div>
             <div class="list-item-cell" style="flex: 0 0 20%;">{{ item.progress }}%<span v-if="item.status == downloadStatus.RUN && item.speed"> - {{ item.speed }}/s</span></div>

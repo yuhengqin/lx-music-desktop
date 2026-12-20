@@ -24,8 +24,10 @@ import { onMounted } from '@common/utils/vueTools'
 // import BubbleCursor from '@common/utils/effects/cursor-effects/bubbleCursor'
 // import '@common/utils/effects/snow.min'
 import useApp from '@renderer/core/useApp'
+import { watchLikes } from '@renderer/store/heartMode/likes'
 
 useApp()
+watchLikes()
 
 onMounted(() => {
   document.getElementById('root').style.display = 'block'

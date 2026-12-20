@@ -1,21 +1,25 @@
 <template>
   <div id="my-list" :class="$style.container" @click="handleContainerClick">
-    <MyList ref="myList" :list-id="listId" @show-menu="$refs.musicList.handleMenuClick()" />
-    <MusicList ref="musicList" :list-id="listId" @show-menu="$refs.myList.handleMenuClick()" />
+    <MyList ref="myList" :list-id="listId" @show-menu="listId === LIKES_VIEW ? $refs.likes.hideMenu() : $refs.musicList.handleMenuClick()" />
+    <NeteaseLikes v-if="listId === LIKES_VIEW" ref="likes" @show-menu="$refs.myList.handleMenuClick()" />
+    <MusicList v-else ref="musicList" :list-id="listId" @show-menu="$refs.myList.handleMenuClick()" />
   </div>
 </template>
 
 <script>
 import { getListPrevSelectId } from '@renderer/utils/data'
+import { LIKES_VIEW } from '@renderer/store/heartMode/likes'
 
 import MyList from './MyList/index.vue'
 import MusicList from './MusicList/index.vue'
+import NeteaseLikes from './NeteaseLikes.vue'
 
 export default {
   name: 'List',
   components: {
     MyList,
     MusicList,
+    NeteaseLikes,
   },
   async beforeRouteEnter(to, from, next) {
     let id = to.query.id
@@ -50,6 +54,7 @@ export default {
   },
   data() {
     return {
+      LIKES_VIEW,
       listId: null,
     }
   },

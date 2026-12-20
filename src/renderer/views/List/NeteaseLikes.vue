@@ -1,0 +1,96 @@
+<template>
+  <section :class="$style.likes" :aria-label="$t('likes_title')" :aria-busy="loadingLikes || !!savingLike" ignore-tip>
+    <header :class="$style.header" @keydown.space.stop @keyup.space.stop @keydown.enter.stop>
+      <h2>{{ $t('likes_title') }}<span v-if="likedIds"> · {{ likedIds.size }}</span></h2>
+      <template v-if="account.ready">
+        <base-btn min :disabled="loadingLikes || !!savingLike" @click="loadLikes">{{ $t('likes_refresh') }}</base-btn>
+        <base-btn min :disabled="!likedSongs?.length" @click="play(0)">{{ $t('likes_play') }}</base-btn>
+        <base-btn min :disabled="!likedSongs?.length || preparing" @click="startHeart(null)">{{ $t('heart_play') }}</base-btn>
+      </template>
+      <base-btn v-else-if="account.nickname != null || accountError === 'network'" min :disabled="accountBusy" @click="checkAccount(true)">
+        {{ $t('heart_refresh') }}
+      </base-btn>
+      <base-btn v-else min :disabled="accountBusy" @click="openLogin">{{ $t('heart_signIn') }}</base-btn>
+    </header>
+    <p role="status" :class="[$style.status, { [$style.empty]: !likedSongs?.length }]">{{ status }}</p>
+    <material-online-list
+      v-if="likedSongs?.length" ref="list" :class="$style.songs" :page="1" :limit="likedSongs.length"
+      :total="likedSongs.length" :list="likedSongs" @play-list="play" @show-menu="$emit('show-menu')"
+    />
+  </section>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from '@common/utils/vueTools'
+import { LIST_IDS } from '@common/constants'
+import { useI18n } from '@renderer/plugins/i18n'
+import { account, accountBusy, accountError, checkAccount, openLogin } from '@renderer/store/heartMode/account'
+import { likedIds, likedSongs, likesError, LIKES_VIEW, loadingLikes, loadLikes, savingLike, viewingLikes } from '@renderer/store/heartMode/likes'
+import { preparing } from '@renderer/store/heartMode/state'
+import { startHeart } from '@renderer/core/player/heartMode'
+import { playList } from '@renderer/core/player/action'
+import { setTempList } from '@renderer/store/list/action'
+
+defineEmits(['show-menu'])
+const t = useI18n()
+const list = ref(null)
+defineExpose({ hideMenu: () => list.value?.handleMenuClick() })
+
+onMounted(() => {
+  viewingLikes.value = true
+  void loadLikes()
+})
+onBeforeUnmount(() => { viewingLikes.value = false })
+
+const status = computed(() => {
+  if (accountBusy.value || loadingLikes.value || savingLike.value) return t('likes_syncing')
+  if (!account.value.ready) {
+    if (accountError.value && accountError.value !== 'cancel') return t('heart_' + accountError.value)
+    return t(account.value.nickname == null ? 'likes_login' : 'heart_unready')
+  }
+  if (likesError.value) return t('heart_' + likesError.value)
+  if (likedIds.value?.size > likedSongs.value?.length) return t('likes_missing', { count: likedIds.value.size - likedSongs.value.length })
+  return likedSongs.value?.length ? '' : t('likes_empty')
+})
+
+const play = async index => {
+  const songs = likedSongs.value
+  if (!songs?.[index]) return
+  const revision = account.value.revision
+  await setTempList(LIKES_VIEW, [...songs])
+  if (account.value.ready && account.value.revision === revision) playList(LIST_IDS.TEMP, index)
+}
+</script>
+
+<style lang="less" module>
+.likes {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--color-font);
+}
+.header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 5px 12px;
+  gap: 6px;
+  h2 { margin-right: auto; font-size: 14px; }
+  button {
+    min-height: 28px;
+    &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+  }
+}
+.status {
+  font-size: 13px;
+  line-height: 1.5;
+  &:not(:empty) { padding: 4px 12px; }
+  &.empty { margin: auto; text-align: center; }
+}
+.likes[aria-busy=true] .status:not(.empty) {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.songs { flex: 1; min-height: 0; }
+</style>

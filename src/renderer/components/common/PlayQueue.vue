@@ -57,6 +57,7 @@
               </button>
               <small :class="$style.duration">{{ item.song.interval || '–' }}</small>
               <div :class="$style.actions">
+                <common-netease-like-btn :music="item.song" compact ignore-tip data-queue-tip />
                 <button ignore-tip data-queue-tip :aria-label="$t('list__add_to')" @click="addSong(item)">
                   <svg viewBox="0 0 512 512"><use xlink:href="#icon-add-2" /></svg>
                 </button>

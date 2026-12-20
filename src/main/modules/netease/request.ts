@@ -13,6 +13,7 @@ interface Playlist {
   specialType?: number
   creator?: { userId: number }
   trackIds?: Array<{ id: number }>
+  tracks?: Song[]
 }
 
 export interface ResponseBody {
@@ -22,6 +23,7 @@ export interface ResponseBody {
   unikey?: string
   profile?: { userId: number, nickname: string, avatarUrl?: string } | null
   playlist?: Playlist[] | Playlist
+  playlistId?: number | string
   more?: boolean
   data?: Array<{ id: number, recommended?: boolean, alg?: string, songInfo?: Song }>
   songs?: Song[]
@@ -35,6 +37,7 @@ const endpoints = {
   account: 'nuser/account/get',
   lists: 'user/playlist',
   seed: 'v6/playlist/detail',
+  setLike: 'radio/like',
   recommend: 'playmode/intelligence/list',
   detail: 'v3/song/detail',
 }

@@ -203,3 +203,101 @@ test('第二次补充遇到红心歌单错误不会额外发起推荐', async t 
   assert.equal(reply.error, 'liked')
   assert.equal(calls, 1)
 })
+
+test('红心同步按本人歌单实际顺序去重，详情只补缺项，空歌单可正常同步', async t => {
+  let tracks = [{ id: 8 }, { id: '02' }, { id: 8 }, { id: 3 }]
+  const requests = []
+  let owner = 9
+  const service = await mockService(t, (route, params) => {
+    if (route === 'nuser/account/get') return profile()
+    if (route === 'user/playlist') return playlist(5)
+    if (route === 'v6/playlist/detail') {
+      requests.push([params.id, params.n])
+      return {
+        playlist: {
+          id: 5,
+          specialType: 5,
+          creator: { userId: owner },
+          trackCount: 1,
+          trackIds: tracks,
+          tracks: [3, 8].map(id => ({ id, name: 'title', dt: 1000 })),
+        },
+        privileges: [8, 3].map(id => song(id).privilege),
+      }
+    }
+    requests.push(JSON.parse(params.c))
+    return detail([song(2)])
+  })
+  const read = details => service({ op: 'likes', revision: 1, details })
+  const ids = await read(false)
+  assert.deepEqual(ids.likedIds, ['8', '2', '3'])
+  assert.equal(ids.tracks, undefined)
+  assert.deepEqual((await read(true)).tracks.map(t => [t.id, t.songInfo.privilege.id]), [['8', 8], ['2', 2], ['3', 3]])
+  assert.deepEqual(requests, [['5', 0], ['5', 100000], [{ id: 2 }]])
+  tracks = []
+  assert.deepEqual((await read(true)).tracks, [])
+  assert.equal((await service({ op: 'seed' })).error, 'noSeed')
+  tracks = [{ id: -1 }]
+  assert.equal((await read(true)).error, 'invalid')
+  owner = 10
+  assert.equal((await read(false)).error, 'liked')
+})
+
+test('点红心和取消绑定已验证账号，不允许错误参数、重复写入或自动重试，不打断推荐和取种', async t => {
+  const writes = []
+  const pending = Promise.withResolvers()
+  let outcome = pending.promise
+  const service = await mockService(t, (route, params) => {
+    if (route === 'nuser/account/get') return profile()
+    if (route === 'user/playlist') return playlist(5)
+    if (route === 'v6/playlist/detail') return { playlist: { trackIds: Array.from({ length: 51 }, (_, id) => ({ id: id + 1 })) } }
+    if (route === 'v3/song/detail') return detail(JSON.parse(params.c).map(({ id }) => song(id)))
+    if (route === 'playmode/intelligence/list') return { data: [{ id: 7, songInfo: song(7) }] }
+    writes.push([route, params])
+    return outcome
+  })
+  const add = { op: 'setLike', id: '5', like: true, revision: 1 }
+  for (const invalid of [{ id: 5 }, { id: '05' }, { id: '0' }, { id: 'wy_5' }, { like: 'false' }, { revision: undefined }, { op: 'likes' }]) {
+    assert.equal((await service({ ...add, ...invalid })).error, 'invalid')
+  }
+  assert.equal((await service({ ...add, revision: 2 })).error, 'cancel')
+  const { cursor } = await service({ op: 'seed' })
+  const adding = service(add)
+  assert.equal((await service(add)).error, 'cancel')
+  assert.equal((await service({ op: 'seed', cursor })).tracks.length, 1)
+  assert.equal((await service({ op: 'recommend', id: '2' })).tracks[0].id, '7')
+  await service({ op: 'cancel' })
+  pending.resolve({ playlistId: 5 })
+  assert.equal((await adding).error, undefined)
+  outcome = { code: 500 }
+  assert.equal((await service({ ...add, like: false })).error, 'business')
+  assert.deepEqual(writes, [true, false].map(like => ['radio/like', { trackId: '5', like, alg: 'itembased', time: '3', csrf_token: '', e_r: false }]))
+  outcome = { playlistId: 6 }
+  assert.equal((await service(add)).error, 'invalid')
+  outcome = { code: 301 }
+  assert.equal((await service(add)).account.nickname, null)
+  assert.equal((await service(add)).error, 'login')
+  assert.equal(writes.length, 4)
+})
+
+test('注销或换号后丢弃旧红心响应，迟到的操作不能写入新账号', async t => {
+  let owner = 9
+  const pending = Promise.withResolvers()
+  let writes = 0
+  const service = await mockService(t, route => {
+    if (route === 'nuser/account/get') return profile(owner)
+    if (route === 'user/playlist') return { playlist: [{ id: owner, creator: { userId: owner }, specialType: 5 }] }
+    writes++
+    return pending.promise
+  })
+  const command = { op: 'setLike', id: '5', like: false, revision: 1 }
+  const result = service(command)
+  await service({ op: 'logout' })
+  owner++
+  assert.equal((await service({ op: 'refresh' })).account.revision, 2)
+  pending.resolve({ code: 301 })
+  assert.equal((await result).error, 'cancel')
+  assert.equal((await service(command)).error, 'cancel')
+  assert.equal(writes, 1)
+  assert.ok((await service({ op: 'status' })).account.ready)
+})

@@ -12,7 +12,7 @@ export const seedId = (music?: Music | null) => {
   return song?.source === 'wy' ? heartId(song.meta.songId) : null
 }
 
-export const normalize = (items: RawTrack[], seen: ReadonlySet<string> = new Set()) => {
+export const convertTracks = (items: RawTrack[], seen: ReadonlySet<string> = new Set()) => {
   const ids = new Set<string>()
   const tracks = []
   for (const item of items) {
@@ -23,8 +23,11 @@ export const normalize = (items: RawTrack[], seen: ReadonlySet<string> = new Set
     if (!raw?.name || typeof raw.name !== 'string' || typeof raw.singer !== 'string') continue
     ids.add(id)
     const musicInfo = toNewMusicInfo(raw)
-    if (musicInfo.source !== 'wy' || hasDislike(musicInfo)) continue
+    if (musicInfo.source !== 'wy') continue
     tracks.push({ musicInfo: markRaw(musicInfo), recommended: recommended === true, alg })
   }
   return tracks
 }
+
+export const normalize = (items: RawTrack[], seen?: ReadonlySet<string>) =>
+  convertTracks(items, seen).filter(track => !hasDislike(track.musicInfo))

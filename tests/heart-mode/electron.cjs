@@ -9,8 +9,8 @@ if (!process.versions.electron) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
   try {
     const resumeDir = fs.mkdtempSync(path.join(root, 'lx-heart-'))
-    for (const pass of ['resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'start', 'restart']) {
-      const dir = pass.startsWith('resume-') ? resumeDir : pass === 'queue' ? fs.mkdtempSync(path.join(root, 'lx-heart-')) : root
+    for (const pass of ['likes', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'start', 'restart']) {
+      const dir = pass.startsWith('resume-') ? resumeDir : ['queue', 'likes'].includes(pass) ? fs.mkdtempSync(path.join(root, 'lx-heart-')) : root
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 90000, env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_HEART_DIR: dir }, stdio: 'inherit' })
@@ -74,7 +74,19 @@ if (!process.versions.electron) {
   const likedSong = () => song(uid === 8 ? 1 : 2)
   api('/weapi/nuser/account/get', () => ({ profile: { nickname, userId: uid, avatarUrl: avatar } }))
   api('/weapi/user/playlist', () => ({ playlist: fail === 'liked' ? [] : [{ specialType: 5, creator: { userId: uid }, id: uid + 10 }] }))
-  api('/eapi/v6/playlist/detail', () => ({ playlist: { trackIds: [{ id: likedSong().id }] } }))
+  let likes
+  const writes = []
+  api('/eapi/v6/playlist/detail', () => {
+    if (fail === 'readLikes') return { code: 500 }
+    const tracks = likes ? likes.map(song) : [likedSong()]
+    return { playlist: { id: uid + 10, specialType: 5, creator: { userId: uid }, trackIds: tracks.map(({ id }) => ({ id })), tracks } }
+  })
+  api('/weapi/radio/like', () => {
+    if (fail === 'writeLike') return { code: 500 }
+    const { id, like } = writes.at(-1)
+    likes = like ? [Number(id), ...likes] : likes.filter(value => String(value) !== id)
+    return { playlistId: uid + 10 }
+  })
   api('/weapi/v3/song/detail', () => ({ songs: [likedSong()], privileges: [likedSong().privilege] }))
   api('/eapi/playmode/intelligence/list', () => {
     if (fail === 'switch') {
@@ -133,6 +145,7 @@ if (!process.versions.electron) {
     if (name === 'winMain_netease' && fail === 'offline' && data.op === 'recommend') {
       return { account: { nickname: 'LX Test', ready: true, persistent: false, revision: 1 }, error: 'network' }
     }
+    if (name === 'winMain_netease' && data.op === 'setLike') writes.push(data)
     let result = await callback(event, data)
     if (checking && name === 'winMain_netease' && data.op === 'status') await checking.promise
     if (name === 'winMain_netease' && result.account.avatarUrl && fail !== 'avatar') {
@@ -287,6 +300,76 @@ if (!process.versions.electron) {
       }
       await wait(`(${selector}).matches(':hover')`)
       return point
+    }
+    if (process.argv.includes('likes')) {
+      likes = [1]
+      await js(`
+        window.likedView = () => document.querySelector('#my-list section[aria-label="网易云红心"]')
+        window.likesBtn = () => document.querySelector('#player [data-netease-like]')
+        window.cloudRows = () => [...likedView().querySelectorAll('.list-item')]
+        window.loveSongs = () => require('electron').ipcRenderer.invoke('player_list_music_get', 'love')
+        document.querySelector('#my-list button[aria-label="网易云红心"]').focus()
+      `)
+      keyboard('Enter')
+      await wait('likedView()?.innerText.includes("登录网易云音乐")')
+      await js('likedView().querySelector("header button").click()')
+      await wait('cloudRows().length === 1 && !document.querySelector("[role=dialog]")', 11000)
+      await js('findText("心动播放").click()')
+      await wait('likesBtn()?.ariaPressed === "true" && songId() === "wy_1" && out.length')
+      const point = await hover('cloudRows()[0].querySelector("[data-netease-like]")')
+      clickAt(point.x, point.y)
+      await wait('likesBtn().ariaPressed === "false" && likedView().innerText.includes("还没有红心歌曲")')
+      assert.deepEqual(likes, [])
+      await js('likesBtn().focus()')
+      keyboard('Space')
+      await wait('likesBtn().ariaPressed === "true" && cloudRows().length === 1')
+      assert.equal(await js('navigator.mediaSession.playbackState'), 'playing')
+      await openQueue()
+      await wait('rowSong(1) && !queue().classList.contains("animated")')
+      await hover('rowSong(1)')
+      await js('row(1).querySelector("[data-netease-like]").click()')
+      await wait('cloudRows().length === 2 && row(1).querySelector("[data-netease-like]").ariaPressed === "true"')
+      await capture(wc, 'likes-queue')
+      await js('queueClose().click()')
+      await wait('!queue()')
+      assert.deepEqual(likes, [100, 1])
+      assert.deepEqual(await js('loveSongs()'), [])
+      assert.equal(await js('songId()'), 'wy_1')
+      assert.equal(await js('out.length'), 1)
+      fail = 'writeLike'
+      await js('likesBtn().click(); likesBtn().click()')
+      await wait('document.querySelector("[data-lx-modal]")?.innerText.includes(i18n.t("heart_business"))')
+      assert.equal(await js('likesBtn().ariaPressed'), 'true')
+      assert.equal(writes.length, 4)
+      await js('document.querySelector("[data-lx-modal] footer button").click()')
+      await wait('!document.querySelector("[data-lx-modal]")')
+      fail = 'readLikes'
+      await js('findText("刷新红心").click()')
+      await wait('likedView().innerText.includes(i18n.t("heart_business")) && cloudRows().length === 2')
+      fail = ''
+      likes.splice(0, likes.length, ...Array.from({ length: 12 }, (_, i) => i + 3))
+      await js('findText("刷新红心").click()')
+      await wait('likesBtn().ariaPressed === "false" && cloudRows()[0]?.innerText.includes("测试歌曲 3")')
+      await capture(wc, 'likes')
+      BrowserWindow.fromWebContents(wc).setContentSize(740, 510)
+      await delay(350)
+      await capture(wc, 'likes-small')
+      await js('i18n.setLanguage("en-us")')
+      await wait('findText("Play all")')
+      assert.ok(await js(`[...document.querySelectorAll('#my-list button[aria-current=page], #my-list section header button')]
+        .every(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)`))
+      await capture(wc, 'likes-small-en')
+      await js('i18n.setLanguage("zh-cn")')
+      await wait('findText("播放全部")')
+      await js('findText("播放全部").click()')
+      await wait('songId() === "wy_3" && !mode().ariaLabel.includes("心动模式")')
+      assert.deepEqual(await js('loveSongs()'), [])
+      await js('accountButton().click()')
+      await wait('findText("退出登录")')
+      await js('findText("退出登录").click()')
+      await wait('!likesBtn() && !cloudRows().length && likedView().innerText.includes("登录网易云音乐")')
+      console.log('PASS NetEase likes, independent local favorites, failed write, refresh, playback and logout')
+      return
     }
     if (resume) return checkResume({ wc, js, wait, openQueue, open })
     if (process.argv.includes('queue')) return checkQueue({ wc, js, wait, openQueue, keyboard, clickAt, hover, open, playDownload })

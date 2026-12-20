@@ -45,13 +45,22 @@
           {{ $t(loveList.name) }}
         </span>
       </li>
+      <li class="default-list" :class="[$style.listsItem, { [$style.active]: listId === LIKES_VIEW }]">
+        <button
+          type="button" :class="[$style.listsLabel, $style.likes]" :aria-current="listId === LIKES_VIEW ? 'page' : undefined"
+          :aria-label="$t('likes_title')" @click="handleListToggle(LIKES_VIEW)" @keydown.space.stop @keyup.space.stop @keydown.enter.stop
+        >
+          <svg-icon v-if="listId === LIKES_VIEW" name="angle-right-solid" :class="$style.activeIcon" />
+          {{ $t('likes_title') }}
+        </button>
+      </li>
       <li
         v-for="(item, index) in userLists"
         :key="item.id" class="user-list"
         :class="[$style.listsItem, {[$style.active]: item.id == listId}, {[$style.clicked]: rightClickItemIndex == index}, {[$style.fetching]: fetchingListStatus[item.id]}]"
         :data-index="index" :aria-label="item.name" :aria-selected="defaultList.id == listId" @contextmenu="handleListsItemRigthClick($event, index)"
       >
-        <span :class="$style.listsLabel" @click="handleListToggle(item.id, index + 2)">
+        <span :class="$style.listsLabel" @click="handleListToggle(item.id)">
           <transition name="list-active">
             <svg-icon v-if="item.id == listId" name="angle-right-solid" :class="$style.activeIcon" />
           </transition>
@@ -88,6 +97,7 @@ import ListUpdateModal from './components/ListUpdateModal.vue'
 
 import { defaultList, loveList, userLists, fetchingListStatus } from '@renderer/store/list/state'
 import { removeUserList } from '@renderer/store/list/action'
+import { LIKES_VIEW } from '@renderer/store/heartMode/likes'
 
 import { ref, watch } from '@common/utils/vueTools'
 import { useRouter } from '@common/utils/vueRouter'
@@ -211,6 +221,7 @@ export default {
     })
 
     watch(() => userLists, (lists) => {
+      if (props.listId === LIKES_VIEW) return
       if (lists.some(l => l.id == props.listId)) return
       void router.replace({
         path: '/list',
@@ -221,6 +232,7 @@ export default {
     })
 
     return {
+      LIKES_VIEW,
       rightClickItemIndex,
       defaultList,
       loveList,
@@ -256,6 +268,7 @@ export default {
 .lists {
   flex: none;
   width: 16%;
+  min-width: 120px;
   display: flex;
   flex-flow: column nowrap;
 }
@@ -374,6 +387,16 @@ export default {
   font-size: 13px;
   line-height: @lists-item-height;
   .mixin-ellipsis-1();
+}
+.likes {
+  width: 100%;
+  padding-right: 4px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
 }
 .listsInput {
   width: 100%;

@@ -42,6 +42,7 @@
             </transition>
           </div>
           <div class="list-item-cell auto name" :aria-label="item.name">
+            <common-netease-like-btn :music="item" compact />
             <span class="select name">{{ item.name }}</span>
             <span v-if="isShowSource" class="no-select label-source">{{ item.source }}</span>
           </div>
@@ -74,6 +75,7 @@
             </transition>
           </div>
           <div class="list-item-cell auto name">
+            <common-netease-like-btn :music="item" compact />
             <span class="select name" :aria-label="item.name">{{ item.name }}</span>
             <span v-if="isShowSource" class="no-select label-source">{{ item.source }}</span>
           </div>

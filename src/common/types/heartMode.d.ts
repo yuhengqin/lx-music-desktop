@@ -32,12 +32,15 @@ export type Command =
   | { op: 'status' | 'refresh' | 'logout' | 'create' | 'poll' | 'cancel' }
   | { op: 'seed', cursor?: number }
   | { op: 'recommend', id: string, lastAttempt?: boolean }
+  | { op: 'likes', revision: number, details: boolean }
+  | { op: 'setLike', revision: number, id: string, like: boolean }
 export interface Reply {
   account: Account
   error?: HeartError
   qr?: string
   code?: 800 | 801 | 802 | 803
   tracks?: RawTrack[]
+  likedIds?: string[]
   cursor?: number
   retried?: boolean
 }

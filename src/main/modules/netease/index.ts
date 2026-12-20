@@ -3,11 +3,12 @@ import type { Account, Command, Reply } from '@common/types/heartMode'
 import { heartId } from '@common/utils/heartId'
 import { post, RequestError, type Cookies } from './request'
 import { extract, type sessionFile } from './session'
-import { randomSeed, recommend } from './heartMode'
+import { getLikes, randomSeed, recommend } from './heartMode'
 import { createCode, findLiked, verify } from './auth'
 
 export const createService = (file: ReturnType<typeof sessionFile>) => {
   let current: AbortController | undefined
+  let syncing: { controller: AbortController, writing: boolean } | undefined
   let key = ''
   let uid: number | null = null
   let cookies: Cookies | null = null
@@ -16,11 +17,17 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
   let cursor = 0
   let account: Account = { nickname: null, ready: false, persistent: false, revision: 0 }
 
+  const stopSync = () => {
+    syncing?.controller.abort()
+    syncing = undefined
+  }
   const invalidateLiked = () => {
+    stopSync()
     liked = ''
     account = { ...account, ready: false }
   }
   const forget = (expired = false) => {
+    stopSync()
     key = liked = ''
     cookies = null
     // 自然过期时仅在内存保留身份用于识别重新扫码是否切换账号。
@@ -49,6 +56,7 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
     signal.throwIfAborted()
     const persistent = persist ? await file.save(auth, signal) : account.persistent
     signal.throwIfAborted()
+    if (uid !== profile.userId || liked !== playlist || cookies !== auth) stopSync()
     cookies = auth
     liked = playlist
     const revision = account.revision + Number(uid !== profile.userId)
@@ -102,6 +110,17 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
         if (!uid || command.op === 'refresh') await identify(cookies, signal)
         break
       }
+      case 'likes':
+      case 'setLike': {
+        if (!cookies || !uid) return { error: 'login' }
+        if (!liked) throw new RequestError('liked')
+        if (command.op === 'likes') return getLikes(liked, uid, cookies, signal, command.details)
+        const { body } = await post('setLike', {
+          trackId: command.id, like: command.like, alg: 'itembased', time: '3',
+        }, cookies, signal)
+        if (body.playlistId != null && heartId(body.playlistId) !== liked) throw new RequestError('invalid')
+        break
+      }
       case 'seed':
       case 'recommend': {
         if (!cookies || !uid) return { error: 'login' }
@@ -134,7 +153,7 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
   }
 
   return async(command: Command): Promise<Reply> => {
-    if (!command || !['status', 'refresh', 'logout', 'create', 'poll', 'cancel', 'seed', 'recommend'].includes(command.op) ||
+    if (!command || !['status', 'refresh', 'logout', 'create', 'poll', 'cancel', 'seed', 'recommend', 'likes', 'setLike'].includes(command.op) ||
         (command.op === 'recommend' && (!heartId(command.id) || typeof command.id !== 'string' ||
           (command.lastAttempt !== undefined && typeof command.lastAttempt !== 'boolean')))) {
       return { account, error: 'invalid' }
@@ -146,9 +165,22 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
       if (!seedPool || command.cursor !== cursor) return { account, error: 'cancel' }
       pool = seedPool
     }
-    seedPool = undefined
-    current?.abort()
-    const controller = current = new AbortController()
+    const controller = new AbortController()
+    if (command.op === 'likes' || command.op === 'setLike') {
+      if (!Number.isSafeInteger(command.revision) || command.revision <= 0 ||
+          (command.op === 'likes' ? typeof command.details !== 'boolean'
+            : typeof command.like !== 'boolean' || typeof command.id !== 'string' || heartId(command.id) !== command.id)) {
+        return { account, error: 'invalid' }
+      }
+      // 红心同步与推荐互不取消。写请求绑定点击时的账号，结果未明时禁止覆盖或重试。
+      if (command.revision !== account.revision || syncing?.writing) return { account, error: 'cancel' }
+      stopSync()
+      syncing = { controller, writing: command.op === 'setLike' }
+    } else {
+      seedPool = undefined
+      current?.abort()
+      current = controller
+    }
     const signal = controller.signal
     try {
       const data = await run(command, signal, pool)
@@ -166,6 +198,8 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
         }
       } else if (error === 'liked') invalidateLiked()
       return { account, error }
+    } finally {
+      if (syncing?.controller === controller) syncing = undefined
     }
   }
 }

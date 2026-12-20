@@ -54,25 +54,36 @@ export const recommend = async(playlistId: string, songId: string, cookies: Cook
   return complete(body.data, cookies, signal)
 }
 
-const seedIds = async(id: string, owner: number, cookies: Cookies, signal: AbortSignal) => {
-  const { body: { playlist } } = await post('seed', { id, n: 100000, s: 8 }, cookies, signal)
+export const getLikes = async(id: string, owner: number, cookies: Cookies, signal: AbortSignal, details: boolean) => {
+  const { body: { playlist, privileges } } = await post('seed', { id, n: details ? 100000 : 0, s: 8 }, cookies, signal)
   if (!playlist || Array.isArray(playlist)) throw new RequestError('invalid')
   if ((playlist.id != null && heartId(playlist.id) !== id) ||
       (playlist.creator?.userId != null && heartId(playlist.creator.userId) !== String(owner)) ||
       (playlist.specialType != null && playlist.specialType !== 5)) throw new RequestError('liked')
   const ids = playlist.trackIds
   if (!Array.isArray(ids)) throw new RequestError('invalid')
-  const distinct = new Set<number>()
+  const distinct = new Set<string>()
   for (const item of ids) {
     const songId = heartId(item?.id)
-    if (songId) distinct.add(Number(songId))
+    if (songId) distinct.add(songId)
   }
-  if (!distinct.size) throw new RequestError('noSeed')
-  return [...distinct]
+  if (ids.length && !distinct.size) throw new RequestError('invalid')
+  const likedIds = [...distinct]
+  if (!details) return { likedIds }
+
+  // trackIds 保留云端顺序。详情可能被截断，权限与歌曲也可能不同序。
+  const songs = new Map(playlist.tracks?.map(song => [heartId(song?.id), song]))
+  const rights = new Map(privileges?.map(p => [heartId(p?.id), p]))
+  const tracks = await complete(likedIds.map(id => {
+    const song = songs.get(id)
+    return { id: Number(id), songInfo: song && { ...song, privilege: rights.get(id) ?? song.privilege } }
+  }), cookies, signal)
+  return { likedIds, tracks }
 }
 
 export const randomSeed = async(id: string, owner: number, cookies: Cookies, signal: AbortSignal, pool?: number[]) => {
-  const remaining = pool ?? await seedIds(id, owner, cookies, signal)
+  const remaining = pool ?? (await getLikes(id, owner, cookies, signal, false)).likedIds.map(Number)
+  if (!remaining.length) throw new RequestError('noSeed')
   // 首批只取少量详情。整批不可用时再扩大批量，每次抽取都从候选中移除该 ID。
   const count = Math.min(remaining.length, pool ? 1000 : 50)
   const items = Array.from({ length: count }, () => {
