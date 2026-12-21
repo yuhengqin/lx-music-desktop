@@ -1,20 +1,22 @@
 import { LIST_IDS } from '@common/constants'
-import { computed, ref, shallowReactive, watch } from '@common/utils/vueTools'
+import { computed, nextTick, ref, shallowReactive, watch } from '@common/utils/vueTools'
 import { playList } from '@renderer/core/player/action'
 import { getListMusics, addListMusics } from '@renderer/store/list/action'
-import { addHistoryWord } from '@renderer/store/search/action'
-// import { useI18n } from '@renderer/plugins/i18n'
-// import { } from '@renderer/store/search/state'
 import { search as searchMusic, listInfos, type ListInfo } from '@renderer/store/search/music'
 import { qualityList } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 import { resolveGroup, type SourceGroup } from '@renderer/store/search/music/groups'
 import { assertApiSupport } from '@renderer/store/utils'
+import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
 
 export type SearchSource = LX.OnlineSource | 'all'
 
+const useSearchReturn = createSearchReturn<number>()
+
 export default () => {
   const listRef = ref<any>(null)
+  let pendingScroll = useSearchReturn(() => listRef.value?.getScrollTop() ?? 0)
+  let loadId = 0
 
   const listInfo = ref<ListInfo>({
     page: 1,
@@ -47,16 +49,23 @@ export default () => {
     return { list: display, sourceGroups }
   })
 
-  const search = (text: string, source: SearchSource, page: number) => {
+  const search = async(text: string, source: SearchSource, page: number) => {
+    const current = ++loadId
     listInfo.value = listInfos[source] as ListInfo
-    if (text.length) void addHistoryWord(text)
-    void searchMusic(text, page, source).then((list: LX.Music.MusicInfo[]) => {
-      if (list.length) {
-        setTimeout(() => {
-          if (listRef.value) listRef.value.scrollToTop()
-        })
-      }
-    })
+    if (!text.length) return true
+    const restore = pendingScroll
+    pendingScroll = undefined
+    try {
+      await searchMusic(text, page, source)
+    } catch (error) {
+      console.log(error)
+    }
+    if (current !== loadId) return false
+    await nextTick()
+    if (current !== loadId) return false
+    if (restore != null) listRef.value?.scrollTo(restore)
+    else listRef.value?.scrollToTop()
+    return current === loadId
   }
 
   const handlePlayList = async(index: number) => {

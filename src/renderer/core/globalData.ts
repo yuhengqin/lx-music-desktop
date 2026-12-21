@@ -15,13 +15,6 @@ window.lx = {
       keys: {},
     },
   },
-  songListInfo: {
-    fromName: '',
-    searchKey: '',
-    searchPosition: 0,
-    songlistKey: '',
-    songlistPosition: 0,
-  },
   worker: createWorkers(),
   isProd: process.env.NODE_ENV == 'production',
   rootOffset: window.dt ? 0 : 8,

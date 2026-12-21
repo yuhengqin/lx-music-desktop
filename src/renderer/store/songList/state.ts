@@ -1,4 +1,4 @@
-import { reactive, markRaw, ref, shallowReactive } from '@common/utils/vueTools'
+import { reactive, markRaw, shallowReactive } from '@common/utils/vueTools'
 import music from '@renderer/utils/musicSdk'
 
 export interface SortInfo {
@@ -118,7 +118,6 @@ export const selectListInfo = markRaw<ListInfoItem>({
   source: 'kw',
 })
 
-export const isVisibleListDetail = ref(false)
 export const openSongListInputInfo = markRaw({
   text: '',
   source: '',

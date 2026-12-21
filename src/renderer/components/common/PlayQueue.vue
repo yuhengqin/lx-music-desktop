@@ -123,7 +123,6 @@ import { session, preparing } from '@renderer/store/heartMode/state'
 import { account, accountBusy } from '@renderer/store/heartMode/account'
 import { playInfo, isShowPlayerDetail } from '@renderer/store/player/state'
 import { setShowPlayerDetail } from '@renderer/store/player/action'
-import { setVisibleListDetail } from '@renderer/store/songList/action'
 import { getSongListSetting } from '@renderer/utils/data'
 import { userLists } from '@renderer/store/list/state'
 import { appSetting } from '@renderer/store/setting'
@@ -169,8 +168,6 @@ const discover = async() => {
   close()
   if (router.currentRoute.value.name === 'SongList') return
   const { source, tagId, sortId } = await getSongListSetting()
-  // 侧栏会恢复上次浏览的歌单详情，发现音乐始终打开歌单浏览首页。
-  setVisibleListDetail(false)
   await router.push({ name: 'SongList', query: { source, tagId, sortId, page: '1' } })
 }
 let opener

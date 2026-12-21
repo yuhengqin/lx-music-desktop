@@ -4,19 +4,28 @@ import { getAndSetListDetail } from '@renderer/store/songList/action'
 import { listDetailInfo } from '@renderer/store/songList/state'
 import { playSongListDetail } from './action'
 
-const useSearchReturn = createSearchReturn<{ page: number, top: number }>()
+const useSearchReturn = createSearchReturn<number>()
 
 export default () => {
   const listRef = ref<any>(null)
-  let previous = useSearchReturn(() => ({ page: listDetailInfo.page, top: listRef.value.getScrollTop() }))
+  let pendingScroll = useSearchReturn(() => listRef.value?.getScrollTop() ?? 0)
+  let loadId = 0
 
   const getListData = async(source: LX.OnlineSource, id: string, page: number, refresh: boolean) => {
-    const restore = previous
-    previous = undefined
-    await getAndSetListDetail(id, source, restore?.page ?? page, refresh)
+    const current = ++loadId
+    const restore = pendingScroll
+    pendingScroll = undefined
+    try {
+      await getAndSetListDetail(id, source, page, refresh)
+    } catch (error) {
+      console.log(error)
+    }
+    if (current !== loadId) return false
     await nextTick()
-    if (restore) listRef.value?.scrollTo(restore.top)
+    if (current !== loadId) return false
+    if (restore != null) listRef.value?.scrollTo(restore)
     else listRef.value?.scrollToTop()
+    return true
   }
 
   const handlePlayList = (index: number) => {

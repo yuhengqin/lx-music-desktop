@@ -21,22 +21,33 @@ import { getSetting, updateSetting } from './utils/ipc'
 import { langList } from '@root/lang'
 import type { I18n } from '@root/lang/i18n'
 
-import { initSetting } from './store/setting'
+import { initSetting, appSetting } from './store/setting'
 // import { bubbleCursor } from './utils/cursor-effects/bubbleCursor'
 
 import './worker'
 import { saveViewPrevState } from './utils/data'
+import { initNavigation } from './utils/navigation'
+import { lastSearchQuery } from './store/search/state'
 
 // sync(store, router)
 
 router.afterEach((to, from, failure) => {
-  if (!failure && to.name && to.name != 'SongListDetail') {
+  if (failure) return
+  if (!to.name) return
+  if (to.name != 'SongListDetail') {
     saveViewPrevState({
       url: to.path,
       query: { ...to.query },
     })
   }
+  if (to.name == 'Search') {
+    lastSearchQuery.value = { ...to.query }
+  } else if (from.name == 'Search' && appSetting['odc.isAutoClearSearchList']) {
+    lastSearchQuery.value = {}
+  }
 })
+
+initNavigation(router)
 
 void getSetting().then(setting => {
   // window.lx.appSetting = setting

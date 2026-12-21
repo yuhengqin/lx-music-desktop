@@ -4,26 +4,25 @@ import { getAndSetListDetail } from '@renderer/store/leaderboard/action'
 import { listDetailInfo } from '@renderer/store/leaderboard/state'
 import { playSongListDetail } from '../action'
 
-const useSearchReturn = createSearchReturn<{ page: number, top: number }>()
+const useSearchReturn = createSearchReturn<number>()
 
 export default () => {
   const listRef = ref<any>(null)
-  let previous = useSearchReturn(() => ({ page: listDetailInfo.page, top: listRef.value.getScrollTop() }))
+  let pendingScroll = useSearchReturn(() => listRef.value?.getScrollTop() ?? 0)
 
   const handlePlayList = (index: number) => {
     void playSongListDetail(listDetailInfo.id, listDetailInfo.list, index)
   }
 
-  const getList = (id: string, page: number) => {
-    const restore = previous
-    previous = undefined
-    void getAndSetListDetail(id, restore?.page ?? page).then(loaded => {
-      if (!loaded) return
-      void nextTick(() => {
-        if (restore) listRef.value?.scrollTo(restore.top)
-        else listRef.value?.scrollToTop()
-      })
-    })
+  const getList = async(id: string, page: number) => {
+    const restore = pendingScroll
+    pendingScroll = undefined
+    const loaded = await getAndSetListDetail(id, page)
+    if (!loaded) return false
+    await nextTick()
+    if (restore != null) listRef.value?.scrollTo(restore)
+    else listRef.value?.scrollToTop()
+    return true
   }
 
   return {

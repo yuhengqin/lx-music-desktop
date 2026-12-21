@@ -17,14 +17,18 @@
 <script setup lang="ts">
 import { watch } from '@common/utils/vueTools'
 import useList from './useList'
+import { useRoute, useRouter } from '@common/utils/vueRouter'
 
 
 const props = defineProps<{
   source: LX.OnlineSource
   boardId?: string
+  page: number
 }>()
 
 const emit = defineEmits(['show-menu'])
+const route = useRoute()
+const router = useRouter()
 
 const {
   listRef,
@@ -33,9 +37,9 @@ const {
   handlePlayList,
 } = useList()
 
-watch(() => props.boardId, (boardId) => {
-  if (!boardId) return
-  getList(boardId, 1)
+watch(() => [props.source, props.boardId, props.page], ([source, boardId, page]) => {
+  if (!source || !boardId) return
+  void getList(boardId as string, page as number)
 }, {
   immediate: true,
 })
@@ -46,7 +50,13 @@ const hideListsMenu = () => {
 }
 
 const togglePage = (page: number) => {
-  getList(listDetailInfo.id, page)
+  void router.replace({
+    path: route.path,
+    query: {
+      ...route.query,
+      page,
+    },
+  })
 }
 
 const hideMenu = () => {

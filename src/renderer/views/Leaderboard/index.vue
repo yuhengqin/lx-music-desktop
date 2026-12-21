@@ -7,13 +7,14 @@
       <BoardList ref="boardListRef" :board-id="boardId" :source="source" @show-menu="$refs.musicListRef?.hideMenu()" />
     </div>
     <div :class="$style.list">
-      <MusicList ref="musicListRef" :source="source" :board-id="boardId" @show-menu="$refs.boardListRef?.hideMenu()" />
+      <MusicList ref="musicListRef" :source="source" :board-id="boardId" :page="page" @show-menu="$refs.boardListRef?.hideMenu()" />
     </div>
   </div>
 </template>
 
 <script>
-import { computed, ref } from '@common/utils/vueTools'
+import { computed, ref, watch } from '@common/utils/vueTools'
+import { DEFAULT_SETTING } from '@common/constants'
 import { getLeaderboardSetting, setLeaderboardSetting } from '@renderer/utils/data'
 import BoardList from './BoardList/index.vue'
 import MusicList from './MusicList/index.vue'
@@ -23,29 +24,34 @@ import { appSetting } from '@renderer/store/setting'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 
 
-const source = ref('')
-const boardId = ref(null)
-
 const verifyQueryParams = async function(to, from, next) {
   let _source = to.query.source
   let _boardId = to.query.boardId
+  let _page = to.query.page
+  let changed = false
 
   if (_source == null) {
     const setting = await getLeaderboardSetting()
-    if (_source == null) {
-      _source = setting.source
-      _boardId = setting.boardId
-    }
+    _source = setting.source
+    if (_boardId == null) _boardId = setting.boardId
+    changed = true
+  }
+  if (typeof _source !== 'string' || !sources.includes(_source)) {
+    _source = DEFAULT_SETTING.leaderboard.source
+    changed = true
+  }
+  if (typeof _page !== 'string' || !/^\d+$/.test(_page) || Number(_page) < 1) {
+    _page = '1'
+    changed = true
+  }
+  if (changed) {
     next({
       path: to.path,
-      query: { ...to.query, source: _source, boardId: _boardId },
+      query: { ...to.query, source: _source, ...(_boardId != null ? { boardId: _boardId } : {}), page: _page },
     })
     return
   }
   next()
-  source.value = _source
-  boardId.value = _boardId
-  void setLeaderboardSetting({ source: _source, boardId: _boardId })
 }
 
 
@@ -57,26 +63,36 @@ export default {
   beforeRouteEnter: verifyQueryParams,
   beforeRouteUpdate: verifyQueryParams,
   setup() {
+    const route = useRoute()
+    const router = useRouter()
     const musicListRef = ref(null)
     const boardListRef = ref(null)
+    const source = computed(() => typeof route.query.source === 'string' ? route.query.source : DEFAULT_SETTING.leaderboard.source)
+    const boardId = computed(() => typeof route.query.boardId === 'string' && route.query.boardId ? route.query.boardId : undefined)
+    const page = computed(() => {
+      const value = Number.parseInt(String(route.query.page ?? ''))
+      return Number.isFinite(value) && value > 0 ? value : 1
+    })
     const sourceList = computed(() => {
       return sources.map(s => ({ id: s, name: sourceNames.value[s] }))
     })
-    const router = useRouter()
-    const route = useRoute()
     const handleToggleSource = (id) => {
+      if (id === source.value) return
       void router.replace({
         path: route.path,
-        query: {
-          source: id,
-        },
+        query: { ...route.query, source: id, boardId: undefined, page: '1' },
       })
     }
+    watch([source, boardId], ([_source, _boardId]) => {
+      if (!_source) return
+      void setLeaderboardSetting({ source: _source, ...(_boardId ? { boardId: _boardId } : {}) })
+    }, { immediate: true })
 
     return {
       appSetting,
       source,
       boardId,
+      page,
       sourceList,
       handleToggleSource,
       musicListRef,

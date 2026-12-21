@@ -1,22 +1,18 @@
 <template>
   <div :class="$style.container">
     <div :class="$style.header">
-      <base-btn :class="$style.back" min outline @click="handleBack">
-        <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5l-7 7 7 7M3 12h18" fill="none" stroke="currentColor" stroke-width="2" /></svg>
-        {{ $t('back') }}
-      </base-btn>
       <label :class="$style.source">
-        {{ $t('search__source') }}
-        <select :value="source" @change="handleSourceChange($event.target.value)">
+        <span :class="$style.srOnly">{{ $t('search__source') }}</span>
+        <select :value="source" :aria-label="$t('search__source')" @change="handleSourceChange($event.target.value)">
           <option v-for="id in sources" :key="id" :value="id" @keydown.stop>{{ sourceNames[id] }}</option>
         </select>
       </label>
-      <base-tab v-model="searchType" :list="searchTypes" @change="handleTypeChange" />
+      <base-tab :model-value="searchType" :list="searchTypes" @change="handleTypeChange" />
     </div>
     <div :class="$style.main">
-      <song-list-list v-if="searchType == 'songlist'" v-show="searchText" :page="page" :source-id="source" />
-      <music-list v-else v-show="searchText" :page="page" :source-id="source" />
-      <blank-view :visible="!searchText" :source="source" />
+      <song-list-list v-if="searchType == 'songlist'" v-show="text" :page="page" :source-id="source" :text="text" />
+      <music-list v-else v-show="text" :page="page" :source-id="source" :text="text" />
+      <blank-view :visible="!text" :source="source" />
     </div>
   </div>
 </template>
@@ -24,47 +20,44 @@
 <script>
 import { DEFAULT_SETTING } from '@common/constants'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
-import { searchQuery, searchText } from '@renderer/store/search/state'
 import { getSearchSetting, setSearchSetting } from '@renderer/utils/data'
 import { sources as searchSources } from '@renderer/store/search/music'
+import { computed } from '@common/utils/vueTools'
+import { sourceNames } from '@renderer/store'
 
 import MusicList from './MusicList/index.vue'
 import SongListList from './SongListList/index.vue'
 import BlankView from './components/BlankView.vue'
-import { computed, ref } from '@common/utils/vueTools'
-import { sourceNames } from '@renderer/store'
 
 const defaultSource = DEFAULT_SETTING.search.source
 const sources = [defaultSource, ...searchSources.filter(id => id != defaultSource)]
-const source = ref(defaultSource)
-const searchType = ref(null)
-const page = ref(1)
-let returnPath = DEFAULT_SETTING.viewPrevState.url
 
 const verifyQueryParams = async(to, from, next) => {
-  const fromResultDetail = from.name == 'SongListDetail' && from.query.fromName == 'Search'
-  if (fromResultDetail && to.query.text == null && searchText.value) {
-    next({ path: to.path, query: searchQuery.value })
-    return
-  }
-  const { source: requestedSource, type, page: requestedPage } = to.query
-  // 页内继续搜索沿用当前选择，从其他页面进入时默认聚合。
-  const currentSource = requestedSource === undefined && from.path == to.path ? from.query.source : requestedSource
-  const nextSource = sources.includes(currentSource) ? currentSource : defaultSource
+  const query = to.query
+  let source = query.source
+  let type = query.type
+  let page = query.page
+  let changed = false
 
-  if (requestedSource !== nextSource || type == null) {
-    const nextType = type ?? (await getSearchSetting()).type ?? DEFAULT_SETTING.search.type
+  if (source == null || !sources.includes(source)) {
+    source = defaultSource
+    changed = true
+  }
+  if (type !== 'music' && type !== 'songlist') {
+    type = type == null ? ((await getSearchSetting()).type ?? DEFAULT_SETTING.search.type) : DEFAULT_SETTING.search.type
+    changed = true
+  }
+  if (typeof page !== 'string' || !/^\d+$/.test(page) || Number(page) < 1) {
+    page = '1'
+    changed = true
+  }
+  if (changed) {
     next({
       path: to.path,
-      query: { ...to.query, source: nextSource, type: nextType },
+      query: { ...query, source, type, page },
     })
     return
   }
-  source.value = nextSource
-  searchType.value = type
-  page.value = requestedPage ? parseInt(requestedPage) : 1
-  if (from.name != 'Search' && !fromResultDetail) returnPath = from.name ? from.fullPath : DEFAULT_SETTING.viewPrevState.url
-  searchQuery.value = to.query
   next()
   void setSearchSetting({ type })
 }
@@ -81,11 +74,16 @@ export default {
     const route = useRoute()
     const router = useRouter()
 
-    const handleBack = () => {
-      const previous = window.history.state?.back
-      if (previous == returnPath || (previous && router.resolve(previous).name == 'SongListDetail')) router.back()
-      else void router.replace(returnPath)
-    }
+    const source = computed(() => {
+      const value = route.query.source
+      return typeof value === 'string' && sources.includes(value) ? value : defaultSource
+    })
+    const searchType = computed(() => route.query.type === 'songlist' ? 'songlist' : 'music')
+    const page = computed(() => {
+      const value = Number.parseInt(String(route.query.page ?? ''))
+      return Number.isFinite(value) && value > 0 ? value : 1
+    })
+    const text = computed(() => typeof route.query.text === 'string' ? route.query.text : '')
 
     const handleSourceChange = (id) => {
       void router.replace({
@@ -93,7 +91,7 @@ export default {
         query: {
           ...route.query,
           source: id,
-          page: 1,
+          page: '1',
         },
       })
     }
@@ -110,14 +108,12 @@ export default {
         query: {
           ...route.query,
           type,
-          page: 1,
+          page: '1',
         },
       })
     }
 
-
     return {
-      handleBack,
       sources,
       sourceNames,
       source,
@@ -126,12 +122,10 @@ export default {
       searchType,
       handleTypeChange,
       page,
-      searchText,
+      text,
     }
   },
 }
-
-
 </script>
 
 <style lang="less" module>
@@ -148,16 +142,6 @@ export default {
   flex-flow: row nowrap;
   align-items: center;
   padding-left: 7px;
-}
-
-.back {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 28px;
-  &:focus-visible {
-    outline: 2px solid var(--color-primary);
-  }
 }
 
 .source {
@@ -224,6 +208,18 @@ export default {
       background-color: var(--color-button-background-hover);
     }
   }
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .main {

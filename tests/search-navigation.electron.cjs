@@ -163,7 +163,9 @@ if (!process.versions.electron) {
       window.input = document.querySelector('#toolbar input')
       window.nav = path => document.querySelector('#left a[href="#'+path+'"]')
       window.option = text => [...document.querySelectorAll('#search-options li')].find(li => li.innerText.includes(text))
-      window.backButton = () => [...document.querySelectorAll('#view button')].find(b => b.innerText.trim() === '返回')
+      window.backButton = () => document.querySelector('#toolbar [role=group] > button:first-child')
+      window.forwardButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(2)')
+      window.refreshButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(3)')
       window.pickSource = id => {
         const source = document.querySelector('#view select')
         source.value = id
@@ -208,12 +210,14 @@ if (!process.versions.electron) {
       win.setContentSize(828, 540)
       const theme = require('../src/common/theme/index.json').find(t => t.id === 'black').config
       await js('setTheme(' + JSON.stringify({ ...theme.themeColors, ...theme.extInfo }) + '); i18n.setLanguage("en-us"); true')
-      await wait('text().includes("Back") && innerWidth <= 828')
+      await wait('text().includes("Song") && innerWidth <= 828')
       assert.ok(await js('document.querySelector("#view").scrollWidth <= document.querySelector("#view").clientWidth'))
       await capture(wc, 'search-dark')
       await js('i18n.setLanguage("zh-cn"); true')
-      await click('backButton()')
-      await wait('location.hash.startsWith("#/leaderboard")')
+      assert.equal(await js('backButton().disabled'), true)
+      assert.equal(await js('forwardButton().disabled'), true)
+      await click('nav("/leaderboard")')
+      await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单歌曲")')
       await click('document.querySelector("#toolbar button[aria-label=搜索]")')
       await wait('option("上次搜索") && location.hash.startsWith("#/leaderboard")')
       assert.equal(await js('document.querySelectorAll("#search-options li").length'), 1)

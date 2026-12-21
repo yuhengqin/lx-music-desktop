@@ -24,7 +24,7 @@
 
 <script>
 import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
-import { onMounted, watch, shallowReactive, ref } from '@common/utils/vueTools'
+import { nextTick, watch, shallowReactive, ref } from '@common/utils/vueTools'
 import { getBoardsList, setBoard } from '@renderer/store/leaderboard/action'
 import { boards } from '@renderer/store/leaderboard/state'
 import useMenu from './useMenu'
@@ -50,20 +50,21 @@ const emit = defineEmits(['show-menu'])
 const router = useRouter()
 const route = useRoute()
 const dom_lists_list = ref(null)
-const previousTop = useSearchReturn(() => dom_lists_list.value.scrollTop)
-onMounted(() => {
-  if (previousTop) dom_lists_list.value.scrollTop = previousTop
-})
+let pendingScroll = useSearchReturn(() => dom_lists_list.value?.scrollTop ?? 0)
 
 const list = shallowReactive([])
 const rightClickItemIndex = ref(-1)
+let loadId = 0
 
 const handleToggleList = (id) => {
+  if (id === props.boardId) return
   void router.replace({
     path: route.path,
     query: {
+      ...route.query,
       source: props.source,
       boardId: id,
+      page: '1',
     },
   })
 }
@@ -89,11 +90,37 @@ const handleMenuClick = (action) => {
 
 
 watch(() => props.source, async(source) => {
-  // const source = (await getLeaderboardSetting()).source as LX.OnlineSource
+  if (!source) return
+  const current = ++loadId
   let boardList = boards[source]
-  if (boardList == null) setBoard(boardList = await getBoardsList(source), source)
+  if (boardList == null) {
+    try {
+      boardList = await getBoardsList(source)
+    } catch (error) {
+      console.log(error)
+      return
+    }
+    if (current !== loadId || props.source !== source) return
+    setBoard(boardList, source)
+  }
   list.splice(0, list.length, ...boardList.list)
-  if (!props.boardId && boardList.list.length) handleToggleList(boardList.list[0].id)
+  const hasBoard = boardList.list.some(item => item.id === props.boardId)
+  if (!hasBoard && boardList.list.length) {
+    // 当前榜单缺失或失效时回到该来源的第一个榜单，保持页码的意义。
+    void router.replace({
+      path: route.path,
+      query: { ...route.query, source, boardId: boardList.list[0].id, page: '1' },
+    })
+    return
+  }
+  await nextTick()
+  if (current !== loadId || props.source !== source) return
+  if (pendingScroll != null) {
+    dom_lists_list.value.scrollTop = pendingScroll
+    pendingScroll = undefined
+  } else {
+    dom_lists_list.value.scrollTop = 0
+  }
 }, {
   immediate: true,
 })

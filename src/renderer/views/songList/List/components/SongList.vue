@@ -36,7 +36,7 @@
 <script setup lang="ts">
 import { ref } from '@common/utils/vueTools'
 import type { ListInfo, ListInfoItem } from '@renderer/store/songList/state'
-import { useRoute, useRouter } from '@common/utils/vueRouter'
+import { useRouter } from '@common/utils/vueRouter'
 
 
 const props = withDefaults(defineProps<{
@@ -47,7 +47,6 @@ const props = withDefaults(defineProps<{
 })
 
 const router = useRouter()
-const route = useRoute()
 
 const dom_list_ref = ref<HTMLElement | null>(null)
 
@@ -65,7 +64,6 @@ const toDetail = (info: ListInfoItem) => {
       source: info.source,
       id: info.id,
       picUrl: info.img,
-      fromName: route.name as string,
     },
   })
 }

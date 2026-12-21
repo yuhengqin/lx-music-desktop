@@ -14,52 +14,49 @@
 </template>
 
 <script lang="ts">
-import { computed, ref } from '@common/utils/vueTools'
+import { computed, ref, watch } from '@common/utils/vueTools'
+import { DEFAULT_SETTING } from '@common/constants'
 import { getSongListSetting, setSongListSetting } from '@renderer/utils/data'
 import TagList from './components/TagList.vue'
 import SortTab from './components/SortTab.vue'
 import OpenListModal from './components/OpenListModal.vue'
 import ListView from './ListView.vue'
-import { sources, listInfo, isVisibleListDetail } from '@renderer/store/songList/state'
+import { sources, sortList } from '@renderer/store/songList/state'
 import { sourceNames } from '@renderer/store'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 
-const source = ref<LX.OnlineSource>('kw')
-const tagId = ref<string>('')
-const sortId = ref<string>('')
-const page = ref<number>(1)
 
-
-interface Query {
-  source?: string
-  tagId?: string
-  sortId?: string
-  page?: string
-}
-
-const verifyQueryParams = async function(this: any, to: { query: Query, path: string }, from: any, next: (route?: { path: string, query: Query }) => void) {
+const verifyQueryParams = async function(to: any, from: any, next: (route?: { path: string, query: any }) => void) {
   let _source = to.query.source
   let _tagId = to.query.tagId
   let _sortId = to.query.sortId
-  let _page: string | undefined = to.query.page
+  let _page = to.query.page
+  let changed = false
 
-  if (isVisibleListDetail.value) {
-    next({ path: '/songList/detail', query: {} })
-    return
-  } else if (_source == null) {
-    if (listInfo.key) {
-      _source = listInfo.source
-      _tagId = listInfo.tagId
-      _sortId = listInfo.sortId
-      _page = listInfo.page.toString()
-    } else {
-      const setting = await getSongListSetting()
-      _source = setting.source
-      _tagId = setting.tagId
-      _sortId = setting.sortId
-      _page = '1'
-    }
-
+  if (_source == null) {
+    const setting = await getSongListSetting()
+    _source = setting.source
+    if (_tagId == null) _tagId = setting.tagId
+    if (_sortId == null) _sortId = setting.sortId
+    changed = true
+  }
+  if (typeof _source !== 'string' || !sources.includes(_source as LX.OnlineSource)) {
+    _source = DEFAULT_SETTING.songList.source
+    changed = true
+  }
+  if (typeof _tagId !== 'string') {
+    _tagId = ''
+    changed = true
+  }
+  if (typeof _sortId !== 'string' || !_sortId) {
+    _sortId = sortList[_source as LX.OnlineSource]?.[0]?.id ?? DEFAULT_SETTING.songList.sortId
+    changed = true
+  }
+  if (typeof _page !== 'string' || !/^\d+$/.test(_page) || Number(_page) < 1) {
+    _page = '1'
+    changed = true
+  }
+  if (changed) {
     next({
       path: to.path,
       query: { ...to.query, source: _source, tagId: _tagId, sortId: _sortId, page: _page },
@@ -67,10 +64,6 @@ const verifyQueryParams = async function(this: any, to: { query: Query, path: st
     return
   }
   next()
-  source.value = _source as LX.OnlineSource
-  tagId.value = _tagId ?? ''
-  sortId.value = _sortId ?? ''
-  page.value = _page ? parseInt(_page) : 1
   void setSongListSetting({ source: _source, tagId: _tagId, sortId: _sortId })
 }
 
@@ -86,22 +79,39 @@ export default {
   beforeRouteUpdate: verifyQueryParams,
   setup() {
     const visibleOpenSongListModal = ref(false)
+    const route = useRoute()
+    const router = useRouter()
+
+    const source = computed<LX.OnlineSource>(() => {
+      const value = route.query.source
+      return typeof value === 'string' && sources.includes(value as LX.OnlineSource) ? value as LX.OnlineSource : DEFAULT_SETTING.songList.source
+    })
+    const tagId = computed(() => typeof route.query.tagId === 'string' ? route.query.tagId : '')
+    const sortId = computed(() => typeof route.query.sortId === 'string' && route.query.sortId ? route.query.sortId : (sortList[source.value]?.[0]?.id ?? DEFAULT_SETTING.songList.sortId))
+    const page = computed(() => {
+      const value = Number.parseInt(String(route.query.page ?? ''))
+      return Number.isFinite(value) && value > 0 ? value : 1
+    })
 
     const sourceList = computed(() => {
       return sources.map(s => ({ id: s, name: sourceNames.value[s] }))
     })
-    const router = useRouter()
-    const route = useRoute()
     const handleToggleSource = (id: LX.OnlineSource) => {
       if (id == source.value) return
       void router.replace({
         path: route.path,
         query: {
+          ...route.query,
           source: id,
           tagId: '',
+          sortId: sortList[id]?.[0]?.id ?? DEFAULT_SETTING.songList.sortId,
+          page: '1',
         },
       })
     }
+    watch([source, tagId, sortId], ([_source, _tagId, _sortId]) => {
+      void setSongListSetting({ source: _source, tagId: _tagId, sortId: _sortId })
+    }, { immediate: true })
 
     return {
       source,

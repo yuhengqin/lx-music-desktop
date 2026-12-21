@@ -32,9 +32,11 @@ const handleToggle = (id) => {
   void router.replace({
     path: route.path,
     query: {
+      ...route.query,
       source: props.source,
       tagId: props.tagId,
       sortId: id,
+      page: '1',
     },
   })
 }

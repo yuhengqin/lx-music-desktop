@@ -51,9 +51,11 @@ const handleToggleTag = (id) => {
   void router.replace({
     path: route.path,
     query: {
+      ...route.query,
       source: props.source,
       tagId: id,
       sortId: props.sortId,
+      page: '1',
     },
   })
   handleHide()

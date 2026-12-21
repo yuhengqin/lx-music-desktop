@@ -29,7 +29,6 @@
         >
           {{ $t('list__collect') }}
         </base-btn>
-        <base-btn :class="$style.headerRightBtn" @click="handleBack">{{ $t('back') }}</base-btn>
       </div>
     </div>
     <div :class="$style.list">
@@ -50,64 +49,26 @@
 <script lang="ts">
 import { startHeart } from '@renderer/core/player/heartMode'
 import { preparing } from '@renderer/store/heartMode/state'
-import { ref, watch } from '@common/utils/vueTools'
-import { listDetailInfo } from '@renderer/store/songList/state'
-import { setVisibleListDetail } from '@renderer/store/songList/action'
-import { useRouter } from '@common/utils/vueRouter'
+import { computed, watch } from '@common/utils/vueTools'
+import { sources as songListSources } from '@renderer/store/songList/state'
+import { useRoute, useRouter } from '@common/utils/vueRouter'
 import { addSongListDetail, playSongListDetail } from './action'
 import useList from './useList'
 import useKeyBack from './useKeyBack'
 
 
-const source = ref<LX.OnlineSource>('kw')
-const id = ref<string>('')
-const page = ref<number>(1)
-const picUrl = ref<string>('')
-const refresh = ref<boolean>(false)
-
-
-interface Query {
-  source?: string
-  id?: string
-  page?: string
-  picUrl?: string
-  refresh?: 'true'
-  fromName?: string
-}
-
-const verifyQueryParams = async function(this: any, to: { query: Query, path: string }, from: any, next: (route?: { path: string, query: Query }) => void) {
-  let _source = to.query.source
-  let _id = to.query.id
-  let _page: string | undefined = to.query.page
-  let _picUrl: string | undefined = to.query.picUrl
-  let _refresh: 'true' | undefined = to.query.refresh
-
-  if (_source == null || _id == null) {
-    if (listDetailInfo.key) {
-      _source = listDetailInfo.source
-      _id = listDetailInfo.id
-      _page = listDetailInfo.page.toString()
-      _picUrl = listDetailInfo.info.img
-    } else {
-      setVisibleListDetail(false)
-      next({ path: '/songList/list', query: {} })
-      return
-    }
-
-    next({
-      path: to.path,
-      query: { ...to.query, source: _source, id: _id, page: _page, picUrl: _picUrl, refresh: _refresh },
-    })
+const verifyQueryParams = function(to: any, from: any, next: (route?: { path: string, query?: any }) => void) {
+  const _source = to.query.source
+  const _id = to.query.id
+  if (typeof _source !== 'string' || !songListSources.includes(_source as LX.OnlineSource) || typeof _id !== 'string' || !_id) {
+    next({ path: '/songList/list', query: {} })
+    return
+  }
+  if (typeof to.query.page !== 'string' || !/^\d+$/.test(to.query.page) || Number(to.query.page) < 1) {
+    next({ path: to.path, query: { ...to.query, page: '1' } })
     return
   }
   next()
-  setVisibleListDetail(true)
-  source.value = _source as LX.OnlineSource
-  id.value = _id
-  page.value = _page ? parseInt(_page) : 1
-  picUrl.value = _picUrl ?? ''
-  refresh.value = _refresh ? _refresh == 'true' : false
-  if (to.query.fromName) window.lx.songListInfo.fromName = to.query.fromName
 }
 
 
@@ -115,6 +76,7 @@ export default {
   beforeRouteEnter: verifyQueryParams,
   beforeRouteUpdate: verifyQueryParams,
   setup() {
+    const route = useRoute()
     const router = useRouter()
 
     const {
@@ -124,30 +86,29 @@ export default {
       handlePlayList,
     } = useList()
 
+    const source = computed(() => route.query.source as LX.OnlineSource)
+    const id = computed(() => typeof route.query.id === 'string' ? route.query.id : '')
+    const page = computed(() => {
+      const value = Number.parseInt(String(route.query.page ?? ''))
+      return Number.isFinite(value) && value > 0 ? value : 1
+    })
+    const picUrl = computed(() => typeof route.query.picUrl === 'string' ? route.query.picUrl : '')
+    const refresh = computed(() => route.query.refresh === 'true')
 
     const togglePage = (page: number) => {
-      void getListData(source.value, id.value, page, refresh.value)
+      void router.replace({
+        path: route.path,
+        query: {
+          ...route.query,
+          page,
+        },
+      })
     }
 
-    const handleBack = () => {
-      setVisibleListDetail(false)
-      const fromName = window.lx.songListInfo.fromName
-      const previous = window.history.state?.back
-      // 从歌单详情再次搜索时，上一层搜索有自己的关键词和筛选条件。
-      if (fromName == 'Search' && previous && router.resolve(previous).name == 'Search') router.back()
-      else if (fromName) void router.replace({ name: fromName })
-      else router.back()
-    }
+    useKeyBack()
 
-    useKeyBack(handleBack)
-
-    watch([source, id, page, refresh], async([_source, _id, _page, _refresh]) => {
-      if (!_source || !_id) return router.replace({ path: '/songList/list' })
-      // console.log(_source, _id, _page, _refresh, picUrl.value)
-      // source.value = _source
-      // id.value = _id
-      // refresh.value = _refresh
-      // page.value = _page ?? 1
+    watch([source, id, page, refresh], ([_source, _id, _page, _refresh]) => {
+      if (!_source || !_id) return
       void getListData(_source, _id, _page, _refresh)
     }, {
       immediate: true,
@@ -158,6 +119,7 @@ export default {
       id,
       page,
       picUrl,
+      refresh,
       listDetailInfo,
       listRef,
       togglePage,
@@ -166,7 +128,6 @@ export default {
       addSongListDetail,
       playSongListDetail,
       handlePlayList,
-      handleBack,
     }
   },
 }

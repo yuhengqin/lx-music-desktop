@@ -6,7 +6,6 @@
 
 <script setup lang="ts">
 import { watch } from '@common/utils/vueTools'
-import { searchText } from '@renderer/store/search/state'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 import useList, { type SearchSource } from './useList'
 import SongList from '@renderer/views/songList/List/components/SongList.vue'
@@ -14,6 +13,7 @@ import SongList from '@renderer/views/songList/List/components/SongList.vue'
 interface Props {
   sourceId: SearchSource
   page: number
+  text: string
 }
 
 const props = defineProps<Props>()
@@ -26,15 +26,8 @@ const {
   search,
 } = useList()
 
-watch(() => [props.sourceId, props.page], ([sourceId, page]) => {
-  setTimeout(() => {
-    search(searchText.value, sourceId as SearchSource, page as number || 1)
-  })
-})
-watch(searchText, (searchText) => {
-  setTimeout(() => {
-    search(searchText, props.sourceId, props.page)
-  })
+watch(() => [props.text, props.sourceId, props.page], () => {
+  void search(props.text, props.sourceId, props.page)
 }, {
   immediate: true,
 })
@@ -47,7 +40,6 @@ const togglePage = (page: number) => {
       page,
     },
   })
-  // search(searchText.value, props.sourceId, page)
 }
 
 

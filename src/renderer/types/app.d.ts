@@ -19,13 +19,6 @@ interface Lx {
     download: DownloadTypes
   }
   isProd: boolean
-  songListInfo: {
-    fromName: string
-    searchKey: string | null
-    searchPosition?: number
-    songlistKey: string | null
-    songlistPosition?: number
-  }
   rootOffset: number
   apiInitPromise: [Promise<boolean>, boolean, (success: boolean) => void]
 }

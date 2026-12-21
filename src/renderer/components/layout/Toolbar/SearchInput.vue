@@ -11,7 +11,7 @@ import music from '@renderer/utils/musicSdk'
 import { computed, nextTick, ref, watch } from '@common/utils/vueTools'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 import { appSetting } from '@renderer/store/setting'
-import { historyList, searchQuery, searchText } from '@renderer/store/search/state'
+import { historyList, lastSearchQuery, lastSearchText } from '@renderer/store/search/state'
 import { getHistoryList, removeHistoryWord } from '@renderer/store/search/action'
 import { getList } from '@renderer/store/hotSearch'
 import { getSearchSetting } from '@renderer/utils/data'
@@ -35,13 +35,11 @@ const showShortcuts = computed(() => open.value && !inSearch.value && (!editing.
 watch(router.currentRoute, (to, from) => {
   open.value = false
   if (to.name == 'Search') {
-    draft.value = searchText.value
+    draft.value = typeof to.query.text === 'string' ? to.query.text : ''
     editing.value = false
-  } else if (from?.name == 'Search' || from?.query.fromName == 'Search') {
+  } else if (from?.name == 'Search') {
     editing.value = false
-    if (to.name == 'SongListDetail') return
     if (appSetting['odc.isAutoClearSearchInput']) draft.value = ''
-    if (appSetting['odc.isAutoClearSearchList']) searchQuery.value = {}
   }
 }, { immediate: true })
 
@@ -94,10 +92,10 @@ const options = computed(() => {
   if (!open.value) return []
   if (!showShortcuts.value) return tips.value.map(text => ({ text }))
   const list = []
-  if (searchText.value) list.push({ kind: 'previous', label: t('search__previous'), text: searchText.value })
+  if (lastSearchText.value) list.push({ kind: 'previous', label: t('search__previous'), text: lastSearchText.value })
   if (appSetting['search.isShowHistorySearch']) {
     for (const [index, text] of historyList.entries()) {
-      if (text != searchText.value) list.push({ kind: 'history', label: t('history_search'), text, index })
+      if (text != lastSearchText.value) list.push({ kind: 'history', label: t('history_search'), text, index })
     }
   }
   if (appSetting['search.isShowHotSearch']) {
@@ -111,12 +109,16 @@ const submit = (query = { text: draft.value.trim() }) => {
   if (!query.text && !inSearch.value) return
   draft.value = query.text
   editing.value = false
+  if (inSearch.value && query.source == null) {
+    // 换词沿用当前来源与类型，从第 1 页重新查询；「上次搜索」保留自己的完整条件。
+    query = { ...query, source: route.query.source, type: route.query.type, page: '1' }
+  }
   const target = { path: '/search', query }
   if (inSearch.value) void router.replace(target)
   else void router.push(target)
 }
 const select = item => {
-  submit(item.kind == 'previous' ? searchQuery.value : { text: item.text })
+  submit(item.kind == 'previous' ? lastSearchQuery.value : { text: item.text })
 }
 const remove = item => {
   if (item.kind == 'history') removeHistoryWord(item.index)
