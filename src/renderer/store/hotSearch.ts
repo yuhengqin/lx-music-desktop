@@ -1,8 +1,6 @@
 import { reactive, markRaw } from '@common/utils/vueTools'
 import music from '@renderer/utils/musicSdk'
 
-// import { deduplicationList } from '@common/utils/renderer'
-
 export type Source = LX.OnlineSource | 'all'
 
 interface SourceLists extends Partial<Record<LX.OnlineSource, string[]>> {
@@ -24,53 +22,61 @@ for (const source of music.sources) {
 sources.push('all')
 
 
-const setList = (source: LX.OnlineSource, list: string[]): string[] => {
-  return sourceList[source] = list.slice(0, 20)
-}
+const pending = new Map<LX.OnlineSource, Promise<string[]>>()
 
-const setLists = (lists: Array<{ source: LX.OnlineSource, list: string[] }>): string[] => {
-  let wordsMap = new Map<string, number>()
-  for (const { source, list } of lists) {
-    if (!sourceList[source]?.length) sourceList[source] = list.slice(0, 20)
-    for (let item of list) {
-      item = item.trim()
-      wordsMap.set(item, (wordsMap.get(item) ?? 0) + 1)
+const getSourceList = async(source: LX.OnlineSource): Promise<string[]> => {
+  const cached = sourceList[source]
+  if (cached?.length) return cached
+  const loading = pending.get(source)
+  if (loading) return loading
+  const provider = music[source]?.hotSearch
+  if (!provider) return []
+
+  const request = provider.getList().then(({ list }) => {
+    if (!Array.isArray(list)) throw new Error('热搜列表格式错误')
+    // 各平台返回的榜单长度不同。首次聚合与缓存命中使用相同范围，每个平台每个词只计一次。
+    const words = new Set<string>()
+    for (const word of list) {
+      if (typeof word === 'string' && word.trim()) words.add(word.trim())
+      if (words.size === 20) break
     }
+    return sourceList[source] = [...words]
+  })
+  pending.set(source, request)
+  try {
+    return await request
+  } finally {
+    pending.delete(source)
   }
-  const wordsMapArr = Array.from(wordsMap)
-  wordsMapArr.sort((a, b) => a[0].localeCompare(b[0]))
-  wordsMapArr.sort((a, b) => b[1] - a[1])
-  const words = wordsMapArr.map(item => item[0])
-  return sourceList.all = words.slice(0, sources.length * 10)
 }
 
 export const getList = async(source: Source): Promise<string[]> => {
-  if (source == 'all') {
-    let task = []
-    for (const source of sources) {
-      if (source == 'all') continue
-      task.push(
-        sourceList[source]?.length
-          ? Promise.resolve({ source, list: sourceList[source] })
-          : (music[source]?.hotSearch.getList() ?? Promise.reject(new Error('source not found: ' + source))).catch((err: any) => {
-              console.log(err)
-              return { source, list: [] }
-            }),
-      )
-    }
-    return Promise.all(task).then((results: any[]) => {
-      return setLists(results)
-    })
-  } else {
-    if (sourceList[source]?.length) return Promise.resolve(sourceList[source])
-    if (!music[source]?.hotSearch) {
-      setList(source, [])
-      return Promise.resolve([])
-    }
-    return music[source]?.hotSearch.getList().then(data => setList(source, data.list))
-  }
-}
+  if (source !== 'all') return getSourceList(source)
 
+  const lists = await Promise.all(sources.filter(id => id !== 'all').map(async id => {
+    try {
+      return await getSourceList(id)
+    } catch (error) {
+      console.warn('热门搜索加载失败', id, error)
+      return []
+    }
+  }))
+  const ranks = new Map<string, { count: number, best: number }>()
+  for (const list of lists) {
+    list.forEach((word, index) => {
+      const rank = ranks.get(word)
+      if (rank) {
+        rank.count++
+        rank.best = Math.min(rank.best, index)
+      } else ranks.set(word, { count: 1, best: index })
+    })
+  }
+  // 先比较上榜平台数，再按最佳名次排序。只有一个平台可用时保留原始顺序。
+  return sourceList.all = Array.from(ranks)
+    .sort(([, a], [, b]) => b.count - a.count || a.best - b.best)
+    .slice(0, sources.length * 10)
+    .map(([word]) => word)
+}
 
 export const clearList = (source: Source) => {
   sourceList[source] = []

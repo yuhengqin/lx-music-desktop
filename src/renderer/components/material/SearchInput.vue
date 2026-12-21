@@ -5,8 +5,8 @@
         <input
           ref="input" :value="modelValue" :placeholder="placeholder" :aria-label="$t('search')"
           role="combobox" aria-autocomplete="list" :aria-expanded="expanded ? 'true' : 'false'"
-          :aria-controls="expanded ? 'search-options' : undefined"
-          :aria-activedescendant="expanded && selected >= 0 ? 'search-option-' + selected : undefined"
+          :aria-controls="expanded ? 'search-listbox' : undefined"
+          :aria-activedescendant="popup?.selectedId"
           @input="handleInput" @focus="handleFocus" @click="$emit('open')" @keydown="handleKey"
           @keyup="handleKeyUp" @contextmenu.prevent="paste" @compositionstart="handleCompositionStart"
           @compositionend="handleCompositionEnd"
@@ -21,32 +21,11 @@
           <svg viewBox="0 0 30.239 30.239" aria-hidden="true"><use xlink:href="#icon-search" /></svg>
         </button>
       </div>
-      <div v-if="expanded" ref="popup" :class="$style.popup" :style="popupStyle" @mousedown.prevent>
-        <div
-          id="search-options" ref="options" class="scroll" :class="$style.options" role="listbox" tabindex="-1"
-          :aria-label="$t('search')" @mouseleave="selected = -1"
-        >
-          <div
-            v-for="group in indexedGroups" :key="group.key" role="group" :aria-labelledby="group.label ? group.id : undefined"
-            :aria-label="group.label ? undefined : $t('search__suggestions')"
-          >
-            <div v-if="group.label" :id="group.id" :class="$style.groupLabel">{{ group.label }}</div>
-            <div
-              v-for="entry in group.items" :id="'search-option-' + entry.index" :key="group.key + '-' + entry.index"
-              role="option" :aria-selected="selected === entry.index"
-              :class="[$style.item, { [$style.selected]: selected === entry.index, [$style.previous]: entry.item.kind === 'previous' }]"
-              @mousemove="selected = entry.index" @click="$emit('select', entry.item)"
-              @contextmenu.prevent="$emit('remove', entry.item)"
-            >
-              <span :class="$style.itemText">{{ entry.item.text }}</span>
-              <small v-if="entry.item.kind === 'previous' && entry.item.meta" :class="$style.itemMeta">{{ entry.item.meta }}</small>
-            </div>
-          </div>
-        </div>
-        <button v-if="clearHistoryVisible" type="button" :class="$style.clearHistory" @click="$emit('clear-history')">
-          {{ $t('history_clear') }}
-        </button>
-      </div>
+      <SearchCandidates
+        v-if="expanded" ref="popup" :style="popupStyle" :groups="groups" :clear-history-visible="clearHistoryVisible"
+        @mousedown.prevent @select="emit('select', $event)" @remove="emit('remove', $event)"
+        @clear-history="emit('clear-history')" @focus-input="input.focus()"
+      />
     </div>
   </div>
 </template>
@@ -56,6 +35,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { clipboardReadText } from '@common/utils/electron'
 import { HOTKEY_COMMON } from '@common/hotKey'
 import { appSetting } from '@renderer/store/setting'
+import SearchCandidates from './SearchCandidates.vue'
 
 const props = defineProps({
   placeholder: { type: String, required: true },
@@ -72,46 +52,14 @@ const emit = defineEmits([
 const root = ref(null)
 const anchor = ref(null)
 const input = ref(null)
-const options = ref(null)
 const popup = ref(null)
-const selected = ref(-1)
 const focused = ref(false)
 const composing = ref(false)
 const popupStyle = reactive({ width: '0px', left: '0px', maxHeight: '0px' })
 
-const indexedGroups = computed(() => {
-  let index = 0
-  return props.groups.map(group => ({
-    key: group.key,
-    label: group.label,
-    id: 'search-group-' + group.key,
-    items: group.items.map(item => ({ item, index: index++ })),
-  }))
-})
-const optionCount = computed(() => indexedGroups.value.reduce((count, group) => count + group.items.length, 0))
-const expanded = computed(() => !!props.open && optionCount.value > 0)
-
-watch(() => props.groups, () => {
-  selected.value = -1
-  if (options.value) options.value.scrollTop = 0
-  void nextTick(updatePosition)
-})
+const expanded = computed(() => props.open && props.groups.length > 0)
 watch(expanded, visible => {
-  if (!visible) selected.value = -1
-  void nextTick(updatePosition)
-})
-watch(selected, index => {
-  if (index < 0) return
-  void nextTick(() => {
-    const container = options.value
-    if (!container) return
-    const el = container.querySelector('#search-option-' + index)
-    if (!el) return
-    const top = el.offsetTop
-    const bottom = top + el.offsetHeight
-    if (top < container.scrollTop) container.scrollTop = top
-    else if (bottom > container.scrollTop + container.clientHeight) container.scrollTop = bottom - container.clientHeight
-  })
+  if (visible) updatePosition()
 })
 
 const updatePosition = () => {
@@ -120,16 +68,16 @@ const updatePosition = () => {
   const margin = 8
   const viewportWidth = window.innerWidth
   const viewportHeight = window.innerHeight
-  const preferred = Math.max(Math.round(rect.width), 300)
+  const preferred = Math.max(Math.round(rect.width), 340)
   let width = Math.min(preferred, viewportWidth - margin * 2)
   let left = Math.round(rect.left)
   if (left + width > viewportWidth - margin) left = viewportWidth - margin - width
   if (left < margin) left = margin
   if (left + width > viewportWidth - margin) width = Math.max(0, viewportWidth - margin - left)
-  const top = rect.bottom + 4
+  const top = rect.bottom + 6
   popupStyle.width = width + 'px'
-  popupStyle.left = Math.max(0, left - Math.round(rect.left)) + 'px'
-  popupStyle.maxHeight = Math.max(0, Math.min(viewportHeight * 0.5, viewportHeight - top - margin)) + 'px'
+  popupStyle.left = (left - Math.round(rect.left)) + 'px'
+  popupStyle.maxHeight = Math.max(0, Math.min(viewportHeight * 0.68, viewportHeight - top - margin)) + 'px'
 }
 
 const handleWindowResize = () => { updatePosition() }
@@ -180,32 +128,16 @@ const handleKey = event => {
     if (event.key == 'Escape') event.stopPropagation()
     return
   }
-  const count = expanded.value ? optionCount.value : 0
-  if (event.key == 'Enter') {
+  if (popup.value?.handleKey(event)) {
     event.preventDefault()
-    if (count && selected.value >= 0) {
-      const flat = indexedGroups.value.flatMap(group => group.items)
-      const target = flat[selected.value]
-      if (target) emit('select', target.item)
-    } else {
-      emit('submit', visibleText())
-    }
+  } else if (event.key == 'Enter') {
+    event.preventDefault()
+    emit('submit', visibleText())
   } else if (event.key == 'Escape') {
     event.preventDefault()
     event.stopPropagation()
     event.lx_handled = true
-    selected.value = -1
     emit('dismiss')
-  } else if (count && (event.key == 'ArrowDown' || event.key == 'ArrowUp')) {
-    event.preventDefault()
-    if (event.key == 'ArrowDown') selected.value = selected.value + 1 < count ? selected.value + 1 : 0
-    else selected.value = selected.value < 0 ? count - 1 : selected.value - 1
-  } else if (count && event.key == 'Home') {
-    event.preventDefault()
-    selected.value = 0
-  } else if (count && event.key == 'End') {
-    event.preventDefault()
-    selected.value = count - 1
   }
 }
 const handleKeyUp = event => {
@@ -221,7 +153,6 @@ const handleRootKey = event => {
   event.preventDefault()
   event.stopPropagation()
   event.lx_handled = true
-  selected.value = -1
   // 焦点在按钮/滚动区时按 Esc 也要收起浮层并回到输入框（聚焦不能再重新展开）。
   input.value?.focus()
   emit('dismiss')
@@ -236,7 +167,7 @@ const paste = () => {
   target.focus()
 }
 const clear = () => {
-  selected.value = -1
+  popup.value?.resetSelection()
   emit('clear')
   void nextTick(() => { input.value?.focus() })
 }
@@ -325,82 +256,6 @@ defineExpose({ focusInput, selectText })
         background-color: var(--color-primary-alpha-800);
       }
     }
-  }
-}
-
-.popup {
-  position: absolute;
-  top: calc(100% + 4px);
-  z-index: 20;
-  display: flex;
-  flex-flow: column nowrap;
-  box-sizing: border-box;
-  font-size: 13px;
-  background-color: var(--color-content-background);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, .2);
-  overflow: hidden;
-}
-.options {
-  position: relative;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 4px 0;
-  flex: auto;
-  outline: none;
-}
-.groupLabel {
-  padding: 8px 12px 4px;
-  font-size: 12px;
-  color: var(--color-font-label);
-  .mixin-ellipsis-1();
-}
-.item {
-  display: flex;
-  flex-flow: column nowrap;
-  gap: 2px;
-  padding: 7px 12px;
-  cursor: pointer;
-  line-height: 1.35;
-  color: var(--color-font);
-  &.selected {
-    background-color: var(--color-primary-alpha-900);
-    color: var(--color-primary);
-  }
-  &.previous {
-    gap: 3px;
-  }
-}
-.itemText {
-  min-width: 0;
-  .mixin-ellipsis-1();
-}
-.itemMeta {
-  min-width: 0;
-  font-size: 11px;
-  color: var(--color-font-label);
-  .mixin-ellipsis-1();
-}
-.clearHistory {
-  flex: none;
-  border: 0;
-  border-top: 1px solid var(--color-primary-alpha-900);
-  background-color: transparent;
-  color: var(--color-font);
-  font-size: 12px;
-  padding: 10px 12px;
-  text-align: right;
-  cursor: pointer;
-  &:hover {
-    background-color: var(--color-primary-alpha-900);
-  }
-  &:active {
-    background-color: var(--color-primary-alpha-800);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--color-primary);
-    outline-offset: -2px;
   }
 }
 </style>

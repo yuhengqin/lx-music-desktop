@@ -60,10 +60,12 @@ export const buildSearchCandidateGroups = (options: SearchCandidateOptions): Sea
   if (options.showHot && options.hot.length) {
     const seen = new Set<string>()
     const items: SearchCandidate[] = []
-    for (const text of options.hot) {
+    for (const word of options.hot) {
+      const text = word.trim()
       if (!text || seen.has(text)) continue
       seen.add(text)
       items.push({ kind: 'hot', text })
+      if (items.length === 5) break
     }
     if (items.length) groups.push({ key: 'hot', items })
   }

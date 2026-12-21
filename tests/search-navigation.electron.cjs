@@ -7,7 +7,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-search-'))
   try {
-    for (const pass of ['first', 'browse', 'restart', 'results', 'interactions']) {
+    for (const pass of ['first', 'browse', 'restart', 'results', 'interactions', 'popover']) {
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 30000, killSignal: 'SIGKILL', env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_SEARCH_DIR: dir }, stdio: 'inherit' })
@@ -46,7 +46,10 @@ if (!process.versions.electron) {
         requests.push(host)
         let data
         if (host === 'tips.kuwo.cn') data = { WORDITEMS: [{ RELWORD: '许嵩' }, { RELWORD: '许巍' }] }
-        if (host === 'hotword.kuwo.cn') data = { status: 'ok', tagvalue: [{ key: '热门歌曲' }] }
+        if (host === 'hotword.kuwo.cn' && !window.failHot) {
+          const words = window.hotWords ?? ['热门歌曲']
+          data = { status: 'ok', tagvalue: words.map(key => ({ key })) }
+        }
         if (host === 'search.kuwo.cn') {
           const text = url.searchParams.get('all')
           data = { TOTAL: '60', abslist: [{ MUSICRID: 'MUSIC_7', SONGNAME: text + '的歌', ARTIST: text, DURATION: '218', N_MINFO: 'level:standard,bitrate:128,format:mp3,size:3M' }] }
@@ -78,19 +81,26 @@ if (!process.versions.electron) {
       }))
     }
     if (name === 'winMain_get_data') {
-      if (data === 'viewPrevState' && pass === 'browse') return null
-      if (data === 'leaderboardSetting' && pass === 'browse') return { source: 'kg', boardId: 'kg__8888' }
+      if (data === 'viewPrevState' && ['browse', 'popover'].includes(pass)) return null
+      if (data === 'leaderboardSetting' && ['browse', 'popover'].includes(pass)) return { source: 'kg', boardId: 'kg__8888' }
       if (data === 'searchHistoryList' && pass === 'browse') return ['林俊杰']
+      if (data === 'searchHistoryList' && pass === 'popover') {
+        return ['许嵩', '侠客行', '方大同', '晴天', '七里香', '富士山下', '葡萄成熟时', '周杰伦', '西海岸', '青花瓷', '一条很长的搜索历史，用于验证截断的文字可以在悬停时完整阅读']
+      }
     }
     const result = await fn(event, data)
     if (name === 'common_get_app_setting') {
       await event.sender.executeJavaScript('(' + fixtures.toString() + ')()')
+      if (pass === 'first' || pass === 'browse') {
+        assert.equal(result['search.isShowHistorySearch'], pass === 'first')
+        assert.equal(result['search.isShowHotSearch'], pass === 'first')
+      }
       Object.assign(result, {
         'common.isAgreePact': pass !== 'first',
         'common.langId': 'zh-cn',
         'download.enable': pass === 'browse',
-        'search.isShowHistorySearch': pass === 'browse',
-        'search.isShowHotSearch': pass === 'browse',
+        'search.isShowHistorySearch': ['first', 'browse', 'popover'].includes(pass),
+        'search.isShowHotSearch': ['first', 'browse', 'popover'].includes(pass),
       })
     }
     return result
@@ -156,6 +166,7 @@ if (!process.versions.electron) {
     }
     const key = (keyCode, modifiers = []) => {
       wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+      if (keyCode === 'Enter') wc.sendInputEvent({ type: 'char', keyCode: '\r' })
       wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
     }
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
@@ -163,7 +174,9 @@ if (!process.versions.electron) {
       window.input = document.querySelector('#toolbar input')
       window.nav = path => [...document.querySelectorAll('#left a')].find(a => { const h = a.getAttribute('href'); return h === '#' + path || h?.startsWith('#' + path + '?') })
       window.option = text => [...document.querySelectorAll('#search-options [role=option]')].find(li => li.innerText.includes(text))
-      window.previousOption = () => document.querySelector('#search-options [role=group][aria-labelledby="search-group-previous"] [role=option]')
+      window.previousOption = () => document.querySelector('#search-option-previous-0')
+      window.clearHistory = () => document.querySelector('#search-options button[aria-label="清空搜索历史"]')
+      window.confirmClear = () => document.querySelector('#search-options [role=group][aria-label="清空搜索历史？"] button:first-of-type')
       window.optionsCount = () => document.querySelectorAll('#search-options [role=option]').length
       window.backButton = () => document.querySelector('#toolbar [role=group] > button:first-child')
       window.forwardButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(2)')
@@ -190,6 +203,9 @@ if (!process.versions.electron) {
       assert.equal(await js('requests.includes("wbd.kuwo.cn")'), false)
       await js('lxData.appSetting["common.isAgreePact"] = true')
       await wait('requests.includes("wbd.kuwo.cn") && text().includes("加载失败")')
+      // 真正保存关闭设置，下一次启动先检查旧值，再注入浏览场景。
+      await js('lxData.updateSetting({"search.isShowHistorySearch": false, "search.isShowHotSearch": false})')
+      await wait('!lxData.appSetting["search.isShowHistorySearch"] && !lxData.appSetting["search.isShowHotSearch"]')
       return
     }
     if (pass === 'restart') {
@@ -230,6 +246,106 @@ if (!process.versions.electron) {
       await wait('location.hash.startsWith("#/leaderboard")')
       await click('input')
       await wait('document.activeElement === input && input.value === "" && !previousOption()')
+      return
+    }
+    if (pass === 'popover') {
+      await click('nav("/leaderboard")')
+      await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单歌曲")')
+      await js(`
+        window.failHot = true
+        window.hotWords = ['葡萄成熟时', '我不难过', '学不会', '难过', '平凡之路', '青花瓷']
+        window.chips = () => [...document.querySelectorAll('#search-history [role=option]')]
+        window.fold = () => document.querySelector('button[aria-controls=search-history]')
+        window.hot = () => [...document.querySelectorAll('[id^=search-option-hot-]')]
+        window.noOverflow = () => {
+          const el = document.querySelector('#search-options')
+          return el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom < innerHeight
+        }
+        true
+      `)
+      await click('input')
+      await wait('requests.includes("hotword.kuwo.cn") && fold() && option("许嵩") && !hot().length')
+      await js('window.failHot = false; true')
+      key('Escape')
+      await wait('!fold()')
+      await click('input')
+      await wait('fold() && hot().length === 5')
+      assert.equal(await js('hot()[0].lastElementChild.innerText'), '葡萄成熟时')
+      const visible = await js('chips().length')
+      assert.equal(await js('new Set(chips().map(el => el.getBoundingClientRect().top)).size'), 2)
+      assert.ok(await js('noOverflow()'))
+      const { nodes } = await wc.debugger.sendCommand('Accessibility.getFullAXTree')
+      const listbox = nodes.find(node => node.role.value === 'listbox' && node.name.value === '搜索')
+      const groups = nodes.filter(node => listbox.childIds.includes(node.nodeId))
+      assert.deepEqual(groups.map(node => node.name.value), ['搜索历史', '热门搜索'])
+      assert.deepEqual(groups.map(node => node.childIds.length), [visible, 5])
+      await capture(wc, 'popover')
+      // 折叠的历史不进入键盘选择顺序，异步加载的热搜紧接可见历史。
+      for (let i = 0; i < visible + 1; i++) key('Down')
+      await wait('input.getAttribute("aria-activedescendant") === hot()[0].id && hot()[0].ariaSelected === "true"')
+      await click('fold()')
+      await wait('chips().length === 11 && fold().ariaExpanded === "true"')
+      assert.ok(await js('noOverflow() && chips().at(-1).firstChild.scrollWidth > chips().at(-1).firstChild.clientWidth'))
+      await capture(wc, 'popover-expanded')
+      const hoverChip = async expr => {
+        const point = await js(`(() => {
+          const rect = ${expr}.getBoundingClientRect()
+          return { x: Math.round(rect.left + 20), y: Math.round(rect.top + rect.height / 2) }
+        })()`)
+        wc.sendInputEvent({ type: 'mouseMove', ...point })
+      }
+      await hoverChip('chips().at(-1)')
+      await wait('document.querySelector("body > [role=presentation]")?.textContent.trim() === chips().at(-1).innerText')
+      await click('fold()')
+      await wait('fold().ariaExpanded === "false"')
+      assert.equal(await js('chips().length'), visible)
+      await hoverChip('option("许嵩")')
+      await wait('getComputedStyle(option("许嵩").nextElementSibling).opacity === "1"')
+      await capture(wc, 'popover-hover')
+      const beforeDelete = await js('location.hash')
+      await click('option("许嵩").nextElementSibling')
+      await wait('!option("许嵩") && document.activeElement === input')
+      assert.equal(await js('location.hash'), beforeDelete)
+      await click('option("侠客行")')
+      await wait('query().get("text") === "侠客行" && query().get("source") === "all"')
+      await click('backButton()')
+      await wait('location.hash.startsWith("#/leaderboard")')
+      await click('input')
+      await wait('previousOption() && fold() && hot().length === 5')
+      assert.equal(await js('chips().some(el => el.innerText === "侠客行")'), false)
+      await capture(wc, 'popover-previous')
+      const win = BrowserWindow.fromWebContents(wc)
+      win.setResizable(true)
+      win.setContentSize(828, 540)
+      const theme = require('../src/common/theme/index.json').find(t => t.id === 'black').config
+      await js('setTheme(' + JSON.stringify({ ...theme.themeColors, ...theme.extInfo }) + '); i18n.setLanguage("en-us"); true')
+      await wait('innerWidth <= 828 && fold()?.innerText.includes("Show all") && noOverflow()')
+      await capture(wc, 'popover-narrow-dark')
+      await js('i18n.setLanguage("zh-cn"); true')
+      await click('clearHistory()')
+      await wait('confirmClear() && chips().length > 0')
+      await capture(wc, 'popover-confirm')
+      await click('confirmClear()')
+      await wait('!chips().length && previousOption() && !clearHistory() && hot().length === 5')
+      await click('hot()[0]')
+      await wait('location.hash.startsWith("#/search") && query().get("source") === "all"')
+      await click('backButton()')
+      await wait('location.hash.startsWith("#/leaderboard")')
+      await click('input')
+      await wait('previousOption() && clearHistory() && !chips().length')
+      await click('clearHistory()')
+      await click('confirmClear()')
+      await wait('previousOption() && !clearHistory()')
+      // 清空保留的输入时分组不变，不能留下之前的高亮导致空回车意外导航。
+      key('Down')
+      await wait('previousOption().ariaSelected === "true"')
+      key('Tab')
+      await wait('document.activeElement.getAttribute("aria-label") === "清空搜索框"')
+      key('Enter')
+      await wait('document.activeElement === input && !input.value && !input.hasAttribute("aria-activedescendant")')
+      key('Enter')
+      await delay(100)
+      assert.equal(await js('location.hash'), beforeDelete)
       return
     }
     if (pass === 'interactions') {
@@ -291,12 +407,20 @@ if (!process.versions.electron) {
       key('Tab')
       await wait('document.activeElement?.getAttribute("aria-label") === "搜索"')
       key('Tab')
-      await wait('document.activeElement?.innerText.trim() === "清空搜索历史"')
+      await wait('clearHistory() && document.activeElement === clearHistory()')
       key('Tab', ['shift'])
       await wait('document.activeElement?.getAttribute("aria-label") === "搜索"')
       key('Tab')
-      await wait('document.activeElement?.innerText.trim() === "清空搜索历史"')
-      await js('document.activeElement.click()')
+      await wait('clearHistory() && document.activeElement === clearHistory()')
+      key('Enter')
+      await wait('confirmClear() && document.activeElement.innerText === "取消"')
+      key('Escape')
+      await wait('document.activeElement === input && clearHistory() && option("许嵩")')
+      await click('clearHistory()')
+      await wait('confirmClear() && option("许嵩")')
+      key('Tab', ['shift'])
+      await wait('confirmClear() && document.activeElement === confirmClear()')
+      key('Enter')
       await wait('document.activeElement === input && !option("许嵩")')
       await capture(wc, 'search-cleared-history')
 

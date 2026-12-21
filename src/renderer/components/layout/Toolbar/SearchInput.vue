@@ -5,7 +5,7 @@
     :groups="groups" :open="open" :clear-history-visible="clearHistoryVisible"
     @update:model-value="edit" @focus="handleFocus" @blur="handleBlur"
     @open="handleOpen" @dismiss="handleDismiss" @submit="submitText" @select="select" @remove="remove"
-    @clear="handleClear" @clear-history="handleClearHistory"
+    @clear="handleClear" @clear-history="clearHistoryList"
   />
 </template>
 
@@ -114,30 +114,26 @@ watch(suggestionText, (text, _, onCleanup) => {
   })
 }, { immediate: true })
 
-let hotRequest = 0
-watch(
-  () => [open.value, suggestionText.value === '', inSearch.value, String(route.query.source ?? ''), showHistory.value, showHot.value],
-  () => {
-    if (!open.value || suggestionText.value) return
-    if (!appSetting['common.isAgreePact']) return
-    if (showHistory.value) {
-      void getHistoryList().catch(error => { console.warn('搜索历史加载失败', error) })
-    }
-    if (showHot.value) {
-      const target = inSearch.value ? String(route.query.source ?? DEFAULT_SETTING.search.source) : 'all'
-      const request = ++hotRequest
-      void getList(target).then(list => {
-        if (request !== hotRequest || !open.value) return
-        hot.value = list
-      }).catch(error => {
-        if (request !== hotRequest) return
-        hot.value = []
-        console.warn('热门搜索加载失败', error)
-      })
-    }
-  },
-  { immediate: true },
-)
+const browsing = computed(() => open.value && !suggestionText.value && appSetting['common.isAgreePact'])
+watch(() => browsing.value && showHistory.value, visible => {
+  if (visible) void getHistoryList().catch(error => { console.warn('搜索历史加载失败', error) })
+})
+
+const hotSource = computed(() => {
+  if (!browsing.value || !showHot.value) return null
+  return inSearch.value ? String(route.query.source ?? DEFAULT_SETTING.search.source) : 'all'
+})
+watch(hotSource, (source, _, onCleanup) => {
+  hot.value = []
+  if (!source) return
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  void getList(source).then(list => {
+    if (!cancelled) hot.value = list
+  }).catch(error => {
+    if (!cancelled) console.warn('热门搜索加载失败', error)
+  })
+})
 
 const previousMeta = computed(() => {
   const summary = readSearchQuerySummary(lastSearchQuery.value)
@@ -153,8 +149,8 @@ const groups = computed(() => {
     previousText: lastSearchText.value,
     history: historyList,
     hot: hot.value,
-    showHistory: showHistory.value,
-    showHot: showHot.value,
+    showHistory: browsing.value && showHistory.value,
+    showHot: !!hotSource.value,
   })
   const labels = {
     previous: t('search__previous'),
@@ -237,10 +233,6 @@ const select = async item => {
 const remove = item => {
   if (item.kind != 'history' || item.historyIndex == null) return
   removeHistoryWord(item.historyIndex)
-}
-const handleClearHistory = () => {
-  clearHistoryList()
-  void nextTick(() => materialRef.value?.focusInput())
 }
 const handleClear = async() => {
   draft.value = ''

@@ -40,6 +40,13 @@ test('联想视图只出现联想，空联想或失败不构造分组', () => {
   assert.deepEqual(buildSearchCandidateGroups({ ...base, suggestions: [] }), [])
 })
 
+test('热门搜索跳过空词与重复词，按来源顺序最多展示五项', () => {
+  const hot = ['  晴天 ', '', '晴天', '   ', '夜曲', '七里香', '红豆', '小半', '后来']
+  const groups = buildSearchCandidateGroups({ ...base, hot })
+  assert.deepEqual(groups.at(-1).items.map(i => i.text), ['晴天', '夜曲', '七里香', '红豆', '小半'])
+  assert.deepEqual(buildSearchCandidateGroups({ ...base, inSearch: true, history: [], hot: [' '] }), [])
+})
+
 test('上次搜索摘要使用默认值与合法页码', () => {
   assert.deepEqual(readSearchQuerySummary({ text: '许嵩', source: 'kw', type: 'songlist', page: '3' }), {
     text: '许嵩', source: 'kw', type: 'songlist', page: 3,
