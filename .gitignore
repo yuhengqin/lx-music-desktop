@@ -74,3 +74,6 @@ publish/utils/githubToken.js
 src/**/*-internal.js
 
 reference/
+
+.DS_Store
+.workbuddy-ai/
