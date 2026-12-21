@@ -129,7 +129,7 @@ const defaultSetting: LX.AppSetting = {
 
   'search.isShowHotSearch': true,
   'search.isShowHistorySearch': true,
-  'search.isFocusSearchBox': false,
+  'search.isFocusSearchBox': true,
 
   'network.proxy.enable': false,
   'network.proxy.host': '',

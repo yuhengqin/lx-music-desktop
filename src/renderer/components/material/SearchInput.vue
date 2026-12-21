@@ -90,7 +90,8 @@ const focusInput = () => {
 const selectText = () => { input.value?.select() }
 
 onMounted(() => {
-  if (appSetting['search.isFocusSearchBox']) focusInput()
+  // App 挂载后才显示根节点，隐藏期间无法聚焦。首次启动先处理许可协议。
+  if (appSetting['search.isFocusSearchBox'] && appSetting['common.isAgreePact']) void nextTick(focusInput)
   window.key_event.on(HOTKEY_COMMON.focusSearchInput.action, focusInput)
   window.addEventListener('resize', handleWindowResize)
 })

@@ -94,6 +94,7 @@ if (!process.versions.electron) {
       if (pass === 'first' || pass === 'browse') {
         assert.equal(result['search.isShowHistorySearch'], pass === 'first')
         assert.equal(result['search.isShowHotSearch'], pass === 'first')
+        assert.equal(result['search.isFocusSearchBox'], pass === 'first')
       }
       Object.assign(result, {
         'common.isAgreePact': pass !== 'first',
@@ -200,12 +201,13 @@ if (!process.versions.electron) {
     assert.equal(await js('!!nav("/search")'), false)
     if (pass === 'first') {
       await wait('document.body.innerText.includes("许可协议") && query().get("boardId") === "kw__16"')
+      assert.equal(await js('document.activeElement === input || requests.includes("hotword.kuwo.cn")'), false)
       assert.equal(await js('requests.includes("wbd.kuwo.cn")'), false)
       await js('lxData.appSetting["common.isAgreePact"] = true')
       await wait('requests.includes("wbd.kuwo.cn") && text().includes("加载失败")')
       // 真正保存关闭设置，下一次启动先检查旧值，再注入浏览场景。
-      await js('lxData.updateSetting({"search.isShowHistorySearch": false, "search.isShowHotSearch": false})')
-      await wait('!lxData.appSetting["search.isShowHistorySearch"] && !lxData.appSetting["search.isShowHotSearch"]')
+      await js('lxData.updateSetting({"search.isShowHistorySearch": false, "search.isShowHotSearch": false, "search.isFocusSearchBox": false})')
+      await wait('!lxData.appSetting["search.isShowHistorySearch"] && !lxData.appSetting["search.isShowHotSearch"] && !lxData.appSetting["search.isFocusSearchBox"]')
       return
     }
     if (pass === 'restart') {
@@ -455,6 +457,7 @@ if (!process.versions.electron) {
       return
     }
     await wait('nav("/leaderboard").ariaSelected === "true" && text().includes("榜单歌曲")')
+    assert.equal(await js('document.activeElement === input'), false, '已关闭自动聚焦时保留原设置')
     await js('songs().scrollTop = 500; document.querySelector("#view ul.scroll").scrollTop = 80')
     await click('input')
     await wait('option("林俊杰") && option("热门歌曲")')
