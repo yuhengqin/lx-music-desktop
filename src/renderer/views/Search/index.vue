@@ -1,5 +1,8 @@
 <template>
   <div :class="$style.container">
+    <h1 v-if="text" :class="$style.queryTitle">
+      <span :class="$style.queryLabel">{{ $t('search') }}</span> <bdi :class="$style.queryText">{{ text }}</bdi>
+    </h1>
     <div :class="$style.header">
       <base-tab :model-value="searchType" :list="searchTypes" @change="handleTypeChange" />
       <label :class="$style.source">
@@ -149,6 +152,32 @@ export default {
 .container {
   display: flex;
   flex-flow: column nowrap;
+}
+
+.queryTitle {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 15px 8px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.queryLabel {
+  flex: none;
+}
+
+.queryText {
+  min-width: 0;
+  .mixin-ellipsis-1();
+  color: color-mix(in srgb, var(--color-primary-dark-400) 90%, var(--color-font));
+  font-weight: 500;
+  user-select: text;
 }
 
 .header {
