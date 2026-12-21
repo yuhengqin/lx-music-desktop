@@ -84,7 +84,7 @@ export default {
 
     const source = computed<LX.OnlineSource>(() => {
       const value = route.query.source
-      return typeof value === 'string' && sources.includes(value as LX.OnlineSource) ? value as LX.OnlineSource : DEFAULT_SETTING.songList.source
+      return typeof value === 'string' && sources.includes(value as LX.OnlineSource) ? value as LX.OnlineSource : DEFAULT_SETTING.songList.source as LX.OnlineSource
     })
     const tagId = computed(() => typeof route.query.tagId === 'string' ? route.query.tagId : '')
     const sortId = computed(() => typeof route.query.sortId === 'string' && route.query.sortId ? route.query.sortId : (sortList[source.value]?.[0]?.id ?? DEFAULT_SETTING.songList.sortId))

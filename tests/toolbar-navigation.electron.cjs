@@ -242,6 +242,8 @@ if (!process.versions.electron) {
     fs.writeFileSync(path.join(dir, name + '.png'), (await wc.capturePage()).resize({ width: 1080 }).toPNG())
   }
   async function run(wc) {
+    wc.debugger.attach()
+    await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
     const js = code => wc.executeJavaScript(code, true)
     const wait = async(code, tries = 200) => {
       for (let i = 0; i < tries; i++) {
@@ -483,6 +485,97 @@ if (!process.versions.electron) {
     await click('nav("/setting")')
     await wait('location.hash.startsWith("#/setting") && document.querySelector("#view")')
     assert.equal(await js('refreshButton().disabled'), true)
+
+    // ——— 截图验收（设置 LX_TOOLBAR_SHOTS 时）：尺寸 / 主题 / 语言 / 窗口按钮位置 ———
+    if (process.env.LX_TOOLBAR_SHOTS) {
+      const win = BrowserWindow.fromWebContents(wc)
+      const themes = require('../src/common/theme/index.json')
+      const applyTheme = id => {
+        const theme = themes.find(t => t.id === id).config
+        return js('setTheme(' + JSON.stringify({ ...theme.themeColors, ...theme.extInfo }) + '); true')
+      }
+      const setSize = async(w, h) => { win.setContentSize(w, h); await delay(500) }
+      const assertNoOverflow = async() => {
+        assert.ok(await js('document.querySelector("#toolbar").scrollWidth <= document.querySelector("#toolbar").clientWidth'))
+        assert.ok(await js('document.querySelector("#view").scrollWidth <= document.querySelector("#view").clientWidth'))
+      }
+      const overlayInViewport = async() => {
+        return js(`(() => {
+          const box = document.querySelector('#search-options')?.parentElement
+          if (!box) return false
+          const r = box.getBoundingClientRect()
+          return r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5 && r.width >= 300
+        })()`)
+      }
+
+      await click('nav("/leaderboard")')
+      await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
+      for (const [w, h, name] of [[828, 540, 'narrow'], [1114, 718, 'default'], [1700, 1070, 'large']]) {
+        await setSize(w, h)
+        await assertNoOverflow()
+        await cap(wc, 'leaderboard-light-' + name)
+      }
+      await setSize(1114, 718)
+      await applyTheme('black')
+      await delay(300)
+      await cap(wc, 'leaderboard-dark-default')
+      await js('i18n.setLanguage("en-us"); true')
+      await delay(300)
+      await cap(wc, 'leaderboard-dark-en')
+      await js('i18n.setLanguage("zh-cn"); true')
+      await js('lxData.appSetting["common.controlBtnPosition"] = "right"; true')
+      await delay(400)
+      await cap(wc, 'leaderboard-buttons-right')
+      await js('lxData.appSetting["common.controlBtnPosition"] = "left"; true')
+      await delay(300)
+      await applyTheme('green')
+      await delay(200)
+
+      await js('lxData.appSetting["search.isShowHistorySearch"] = true; lxData.appSetting["search.isShowHotSearch"] = true')
+      await js('submit("毛不易")')
+      await wait('query().get("text") === "毛不易" && text().includes("毛不易的歌")')
+      await js('submit("周杰伦")')
+      await wait('query().get("text") === "周杰伦"')
+      await click('backButton()')
+      await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
+      await setSize(828, 540)
+      await click('input')
+      await wait('document.querySelector("#search-options") && document.querySelector("#search-options [role=option]")')
+      assert.equal(await js('input.value'), '周杰伦', '回到发起页后聚焦输入框恢复已保留的关键词')
+      assert.equal(await js('document.activeElement === input'), true)
+      assert.equal(await overlayInViewport(), true, '窄窗口的候选浮层必须留在窗口内')
+      await cap(wc, 'shortcuts-narrow-light')
+      await setSize(1114, 718)
+      assert.equal(await overlayInViewport(), true, '默认窗口的候选浮层必须留在窗口内')
+      await cap(wc, 'shortcuts-default-light')
+      await setSize(828, 540)
+      await applyTheme('black')
+      await delay(250)
+      await cap(wc, 'shortcuts-narrow-dark')
+      await js('i18n.setLanguage("en-us"); true')
+      await delay(250)
+      await cap(wc, 'shortcuts-narrow-dark-en')
+      await js('i18n.setLanguage("zh-cn"); true')
+      await applyTheme('green')
+      await delay(200)
+
+      await js('submit("周杰伦")')
+      await wait('location.hash.startsWith("#/search") && query().get("text") === "周杰伦" && text().includes("周杰伦的歌")')
+      await assertNoOverflow()
+      await cap(wc, 'search-results-narrow-light')
+      const inputLeft = await js('document.querySelector("#toolbar input").getBoundingClientRect().left')
+      await js('lxData.appSetting["common.isAgreePact"] = false; true')
+      await delay(200)
+      assert.equal(await js('document.querySelector("#toolbar input").getBoundingClientRect().left'), inputLeft, '账户隐藏时左侧导航与搜索框位置不变')
+      await js('lxData.appSetting["common.isAgreePact"] = true; true')
+      await setSize(1114, 718)
+      await js('i18n.setLanguage("en-us"); true')
+      await delay(250)
+      await cap(wc, 'search-results-default-en')
+      await js('i18n.setLanguage("zh-cn"); true')
+      await setSize(828, 540)
+    }
+
     await delay(1200)
   }
   require('../dist/main.js')
