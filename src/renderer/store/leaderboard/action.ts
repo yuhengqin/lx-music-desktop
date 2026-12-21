@@ -44,7 +44,12 @@ export const getBoardsList = async(source: LX.OnlineSource) => {
  * @param isRefresh 是否跳过缓存
  * @returns
  */
-export const getListDetail = async(id: string, page: number, isRefresh = false): Promise<ListDetailInfo> => {
+export const getListDetail = async(
+  id: string,
+  page: number,
+  isRefresh = false,
+  canCommit: () => boolean = () => true,
+): Promise<ListDetailInfo> => {
   // let [source, bangId] = tabId.split('__')
   // if (!bangId) return
   let key = `${id}__${page}`
@@ -55,7 +60,7 @@ export const getListDetail = async(id: string, page: number, isRefresh = false):
 
   return musicSdk[source]?.leaderboard?.getList(bangId, page).then((result: ListDetailInfo) => {
     result.list = markRawList(deduplicationList(result.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
-    cache.set(key, result)
+    if (canCommit()) cache.set(key, result)
     return result
   })
 }
@@ -98,6 +103,8 @@ export const getListDetailAll = async(id: string, isRefresh = false): Promise<LX
 }
 
 
+let detailRequestSequence = 0
+
 /**
  * 获取并设置排行榜内单页歌曲
  * @param id 排行榜id  {souce}__{id}
@@ -108,21 +115,27 @@ export const getAndSetListDetail = async(id: string, page: number, isRefresh = f
   // let [source, bangId] = tabId.split('__')
   // if (!bangId) return
   let key = `${id}__${page}`
+  const requestId = ++detailRequestSequence
 
   if (!isRefresh && listDetailInfo.key == key && listDetailInfo.list.length) return true
 
   listDetailInfo.key = key
-  listDetailInfo.noItemLabel = window.i18n.t('list__loading')
+  if (!isRefresh) listDetailInfo.noItemLabel = window.i18n.t('list__loading')
 
-  return getListDetail(id, page, isRefresh).then((result: ListDetailInfo) => {
-    if (key != listDetailInfo.key) return false
+  try {
+    const result = await getListDetail(id, page, isRefresh, () => requestId == detailRequestSequence)
+    if (requestId != detailRequestSequence) return false
     setListDetail(result, id, page)
     return true
-  }).catch((error: any) => {
-    if (key != listDetailInfo.key) return false
-    clearListDetail()
-    listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
+  } catch (error) {
+    if (requestId != detailRequestSequence) return false
     console.log(error)
+    if (isRefresh) {
+      if (!listDetailInfo.list.length) listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
+    } else {
+      clearListDetail()
+      listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
+    }
     return false
-  })
+  }
 }

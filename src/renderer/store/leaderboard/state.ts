@@ -1,4 +1,4 @@
-import { reactive, markRaw, shallowReactive } from '@common/utils/vueTools'
+import { reactive, markRaw, ref, shallowReactive } from '@common/utils/vueTools'
 import music from '@renderer/utils/musicSdk'
 
 export type Source = LX.OnlineSource
@@ -45,3 +45,6 @@ export const listDetailInfo = reactive<ListDetailInfo>({
   noItemLabel: '',
 })
 
+
+// 榜单目录加载中时顶部刷新不可用（与当前页请求一起决定忙碌状态）。
+export const boardListLoading = ref(false)

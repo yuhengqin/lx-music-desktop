@@ -10,3 +10,7 @@ export type onlineSource = LX.OnlineSource
 
 
 export const historyList = shallowReactive<string[]>([])
+
+export type SearchRefreshNotice = 'load-partial' | 'refresh-partial' | 'refresh-failed'
+// 仅由当前挂载的搜索列表写入；普通加载或切换查询时清除。
+export const searchRefreshNotice = shallowRef<SearchRefreshNotice | null>(null)

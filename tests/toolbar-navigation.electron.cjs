@@ -1,0 +1,489 @@
+// 先构建主进程和渲染进程，再运行 node tests/toolbar-navigation.electron.cjs。
+// 覆盖跨页面导航、状态恢复与在线刷新（隔离用户目录与模拟网络）。
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+
+if (!process.versions.electron) {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-toolbar-'))
+  try {
+    const run = require('node:child_process').spawnSync(require('electron'), [
+      '--user-data-dir=' + dir, '--mute-audio', __filename,
+    ], { timeout: 120000, env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_TOOLBAR_DIR: dir }, stdio: 'inherit' })
+    assert.equal(run.status, 0, String(run.error?.message ?? run.status))
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true })
+  }
+} else {
+  const dir = process.env.LX_TOOLBAR_DIR
+  assert.ok(dir && path.basename(dir).startsWith('lx-toolbar-') && dir === process.env.HOME)
+  const { app, ipcMain, globalShortcut, safeStorage, BrowserWindow } = require('electron')
+  for (const key of ['appData', 'userData', 'sessionData', 'logs', 'downloads']) app.setPath(key, dir)
+  app.setAsDefaultProtocolClient = () => false
+  globalShortcut.register = () => false
+  safeStorage.isAsyncEncryptionAvailable = async() => false
+  app.on('browser-window-created', (_, win) => { win.show = () => {} })
+  app.commandLine.appendSwitch('disable-background-timer-throttling')
+  app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  const { MockAgent, setGlobalDispatcher } = require('undici')
+  const mock = new MockAgent()
+  mock.disableNetConnect()
+  setGlobalDispatcher(mock)
+
+  function fixtures() {
+    const { Writable, Readable } = require('node:stream')
+    window.requests = []
+    window.__state = {
+      rankVersion: 1,
+      searchVersion: 1,
+      songListVersion: 1,
+      detailVersion: 1,
+      failRank: false,
+      failSearch: false,
+      failSongList: false,
+      failDetail: false,
+      holdSearch: 0,
+    }
+    window.__pendingSearch = []
+    require('node:http').request = require('node:https').request = (opts, callback) => {
+      const req = new Writable({ autoDestroy: false, write: (_, __, done) => done() })
+      req.abort = () => req.destroy()
+      req.on('finish', () => {
+        const url = new URL(opts.path, 'https://' + (opts.hostname || opts.host))
+        window.requests.push(url.href)
+        const state = window.__state
+        let data
+        let fail = false
+        let isMusicSearch = false
+        if (url.hostname === 'search.kuwo.cn') {
+          const text = url.searchParams.get('all') || ''
+          if (url.searchParams.get('ft') === 'playlist') {
+            if (state.failSearch) fail = true
+            else {
+              data = JSON.stringify({
+                TOTAL: '60',
+                abslist: Array.from({ length: 18 }, (_, i) => ({
+                  playlistid: 10000 + state.searchVersion * 100 + i,
+                  name: `测试歌单 v${state.searchVersion} ${text} ${i}`,
+                  nickname: text,
+                  intro: '测试',
+                  songnum: 2,
+                  playcnt: 3,
+                  pic: '',
+                })),
+              })
+            }
+          } else {
+            isMusicSearch = true
+            if (state.failSearch) fail = true
+            else {
+              data = {
+                TOTAL: '60',
+                abslist: [{
+                  MUSICRID: 'MUSIC_' + (state.searchVersion * 100 + 1),
+                  SONGNAME: `${text}的歌 v${state.searchVersion}`,
+                  ARTIST: text,
+                  DURATION: '218',
+                  N_MINFO: 'level:standard,bitrate:128,format:mp3,size:3M',
+                }],
+              }
+            }
+          }
+        } else if (url.hostname === 'wapi.kuwo.cn') {
+          if (state.failSongList) fail = true
+          else {
+            const page = Number(url.searchParams.get('pn') || 1)
+            data = {
+              code: 200,
+              data: {
+                total: 60,
+                pn: page,
+                rn: 30,
+                data: Array.from({ length: 30 }, (_, i) => ({
+                  id: 500 + state.songListVersion * 100 + i,
+                  digest: 8,
+                  uname: '作者',
+                  name: `测试歌单 v${state.songListVersion} p${page} ${i}`,
+                  total: 2,
+                  img: '',
+                  listencnt: 1000,
+                  favorcnt: 50,
+                  desc: '简介',
+                })),
+              },
+            }
+          }
+        } else if (url.hostname === 'nplserver.kuwo.cn') {
+          if (state.failDetail) fail = true
+          else {
+            const detailSong = i => ({
+              N_MINFO: 'level:standard,bitrate:128,format:mp3,size:3M',
+              artist: '歌手',
+              name: `详情歌曲 v${state.detailVersion} ${i}`,
+              album: '专辑',
+              albumid: 1,
+              id: 7000 + state.detailVersion * 10 + i,
+              duration: 200,
+            })
+            data = {
+              result: 'ok',
+              title: `测试详情 v${state.detailVersion}`,
+              pic: '',
+              info: '简介',
+              uname: '作者',
+              musiclist: [detailSong(1), detailSong(2)],
+              rn: 30,
+              total: 2,
+              playnum: 0,
+            }
+          }
+        } else if (url.pathname.includes('/rank/song')) {
+          if (state.failRank) fail = true
+          else {
+            const page = Number(url.searchParams.get('page') || 1)
+            data = {
+              errcode: 0,
+              data: {
+                total: 200,
+                page,
+                info: Array.from({ length: 100 }, (_, i) => ({
+                  songname: `榜单 v${state.rankVersion} p${page} ${i + 1}`,
+                  audio_id: i + 1,
+                  hash: 'song' + i,
+                  authors: [{ author_name: '歌手' }],
+                  remark: '专辑',
+                  duration: 200,
+                  filesize: 1024,
+                  '320filesize': 0,
+                  sqfilesize: 0,
+                  filesize_high: 0,
+                })),
+              },
+            }
+          }
+        } else if (url.hostname === 'tips.kuwo.cn') {
+          data = { WORDITEMS: [{ RELWORD: '刷新词' }] }
+        } else if (url.hostname === 'hotword.kuwo.cn') {
+          data = { status: 'ok', tagvalue: [{ key: '热门歌曲' }] }
+        }
+        if (fail || data == null) {
+          req.destroy(new Error('offline'))
+          return
+        }
+        const reply = () => {
+          const res = Readable.from([Buffer.from(JSON.stringify(data))])
+          callback(Object.assign(res, { statusCode: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        if (isMusicSearch && state.holdSearch > 0) {
+          state.holdSearch--
+          window.__pendingSearch.push(reply)
+          return
+        }
+        reply()
+      })
+      return req
+    }
+  }
+
+  const handle = ipcMain.handle.bind(ipcMain)
+  ipcMain.handle = (name, fn) => handle(name, async(event, data) => {
+    if (name === 'winMain_get_data') {
+      if (data === 'viewPrevState') return null
+      if (data === 'leaderboardSetting') return { source: 'kg', boardId: 'kg__8888' }
+      if (data === 'songListSetting') return { source: 'kw', tagId: '', sortId: 'new' }
+      if (data === 'searchSetting') return { temp_source: 'kw', source: 'all', type: 'music' }
+      if (data === 'searchHistoryList') return []
+    }
+    const result = await fn(event, data)
+    if (name === 'common_get_app_setting') {
+      await event.sender.executeJavaScript('(' + fixtures.toString() + ')()')
+      Object.assign(result, {
+        'common.isAgreePact': true,
+        'common.langId': 'zh-cn',
+        'download.enable': false,
+        'search.isShowHistorySearch': false,
+        'search.isShowHotSearch': false,
+      })
+    }
+    return result
+  })
+  const saved = []
+  ipcMain.on('winMain_save_data', (_, { path: dataPath, data }) => {
+    if (dataPath === 'viewPrevState') saved.push(data)
+  })
+  const on = ipcMain.on.bind(ipcMain)
+  ipcMain.on = (name, fn) => name === 'winMain_update_check' ? ipcMain : on(name, fn)
+  app.on('web-contents-created', (_, wc) => {
+    wc.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, done) => done({ cancel: true }))
+    wc.on('did-finish-load', () => {
+      if (!wc.getURL().includes('/index.html')) return
+      wc.setBackgroundThrottling(false)
+      const uncaught = []
+      wc.on('console-message', ({ message }) => {
+        if (message.includes('Uncaught')) uncaught.push(message)
+      })
+      run(wc).then(() => {
+        assert.deepEqual(uncaught, [])
+        assert.ok(saved.every(state => state.url !== '/songList/detail' && state.url !== '/'))
+        console.log('PASS toolbar navigation and refresh')
+        app.exit(0)
+      }).catch(async error => {
+        console.error(error, uncaught, await wc.executeJavaScript('[location.hash, document.body.innerText.slice(0, 400), window.__state, window.requests.slice(-20)]'))
+        app.exit(1)
+      })
+    })
+  })
+  async function cap(wc, name) {
+    if (!process.env.LX_TOOLBAR_SHOTS) return
+    await delay(250)
+    const dir = process.env.LX_TOOLBAR_SHOTS
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, name + '.png'), (await wc.capturePage()).resize({ width: 1080 }).toPNG())
+  }
+  async function run(wc) {
+    const js = code => wc.executeJavaScript(code, true)
+    const wait = async(code, tries = 200) => {
+      for (let i = 0; i < tries; i++) {
+        if (await js('!!(' + code + ')')) return
+        await delay(50)
+      }
+      throw new Error('Timeout: ' + code)
+    }
+    const click = async expr => {
+      await wait(`(() => {
+        const target = ${expr}
+        if (!target) return false
+        const rect = target.getBoundingClientRect()
+        const x = Math.round(rect.x + rect.width / 2)
+        const y = Math.round(rect.y + rect.height / 2)
+        window.point = { x, y }
+        const hit = document.elementFromPoint(x, y)
+        return !!hit && (target === hit || target.contains(hit))
+      })()`)
+      const point = await js('window.point')
+      wc.sendInputEvent({ type: 'mouseMove', ...point })
+      wc.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
+      wc.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
+    }
+    const key = keyCode => {
+      wc.sendInputEvent({ type: 'keyDown', keyCode })
+      wc.sendInputEvent({ type: 'keyUp', keyCode })
+    }
+
+    await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
+    await js(`
+      window.input = document.querySelector('#toolbar input')
+      window.nav = path => document.querySelector('#left a[href="#' + path + '"]')
+      window.query = () => new URLSearchParams(location.hash.split('?')[1])
+      window.text = () => document.querySelector('#view').innerText
+      window.songs = () => document.querySelector('#view .list')?.parentElement
+      window.listScroll = () => [...document.querySelectorAll('#view .scroll')].find(el => el.querySelector('h4'))
+      window.backButton = () => document.querySelector('#toolbar [role=group] > button:first-child')
+      window.forwardButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(2)')
+      window.refreshButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(3)')
+      window.findButton = t => [...document.querySelectorAll('#view button')].find(b => b.innerText.trim() === t)
+      window.submit = text => {
+        input.focus()
+        input.value = text
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      }
+      window.pickSource = id => {
+        const source = document.querySelector('#view select')
+        source.value = id
+        source.dispatchEvent(new Event('change'))
+      }
+      window.countReq = part => window.requests.filter(u => u.includes(part)).length
+      window.rawClick = el => el.click()
+      true
+    `)
+
+    // ——— 首次启动边界与排行榜刷新 ———
+    await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v1 p1")')
+    assert.equal(await js('backButton().disabled'), true)
+    assert.equal(await js('forwardButton().disabled'), true)
+    assert.equal(await js('refreshButton().disabled'), false)
+    assert.equal(await js('refreshButton().getAttribute("aria-label")'), '刷新')
+
+    await js('songs().scrollTop = 800; document.querySelector("#view ul.scroll").scrollTop = 50')
+    const rankBefore = await js('countReq("/rank/song")')
+    await js('window.__state.rankVersion = 2')
+    await click('refreshButton()')
+    await wait('text().includes("榜单 v2 p1") && !refreshButton().disabled && refreshButton().getAttribute("aria-busy") === null')
+    assert.equal(await js('countReq("/rank/song")'), rankBefore + 1, '刷新排行榜确实重新请求了当前页')
+    assert.equal(await js('query().get("boardId")'), 'kg__8888')
+    assert.equal(await js('query().get("page")'), '1')
+    await cap(wc, 'leaderboard-refreshed')
+
+    // ——— 工具栏前进后退与 replace 语义 ———
+    await js('submit("词A")')
+    await wait('location.hash.startsWith("#/search") && query().get("text") === "词A" && text().includes("词A的歌 v1")')
+    assert.equal(await js('backButton().disabled'), false)
+    assert.equal(await js('forwardButton().disabled'), true)
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
+    assert.equal(await js('forwardButton().disabled'), false)
+    await wait('songs().scrollTop === 800 && document.querySelector("#view ul.scroll").scrollTop === 50')
+    await cap(wc, 'leaderboard-restored')
+    await click('forwardButton()')
+    await wait('location.hash.startsWith("#/search") && query().get("text") === "词A" && text().includes("词A的歌 v1")')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/leaderboard")')
+    await click('nav("/setting")')
+    await wait('location.hash.startsWith("#/setting")')
+    assert.equal(await js('forwardButton().disabled'), true, '另开页面后原前进路径失效')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
+
+    // ——— 嵌套搜索：换词、切类型、翻页、进详情后逐级后退/前进 ———
+    await js('submit("词A")')
+    await wait('query().get("text") === "词A" && text().includes("词A的歌 v1")')
+    await click('document.querySelector("#view [role=tab][aria-label=歌单]")')
+    await wait('query().get("type") === "songlist" && text().includes("测试歌单 v1")')
+    await js('[...document.querySelectorAll("#view button")].find(b => b.innerText === "2").click()')
+    await wait('query().get("page") === "2" && text().includes("测试歌单 v1")')
+    await click('document.querySelector("#view h4")')
+    await wait('location.hash.startsWith("#/songList/detail") && text().includes("测试详情 v1")')
+    assert.equal(await js('backButton().disabled'), false)
+    await js('submit("词B")')
+    await wait('location.hash.startsWith("#/search") && query().get("text") === "词B" && query().get("type") === "songlist" && query().get("page") === "1"')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/songList/detail") && text().includes("测试详情 v1")')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/search") && query().get("text") === "词A" && query().get("type") === "songlist" && query().get("page") === "2" && text().includes("测试歌单 v1")')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
+    await wait('songs().scrollTop === 800 && document.querySelector("#view ul.scroll").scrollTop === 50')
+    await cap(wc, 'nested-back-board')
+
+    // ——— 搜索刷新：部分失败、单平台失败保留旧数据、重试与忙碌/竞态 ———
+    await js('submit("刷新词")')
+    await wait('location.hash.startsWith("#/search") && query().get("text") === "刷新词" && query().get("type") === "songlist"')
+    await click('document.querySelector("#view [role=tab][aria-label=歌曲]")')
+    await wait('query().get("type") === "music" && text().includes("刷新词的歌 v1")')
+    await wait('text().includes("部分平台搜索失败，结果可能不完整")')
+    assert.equal(await js('refreshButton().disabled'), false)
+
+    const searchPart = 'all=' + encodeURIComponent('刷新词')
+    const searchCalls = await js(`countReq(${JSON.stringify(searchPart)})`)
+    await js('window.__state.searchVersion = 2')
+    await click('refreshButton()')
+    await wait('text().includes("刷新词的歌 v2") && !refreshButton().disabled')
+    assert.equal(await js(`countReq(${JSON.stringify(searchPart)})`), searchCalls + 1, '刷新聚合搜索会重新请求')
+    await wait('text().includes("部分平台刷新失败，结果可能不完整")')
+    await cap(wc, 'search-refresh-partial')
+
+    await js('pickSource("kw")')
+    await wait('query().get("source") === "kw" && text().includes("刷新词的歌 v2") && !text().includes("部分平台刷新失败")')
+    assert.equal(await js('refreshButton().disabled'), false)
+    let singleCalls = await js(`countReq(${JSON.stringify(searchPart)})`)
+    await js('window.__state.searchVersion = 3')
+    await click('refreshButton()')
+    await wait('text().includes("刷新词的歌 v3") && !refreshButton().disabled')
+    assert.equal(await js(`countReq(${JSON.stringify(searchPart)})`), singleCalls + 1)
+
+    await js('window.__state.failSearch = true')
+    await click('refreshButton()')
+    await wait('text().includes("刷新失败，请稍后重试") && !refreshButton().disabled')
+    assert.equal(await js('text().includes("刷新词的歌 v3")'), true, '刷新全部失败时保留旧列表')
+    await wait('!!findButton("重试")')
+    await cap(wc, 'search-refresh-failed')
+    await js('window.__state.failSearch = false; window.__state.searchVersion = 4')
+    await click('findButton("重试")')
+    await wait('text().includes("刷新词的歌 v4") && !findButton("重试") && !refreshButton().disabled')
+
+    // 忙碌中重复点击只发起一次请求，旧列表保持可见；关闭后立即可重试。
+    singleCalls = await js(`countReq(${JSON.stringify(searchPart)})`)
+    await js('window.__state.searchVersion = 5; window.__state.holdSearch = 1')
+    await click('refreshButton()')
+    await wait('refreshButton().disabled && refreshButton().getAttribute("aria-busy") === "true" && refreshButton().getAttribute("aria-label") === "正在刷新"')
+    assert.equal(await js('text().includes("刷新词的歌 v4")'), true)
+    await js('refreshButton().click()')
+    await delay(150)
+    assert.equal(await js(`countReq(${JSON.stringify(searchPart)})`), singleCalls + 1, '一次刷新期间只接受一次操作')
+    assert.equal(await js('window.__pendingSearch.length'), 1)
+    await js('window.__pendingSearch.shift()()')
+    await wait('text().includes("刷新词的歌 v5") && !refreshButton().disabled && refreshButton().getAttribute("aria-busy") === null')
+    await cap(wc, 'search-refreshed')
+
+    // 刷新中换关键词：旧响应晚到后不得覆盖新查询、提示或忙碌状态。
+    await js('window.__state.searchVersion = 6; window.__state.holdSearch = 1')
+    await click('refreshButton()')
+    await wait('refreshButton().getAttribute("aria-busy") === "true"')
+    await js('window.__state.searchVersion = 7; submit("并发新词")')
+    await wait('query().get("text") === "并发新词" && text().includes("并发新词的歌 v7") && !refreshButton().disabled')
+    await js('window.__pendingSearch.shift()()')
+    await delay(250)
+    assert.equal(await js('query().get("text")'), '并发新词')
+    assert.equal(await js('text().includes("并发新词的歌 v7") && !text().includes("刷新词的歌 v6")'), true, '旧刷新响应不得覆盖新查询')
+    assert.equal(await js('refreshButton().getAttribute("aria-busy") === null && !refreshButton().disabled'), true)
+
+    // 无关键词的搜索空白页禁用刷新。
+    await click('document.querySelector("#toolbar button[aria-label=清空搜索框]")')
+    await wait('location.hash.startsWith("#/search") && !query().get("text")')
+    assert.equal(await js('refreshButton().disabled'), true)
+    assert.equal(await js('refreshButton().getAttribute("aria-label")'), '当前页面无法刷新')
+
+    // ——— 在线歌单列表与详情刷新 ———
+    await click('nav("/songList/list")')
+    await wait('location.hash.startsWith("#/songList/list") && text().includes("测试歌单 v1")')
+    assert.equal(await js('refreshButton().disabled'), false)
+    let listCalls = await js('countReq("wapi.kuwo.cn")')
+    await js('window.__state.songListVersion = 2')
+    await click('refreshButton()')
+    await wait('text().includes("测试歌单 v2") && !refreshButton().disabled')
+    assert.equal(await js('countReq("wapi.kuwo.cn")'), listCalls + 1)
+
+    await js('window.__state.failSongList = true')
+    await click('refreshButton()')
+    await wait('text().includes("刷新失败，请稍后重试") && !refreshButton().disabled')
+    assert.equal(await js('text().includes("测试歌单 v2")'), true, '歌单列表刷新失败时保留旧列表')
+    await js('window.__state.failSongList = false; window.__state.songListVersion = 3')
+    await click('findButton("重试")')
+    await wait('text().includes("测试歌单 v3") && !findButton("重试") && !refreshButton().disabled')
+    await cap(wc, 'songlist-refreshed')
+
+    // 歌单列表第 2 页 → 详情 → 后退回到原页
+    await js('[...document.querySelectorAll("#view button")].find(b => b.innerText === "2").click()')
+    await wait('query().get("page") === "2" && text().includes("测试歌单 v3 p2")')
+    await js('listScroll().scrollTop = 220')
+    await click('[...document.querySelectorAll("#view h4")].find(el => { const r = el.getBoundingClientRect(); return r.top >= 40 && r.bottom <= innerHeight - 90 })')
+    await wait('location.hash.startsWith("#/songList/detail") && query().get("page") === "1" && text().includes("测试详情 v1")')
+    assert.equal(await js('refreshButton().disabled'), false)
+    await wait('text().includes("详情歌曲 v1 1")')
+    let detailCalls = await js('countReq("nplserver.kuwo.cn")')
+    await js('window.__state.detailVersion = 2')
+    await click('refreshButton()')
+    await wait('text().includes("测试详情 v2") && text().includes("详情歌曲 v2 1") && !refreshButton().disabled')
+    assert.equal(await js('countReq("nplserver.kuwo.cn")'), detailCalls + 1)
+
+    await js('window.__state.failDetail = true')
+    await click('refreshButton()')
+    await wait('text().includes("刷新失败，请稍后重试") && !refreshButton().disabled')
+    assert.equal(await js('text().includes("测试详情 v2")'), true, '详情刷新失败时保留旧数据')
+    await js('window.__state.failDetail = false; window.__state.detailVersion = 3')
+    await click('findButton("重试")')
+    await wait('text().includes("测试详情 v3") && text().includes("详情歌曲 v3 1") && !findButton("重试")')
+    await cap(wc, 'songlist-detail-refreshed')
+
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/songList/list") && query().get("page") === "2" && text().includes("测试歌单 v3 p2")')
+    await wait('listScroll().scrollTop === 220')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/search") && !query().get("text")')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
+
+    // 本地列表、下载、设置没有在线可刷新内容。
+    await click('nav("/list")')
+    await wait('location.hash.startsWith("#/list") && document.querySelector("#my-list")')
+    assert.equal(await js('refreshButton().disabled'), true)
+    assert.equal(await js('refreshButton().getAttribute("aria-label")'), '当前页面无法刷新')
+    await click('nav("/setting")')
+    await wait('location.hash.startsWith("#/setting") && document.querySelector("#view")')
+    assert.equal(await js('refreshButton().disabled'), true)
+    await delay(1200)
+  }
+  require('../dist/main.js')
+}

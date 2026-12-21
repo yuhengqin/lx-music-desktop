@@ -319,6 +319,8 @@ if (!process.versions.electron) {
       await wait('likedView()?.innerText.includes("登录网易云音乐")')
       await js('likedView().querySelector("header button").click()')
       await wait('cloudRows().length === 1 && !document.querySelector("[role=dialog]")', 11000)
+      assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").disabled'), false)
+      assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").getAttribute("aria-label")'), await js('i18n.t("refresh")'))
       await js('findText("心动播放").click()')
       await wait('likesBtn()?.ariaPressed === "true" && songId() === "wy_1" && out.length')
       for (const [name, selector] of [
@@ -362,8 +364,9 @@ if (!process.versions.electron) {
       await js('document.querySelector("[data-lx-modal] footer button").click()')
       await wait('!document.querySelector("[data-lx-modal]")')
       fail = 'readLikes'
-      await js('findText("刷新红心").click()')
+      await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").click()')
       await wait('likedView().innerText.includes(i18n.t("heart_business")) && cloudRows().length === 2')
+      assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").disabled'), false)
       fail = ''
       likes.splice(0, likes.length, ...Array.from({ length: 12 }, (_, i) => i + 3))
       await js('findText("刷新红心").click()')
@@ -386,6 +389,8 @@ if (!process.versions.electron) {
       await wait('findText("退出登录")')
       await js('findText("退出登录").click()')
       await wait('!likesBtn() && !cloudRows().length && likedView().innerText.includes("登录网易云音乐")')
+      assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").disabled'), true)
+      assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").getAttribute("aria-label")'), await js('i18n.t("nav__refresh_unavailable")'))
       console.log('PASS NetEase likes, independent local favorites, failed write, refresh, playback and logout')
       return
     }

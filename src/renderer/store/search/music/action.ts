@@ -21,6 +21,19 @@ interface SearchResult {
   source: LX.OnlineSource
 }
 
+export type SearchOutcomeStatus = 'success' | 'partial' | 'failed' | 'stale'
+
+export interface SearchOutcome {
+  status: SearchOutcomeStatus
+  list: LX.Music.MusicInfo[]
+  failedSources?: LX.OnlineSource[]
+}
+
+export interface SearchRequestOptions {
+  /** 强制刷新：不使用同条件缓存，也不在开始时覆盖可见列表。 */
+  force?: boolean
+}
+
 
 /**
  * 按搜索关键词重新排序列表
@@ -101,44 +114,86 @@ export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
   return []
 }
 
-export const search = async(text: string, page: number, sourceId: LX.OnlineSource | 'all'): Promise<LX.Music.MusicInfo[]> => {
-  const listInfo = listInfos[sourceId]
-  if (!text) return resetListInfo(sourceId)
+const failRequest = (sourceId: LX.OnlineSource | 'all', key: string, force: boolean): SearchOutcome => {
+  const listInfo = listInfos[sourceId]!
+  if (force) {
+    // 刷新失败时保留同一查询的旧列表与分页；原本没有可用数据才显示加载失败。
+    if (!listInfo.list.length) {
+      listInfo.groups = undefined
+      listInfo.noItemLabel = window.i18n.t('list__load_failed')
+    }
+  } else {
+    resetListInfo(sourceId)
+    listInfo.key = key
+    listInfo.noItemLabel = window.i18n.t('list__load_failed')
+  }
+  return { status: 'failed', list: [], failedSources: [sourceId as LX.OnlineSource] }
+}
+
+let requestSequence = 0
+const latestRequest: Partial<Record<LX.OnlineSource | 'all', number>> = {}
+
+export const searchWithOutcome = async(
+  text: string,
+  page: number,
+  sourceId: LX.OnlineSource | 'all',
+  options: SearchRequestOptions = {},
+): Promise<SearchOutcome> => {
+  const listInfo = listInfos[sourceId]!
+  const requestId = ++requestSequence
+  latestRequest[sourceId] = requestId
+  if (!text) return { status: 'success', list: resetListInfo(sourceId) }
   const key = `${page}__${text}`
+  const force = !!options.force
   if (sourceId == 'all') {
-    listInfo!.noItemLabel = window.i18n.t('list__loading')
-    listInfo!.key = key
-    let task = []
+    if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
+    listInfo.key = key
+    interface SourceTask { source: LX.OnlineSource, ok: boolean, data?: SearchResult }
+    const task: Array<Promise<SourceTask>> = []
     for (const source of sources) {
       if (source == 'all') continue
-      task.push((music[source]?.musicSearch.search(text, page, listInfos.all.limit) ?? Promise.reject(new Error('source not found: ' + source))).catch((error: any) => {
-        console.log(error)
-        return {
-          allPage: 1,
-          limit: 30,
-          list: [],
-          source,
-          total: 0,
+      task.push((async(): Promise<SourceTask> => {
+        try {
+          const data = await music[source]?.musicSearch.search(text, page, listInfo.limit)
+          if (!data || !Array.isArray(data.list)) throw new Error('invalid search result: ' + source)
+          return { source, ok: true, data: { ...data, source } }
+        } catch (error) {
+          console.log(error)
+          return { source, ok: false }
         }
-      }))
+      })())
     }
-    return Promise.all(task).then((results: SearchResult[]) => {
-      if (key != listInfo!.key) return []
-      return setLists(results, page, text)
-    })
+    const results = await Promise.all(task)
+    if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
+    const success = results.filter(item => item.ok).map(item => item.data!)
+    const failedSources = results.filter(item => !item.ok).map(item => item.source)
+    const hasResult = success.some(item => item.list.length > 0)
+    if (failedSources.length && !hasResult) return failRequest(sourceId, key, force)
+    const list = setLists(success, page, text)
+    if (failedSources.length) return { status: 'partial', list, failedSources }
+    return { status: 'success', list }
   } else {
-    if (listInfo?.key == key && listInfo?.list.length) return listInfo?.list
-    listInfo!.noItemLabel = window.i18n.t('list__loading')
-    listInfo!.key = key
-    return music[sourceId].musicSearch.search(text, page, listInfo!.limit).then((data: SearchResult) => {
-      if (key != listInfo!.key) return []
-      return setList(data, page, text)
-    }).catch((error: any) => {
-      resetListInfo(sourceId)
-      listInfo!.noItemLabel = window.i18n.t('list__load_failed')
+    if (!force && listInfo?.key == key && listInfo?.list.length) return { status: 'success', list: listInfo.list }
+    if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
+    listInfo.key = key
+    try {
+      const data = await music[sourceId].musicSearch.search(text, page, listInfo.limit)
+      if (!data || !Array.isArray(data.list)) throw new Error('invalid search result: ' + sourceId)
+      if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
+      return { status: 'success', list: setList({ ...data, source: sourceId }, page, text) }
+    } catch (error) {
+      if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
       console.log(error)
-      throw error
-    })
+      return failRequest(sourceId, key, force)
+    }
   }
 }
 
+export const search = async(
+  text: string,
+  page: number,
+  sourceId: LX.OnlineSource | 'all',
+  options: SearchRequestOptions = {},
+): Promise<LX.Music.MusicInfo[]> => {
+  return (await searchWithOutcome(text, page, sourceId, options)).list
+}

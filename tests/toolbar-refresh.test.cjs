@@ -1,0 +1,309 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+
+const ctrl = {
+  musicSearch: {},
+  songlistSearch: {},
+  songlistList: {},
+  songlistDetail: {},
+  boards: {},
+  boardList: {},
+}
+const fail = async() => { throw new Error('offline') }
+const callCount = {}
+const track = (name, fn) => (...args) => {
+  callCount[name] = (callCount[name] ?? 0) + 1
+  return fn(...args)
+}
+const makeSdk = () => {
+  const sdk = { sources: ['kw', 'kg'].map(id => ({ id })) }
+  for (const id of ['kw', 'kg']) {
+    sdk[id] = {
+      musicSearch: { search: (...args) => ctrl.musicSearch[id](...args) },
+      songList: {
+        search: (...args) => ctrl.songlistSearch[id](...args),
+        getList: (...args) => ctrl.songlistList[id](...args),
+        getListDetail: (...args) => ctrl.songlistDetail[id](...args),
+      },
+      leaderboard: {
+        getBoards: (...args) => ctrl.boards[id](...args),
+        getList: (...args) => ctrl.boardList[id](...args),
+      },
+    }
+  }
+  return sdk
+}
+stub('@renderer/utils/musicSdk', makeSdk())
+stub('@renderer/utils', { ...require('@common/utils/tools'), deduplicationList: list => list })
+global.window = { i18n: { t: key => key } }
+
+const music = require('@renderer/store/search/music')
+const songlistSearch = require('@renderer/store/search/songlist')
+const leaderboard = require('@renderer/store/leaderboard/action')
+const leaderboardState = require('@renderer/store/leaderboard/state')
+const songList = require('@renderer/store/songList/action')
+const songListState = require('@renderer/store/songList/state')
+
+const musicHit = (source, id, name = source + ' 曲 ' + id) => ({
+  name, singer: '歌手' + id, source, songmid: id, albumName: '专辑' + id, interval: '03:00', types: [], _types: {}, versionHints: [],
+})
+const musicResult = (source, list, total = 60, limit = 30) => ({ source, list, total, limit, allPage: Math.max(1, Math.ceil(total / limit)) })
+const listItem = (id, source = 'kw') => ({ id: String(id), name: '歌单' + id, author: '作者', img: '', source, play_count: '1', desc: '' })
+const songlistResult = (source, list, total = 36, limit = 18) => ({ source, list, total, limit })
+const boardInfo = (source) => ({ source, list: [{ id: source + '__1', name: '榜单一', bangid: '1' }, { id: source + '__2', name: '榜单二', bangid: '2' }] })
+const boardDetail = (source, id, list) => ({ source, list, total: 100, limit: 30, page: 1 })
+
+const deferred = () => {
+  let resolve, reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+const resetMusic = source => {
+  music.resetListInfo(source)
+  music.listInfos[source].key = null
+}
+const resetSonglistSearch = source => {
+  songlistSearch.resetListInfo(source)
+  songlistSearch.listInfos[source].key = null
+}
+
+test('聚合搜索严格区分成功、部分失败、全部失败与成功空结果', async() => {
+  resetMusic('all')
+  ctrl.musicSearch.kw = async() => musicResult('kw', [musicHit('kw', 1)])
+  ctrl.musicSearch.kg = async() => musicResult('kg', [musicHit('kg', 2)])
+
+  let outcome = await music.searchWithOutcome('测试', 1, 'all')
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.list.length, 2)
+
+  ctrl.musicSearch.kg = fail
+  ctrl.musicSearch.kw = async() => musicResult('kw', [musicHit('kw', 3)])
+  outcome = await music.searchWithOutcome('测试', 1, 'all', { force: true })
+  assert.equal(outcome.status, 'partial')
+  assert.deepEqual(outcome.failedSources, ['kg'])
+  assert.deepEqual(outcome.list.map(song => song.id), ['kw_3'])
+  assert.equal(music.listInfos.all.noItemLabel, '')
+
+  ctrl.musicSearch.kw = fail
+  ctrl.musicSearch.kg = fail
+  const oldList = music.listInfos.all.list
+  const oldPage = music.listInfos.all.page
+  const oldTotal = music.listInfos.all.total
+  outcome = await music.searchWithOutcome('测试', 1, 'all', { force: true })
+  assert.equal(outcome.status, 'failed')
+  assert.equal(music.listInfos.all.list, oldList, '全部失败时保留当前查询的旧列表')
+  assert.equal(music.listInfos.all.page, oldPage)
+  assert.equal(music.listInfos.all.total, oldTotal)
+  assert.notEqual(music.listInfos.all.noItemLabel, 'no_item')
+
+  // 有来源失败且其余来源成功但为空，也是刷新失败，不显示无匹配。
+  ctrl.musicSearch.kw = async() => musicResult('kw', [], 0)
+  ctrl.musicSearch.kg = fail
+  outcome = await music.searchWithOutcome('测试', 1, 'all', { force: true })
+  assert.equal(outcome.status, 'failed')
+  assert.equal(music.listInfos.all.list, oldList)
+
+  ctrl.musicSearch.kw = async() => musicResult('kw', [], 0)
+  ctrl.musicSearch.kg = async() => musicResult('kg', [], 0)
+  outcome = await music.searchWithOutcome('空查询', 1, 'all')
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.list.length, 0)
+  assert.equal(music.listInfos.all.noItemLabel, 'no_item')
+})
+
+test('单平台搜索结果命中缓存，强制刷新会重新请求并在失败时保留旧数据', async() => {
+  resetMusic('kw')
+  let calls = 0
+  let version = 1
+  ctrl.musicSearch.kw = async() => { calls++; return musicResult('kw', [musicHit('kw', version++)], 60, 30) }
+  let outcome = await music.searchWithOutcome('单平台', 1, 'kw')
+  assert.equal(outcome.status, 'success')
+  assert.equal(calls, 1)
+  outcome = await music.searchWithOutcome('单平台', 1, 'kw')
+  assert.equal(outcome.status, 'success')
+  assert.equal(calls, 1, '普通同条件查询命中缓存')
+  outcome = await music.searchWithOutcome('单平台', 1, 'kw', { force: true })
+  assert.equal(calls, 2)
+  assert.equal(outcome.list[0].id, 'kw_2')
+
+  const oldList = music.listInfos.kw.list
+  ctrl.musicSearch.kw = fail
+  outcome = await music.searchWithOutcome('单平台', 1, 'kw', { force: true })
+  assert.equal(outcome.status, 'failed')
+  assert.equal(music.listInfos.kw.list, oldList)
+  assert.equal(music.listInfos.kw.page, 1)
+  assert.equal(music.listInfos.kw.noItemLabel, '')
+
+  resetMusic('kw')
+  outcome = await music.searchWithOutcome('没有缓存', 1, 'kw', { force: true })
+  assert.equal(outcome.status, 'failed')
+  assert.equal(music.listInfos.kw.noItemLabel, 'list__load_failed')
+  assert.notEqual(music.listInfos.kw.noItemLabel, 'no_item')
+})
+
+test('同一查询的并发请求只让最后一次写入，旧响应返回 stale', async() => {
+  resetMusic('all')
+  const first = deferred()
+  const second = deferred()
+  const queue = [first, second]
+  ctrl.musicSearch.kw = async() => (await queue.shift().promise)
+  ctrl.musicSearch.kg = async() => musicResult('kg', [])
+
+  const a = music.searchWithOutcome('并发', 1, 'all')
+  const b = music.searchWithOutcome('并发', 1, 'all')
+  second.resolve(musicResult('kw', [musicHit('kw', 22)]))
+  const outcomeB = await b
+  assert.equal(outcomeB.status, 'success')
+  assert.deepEqual(music.listInfos.all.list.map(song => song.id), ['kw_22'])
+  first.resolve(musicResult('kw', [musicHit('kw', 11)]))
+  const outcomeA = await a
+  assert.equal(outcomeA.status, 'stale')
+  assert.deepEqual(music.listInfos.all.list.map(song => song.id), ['kw_22'])
+})
+
+test('歌单聚合刷新不再被旧分页上限跳过来源，并记录部分失败', async() => {
+  resetSonglistSearch('all')
+  ctrl.songlistSearch.kw = async() => songlistResult('kw', [listItem(1)])
+  ctrl.songlistSearch.kg = async() => songlistResult('kg', [], 0)
+  let outcome = await songlistSearch.searchWithOutcome('歌单', 1, 'all')
+  assert.equal(outcome.status, 'success')
+
+  let kwCalls = 0
+  let kgCalls = 0
+  ctrl.songlistSearch.kw = async() => { kwCalls++; return songlistResult('kw', [listItem(2)]) }
+  ctrl.songlistSearch.kg = async() => { kgCalls++; return songlistResult('kg', [listItem(3)]) }
+  outcome = await songlistSearch.searchWithOutcome('歌单', 2, 'all')
+  assert.equal(outcome.status, 'success')
+  assert.equal(kgCalls, 0, '普通翻页沿用旧上限')
+  assert.equal(kwCalls, 1)
+  kwCalls = 0
+  kgCalls = 0
+  outcome = await songlistSearch.searchWithOutcome('歌单', 2, 'all', { force: true })
+  assert.equal(outcome.status, 'success')
+  assert.equal(kwCalls, 1)
+  assert.equal(kgCalls, 1, '强制刷新重新请求此前已无下一页的来源')
+
+  ctrl.songlistSearch.kg = fail
+  outcome = await songlistSearch.searchWithOutcome('歌单', 2, 'all', { force: true })
+  assert.equal(outcome.status, 'partial')
+  assert.deepEqual(outcome.failedSources, ['kg'])
+  assert.ok(outcome.list.length > 0)
+})
+
+test('排行榜目录重新获取且详情缓存可被刷新绕过，旧请求不覆盖新页', async() => {
+  leaderboard.clearListDetail()
+  let boardCalls = 0
+  ctrl.boards.kw = async() => { boardCalls++; return boardInfo('kw') }
+  let listCalls = 0
+  ctrl.boardList.kw = async() => { listCalls++; return boardDetail('kw', 'kw__1', [musicHit('kw', 1)]) }
+
+  await leaderboard.getAndSetListDetail('kw__1', 1)
+  assert.equal(leaderboardState.listDetailInfo.list.length, 1)
+  assert.equal(listCalls, 1)
+  await leaderboard.getAndSetListDetail('kw__1', 1)
+  assert.equal(listCalls, 1, '普通同页命中缓存')
+
+  const refreshed = await leaderboard.getListDetail('kw__1', 1, true)
+  assert.equal(listCalls, 2, '刷新绕过缓存')
+  assert.equal(refreshed.list.length, 1)
+
+  const boards = await leaderboard.getBoardsList('kw')
+  assert.equal(boardCalls, 1)
+  assert.deepEqual(boards.list.map(item => item.id), ['kw__1', 'kw__2'])
+
+  // 先发出的第 2 页如果晚于第 3 页返回，不能再写回列表或缓存。
+  const old = deferred()
+  const latest = deferred()
+  const queue = [old, latest]
+  ctrl.boardList.kw = async() => (await queue.shift().promise)
+  const first = leaderboard.getAndSetListDetail('kw__1', 2)
+  const second = leaderboard.getAndSetListDetail('kw__1', 3)
+  latest.resolve(boardDetail('kw', 'kw__1', [musicHit('kw', 3)]))
+  assert.equal(await second, true)
+  assert.equal(leaderboardState.listDetailInfo.page, 3)
+  old.resolve(boardDetail('kw', 'kw__1', [musicHit('kw', 2)]))
+  assert.equal(await first, false)
+  assert.equal(leaderboardState.listDetailInfo.page, 3)
+  assert.equal(leaderboardState.listDetailInfo.list[0].id, 'kw_3')
+})
+
+test('在线歌单列表刷新绕过缓存并在失败时保留旧列表，普通失败显示加载失败', async() => {
+  songList.clearList()
+  songListState.listInfo.key = ''
+  let calls = 0
+  let version = 1
+  ctrl.songlistList.kw = async() => {
+    calls++
+    return { source: 'kw', list: [listItem(version++)], total: 36, limit: 36 }
+  }
+  const listArgs = ['kw', '', 'new', 1]
+  let status = await songList.getAndSetList(...listArgs)
+  assert.equal(status, 'success')
+  assert.equal(calls, 1)
+  status = await songList.getAndSetList(...listArgs)
+  assert.equal(status, 'success')
+  assert.equal(calls, 1, '普通同条件命中缓存')
+
+  status = await songList.getAndSetList(...listArgs, true)
+  assert.equal(status, 'success')
+  assert.equal(calls, 2, '刷新重新请求')
+  assert.equal(songListState.listInfo.list[0].id, '2')
+
+  const oldList = songListState.listInfo.list
+  const oldPage = songListState.listInfo.page
+  ctrl.songlistList.kw = fail
+  status = await songList.getAndSetList(...listArgs, true)
+  assert.equal(status, 'failed')
+  assert.equal(songListState.listInfo.list, oldList)
+  assert.equal(songListState.listInfo.page, oldPage)
+  assert.equal(songListState.listInfo.noItemLabel, '')
+
+  songList.clearList()
+  songListState.listInfo.key = ''
+  status = await songList.getAndSetList('kw', '', 'hot', 1)
+  assert.equal(status, 'failed')
+  assert.equal(songListState.listInfo.list.length, 0)
+  assert.equal(songListState.listInfo.noItemLabel, 'list__load_failed')
+})
+
+test('在线歌单详情强制刷新与顺序校验', async() => {
+  songList.clearListDetail()
+  let calls = 0
+  ctrl.songlistDetail.kw = async() => {
+    calls++
+    return { source: 'kw', list: [musicHit('kw', calls)], total: 1, limit: 30, info: { name: '详情' } }
+  }
+  let status = await songList.getAndSetListDetail('66', 'kw', 1)
+  assert.equal(status, 'success')
+  assert.equal(songListState.listDetailInfo.info.name, '详情')
+  assert.equal(calls, 1)
+
+  status = await songList.getAndSetListDetail('66', 'kw', 1, true)
+  assert.equal(status, 'success')
+  assert.equal(calls, 2, '刷新绕过缓存')
+
+  const oldList = songListState.listDetailInfo.list
+  const oldInfo = songListState.listDetailInfo.info
+  ctrl.songlistDetail.kw = fail
+  status = await songList.getAndSetListDetail('66', 'kw', 1, true)
+  assert.equal(status, 'failed')
+  assert.equal(songListState.listDetailInfo.list, oldList)
+  assert.equal(songListState.listDetailInfo.info, oldInfo)
+
+  const old = deferred()
+  const latest = deferred()
+  const queue = [old, latest]
+  ctrl.songlistDetail.kw = async() => (await queue.shift().promise)
+  const first = songList.getAndSetListDetail('66', 'kw', 2)
+  const second = songList.getAndSetListDetail('66', 'kw', 3)
+  latest.resolve({ source: 'kw', list: [musicHit('kw', 33)], total: 100, limit: 30, info: { name: '新页' } })
+  assert.equal(await second, 'success')
+  assert.equal(songListState.listDetailInfo.page, 3)
+  old.resolve({ source: 'kw', list: [musicHit('kw', 22)], total: 100, limit: 30, info: { name: '旧页' } })
+  assert.equal(await first, 'stale')
+  assert.equal(songListState.listDetailInfo.page, 3)
+  assert.equal(songListState.listDetailInfo.list[0].id, 'kw_33')
+})

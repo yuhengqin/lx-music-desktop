@@ -21,6 +21,7 @@
 import { watch } from '@common/utils/vueTools'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 import useList, { type SearchSource } from './useList'
+import { useRefreshHandler } from '@renderer/utils/refreshView'
 
 interface Props {
   sourceId: SearchSource
@@ -36,13 +37,22 @@ const {
   listRef,
   listInfo,
   results,
+  loading,
+  refreshing,
   selectSource,
   search,
+  refresh,
   handlePlayList,
 } = useList()
 
+useRefreshHandler({
+  can: () => !!props.text,
+  busy: () => loading.value || refreshing.value,
+  run: async() => { await refresh(props.text, props.sourceId, props.page) },
+})
+
 watch(() => [props.text, props.sourceId, props.page], () => {
-  void search(props.text, props.sourceId, props.page)
+  search(props.text, props.sourceId, props.page).catch(error => { console.warn('搜索列表加载失败', error) })
 }, {
   immediate: true,
 })

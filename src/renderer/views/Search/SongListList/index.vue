@@ -8,6 +8,7 @@
 import { watch } from '@common/utils/vueTools'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 import useList, { type SearchSource } from './useList'
+import { useRefreshHandler } from '@renderer/utils/refreshView'
 import SongList from '@renderer/views/songList/List/components/SongList.vue'
 
 interface Props {
@@ -23,11 +24,20 @@ const route = useRoute()
 const {
   listRef,
   listInfo,
+  loading,
+  refreshing,
   search,
+  refresh,
 } = useList()
 
+useRefreshHandler({
+  can: () => !!props.text,
+  busy: () => loading.value || refreshing.value,
+  run: async() => { await refresh(props.text, props.sourceId, props.page) },
+})
+
 watch(() => [props.text, props.sourceId, props.page], () => {
-  void search(props.text, props.sourceId, props.page)
+  search(props.text, props.sourceId, props.page).catch(error => { console.warn('歌单搜索加载失败', error) })
 }, {
   immediate: true,
 })

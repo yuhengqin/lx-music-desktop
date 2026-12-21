@@ -31,6 +31,7 @@
         </base-btn>
       </div>
     </div>
+    <refresh-notice v-if="notice" :notice="notice" :class="$style.notice" @retry="handleRetry" />
     <div :class="$style.list">
       <material-online-list
         ref="listRef"
@@ -50,6 +51,8 @@
 import { startHeart } from '@renderer/core/player/heartMode'
 import { preparing } from '@renderer/store/heartMode/state'
 import { computed, watch } from '@common/utils/vueTools'
+import { useRefreshHandler, runRefresh } from '@renderer/utils/refreshView'
+import RefreshNotice from '@renderer/components/common/RefreshNotice.vue'
 import { sources as songListSources } from '@renderer/store/songList/state'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 import { addSongListDetail, playSongListDetail } from './action'
@@ -73,6 +76,7 @@ const verifyQueryParams = function(to: any, from: any, next: (route?: { path: st
 
 
 export default {
+  components: { RefreshNotice },
   beforeRouteEnter: verifyQueryParams,
   beforeRouteUpdate: verifyQueryParams,
   setup() {
@@ -82,9 +86,23 @@ export default {
     const {
       listRef,
       listDetailInfo,
+      loading,
+      refreshing,
+      feedback,
       getListData,
+      refresh,
       handlePlayList,
     } = useList()
+
+    const notice = computed(() => feedback.value
+      ? { text: window.i18n.t('refresh__failed'), kind: feedback.value.kind, retry: feedback.value.retry }
+      : null)
+    const handleRetry = () => { runRefresh().catch(error => { console.warn('刷新失败', error) }) }
+    useRefreshHandler({
+      can: () => !!(route.query.source && route.query.id),
+      busy: () => loading.value || refreshing.value,
+      run: async() => { await refresh(route.query.source as LX.OnlineSource, String(route.query.id), Number(route.query.page) || 1) },
+    })
 
     const source = computed(() => route.query.source as LX.OnlineSource)
     const id = computed(() => typeof route.query.id === 'string' ? route.query.id : '')
@@ -93,7 +111,7 @@ export default {
       return Number.isFinite(value) && value > 0 ? value : 1
     })
     const picUrl = computed(() => typeof route.query.picUrl === 'string' ? route.query.picUrl : '')
-    const refresh = computed(() => route.query.refresh === 'true')
+    const forceRefresh = computed(() => route.query.refresh === 'true')
 
     const togglePage = (page: number) => {
       void router.replace({
@@ -107,9 +125,9 @@ export default {
 
     useKeyBack()
 
-    watch([source, id, page, refresh], ([_source, _id, _page, _refresh]) => {
+    watch([source, id, page, forceRefresh], ([_source, _id, _page, _force]) => {
       if (!_source || !_id) return
-      void getListData(_source, _id, _page, _refresh)
+      getListData(_source, _id, _page, _force).catch(error => { console.warn('歌单详情加载失败', error) })
     }, {
       immediate: true,
     })
@@ -122,6 +140,8 @@ export default {
       refresh,
       listDetailInfo,
       listRef,
+      notice,
+      handleRetry,
       togglePage,
       startHeart,
       preparing,
@@ -213,6 +233,11 @@ export default {
       border-bottom-right-radius: 4px;
     }
   }
+}
+
+.notice {
+  flex: none;
+  margin: 0 15px 6px;
 }
 
 .list {

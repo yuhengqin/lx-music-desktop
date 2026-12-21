@@ -30,6 +30,7 @@ import { preparing } from '@renderer/store/heartMode/state'
 import { startHeart } from '@renderer/core/player/heartMode'
 import { playList } from '@renderer/core/player/action'
 import { setTempList } from '@renderer/store/list/action'
+import { useRefreshHandler } from '@renderer/utils/refreshView'
 
 defineEmits(['show-menu'])
 const t = useI18n()
@@ -41,6 +42,12 @@ onMounted(() => {
   void loadLikes()
 })
 onBeforeUnmount(() => { viewingLikes.value = false })
+
+useRefreshHandler({
+  can: () => account.value.ready,
+  busy: () => loadingLikes.value || !!savingLike.value || accountBusy.value,
+  run: async() => { await loadLikes() },
+})
 
 const status = computed(() => {
   if (accountBusy.value || loadingLikes.value || savingLike.value) return t('likes_syncing')

@@ -24,9 +24,9 @@
 
 <script>
 import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
-import { nextTick, watch, shallowReactive, ref } from '@common/utils/vueTools'
+import { nextTick, onBeforeUnmount, watch, shallowReactive, ref } from '@common/utils/vueTools'
 import { getBoardsList, setBoard } from '@renderer/store/leaderboard/action'
-import { boards } from '@renderer/store/leaderboard/state'
+import { boardListLoading, boards } from '@renderer/store/leaderboard/state'
 import useMenu from './useMenu'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 
@@ -94,14 +94,17 @@ watch(() => props.source, async(source) => {
   const current = ++loadId
   let boardList = boards[source]
   if (boardList == null) {
+    boardListLoading.value = true
     try {
       boardList = await getBoardsList(source)
     } catch (error) {
       console.log(error)
+      if (current === loadId) boardListLoading.value = false
       return
     }
     if (current !== loadId || props.source !== source) return
     setBoard(boardList, source)
+    boardListLoading.value = false
   }
   list.splice(0, list.length, ...boardList.list)
   const hasBoard = boardList.list.some(item => item.id === props.boardId)
@@ -123,6 +126,16 @@ watch(() => props.source, async(source) => {
   }
 }, {
   immediate: true,
+})
+
+watch(() => boards[props.source], boardList => {
+  if (!boardList) return
+  list.splice(0, list.length, ...boardList.list)
+})
+
+onBeforeUnmount(() => {
+  loadId++
+  boardListLoading.value = false
 })
 
 defineExpose({ hideMenu: handleMenuClick })

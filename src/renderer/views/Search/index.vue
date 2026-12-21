@@ -8,6 +8,7 @@
           <option v-for="id in sources" :key="id" :value="id" @keydown.stop>{{ sourceNames[id] }}</option>
         </select>
       </label>
+      <refresh-notice v-if="notice" :notice="notice" :class="$style.headerNotice" @retry="handleRetry" />
     </div>
     <div :class="$style.main">
       <song-list-list v-if="searchType == 'songlist'" v-show="text" :page="page" :source-id="source" :text="text" />
@@ -24,6 +25,9 @@ import { getSearchSetting, setSearchSetting } from '@renderer/utils/data'
 import { sources as searchSources } from '@renderer/store/search/music'
 import { computed } from '@common/utils/vueTools'
 import { sourceNames } from '@renderer/store'
+import { searchRefreshNotice } from '@renderer/store/search/state'
+import { runRefresh } from '@renderer/utils/refreshView'
+import RefreshNotice from '@renderer/components/common/RefreshNotice.vue'
 
 import MusicList from './MusicList/index.vue'
 import SongListList from './SongListList/index.vue'
@@ -67,6 +71,7 @@ export default {
     MusicList,
     SongListList,
     BlankView,
+    RefreshNotice,
   },
   beforeRouteEnter: verifyQueryParams,
   beforeRouteUpdate: verifyQueryParams,
@@ -84,6 +89,14 @@ export default {
       return Number.isFinite(value) && value > 0 ? value : 1
     })
     const text = computed(() => typeof route.query.text === 'string' ? route.query.text : '')
+    const notice = computed(() => {
+      const kind = searchRefreshNotice.value
+      if (!kind) return null
+      if (kind === 'load-partial') return { text: window.i18n.t('search__partial_failed'), kind: 'partial', retry: false }
+      if (kind === 'refresh-partial') return { text: window.i18n.t('search__refresh_partial'), kind: 'partial', retry: false }
+      return { text: window.i18n.t('refresh__failed'), kind: 'failed', retry: true }
+    })
+    const handleRetry = () => { void runRefresh() }
 
     const handleSourceChange = (id) => {
       void router.replace({
@@ -123,6 +136,8 @@ export default {
       handleTypeChange,
       page,
       text,
+      notice,
+      handleRetry,
     }
   },
 }
@@ -141,6 +156,13 @@ export default {
   display: flex;
   flex-flow: row nowrap;
   align-items: center;
+}
+
+.headerNotice {
+  margin-left: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
 }
 
 .source {

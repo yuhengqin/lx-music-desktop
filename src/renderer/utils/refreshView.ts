@@ -12,7 +12,6 @@ interface ActiveRefreshHandler {
 }
 
 const active = shallowRef<ActiveRefreshHandler | null>(null)
-const running = shallowRef(false)
 
 const evaluate = (value: boolean | (() => boolean)) => typeof value === 'function' ? value() : value
 
@@ -22,7 +21,7 @@ export const refreshViewState = computed(() => {
   return {
     registered: true,
     can: !!evaluate(item.handler.can),
-    busy: running.value || !!evaluate(item.handler.busy),
+    busy: !!evaluate(item.handler.busy),
   }
 })
 
@@ -39,12 +38,8 @@ export const useRefreshHandler = (handler: RefreshHandler) => {
 
 export const runRefresh = async() => {
   const item = active.value
-  if (!item || running.value) return
+  if (!item) return
   if (!evaluate(item.handler.can) || evaluate(item.handler.busy)) return
-  running.value = true
-  try {
-    await item.handler.run()
-  } finally {
-    running.value = false
-  }
+  // 忙碌状态由具体处理器同步置位并随查询失效而结束，旧刷新不会锁住新查询。
+  await item.handler.run()
 }

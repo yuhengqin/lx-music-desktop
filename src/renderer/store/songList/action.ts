@@ -81,43 +81,62 @@ export const getTags = async<T extends LX.OnlineSource>(source: T) => {
 }
 
 
+let listRequestSequence = 0
+let detailRequestSequence = 0
+
 /**
  * 获取歌单列表
  * @param source 歌单源
  * @param tabId 类型id
  * @param sortId 排序
  * @param page 页数
- * @param isRefresh 是否跳过缓存
+ * @param isRefresh 是否跳过缓存并以刷新方式保留旧数据
  * @returns
  */
-export const getAndSetList = async(source: LX.OnlineSource, tabId: string, sortId: string, page: number, isRefresh = false) => {
+export const getAndSetList = async(
+  source: LX.OnlineSource,
+  tabId: string,
+  sortId: string,
+  page: number,
+  isRefresh = false,
+): Promise<'success' | 'stale' | 'failed'> => {
   // let source = rootState.setting.songList.source
   // let tabId = rootState.setting.songList.tagInfo.id
   // let sortId = rootState.setting.songList.sortId
   // console.log(sortId)
   let key = `slist__${source}__${sortId}__${tabId}__${page}`
+  const requestId = ++listRequestSequence
   // if (state.list.list.length && state.list.key == key) return
   if (!isRefresh) {
-    if (listInfo.key == key && listInfo.list.length) return
+    if (listInfo.key == key && listInfo.list.length) return 'success'
     if (cache.has(key)) {
       listInfo.key = key
       setList(cache.get(key), tabId, sortId, page)
-      return
+      return 'success'
     }
   }
-  listInfo.noItemLabel = window.i18n.t('list__loading')
+  if (!isRefresh) listInfo.noItemLabel = window.i18n.t('list__loading')
   listInfo.key = key
   // clearList()
-  return musicSdk[source]?.songList.getList(sortId, tabId, page).then((result: ListInfo) => {
+  try {
+    const result = await musicSdk[source]?.songList.getList(sortId, tabId, page)
+    if (!result || !Array.isArray(result.list)) throw new Error('invalid song list: ' + source)
+    if (requestId != listRequestSequence) return 'stale'
     cache.set(key, result)
-    if (key != listInfo.key) return
     setList(result, tabId, sortId, page)
-  }).catch((error: any) => {
-    clearList()
-    listInfo.noItemLabel = window.i18n.t('list__load_failed')
+    return 'success'
+  } catch (error) {
+    if (requestId != listRequestSequence) return 'stale'
     console.log(error)
-    throw error
-  })
+    if (isRefresh) {
+      if (!listInfo.list.length) listInfo.noItemLabel = window.i18n.t('list__load_failed')
+    } else {
+      clearList()
+      listInfo.key = key
+      listInfo.noItemLabel = window.i18n.t('list__load_failed')
+    }
+    return 'failed'
+  }
 }
 
 /**
@@ -127,13 +146,19 @@ export const getAndSetList = async(source: LX.OnlineSource, tabId: string, sortI
  * @param isRefresh 是否跳过缓存
  * @returns
  */
-export const getListDetail = async(id: string, source: LX.OnlineSource, page: number, isRefresh = false): Promise<ListDetailInfo> => {
+export const getListDetail = async(
+  id: string,
+  source: LX.OnlineSource,
+  page: number,
+  isRefresh = false,
+  canCommit: () => boolean = () => true,
+): Promise<ListDetailInfo> => {
   let key = `sdetail__${source}__${id}__${page}`
   if (!isRefresh && cache.has(key)) return cache.get(key)
 
   return musicSdk[source]?.songList.getListDetail(id, page).then((result: ListDetailInfo) => {
     result.list = markRawList(deduplicationList(result.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
-    cache.set(key, result)
+    if (canCommit()) cache.set(key, result)
     return result
   })
 }
@@ -180,26 +205,42 @@ export const getListDetailAll = async(id: string, source: LX.OnlineSource, isRef
  * 获取并设置歌单内单页歌曲
  * @param id 歌单id
  * @param source 歌单源
- * @param isRefresh 是否跳过缓存
+ * @param isRefresh 是否以刷新方式跳过缓存并保留旧数据
+ * @param force 是否在普通加载中也跳过缓存（导入歌单后的首次取数）
  * @returns
  */
-export const getAndSetListDetail = async(id: string, source: LX.OnlineSource, page: number, isRefresh = false) => {
+export const getAndSetListDetail = async(
+  id: string,
+  source: LX.OnlineSource,
+  page: number,
+  isRefresh = false,
+  force = false,
+): Promise<'success' | 'stale' | 'failed'> => {
   let key = `sdetail__${source}__${id}__${page}`
+  const requestId = ++detailRequestSequence
 
-  if (!isRefresh && listDetailInfo.key == key && listDetailInfo.list.length) return
+  if (!isRefresh && !force && listDetailInfo.key == key && listDetailInfo.list.length) return 'success'
 
+  if (!isRefresh) listDetailInfo.noItemLabel = window.i18n.t('list__loading')
   listDetailInfo.key = key
-  listDetailInfo.noItemLabel = window.i18n.t('list__loading')
 
-  return getListDetail(id, source, page, isRefresh).then((result: ListDetailInfo) => {
-    if (key != listDetailInfo.key) return
+  try {
+    const result = await getListDetail(id, source, page, isRefresh || force, () => requestId === detailRequestSequence)
+    if (requestId != detailRequestSequence) return 'stale'
     setListDetail(result, id, page)
-  }).catch((error: any) => {
-    clearListDetail()
-    listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
+    return 'success'
+  } catch (error) {
+    if (requestId != detailRequestSequence) return 'stale'
     console.log(error)
-    throw error
-  })
+    if (isRefresh) {
+      if (!listDetailInfo.list.length) listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
+    } else {
+      clearListDetail()
+      listDetailInfo.key = key
+      listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
+    }
+    return 'failed'
+  }
 }
 
 export const setOpenSongListInputInfo = (text: string, source: string) => {
