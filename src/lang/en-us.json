@@ -373,7 +373,7 @@
   "player__volume_mute_label": "Mute",
   "player__volume_muted": "Muted",
   "search": "Search",
-  "search__placeholder": "Search songs, artists or playlists",
+  "search__placeholder": "Song, artist, playlist",
   "search__clear": "Clear search",
   "search__previous": "Last search",
   "search__hot_search": "Top Searches",

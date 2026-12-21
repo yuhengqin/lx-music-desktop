@@ -373,7 +373,7 @@
   "player__volume_mute_label": "静音",
   "player__volume_muted": "已静音",
   "search": "搜索",
-  "search__placeholder": "搜索歌曲、歌手或歌单",
+  "search__placeholder": "歌曲、歌手或歌单",
   "search__clear": "清空搜索框",
   "search__previous": "上次搜索",
   "search__hot_search": "热门搜索",

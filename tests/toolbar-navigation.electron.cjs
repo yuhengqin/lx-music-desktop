@@ -603,6 +603,24 @@ if (!process.versions.electron) {
       for (const [w, h, name] of [[828, 540, 'narrow'], [1114, 718, 'default'], [1700, 1070, 'large']]) {
         await setSize(w, h)
         await assertNoOverflow()
+        if (name === 'narrow') {
+          for (const lang of ['zh-tw', 'ko-kr', 'en-us', 'zh-cn']) {
+            await js('i18n.setLanguage(' + JSON.stringify(lang) + ')')
+            await wait('!input.value && input.placeholder === i18n.t("search__placeholder")')
+            const { needed, available } = await js(`(() => {
+              const style = getComputedStyle(input)
+              const placeholder = getComputedStyle(input, '::placeholder')
+              const ctx = document.createElement('canvas').getContext('2d')
+              ctx.font = placeholder.fontSize + ' ' + placeholder.fontFamily
+              return {
+                needed: ctx.measureText(input.placeholder).width,
+                available: input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+              }
+            })()`)
+            assert.ok(needed <= available, lang + ' 搜索提示宽度 ' + needed + ' 超出可用宽度 ' + available)
+            if (lang !== 'zh-cn') await cap(wc, 'placeholder-' + lang)
+          }
+        }
         await cap(wc, 'leaderboard-light-' + name)
       }
       await setSize(1114, 718)

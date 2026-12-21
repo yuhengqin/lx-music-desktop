@@ -373,7 +373,7 @@
   "player__volume_mute_label": "음소거",
   "player__volume_muted": "음소거됨",
   "search": "검색",
-  "search__placeholder": "노래, 아티스트 또는 플레이리스트 검색",
+  "search__placeholder": "곡, 가수, 재생목록",
   "search__clear": "검색어 지우기",
   "search__previous": "이전 검색",
   "search__hot_search": "인기 검색어",
