@@ -1,6 +1,6 @@
 import { nextTick, ref } from '@common/utils/vueTools'
 import type { SearchListInfo } from '@renderer/store/search/songlist'
-import { search as searchSongList, listInfos } from '@renderer/store/search/songlist'
+import { search as searchSongList, listInfos, resetListInfo } from '@renderer/store/search/songlist'
 import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
 
 export type SearchSource = LX.OnlineSource | 'all'
@@ -26,7 +26,10 @@ export default () => {
   const search = async(text: string, source: SearchSource, page: number) => {
     const current = ++loadId
     listInfo.value = listInfos[source] as SearchListInfo
-    if (!text.length) return true
+    if (!text.length) {
+      resetListInfo(source)
+      return true
+    }
     const restore = pendingScroll
     pendingScroll = undefined
     try {

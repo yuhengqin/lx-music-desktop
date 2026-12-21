@@ -1,112 +1,225 @@
 <template>
-  <div :class="$style.container">
-    <div :class="[$style.search, {[$style.current]: active}]">
+  <div ref="root" :class="$style.container" @focusout="handleFocusOut">
+    <div ref="anchor" :class="[$style.search, { [$style.current]: active, [$style.focused]: focused }]">
       <div :class="$style.form">
         <input
-          ref="input" v-model="text" :placeholder="placeholder" :aria-label="$t('search')"
-          role="combobox" aria-autocomplete="list" :aria-expanded="!!list.length"
-          :aria-controls="list.length ? 'search-options' : undefined"
-          :aria-activedescendant="selected >= 0 ? 'search-option-' + selected : undefined"
-          @focus="$emit('focus', input)" @click="$emit('open')" @blur="$emit('blur')" @keydown="handleKey"
-          @contextmenu.prevent="paste"
+          ref="input" :value="modelValue" :placeholder="placeholder" :aria-label="$t('search')"
+          role="combobox" aria-autocomplete="list" :aria-expanded="expanded ? 'true' : 'false'"
+          :aria-controls="expanded ? 'search-options' : undefined"
+          :aria-activedescendant="expanded && selected >= 0 ? 'search-option-' + selected : undefined"
+          @input="handleInput" @focus="handleFocus" @click="$emit('open')" @keydown="handleKey"
+          @keyup="handleKeyUp" @contextmenu.prevent="paste"
         >
-        <transition enter-active-class="animated zoomIn" leave-active-class="animated zoomOut">
-          <button v-show="text" type="button" :aria-label="$t('search__clear')" @mousedown.prevent @click="clear">
-            <svg height="100%" viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-window-close" /></svg>
-          </button>
-        </transition>
-        <button type="button" :aria-label="$t('search')" @mousedown.prevent @click="search">
-          <svg height="100%" viewBox="0 0 30.239 30.239" aria-hidden="true"><use xlink:href="#icon-search" /></svg>
+        <button
+          v-if="modelValue" type="button" :class="$style.action" :aria-label="$t('search__clear')" :title="$t('search__clear')"
+          @mousedown.prevent @click="clear"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-window-close" /></svg>
+        </button>
+        <button type="button" :class="$style.action" :aria-label="$t('search')" :title="$t('search')" @mousedown.prevent @click="submitVisible">
+          <svg viewBox="0 0 30.239 30.239" aria-hidden="true"><use xlink:href="#icon-search" /></svg>
         </button>
       </div>
-      <ul
-        v-if="list.length" id="search-options" ref="options" class="scroll" :class="$style.list" role="listbox"
-        :aria-label="$t('search')" @mousedown.prevent @mouseleave="selected = -1"
-      >
-        <li
-          v-for="(item, index) in list" :id="'search-option-' + index" :key="index"
-          role="option" :aria-selected="selected == index" :class="{[$style.select]: selected == index}"
-          :title="item.kind == 'history' ? $t('history_remove') : item.text"
-          @mousemove="selected = index" @click="$emit('select', item)" @contextmenu.prevent="$emit('remove', item)"
+      <div v-if="expanded" ref="popup" :class="$style.popup" :style="popupStyle" @mousedown.prevent>
+        <div
+          id="search-options" ref="options" class="scroll" :class="$style.options" role="listbox"
+          :aria-label="$t('search')" @mouseleave="selected = -1"
         >
-          <small v-if="item.label">{{ item.label }}</small>
-          <span>{{ item.text }}</span>
-        </li>
-      </ul>
+          <div
+            v-for="group in indexedGroups" :key="group.key" role="group" :aria-labelledby="group.label ? group.id : undefined"
+            :aria-label="group.label ? undefined : $t('search__suggestions')"
+          >
+            <div v-if="group.label" :id="group.id" :class="$style.groupLabel">{{ group.label }}</div>
+            <div
+              v-for="entry in group.items" :id="'search-option-' + entry.index" :key="group.key + '-' + entry.index"
+              role="option" :aria-selected="selected === entry.index"
+              :class="[$style.item, { [$style.selected]: selected === entry.index, [$style.previous]: entry.item.kind === 'previous' }]"
+              :title="entry.item.text" @mousemove="selected = entry.index" @click="$emit('select', entry.item)"
+              @contextmenu.prevent="$emit('remove', entry.item)"
+            >
+              <span :class="$style.itemText">{{ entry.item.text }}</span>
+              <small v-if="entry.item.kind === 'previous' && entry.item.meta" :class="$style.itemMeta">{{ entry.item.meta }}</small>
+            </div>
+          </div>
+        </div>
+        <button v-if="clearHistoryVisible" type="button" :class="$style.clearHistory" @click="$emit('clear-history')">
+          {{ $t('history_clear') }}
+        </button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref, watch } from '@common/utils/vueTools'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from '@common/utils/vueTools'
 import { clipboardReadText } from '@common/utils/electron'
 import { HOTKEY_COMMON } from '@common/hotKey'
 import { appSetting } from '@renderer/store/setting'
 
 const props = defineProps({
   placeholder: { type: String, required: true },
-  list: { type: Array, required: true },
+  groups: { type: Array, required: true },
   modelValue: { type: String, required: true },
   active: Boolean,
+  open: Boolean,
+  clearHistoryVisible: Boolean,
 })
-const emit = defineEmits(['update:modelValue', 'focus', 'open', 'blur', 'dismiss', 'select', 'submit', 'remove'])
+const emit = defineEmits([
+  'update:modelValue', 'focus', 'blur', 'open', 'submit', 'select', 'remove', 'clear', 'dismiss', 'clear-history',
+])
+
+const root = ref(null)
+const anchor = ref(null)
 const input = ref(null)
 const options = ref(null)
+const popup = ref(null)
 const selected = ref(-1)
-const text = computed({
-  get: () => props.modelValue,
-  set: value => { emit('update:modelValue', value) },
+const focused = ref(false)
+const popupStyle = reactive({ width: '0px', left: '0px', maxHeight: '0px' })
+
+const indexedGroups = computed(() => {
+  let index = 0
+  return props.groups.map(group => ({
+    key: group.key,
+    label: group.label,
+    id: 'search-group-' + group.key,
+    items: group.items.map(item => ({ item, index: index++ })),
+  }))
 })
-watch(() => props.list, () => {
+const optionCount = computed(() => indexedGroups.value.reduce((count, group) => count + group.items.length, 0))
+const expanded = computed(() => !!props.open && optionCount.value > 0)
+
+watch(() => props.groups, () => {
   selected.value = -1
   if (options.value) options.value.scrollTop = 0
+  void nextTick(updatePosition)
+})
+watch(expanded, visible => {
+  if (!visible) selected.value = -1
+  void nextTick(updatePosition)
+})
+watch(selected, index => {
+  if (index < 0) return
+  void nextTick(() => {
+    const container = options.value
+    if (!container) return
+    const el = container.querySelector('#search-option-' + index)
+    if (!el) return
+    const top = el.offsetTop
+    const bottom = top + el.offsetHeight
+    if (top < container.scrollTop) container.scrollTop = top
+    else if (bottom > container.scrollTop + container.clientHeight) container.scrollTop = bottom - container.clientHeight
+  })
 })
 
-const focusInput = () => input.value.focus()
-const search = () => {
-  if (!props.active && !text.value.trim()) {
-    focusInput()
-    emit('open')
-    return
-  }
-  emit('submit')
+const updatePosition = () => {
+  if (!expanded.value || !anchor.value) return
+  const rect = anchor.value.getBoundingClientRect()
+  const margin = 8
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
+  const preferred = Math.max(Math.round(rect.width), 300)
+  let width = Math.min(preferred, viewportWidth - margin * 2)
+  let left = Math.round(rect.left)
+  if (left + width > viewportWidth - margin) left = viewportWidth - margin - width
+  if (left < margin) left = margin
+  if (left + width > viewportWidth - margin) width = Math.max(0, viewportWidth - margin - left)
+  const top = rect.bottom + 4
+  popupStyle.width = width + 'px'
+  popupStyle.left = Math.max(0, left - Math.round(rect.left)) + 'px'
+  popupStyle.maxHeight = Math.max(0, Math.min(viewportHeight * 0.5, viewportHeight - top - margin)) + 'px'
 }
+
+const handleWindowResize = () => { updatePosition() }
+
+const focusInput = () => {
+  if (!input.value) return
+  input.value.focus()
+  emit('open')
+}
+const selectText = () => { input.value?.select() }
+
 onMounted(() => {
   if (appSetting['search.isFocusSearchBox']) focusInput()
   window.key_event.on(HOTKEY_COMMON.focusSearchInput.action, focusInput)
+  window.addEventListener('resize', handleWindowResize)
 })
 onBeforeUnmount(() => {
   window.key_event.off(HOTKEY_COMMON.focusSearchInput.action, focusInput)
+  window.removeEventListener('resize', handleWindowResize)
 })
 
-const handleKey = event => {
+const handleInput = event => {
   if (event.isComposing) return
-  const count = props.list.length
+  emit('update:modelValue', event.target.value)
+}
+const handleFocus = () => {
+  focused.value = true
+  emit('focus')
+}
+const handleFocusOut = event => {
+  const next = event.relatedTarget
+  if (next && root.value?.contains(next)) return
+  focused.value = false
+  emit('blur')
+}
+
+const visibleText = () => input.value?.value ?? props.modelValue
+
+const handleKey = event => {
+  if (event.isComposing || event.keyCode == 229) return
+  const count = expanded.value ? optionCount.value : 0
   if (event.key == 'Enter') {
     event.preventDefault()
-    if (selected.value < 0) emit('submit')
-    else emit('select', props.list[selected.value])
+    if (count && selected.value >= 0) {
+      const flat = indexedGroups.value.flatMap(group => group.items)
+      const target = flat[selected.value]
+      if (target) emit('select', target.item)
+    } else {
+      emit('submit', visibleText())
+    }
   } else if (event.key == 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    event.lx_handled = true
+    selected.value = -1
     emit('dismiss')
   } else if (count && (event.key == 'ArrowDown' || event.key == 'ArrowUp')) {
     event.preventDefault()
     if (event.key == 'ArrowDown') selected.value = selected.value + 1 < count ? selected.value + 1 : 0
     else selected.value = selected.value < 0 ? count - 1 : selected.value - 1
-    options.value.children[selected.value]?.scrollIntoView({ block: 'nearest' })
+  } else if (count && event.key == 'Home') {
+    event.preventDefault()
+    selected.value = 0
+  } else if (count && event.key == 'End') {
+    event.preventDefault()
+    selected.value = count - 1
+  }
+}
+const handleKeyUp = event => {
+  if (event.key == 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    event.lx_handled = true
   }
 }
 
 const paste = () => {
   const value = clipboardReadText().trim().replace(/\s+/g, ' ')
-  input.value.setRangeText(value, input.value.selectionStart, input.value.selectionEnd, 'end')
-  text.value = input.value.value
-  focusInput()
+  const target = input.value
+  if (!target) return
+  target.setRangeText(value, target.selectionStart, target.selectionEnd, 'end')
+  emit('update:modelValue', target.value)
+  target.focus()
 }
 const clear = () => {
-  focusInput()
-  text.value = ''
-  emit('submit')
+  selected.value = -1
+  emit('clear')
+  void nextTick(() => { input.value?.focus() })
 }
+const submitVisible = () => { emit('submit', visibleText()) }
+
+defineExpose({ focusInput, selectText })
 </script>
 
 <style lang="less" module>
@@ -114,18 +227,18 @@ const clear = () => {
 
 .container {
   position: relative;
-  width: 35%;
-  height: @height-toolbar * 0.52;
+  flex: 0 1 auto;
+  width: clamp(240px, 30vw, 420px);
+  min-width: 0;
+  height: 30px;
   -webkit-app-region: no-drag;
 }
 
 .search {
-  position: absolute;
+  position: relative;
   width: 100%;
-  border-radius: @form-radius;
-  transition: box-shadow .4s ease, background-color @transition-normal;
-  display: flex;
-  flex-flow: column nowrap;
+  border-radius: 8px;
+  transition: background-color @transition-normal, box-shadow @transition-normal;
   background-color: var(--color-primary-light-300-alpha-700);
 
   &.current {
@@ -133,7 +246,6 @@ const clear = () => {
   }
   &:focus-within {
     background-color: var(--color-primary-light-600-alpha-100);
-    box-shadow: 0 1px 5px 0 rgba(0,0,0,.2);
     outline: 2px solid var(--color-primary);
     outline-offset: 1px;
     button:focus-visible {
@@ -141,84 +253,130 @@ const clear = () => {
       outline-offset: -2px;
     }
   }
+
   .form {
     display: flex;
-    height: @height-toolbar * 0.52;
+    height: 30px;
     position: relative;
     input {
       flex: auto;
-      // border: 1px solid;
-      border-top-left-radius: 3px;
-      border-bottom-left-radius: 3px;
-      background-color: transparent;
-      // border-bottom: 2px solid var(--color-primary);
-      // border-color: var(--color-primary);
-      border: none;
       min-width: 0;
-
+      border: none;
       outline: none;
-      // height: @height-toolbar * .7;
-      padding: 0 5px;
+      background-color: transparent;
+      border-radius: 8px 0 0 8px;
+      padding: 0 5px 0 10px;
       overflow: hidden;
       font-size: 13.5px;
-      line-height: @height-toolbar * 0.52 + 5px;
+      line-height: 30px;
       &::placeholder {
         color: color-mix(in srgb, var(--color-font) 80%, var(--color-content-background));
         font-size: .98em;
       }
     }
-    button {
+    .action {
       flex: none;
-      border: none;
-      // background-color: @color-search-form-background;
-      background-color: transparent;
-      outline: none;
-      cursor: pointer;
-      height: 100%;
-      padding: 6px 7px;
-      color: var(--color-button-font);
-      transition: background-color .2s ease;
-
-      &:last-child {
-        border-top-right-radius: 3px;
-        border-bottom-right-radius: 3px;
-      }
-
-      &:hover {
-        background-color: var(--color-button-background-hover);
-      }
-      &:active {
-        background-color: var(--color-button-background-active);
-      }
-    }
-  }
-  .list {
-    font-size: 13px;
-    max-height: 50vh;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    background-color: var(--color-content-background);
-    border-radius: 0 0 @form-radius @form-radius;
-    li {
       display: flex;
       align-items: center;
-      gap: 10px;
+      justify-content: center;
+      border: none;
+      outline: none;
+      background-color: transparent;
       cursor: pointer;
-      padding: 8px;
-      line-height: 1.3;
-      span {
-        .mixin-ellipsis-1();
+      height: 100%;
+      padding: 0 7px;
+      color: var(--color-button-font);
+      transition: background-color .2s ease;
+      &:last-child {
+        border-top-right-radius: 8px;
+        border-bottom-right-radius: 8px;
       }
-      small {
-        flex: none;
-        color: color-mix(in srgb, var(--color-font) 80%, var(--color-content-background));
-        font-size: 11px;
+      svg {
+        width: 16px;
+        height: 16px;
       }
-      &.select {
-        background-color: var(--color-button-background-hover);
+      &:hover {
+        background-color: var(--color-primary-alpha-900);
+      }
+      &:active {
+        background-color: var(--color-primary-alpha-800);
       }
     }
   }
 }
 
+.popup {
+  position: absolute;
+  top: calc(100% + 4px);
+  z-index: 20;
+  display: flex;
+  flex-flow: column nowrap;
+  box-sizing: border-box;
+  font-size: 13px;
+  background-color: var(--color-content-background);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .2);
+  overflow: hidden;
+}
+.options {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0;
+  flex: auto;
+}
+.groupLabel {
+  padding: 8px 12px 4px;
+  font-size: 12px;
+  color: var(--color-font-label);
+  .mixin-ellipsis-1();
+}
+.item {
+  display: flex;
+  flex-flow: column nowrap;
+  gap: 2px;
+  padding: 7px 12px;
+  cursor: pointer;
+  line-height: 1.35;
+  color: var(--color-font);
+  &.selected {
+    background-color: var(--color-primary-alpha-900);
+    color: var(--color-primary);
+  }
+  &.previous {
+    gap: 3px;
+  }
+}
+.itemText {
+  min-width: 0;
+  .mixin-ellipsis-1();
+}
+.itemMeta {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--color-font-label);
+  .mixin-ellipsis-1();
+}
+.clearHistory {
+  flex: none;
+  border: 0;
+  border-top: 1px solid var(--color-primary-alpha-900);
+  background-color: transparent;
+  color: var(--color-button-font);
+  font-size: 12px;
+  padding: 10px 12px;
+  text-align: right;
+  cursor: pointer;
+  &:hover {
+    background-color: var(--color-primary-alpha-900);
+  }
+  &:active {
+    background-color: var(--color-primary-alpha-800);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+  }
+}
 </style>

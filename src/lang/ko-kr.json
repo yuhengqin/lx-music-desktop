@@ -376,6 +376,8 @@
   "search__type_music": "노래",
   "search__type_songlist": "재생목록",
   "search__welcome": "원하는 것을 검색해보세요~~ 😉",
+  "search__page": "{page}페이지",
+  "search__suggestions": "검색 제안",
   "setting": "설정",
   "setting__about": "LX Music 정보",
   "setting__backup": "백업 및 복원",

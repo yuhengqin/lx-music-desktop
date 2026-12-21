@@ -41,7 +41,8 @@ router.afterEach((to, from, failure) => {
     })
   }
   if (to.name == 'Search') {
-    lastSearchQuery.value = { ...to.query }
+    // 「上次搜索」保留最近一次有关键词的已确认搜索条件；清空当前结果不覆盖它。
+    if (typeof to.query.text === 'string' && to.query.text.trim()) lastSearchQuery.value = { ...to.query }
   } else if (from.name == 'Search' && appSetting['odc.isAutoClearSearchList']) {
     lastSearchQuery.value = {}
   }

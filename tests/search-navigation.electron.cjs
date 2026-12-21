@@ -7,7 +7,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-search-'))
   try {
-    for (const pass of ['first', 'browse', 'restart', 'results']) {
+    for (const pass of ['first', 'browse', 'restart', 'results', 'interactions']) {
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 30000, killSignal: 'SIGKILL', env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_SEARCH_DIR: dir }, stdio: 'inherit' })
@@ -154,15 +154,17 @@ if (!process.versions.electron) {
       wc.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
       wc.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
     }
-    const key = keyCode => {
-      wc.sendInputEvent({ type: 'keyDown', keyCode })
-      wc.sendInputEvent({ type: 'keyUp', keyCode })
+    const key = (keyCode, modifiers = []) => {
+      wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+      wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
     }
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
     await js(`
       window.input = document.querySelector('#toolbar input')
       window.nav = path => document.querySelector('#left a[href="#'+path+'"]')
-      window.option = text => [...document.querySelectorAll('#search-options li')].find(li => li.innerText.includes(text))
+      window.option = text => [...document.querySelectorAll('#search-options [role=option]')].find(li => li.innerText.includes(text))
+      window.previousOption = () => document.querySelector('#search-options [role=group][aria-labelledby="search-group-previous"] [role=option]')
+      window.optionsCount = () => document.querySelectorAll('#search-options [role=option]').length
       window.backButton = () => document.querySelector('#toolbar [role=group] > button:first-child')
       window.forwardButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(2)')
       window.refreshButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(3)')
@@ -219,15 +221,113 @@ if (!process.versions.electron) {
       await click('nav("/leaderboard")')
       await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单歌曲")')
       await click('document.querySelector("#toolbar button[aria-label=搜索]")')
-      await wait('option("上次搜索") && location.hash.startsWith("#/leaderboard")')
-      assert.equal(await js('document.querySelectorAll("#search-options li").length'), 1)
+      await wait('previousOption() && location.hash.startsWith("#/leaderboard")')
+      assert.equal(await js("optionsCount()"), 1)
       await js('lxData.appSetting["odc.isAutoClearSearchList"] = true; lxData.appSetting["odc.isAutoClearSearchInput"] = true')
-      await click('option("上次搜索")')
+      await click("previousOption()")
       await wait('text().includes("许嵩的歌")')
       await click('backButton()')
       await wait('location.hash.startsWith("#/leaderboard")')
       await click('input')
-      await wait('document.activeElement === input && input.value === "" && !option("上次搜索")')
+      await wait('document.activeElement === input && input.value === "" && !previousOption()')
+      return
+    }
+    if (pass === 'interactions') {
+      await wait('location.hash.length > 3 && document.querySelector("#toolbar input")')
+      await click('nav("/leaderboard")')
+      await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单歌曲")')
+      await js('lxData.appSetting["search.isShowHistorySearch"] = true; true')
+
+      // 提交会写历史；同一搜索条目换条件保留草稿，失焦显示已提交关键词。
+      await js('submit("周杰伦")')
+      await wait('query().get("text") === "周杰伦" && query().get("type") === "music"')
+      await js('submit("林俊杰")')
+      await wait('query().get("text") === "林俊杰"')
+      await js(`(() => {
+        input.focus()
+        input.value = '周杰伦'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })()`)
+      await wait('input.value === "周杰伦"')
+      assert.equal(await js('query().get("text")'), '林俊杰')
+      await click('document.querySelector("#view [role=tab][aria-label=歌单]")')
+      await wait('query().get("type") === "songlist" && query().get("text") === "林俊杰"')
+      await wait('text().includes("测试歌单")')
+      assert.equal(await js('input.value'), '林俊杰')
+      await click('input')
+      await wait('document.activeElement === input && input.value === "周杰伦"')
+      key('Enter')
+      await wait('query().get("text") === "周杰伦" && query().get("type") === "songlist" && query().get("page") === "1"')
+
+      // 搜索页清空：清掉输入与结果，保留来源和类型、页码回到 1，展示候选分组。
+      await click('document.querySelector("#toolbar button[aria-label=清空搜索框]")')
+      await wait('location.hash.startsWith("#/search") && !query().get("text") && query().get("type") === "songlist" && query().get("page") === "1" && document.activeElement === input && input.value === ""')
+      await wait('option("林俊杰") && option("周杰伦")')
+      await capture(wc, 'search-cleared')
+
+      // 空白提交不导航。
+      const blankHash = await js('location.hash')
+      key('Enter')
+      await delay(150)
+      assert.equal(await js('location.hash'), blankHash)
+      assert.equal(await js('document.activeElement === input'), true)
+
+      // 结果标签：左右键只移动焦点，Enter 确认切换。
+      await js('document.querySelector("#view [role=tab][aria-selected=true]").focus()')
+      await wait('document.activeElement?.getAttribute("role") === "tab"')
+      key('Left')
+      await wait('document.activeElement?.getAttribute("aria-label") === "歌曲"')
+      assert.equal(await js('query().get("type")'), 'songlist')
+      key('Enter')
+      await wait('query().get("type") === "music"')
+
+      // 历史管理：右键移除单条，Tab 到清空按钮并清空，焦点回到输入框。
+      await click('input')
+      await wait('option("林俊杰") && option("许嵩")')
+      await js('option("林俊杰").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))')
+      await wait('!option("林俊杰")')
+      assert.equal(await js('!!option("许嵩")'), true)
+      await wait('document.activeElement === input')
+      key('Tab')
+      await wait('document.activeElement?.getAttribute("aria-label") === "搜索"')
+      key('Tab')
+      await wait('document.activeElement?.innerText.trim() === "清空搜索历史"')
+      key('Tab', ['shift'])
+      await wait('document.activeElement?.getAttribute("aria-label") === "搜索"')
+      key('Tab')
+      await wait('document.activeElement?.innerText.trim() === "清空搜索历史"')
+      await js('document.activeElement.click()')
+      await wait('document.activeElement === input && !option("许嵩")')
+      await capture(wc, 'search-cleared-history')
+
+      // 离开搜索页后，「上次搜索」保留完整条件并可恢复；展示保留文本并全选。
+      await click('nav("/leaderboard")')
+      await wait('location.hash.startsWith("#/leaderboard")')
+      await click('input')
+      await wait('document.activeElement === input && previousOption() && input.value === ""')
+      await click("previousOption()")
+      await wait('query().get("text") === "周杰伦" && query().get("type") === "songlist" && text().includes("测试歌单")')
+      await click('nav("/leaderboard")')
+      await wait('location.hash.startsWith("#/leaderboard") && document.querySelector("#toolbar input").value === ""')
+      await click('input')
+      await wait('document.activeElement === input && input.value === "周杰伦"')
+      await wait('input.selectionStart === 0 && input.selectionEnd === 3')
+      key('Escape')
+      await delay(120)
+      assert.equal(await js('document.activeElement === input && input.value === "周杰伦" && !document.querySelector("#search-options")'), true)
+      await wc.insertText('草稿')
+      await wait('input.value === "草稿"')
+      await js('input.blur()')
+      await wait('input.value === ""')
+      await click('input')
+      await wait('document.activeElement === input && input.value === "草稿"')
+      await click('nav("/setting")')
+      await wait('location.hash.startsWith("#/setting") && input.value === ""')
+      await click('input')
+      await wait('document.activeElement === input && input.value === "周杰伦"')
+      key('Enter')
+      await wait('location.hash.startsWith("#/search") && query().get("text") === "周杰伦" && query().get("type") === "songlist" && query().get("source") === "all"')
+      await delay(300)
       return
     }
     await wait('nav("/leaderboard").ariaSelected === "true" && text().includes("榜单歌曲")')
@@ -254,9 +354,9 @@ if (!process.versions.electron) {
     await wait('songs()?.scrollTop === 500 && input.value === "" && document.querySelector("#view ul.scroll").scrollTop === 80')
     await capture(wc, 'board')
     await click('input')
-    await wait('option("上次搜索")')
+    await wait("previousOption()")
     await capture(wc, 'shortcuts')
-    await click('option("上次搜索")')
+    await click("previousOption()")
     await wait('query().get("source") === "kw" && query().get("page") === "2" && text().includes("许巍的歌")')
     await click('document.querySelector("#view [role=tab][aria-label=歌单]")')
     await wait('text().includes("测试歌单")')

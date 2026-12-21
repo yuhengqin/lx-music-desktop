@@ -1,0 +1,26 @@
+import { isNavigationFailure, NavigationFailureType, type LocationQueryRaw, type Router } from 'vue-router'
+import { addHistoryWord } from '@renderer/store/search/action'
+
+interface SearchNavigationOptions {
+  replace?: boolean
+  addHistory?: boolean
+}
+
+/** 统一的站内搜索提交入口：成功落地后记录搜索历史，重复导航按成功处理。 */
+export const submitSearchQuery = async(
+  router: Router,
+  query: LocationQueryRaw,
+  options: SearchNavigationOptions = {},
+): Promise<boolean> => {
+  const result = options.replace
+    ? await router.replace({ path: '/search', query })
+    : await router.push({ path: '/search', query })
+  if (isNavigationFailure(result) && !isNavigationFailure(result, NavigationFailureType.duplicated)) return false
+  if (options.addHistory !== false) {
+    const text = typeof query.text === 'string' ? query.text.trim() : ''
+    if (text) {
+      addHistoryWord(text).catch(error => { console.warn('搜索历史保存失败', error) })
+    }
+  }
+  return true
+}

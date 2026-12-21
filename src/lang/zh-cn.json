@@ -376,6 +376,8 @@
   "search__type_music": "歌曲",
   "search__type_songlist": "歌单",
   "search__welcome": "搜我所想~~😉",
+  "search__page": "第 {page} 页",
+  "search__suggestions": "搜索建议",
   "setting": "设置",
   "setting__about": "关于 LX Music",
   "setting__backup": "备份与恢复",

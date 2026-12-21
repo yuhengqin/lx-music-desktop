@@ -1,8 +1,9 @@
 <template>
-  <ul :class="[$style.list, $style[align]]" role="tablist">
+  <ul :class="[$style.list, $style[align]]" role="tablist" aria-orientation="horizontal" @keydown="handleKeydown">
     <li
-      v-for="item in list"
-      :key="item[itemKey]" :class="[$style.listItem, {[$style.active]: modelValue == item[itemKey]}]" tabindex="-1" role="tab"
+      v-for="(item, index) in list"
+      :key="item[itemKey]" :class="[$style.listItem, {[$style.active]: modelValue == item[itemKey]}]"
+      :tabindex="isTabbable(item, index) ? 0 : -1" role="tab"
       :aria-label="item[itemLabel]" ignore-tip :aria-selected="modelValue == item[itemKey]" @click="handleToggle(item[itemKey])"
     >
       <span :class="$style.label">{{ item[itemLabel] }}</span>
@@ -11,6 +12,7 @@
 </template>
 
 <script>
+import { computed } from '@common/utils/vueTools'
 
 export default {
   props: {
@@ -39,14 +41,41 @@ export default {
   },
   emits: ['update:modelValue', 'change'],
   setup(props, { emit }) {
+    const hasSelected = computed(() => props.list.some(item => item[props.itemKey] == props.modelValue))
+    const isTabbable = (item, index) => hasSelected.value
+      ? item[props.itemKey] == props.modelValue
+      : index === 0
+
     const handleToggle = id => {
       if (id == props.modelValue) return
       emit('update:modelValue', id)
       emit('change', id)
     }
 
+    const handleKeydown = event => {
+      const target = event.target?.closest?.('[role=tab]')
+      if (!target || !event.currentTarget?.contains(target)) return
+      if (event.key == 'Enter' || event.key == ' ') {
+        event.preventDefault()
+        target.click()
+        return
+      }
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      const tabs = [...event.currentTarget.querySelectorAll('[role=tab]')]
+      let index = tabs.indexOf(target)
+      if (index < 0) return
+      event.preventDefault()
+      if (event.key == 'ArrowRight') index = (index + 1) % tabs.length
+      else if (event.key == 'ArrowLeft') index = (index - 1 + tabs.length) % tabs.length
+      else if (event.key == 'Home') index = 0
+      else index = tabs.length - 1
+      tabs[index]?.focus()
+    }
+
     return {
+      isTabbable,
       handleToggle,
+      handleKeydown,
     }
   },
 }
@@ -77,12 +106,16 @@ export default {
   // padding: 5px 15px;
   cursor: pointer;
   transition: color @transition-normal;
-
+  border-radius: 3px;
 
   &:hover {
     color: var(--color-primary);
   }
 
+  &:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
 
   &.active {
     color: var(--color-primary);
@@ -112,7 +145,7 @@ export default {
     background-color: transparent;
     transform: translateY(-4px);
     opacity: 0;
-    background-color: var(--color-primary-alpha-300);
+    background-color: var(--color-primary);
     transition: @transition-fast;
     transition-property: transform, opacity;
   }

@@ -1,5 +1,6 @@
 import { markRaw } from '@common/utils/vueTools'
 import { useRouter } from '@common/utils/vueRouter'
+import { submitSearchQuery } from '@renderer/utils/searchNavigation'
 import { decodeName } from '@renderer/utils'
 // import { allList, defaultList, loveList, userLists } from '@renderer/store/list'
 import { playMusicInfo, isShowPlayerDetail } from '@renderer/store/player/state'
@@ -40,13 +41,7 @@ const useSearchMusic = () => {
     const sourceList = [...sources, 'all']
     source = sourceList.includes(source) ? source : null
     setTimeout(() => {
-      router.replace({
-        path: '/search',
-        query: {
-          text,
-          source,
-        },
-      })
+      submitSearchQuery(router, { text, source }, { replace: true }).catch(error => { console.warn('搜索导航失败', error) })
     }, 500)
     focusWindow()
   }

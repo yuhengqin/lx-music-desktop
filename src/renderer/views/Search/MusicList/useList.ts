@@ -2,7 +2,7 @@ import { LIST_IDS } from '@common/constants'
 import { computed, nextTick, ref, shallowReactive, watch } from '@common/utils/vueTools'
 import { playList } from '@renderer/core/player/action'
 import { getListMusics, addListMusics } from '@renderer/store/list/action'
-import { search as searchMusic, listInfos, type ListInfo } from '@renderer/store/search/music'
+import { search as searchMusic, listInfos, resetListInfo, type ListInfo } from '@renderer/store/search/music'
 import { qualityList } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 import { resolveGroup, type SourceGroup } from '@renderer/store/search/music/groups'
@@ -52,7 +52,10 @@ export default () => {
   const search = async(text: string, source: SearchSource, page: number) => {
     const current = ++loadId
     listInfo.value = listInfos[source] as ListInfo
-    if (!text.length) return true
+    if (!text.length) {
+      resetListInfo(source)
+      return true
+    }
     const restore = pendingScroll
     pendingScroll = undefined
     try {

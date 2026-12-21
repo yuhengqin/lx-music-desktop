@@ -1,4 +1,5 @@
 import { useRouter } from '@common/utils/vueRouter'
+import { submitSearchQuery } from '@renderer/utils/searchNavigation'
 import { parseUrlParams } from '@common/utils/common'
 import { defaultList, loveList, userLists } from '@renderer/store/list/state'
 import { getListMusics } from '@renderer/store/list/action'
@@ -27,12 +28,7 @@ const useInitEnvParamSearch = () => {
   return (search?: string) => {
     if (search == null) return
     setTimeout(() => {
-      void router.replace({
-        path: '/search',
-        query: {
-          text: search,
-        },
-      })
+      void submitSearchQuery(router, { text: search }, { replace: true })
     }, 1000)
   }
 }

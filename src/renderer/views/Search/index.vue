@@ -1,18 +1,18 @@
 <template>
   <div :class="$style.container">
     <div :class="$style.header">
+      <base-tab :model-value="searchType" :list="searchTypes" @change="handleTypeChange" />
       <label :class="$style.source">
         <span :class="$style.srOnly">{{ $t('search__source') }}</span>
         <select :value="source" :aria-label="$t('search__source')" @change="handleSourceChange($event.target.value)">
           <option v-for="id in sources" :key="id" :value="id" @keydown.stop>{{ sourceNames[id] }}</option>
         </select>
       </label>
-      <base-tab :model-value="searchType" :list="searchTypes" @change="handleTypeChange" />
     </div>
     <div :class="$style.main">
       <song-list-list v-if="searchType == 'songlist'" v-show="text" :page="page" :source-id="source" :text="text" />
       <music-list v-else v-show="text" :page="page" :source-id="source" :text="text" />
-      <blank-view :visible="!text" :source="source" />
+      <blank-view :visible="!text" />
     </div>
   </div>
 </template>
@@ -141,15 +141,12 @@ export default {
   display: flex;
   flex-flow: row nowrap;
   align-items: center;
-  padding-left: 7px;
 }
 
 .source {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-left: 10px;
-  margin-right: auto;
+  margin: 0;
   font-size: 12px;
   color: var(--color-font);
 
@@ -162,20 +159,24 @@ export default {
   }
 
   select:focus-visible, option:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--color-primary) 55%, var(--color-font));
+    outline: 2px solid var(--color-primary);
     outline-offset: -2px;
   }
 
   select {
-    min-width: 100px;
+    min-width: 0;
     min-height: 28px;
-    padding: 0 10px;
+    padding: 0 8px;
     align-items: center;
-    background-color: var(--color-button-background);
+    background-color: transparent;
     cursor: pointer;
+    transition: background-color @transition-fast;
 
     &:hover, &:open {
-      background-color: var(--color-button-background-hover);
+      background-color: var(--color-primary-alpha-900);
+    }
+    &:active {
+      background-color: var(--color-primary-alpha-800);
     }
     &::picker-icon {
       content: '';
