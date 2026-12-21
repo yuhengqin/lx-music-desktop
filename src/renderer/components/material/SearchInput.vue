@@ -251,7 +251,7 @@ defineExpose({ focusInput, selectText })
 .container {
   position: relative;
   flex: 0 1 auto;
-  width: clamp(240px, 30vw, 420px);
+  width: clamp(168px, 21vw, 294px);
   min-width: 0;
   height: 30px;
   -webkit-app-region: no-drag;
