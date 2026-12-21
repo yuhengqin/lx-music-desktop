@@ -138,7 +138,7 @@ if (!process.versions.electron) {
       }
       throw new Error('Timeout: ' + code)
     }
-    const click = async expr => {
+    const hover = async expr => {
       // 等待过渡中的加载层退出，再用真实指针命中控件。
       await wait(`(() => {
         const target = ${expr}
@@ -151,6 +151,10 @@ if (!process.versions.electron) {
       })()`)
       const point = await js('window.point')
       wc.sendInputEvent({ type: 'mouseMove', ...point })
+      return point
+    }
+    const click = async expr => {
+      const point = await hover(expr)
       wc.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
       wc.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
     }
@@ -177,7 +181,9 @@ if (!process.versions.electron) {
       window.songs = () => document.querySelector('#view .list')?.parentElement
       window.text = () => document.querySelector('#view').innerText
       window.queryHeading = () => document.querySelector('#view h1')
-      window.headingText = () => queryHeading()?.querySelector('bdi')?.textContent
+      window.queryKeyword = () => queryHeading()?.querySelector('bdi')
+      window.headingText = () => queryKeyword()?.textContent
+      window.visibleTip = () => document.querySelector('body > [role=presentation]')?.textContent.trim() || ''
       window.submit = text => {
         input.focus()
         input.value = text
@@ -334,33 +340,50 @@ if (!process.versions.electron) {
       key('Enter')
       await wait('location.hash.startsWith("#/search") && query().get("text") === "周杰伦" && query().get("type") === "songlist" && query().get("source") === "all"')
 
-      // 搜索标题跟随已提交关键词。长文本换行，超长内容仍可滚动查看。
+      // 搜索标题跟随已提交关键词。长文本保持单行，截断时悬停查看全文。
       const win = BrowserWindow.fromWebContents(wc)
       win.setResizable(true)
       win.setContentSize(828, 540)
       await wait('innerWidth <= 828')
       await click('document.querySelector("#view [role=tab][aria-label=歌曲]")')
       await wait('text().includes("周杰伦的歌") && headingText() === "周杰伦"')
+      await js('pickSource("kw")')
+      await wait('query().get("source") === "kw" && text().includes("周杰伦的歌") && headingText() === "周杰伦"')
       const shortHeight = await js('queryHeading().clientHeight')
-      const longText = '请帮我寻找一首很久以前听过的歌，记得一些歌词、歌名和歌手，但无法在搜索框里看完。' + 'VeryLongSongTitleWithoutSpaces'.repeat(4)
+      const tabsTop = await js('document.querySelector("#view [role=tablist]").getBoundingClientRect().top')
+      await hover('queryKeyword()')
+      await delay(650)
+      assert.equal(await js('visibleTip()'), '')
+      const longText = '想找一首很久以前听过的歌，记得歌手和旋律，也记得歌词里写到深夜的街道、初夏的雨和一次匆匆的告别，却始终想不起具体的歌名。'
       await js(`submit(${JSON.stringify(longText)})`)
       await wait(`headingText() === ${JSON.stringify(longText)} && text().includes(${JSON.stringify(longText + '的歌')})`)
       await js('input.blur()')
-      assert.ok(await js('queryHeading().clientHeight > ' + shortHeight))
+      assert.equal(await js('queryHeading().clientHeight'), shortHeight)
+      assert.equal(await js('document.querySelector("#view [role=tablist]").getBoundingClientRect().top'), tabsTop)
       assert.ok(await js('queryHeading().scrollWidth <= queryHeading().clientWidth && queryHeading().scrollHeight <= queryHeading().clientHeight'))
-      assert.ok(await js('queryHeading().getBoundingClientRect().bottom <= document.querySelector("#view [role=tablist]").getBoundingClientRect().top'))
+      assert.ok(await js('queryKeyword().scrollWidth > queryKeyword().clientWidth && getComputedStyle(queryKeyword()).textOverflow === "ellipsis"'))
+      await hover('queryHeading().querySelector("span")')
+      await wait('!visibleTip()')
       await capture(wc, 'search-query-long')
+      await hover('queryKeyword()')
+      await wait(`visibleTip() === ${JSON.stringify(longText)}`)
+      await capture(wc, 'search-query-tooltip')
+      await hover('queryHeading().querySelector("span")')
+      await wait('!visibleTip()')
 
-      const extraLongText = longText.repeat(5)
+      const narrowWidth = await js('queryKeyword().clientWidth')
+      win.setContentSize(1114, 718)
+      await wait('queryKeyword().clientWidth > ' + narrowWidth)
+      assert.equal(await js('queryHeading().clientHeight'), shortHeight)
+      await capture(wc, 'search-query-wide')
+
+      const extraLongText = 'VeryLongSongTitleWithoutSpaces'.repeat(24)
       await js(`submit(${JSON.stringify(extraLongText)})`)
       await wait(`headingText() === ${JSON.stringify(extraLongText)}`)
-      assert.ok(await js('queryHeading().scrollHeight > queryHeading().clientHeight && queryHeading().scrollWidth <= queryHeading().clientWidth'))
-      await js('queryHeading().focus()')
-      await wait('document.activeElement === queryHeading()')
-      key('PageDown')
-      await wait('queryHeading().scrollTop > 0')
+      assert.equal(await js('queryHeading().clientHeight'), shortHeight)
+      assert.ok(await js('queryHeading().scrollWidth <= queryHeading().clientWidth && queryKeyword().scrollWidth > queryKeyword().clientWidth'))
       await js('submit("新关键词")')
-      await wait('headingText() === "新关键词" && text().includes("新关键词的歌") && queryHeading().scrollTop === 0')
+      await wait('headingText() === "新关键词" && text().includes("新关键词的歌") && queryKeyword().scrollWidth <= queryKeyword().clientWidth')
       return
     }
     await wait('nav("/leaderboard").ariaSelected === "true" && text().includes("榜单歌曲")')
