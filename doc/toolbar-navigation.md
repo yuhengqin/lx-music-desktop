@@ -1,328 +1,252 @@
-# LX Music 桌面版顶部栏 UI 改进：导航、刷新与搜索
+# LX Music 桌面版顶部栏改进方案
 
-> **设计与实施方案**　以个人定制版 v0.0.9（Electron 43、Vue 3、vue-router hash、Less CSS Modules）为基线。计划在搜索框左侧新增后退、前进和刷新按钮。搜索沿用单行输入框，把上次搜索、历史、热搜和联想统一到框下浮层。歌曲与歌单标签、来源选择器集中在结果列表左上方。第一节记录现状，后续各节描述目标行为和验收方式。
->
-> [项目现状](#一lx-music-desktop-现状) · [目标交互](#二目标交互规格) · [技术设计](#三技术设计) · [实施计划](#四实施计划) · [测试与验收](#五测试与验收) · [风险与边界](#六风险与边界)
+在搜索框左侧增加后退、前进和刷新。主窗口统一通过顶部栏返回，移除搜索页和歌单详情页的返回按钮。搜索建议集中在输入框下方，歌曲、歌单和来源选择器放在结果列表左上方。
 
-## 一、lx-music-desktop 现状
+本文以个人定制版 v0.0.9（Electron 43、Vue 3、Vue Router 4.5、Less CSS Modules）为基线。第一节记录现状，后续各节是待实施的设计和验收要求。
 
-| 方面     | 现状                                                                                                                                                                                      | 本次改进的关注点                                                                     |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| 窗口     | 主窗口 `frame: false`、透明圆角、固定尺寸预设（`windowSizeId`）；`common.controlBtnPosition` 在 macOS 默认 `left`（窗口按钮在侧栏），其他平台默认 `right`                                 | 工具栏本身是拖拽区，需继续保证按钮 / 输入框 `no-drag`                               |
-| 工具栏   | `src/renderer/components/layout/Toolbar/index.vue`，高 54px（`@height-toolbar`），`SearchInput + NeteaseAccount + ControlBtns(right)`                                                     | 没有后退 / 前进 / 刷新入口                                                           |
-| 搜索框   | `material/SearchInput.vue` 已有单行输入、下拉候选、键盘导航、清空和粘贴。`Toolbar/SearchInput.vue` 在非搜索页提供上次搜索、历史和热搜，输入后请求联想 | 当前宽 35%、高约 28px。需分离输入框与浮层的外观，统一各页的候选展示 |
-| 搜索页   | `views/Search/index.vue` 将返回、搜索来源放在左侧，歌曲和歌单标签靠右。`views/Search/components/BlankView.vue` 在无关键词时另列热搜和历史，并提供清空历史入口 | 将筛选控件靠左成组排列，移走空白页重复的列表，保留历史管理能力 |
-| 路由     | `src/renderer/router.ts`，hash 路由，页面：Search、SongList（list / detail）、Leaderboard、List、Download、Setting；`push` 与 `replace` 混用                                              | 没有前进栈，也没有统一的“刷新当前页”入口                                            |
-| 返回逻辑 | `views/Search/index.vue` 自维护 `returnPath` 与 `handleBack`；`views/songList/Detail/index.vue` 自维护 `fromName` 返回分支；`PlayBar/*Progress.vue`、`PlayQueue.vue` 等直接 `router.push` | 各自为政，无法支撑全局前进 / 后退                                                   |
-| 页内状态 | 切榜单、换源、切类型、翻页、切筛选都走 `router.replace`                                                                                                                                   | 新历史层必须区分“页内替换”与“页面级导航”                                            |
-| 测试     | `tests/search-navigation.electron.cjs`（Electron 端到端，mock 网络）、`tests/heart-mode/*.test.cjs`（node:test + `tests/heart-mode/register.cjs` 加载 TS 源码）                           | 可复用同样的隔离方式新增导航与工具栏测试                                            |
+[项目现状](#一项目现状) · [交互规格](#二交互规格) · [技术设计](#三技术设计) · [实施计划](#四实施计划) · [测试与验收](#五测试与验收) · [范围与取舍](#六范围与取舍)
 
-## 二、目标交互规格
+## 一、项目现状
+
+| 区域 | 当前实现 | 实施时要处理的问题 |
+| --- | --- | --- |
+| 主窗口 | 无边框，工具栏兼作拖拽区。[窗口预设](../src/common/config.ts)从 828×540 到 1700×1070，默认 1114×718。窗口按钮在 macOS 默认靠左，其他平台默认靠右 | 工具栏控件随字号缩放，需给账户、窗口按钮和拖拽区留出空间 |
+| 顶部搜索 | [工具栏](../src/renderer/components/layout/Toolbar/index.vue)高 54px。[输入框](../src/renderer/components/material/SearchInput.vue)宽 35%，已有粘贴、清空和联想选择 | 非搜索页的分组候选与搜索空白页的历史、热搜分开维护。清空历史只在空白页提供 |
+| 页面导航 | [路由](../src/renderer/router.ts)使用 `createWebHashHistory()`，已有浏览器前进、后退能力。侧栏使用 `router-link`，其他入口直接调用路由 | 搜索页自行记录 `returnPath`，详情页依赖 `fromName`。歌单列表守卫会按 `isVisibleListDetail` 强制跳回详情，当前返回按钮负责清除该标志 |
+| 状态恢复 | 搜索页、在线歌单列表把页码写入路由。排行榜和歌单详情翻页直接取数。[useSearchReturn](../src/renderer/utils/compositions/useSearchReturn.ts)只暂存进入搜索前的状态 | 仅还原 URL 会丢失部分页码、标签和滚动位置。同一页面多次进入时，一份全局记录会被覆盖 |
+| 刷新 | 部分搜索直接返回同条件缓存。聚合请求把单个来源的错误转成空列表，部分页面加载时隐藏旧数据 | 重复调用现有查询函数无法保证发出新请求，也无法区分网络失败和确实没有结果 |
+| 启动恢复 | [main.ts](../src/renderer/main.ts)跳过占位页和歌单详情页。[useApp](../src/renderer/core/useApp/index.ts)恢复最近保存的页面，单平台搜索重启后回到聚合搜索第 1 页 | 保留现有启动规则，将本次运行中的浏览历史与启动记录分开 |
+
+## 二、交互规格
 
 ### 2.1 布局
 
 ```text
-顶部栏     [‹] [›] [⟳]   [ 毛不易              ×  搜索 ]            账户  窗口按钮
+顶部栏    [‹] [›] [⟳]   [ 搜索歌曲、歌手或歌单           搜索 ]       账户  窗口按钮
 
-结果页     [返回]    歌曲    歌单    │  [聚合搜索 ⌄]
-                    ━━━━
-           #        歌曲名                 艺术家             专辑名        时长
+搜索页    歌曲    歌单    │  [聚合搜索 ⌄]
+          ━━━━
+          #        歌曲名                 艺术家             专辑名        时长
 ```
 
-顶部栏保持 54px 高。导航组紧邻单行搜索框，账户和窗口按钮沿用现有位置。结果工具栏只在搜索页出现。用户可以直接输入关键词搜索，看到结果后再切换类型或平台，无需重新聚焦输入框。
+顶部栏保持 54px 高。下表尺寸按默认字号给出，沿用项目的 [px 转 rem 配置](../postcss.config.js)。搜索框和浮层宽度是首轮布局建议，最终以最小、默认和最大窗口的实际渲染为准。
 
-| 控件                           | 规格                                                                                                                                                                             |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 导航按钮（后退 / 前进 / 刷新） | 30×30 命中区，图标 16px，按钮间距 2px；圆角 4px；导航组与搜索框间距 12px                                                                                                          |
-| 搜索框                         | 高 30px，宽 `clamp(200px, 24vw, 300px)`，圆角 8px。复用现有占位提示、粘贴和搜索按钮。仅在文本非空时显示清空按钮 |
-| 搜索浮层                       | 左边缘与输入框对齐，默认等宽，距框底 4px，独立的 8px 圆角、主题背景和阴影。最大高度取 50vh 与下方可用空间的较小值，列表内部滚动 |
-| 结果工具栏                     | 返回、歌曲 / 歌单、来源选择器从左到右排列。选中标签带主题色下划线，来源选择器显示当前值和下拉箭头，省去可见的「搜索来源」前缀 |
-| 颜色 / 状态                    | hover 背景 `var(--color-primary-alpha-900)`；active / 选中用 `var(--color-primary)`；disabled `opacity: .35`、`cursor: default`；`focus-visible` 2px `var(--color-primary)` 描边 |
+| 控件 | 布局与状态 |
+| --- | --- |
+| 导航组 | 后退、前进、刷新始终占位。按钮命中区 30×30px，图标 16px，间距 2px，圆角 4px。组与搜索框相距 12px |
+| 搜索框 | 单行，高 30px，圆角 8px。首选宽度 `clamp(240px, 30vw, 420px)`，默认窗口约 334px。空间紧张时允许收缩，优先保证输入、搜索和窗口控制可操作。保留占位提示、右键粘贴和搜索按钮，有文本时显示清空按钮 |
+| 候选浮层 | 距输入框底部 4px，默认左对齐，首选宽度取输入框宽度与 300px 中较大者。右侧空间不足时限宽或向左调整，始终留在窗口内。独立 8px 圆角、主题背景与阴影。总高度不超过 50vh 和下方可用空间，只有候选区滚动 |
+| 结果工具栏 | 「歌曲」「歌单」与来源选择器从左到右紧邻排列。选中标签带主题色下划线。来源显示当前平台名或别名与下拉箭头，省去可见的「搜索来源」前缀，保留无障碍名称 |
+| 状态反馈 | 使用现有主题变量。悬停背景用 `--color-primary-alpha-900`，按下用 `--color-primary-alpha-800`，选中及 2px 键盘焦点描边用 `--color-primary`。禁用按钮降低不透明度，无悬停反馈 |
 
-### 2.2 控件行为
+导航组与搜索框在左侧成组排列，账户靠右。窗口按钮沿用 `common.controlBtnPosition`，位于侧栏或工具栏最右端。账户尚未挂载时也保持左侧间距。工具栏空白处可拖动窗口，所有按钮、输入框、浮层和滚动区均设置 `no-drag`。全屏时沿用现有整栏取消拖拽的行为。
 
-| 控件   | 显示条件                                            | 可用条件                           | 点击行为                                                 |
-| ------ | --------------------------------------------------- | ---------------------------------- | -------------------------------------------------------- |
-| 后退   | 始终                                                | `canGoBack`（栈内多于 1 条）       | 回到栈中上一页，精确恢复其 `fullPath`（含查询参数）      |
-| 前进   | 始终                                                | `canGoForward`（前进栈非空）       | 回到后退前的页面                                         |
-| 刷新   | 始终；设置项 `common.showRefreshBtn = false` 时隐藏 | 当前页已注册刷新处理器且不在刷新中 | 重新拉取当前页数据；按钮旋转 720°、1s；成功 / 失败轻提示 |
-| 搜索框 | 始终 | — | 聚焦或输入时展示候选，提交后收起浮层并进入或更新结果页，详见 2.4 |
+歌单详情头部保留播放全部、心动模式和收藏，沿用现有显示条件与右对齐方式。播放详情的隐藏操作、弹窗的关闭和取消仍由各自的控件承担。
 
-### 2.3 导航语义
+### 2.2 前进、后退与启动
 
-- **页面级导航**（`push`）用于进入新页面，例如从排行榜发起搜索或从结果页打开歌单详情。新页面入栈并清空前进栈。3.1 的 `key` 用于去重。
-- **页内替换**（`replace`）用于在搜索页换关键词、换源、切类型或翻页，也适用于切榜单和切筛选。只更新当前条目，保留前进栈。
-- **后退 / 前进**：在双栈间移动当前页，不新增历史；目标页的完整 `fullPath` 被恢复，因此搜索关键词 / 来源 / 类型 / 页码、榜单来源与 ID、歌单来源与 ID 都能还原。
-- **刷新**：不改变历史栈、不清空搜索框草稿、不打断播放；刷新期间保留旧数据，成功后整体替换，失败保留旧数据并提示。
-- **重启**：历史不持久化。启动时由 `useApp` 的初始 `router.replace` 进入上次页面，栈内只有当前页，后退 / 前进均为禁用态。
+| 操作 | 用户看到的结果 |
+| --- | --- |
+| 点击侧栏切换页面、从其他页发起站内搜索、打开歌单详情 | 进入新页面。后退可回到发起页。此时若另开页面，原来的前进路径失效 |
+| 在搜索页换词、换源、切类型、翻页，或在当前栏目切榜单、筛选、排序 | 更新当前页。后退直接回到进入该页之前的位置，已有前进路径保留 |
+| 后退或前进 | 回到对应的浏览位置，恢复该次访问的查询条件、页码、标签与滚动位置。到达边界时禁用相应按钮 |
+| 首次启动、重启 | 首次默认进入排行榜。重启恢复最近保存的页面，两端导航按钮均禁用。无历史时通过侧栏离开，后退不会跳到默认页 |
 
-### 2.4 搜索浮层与结果筛选
+**从其他页面发起的每次站内搜索都单独记录。** 例如从排行榜搜索「许巍」，切到单平台歌单第 2 页，打开详情，再搜索「许嵩」。连续后退应依次回到歌单详情、「许巍」的单平台歌单第 2 页、原排行榜。连续前进可原路返回。两次搜索互不覆盖。
 
-#### 聚焦和输入
+工具栏、详情页已有的 Backspace，以及平台实际支持的鼠标侧键或系统手势遵循同一历史顺序。无历史时 Backspace 不跳转。编辑文本、输入法组词、录制快捷键或模态窗口打开时，避免触发底层页面导航。
 
-浮层锚定在搜索框正下方，覆盖页面内容。展开、收起和候选数量变化时，工具栏高度、下方控件位置和页面滚动位置都保持不变。
+### 2.3 搜索框和候选浮层
+
+搜索框区分**已提交的查询**和**尚未提交的草稿**。结果、筛选与刷新始终使用已提交的查询。只有用户提交新词或明确清空结果时，才改变当前关键词。
 
 ```text
-聚焦空输入框                       输入关键词
-[ 搜索歌曲、歌手或歌单   搜索 ]    [ 毛不                ×  搜索 ]
+非搜索页聚焦，尚未编辑                    输入关键词
+[ 毛不易                   ×  搜索 ]      [ 毛不                 ×  搜索 ]
 
-┌─────────────────────────────┐    ┌─────────────────────────────┐
-│ 上次搜索                    │    │ 毛不易                      │
-│   林俊杰                    │    │ 毛不易 消愁                 │
-│ 历史搜索                    │    │ 毛不易 平凡的一天           │
-│   周杰伦                    │    └─────────────────────────────┘
-│ 热门搜索                    │
-│   平凡之路                  │
-├─────────────────────────────┤
-│              清空搜索历史   │
-└─────────────────────────────┘
+┌──────────────────────────────────┐      ┌──────────────────────────────┐
+│ 上次搜索                         │      │ 毛不易                       │
+│   毛不易 网易云 · 歌单 · 第 3 页 │      │ 毛不易 消愁                  │
+│ 历史搜索                         │      │ 毛不易 平凡的一天            │
+│   周杰伦                         │      └──────────────────────────────┘
+│ 热门搜索                         │
+│   平凡之路                       │
+├──────────────────────────────────┤
+│                     清空搜索历史 │
+└──────────────────────────────────┘
 ```
 
-| 操作 | 浮层内容与行为 |
+| 操作 | 输入与结果 |
 | --- | --- |
-| 在非搜索页聚焦（含 `focusSearchInput`） | 全选保留的上次关键词，依次显示「上次搜索」「历史搜索」「热门搜索」。保留的关键词在用户编辑前不触发联想 |
-| 在搜索页聚焦空输入框，或删空草稿 | 显示历史和当前来源的热搜。空白页只保留搜索提示，不再重复展示这两组内容 |
-| 输入非空关键词，或在结果页聚焦已有关键词 | 用实时联想替换全部分组。编辑草稿期间不刷新结果，点击搜索按钮提交输入文本 |
-| 点击清空按钮 | 清空文本、保持焦点并展开可用分组。在搜索页沿用清空结果的行为，保留类型和来源。清空输入不会删除搜索历史 |
-| 按 Esc 或点击浮层和输入框以外的区域 | 收起浮层，保留草稿，不提交候选。再次点击输入框可重新展开 |
+| 非搜索页聚焦，包括现有 `focusSearchInput` | 有未提交草稿时恢复草稿。否则按设置全选保留的上次关键词，展示「上次搜索」「历史搜索」「热门搜索」，保留的关键词在编辑前不触发联想 |
+| 搜索页聚焦 | 优先恢复草稿，否则显示已提交关键词。非空时展示联想，空时展示历史与当前来源的热搜。搜索空白页只保留提示 |
+| 输入、粘贴或用键盘删空 | 仅改草稿。非空时用联想替换分组，删空时切回可用分组。删空与从未编辑是两种状态 |
+| 按 Esc | 收起浮层、取消高亮，保留输入焦点和草稿。再次点击输入框或继续编辑可展开。按键不再传给全局清空或退出全屏逻辑 |
+| 点击外部或焦点离开整个搜索控件 | 收起浮层，暂存草稿。搜索页显示已提交关键词，其他页显示占位提示。回到同一页的输入框可继续编辑。控件内部切换焦点不算离开 |
+| 点击清空按钮 | 清空草稿和输入文本，保持焦点并展示可用分组。在搜索页同时清空结果，保留来源和类型，页码回到 1。历史记录不受影响 |
+| 提交文本或选中候选 | 成功导航后收起浮层，以提交值更新输入，结束本次编辑。导航取消时保留草稿。空白文本且未选中候选时只聚焦并展示可用分组 |
 
-- 分组标题只显示一次。遵守 `search.isShowHistorySearch` 和 `search.isShowHotSearch`，隐藏没有内容的组。无候选时关闭浮层，联想失败仍可直接搜索。
-- 「上次搜索」恢复本次运行中保留的完整查询。历史组跳过与它重复的关键词。离开搜索页时，`odc.isAutoClearSearchInput` 控制输入文本，`odc.isAutoClearSearchList` 独立控制是否保留「上次搜索」，进入歌单详情再返回仍需恢复原结果。
-- 保留右键移除单条历史。原空白页的「清空搜索历史」移至浮层内、候选列表外，仅在启用历史且有记录的分组视图中显示。清空历史不删除「上次搜索」或热搜。
-- 候选过长时单行省略，悬停可读全文。上下键只移动候选高亮，首次展开不预选。Enter 有高亮时选中该项，否则提交输入文本。输入为空且未选中候选时，按 Enter 或点击搜索按钮只聚焦并展示可用分组。中文输入法组词期间，方向键和回车交给输入法处理。
+例如已搜索「周杰伦」，输入「林俊杰」后直接切到歌单。此时输入框和歌单结果都显示「周杰伦」。重新聚焦可继续编辑「林俊杰」，提交后才查询新词。切换来源、类型、页码或刷新均保留这份草稿。跨页面导航成功后结束原页编辑，草稿不带入其他页面，也不写入启动记录。
 
-#### 提交和切换结果
+**提交与恢复**
 
-- 从其他页面提交新关键词、历史、热搜或联想，默认使用「聚合搜索」。在搜索页继续搜索沿用当前来源和类型，新关键词从第一页显示。「上次搜索」按保存的页码恢复。
-- 「歌曲」「歌单」始终在结果列表上方并排显示，右侧紧接独立的来源下拉框。两者都不进入联想列表。切换任一项，保留已提交的关键词和另一项选择，立即从第一页重新查询。
-- 例如，搜索「毛不易」后从聚合搜索切到一个平台，再点「歌单」，应查询该平台的「毛不易」歌单。平台名称按现有设置显示原名或别名。聚合歌曲行内的播放来源和音质选择仍只影响该行，不改变搜索范围。
+- 在非搜索页直接提交文本、历史、热搜或联想时，使用聚合搜索第 1 页，类型沿用现有搜索偏好。在搜索页提交新词时沿用当前来源和类型，从第 1 页开始。
+- 「上次搜索」单独显示关键词、来源、类型和页码。选中该项才恢复完整查询。即使输入框中是相同的词，未选中候选时直接按 Enter 仍按普通提交处理。
+- 切换「歌曲」「歌单」或来源时保留已提交关键词和另一项筛选，从第 1 页重新查询。聚合歌曲行内的播放来源与音质选择仍只作用于该行。
+- 保留 `odc.isAutoClearSearchInput` 和 `odc.isAutoClearSearchList` 的独立语义，分别控制离开搜索后是否保留上次输入文本、是否显示「上次搜索」。经歌单详情返回时，原搜索页按历史条目恢复，不依赖这两个开关。
 
-### 2.5 快捷键
+**候选与历史管理**
 
-| 动作       | 快捷键                                 | 说明                                                                                                                                                             |
-| ---------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 后退       | macOS `Cmd+[`；Windows / Linux `Alt+←` | 输入框聚焦时仍生效（带修饰键，不冲突文本编辑）                                                                                                                   |
-| 前进       | macOS `Cmd+]`；Windows / Linux `Alt+→` | 同上                                                                                                                                                             |
-| 刷新当前页 | `F5`；macOS 兼容 `Cmd+R`               | 主进程用 `webContents.on('before-input-event')` 拦截（或移除默认菜单的 reload 角色），再派发给渲染进程执行 `refreshCurrentView()`，避免触发 Electron 整页 reload |
-| 聚焦搜索框 | 现有 `focusSearchInput`                | 不改                                                                                                                                                             |
+- 分组标题只出现一次。遵守 `search.isShowHistorySearch` 和 `search.isShowHotSearch`，跳过空组，历史组排除已经显示在「上次搜索」里的词。没有候选时收起列表，联想失败仍允许提交。
+- 保留右键移除单条历史。「清空搜索历史」放在滚动列表外，仅在分组视图中启用历史且有历史记录时显示。即使唯一的历史词与「上次搜索」重复，也能清空记录。该操作保留「上次搜索」和热搜。
+- 展开、收起或更换候选时，页面布局和滚动位置不变。长词单行省略，悬停可读全文。空间不足时将「上次搜索」的来源、类型、页码移到第二行，保留足够的关键词空间。
 
-快捷键在工具栏导航组件挂载时注册、卸载时注销；同时加入 `src/common/hotKey.ts` 的本地快捷键配置，便于用户在设置中修改。带修饰键的后退 / 前进快捷键在输入框聚焦时仍可生效；`F5` 等无修饰键按键在输入框、文本域和可编辑区域中忽略。
+### 2.4 刷新当前页
+
+刷新按钮保持固定位置。页面没有可更新的在线内容、尚未同意协议、当前查询正在加载或刷新时禁用。按钮的名称和提示反映可用状态。刷新只更新当前内容，保持路由、草稿、筛选、滚动位置和播放状态。
+
+| 页面 | 刷新范围 |
+| --- | --- |
+| 排行榜 | 更新当前平台的榜单目录和所选榜单当前页，保留所选榜单 |
+| 搜索结果 | 按已提交的关键词、来源、类型、页码强制重查。无关键词时禁用，有关键词但无结果或加载失败时允许重试 |
+| 在线歌单列表、歌单详情 | 更新当前筛选或当前歌单的当前页 |
+| 我的列表 → 网易云红心 | 与页内「刷新红心」共用请求与忙碌状态。账号未就绪、正在读取或保存红心时禁用 |
+| 本地列表、下载管理、设置 | 禁用。现有列表更新管理、下载任务控制保持原样 |
+
+请求进行中图标持续旋转，结束即停止。关闭动画时仍通过按钮状态说明正在刷新。一次请求期间只接受一次操作，完成后可立即重试。正常成功不弹提示，失败或结果不完整时给出具体反馈，见 3.3。
+
+### 2.5 键盘与焦点
+
+- 沿用现有聚焦搜索框快捷键。首次展开不预选，方向键只移动高亮，Enter 有高亮时选择该项，否则提交输入文本。搜索按钮按当前可见文本提交，不选择高亮项或提交隐藏的草稿。中文输入法组词时由输入法处理方向键、Enter 和 Esc。
+- Tab 可以从输入框经过可见操作按钮到达「清空搜索历史」，Shift+Tab 可以返回。清空后若该按钮消失，焦点回输入框。焦点移出整个控件后关闭浮层，同一次点击应能直接操作目标控件。
+- 结果类型标签只有当前选中项进入 Tab 顺序，左右键移动焦点，Enter 或空格确认切换，避免浏览标签时重复查询。来源沿用原生 `select`。工具栏按钮使用原生按钮，支持键盘激活和可见焦点。
 
 ## 三、技术设计
 
-### 3.1 导航历史
+### 3.1 用 Vue Router 管理导航
 
-新增 `src/renderer/core/navigation/history.ts`（纯逻辑，可单测）与 `src/renderer/core/navigation/index.ts`（与 vue-router 对接）。
+[router.ts](../src/renderer/router.ts) 继续使用 `createWebHashHistory()`。顶部按钮直接调用 `router.back()` 与 `router.forward()`，前进、后退均不写入新记录。由 Vue Router 处理原生历史变化，应用不再另外监听 `popstate` 发起第二次跳转。
 
-```ts
-export interface NavEntry {
-  fullPath: string
-  name: string
-  key: string
-  query: Record<string, string | string[] | null>
-}
+**按钮状态与历史边界**
 
-export interface NavHistoryState {
-  back: NavEntry[]      // index 0 为当前页，1.. 为更早页面
-  forward: NavEntry[]   // index 0 为下一个前进页
-  limit: number         // 默认 30
-}
-```
+1. 等待启动恢复和守卫补全结束，以首个成功进入的具名页面作为本次运行的起点。跳过 `/` 占位页，启动恢复沿用 `router.replace`，不会额外产生一个可返回页面。
+2. 在 `router.afterEach` 中只处理成功导航。集中读取当前版本路由历史的 `state.position`、`back` 和 `forward`，同步响应式的 `canGoBack`、`canGoForward`。后退要求位置高于起点且存在上一条，前进要求本次运行内存在下一条。只用相邻记录判断可用性，目标交给路由器决定。
+3. 不用 `history.length`、URL 相等或单个全局操作标记推断方向。重复、取消和失败的导航不预先改按钮或丢弃页面状态。守卫重定向以最终成功落地的页面为准。历史字段依赖项目当前 Vue Router 版本，集中封装读取并在 Electron 中验证。
 
-纯函数核心 `createNavHistory(limit = 30)`：
+**各入口的导航方式**
 
-| 方法                             | 行为                                                                                                                |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `record(entry, 'push')`          | `entry.key` 与当前页相同：只更新当前条目（去重，不新增）；不同：插入 index 0、清空 `forward`、超过 `limit` 丢弃最旧 |
-| `record(entry, 'replace')`       | 只更新当前条目（`back[0]`），栈长度与 `forward` 不变                                                                |
-| `back()`                         | `canGoBack` 时把 `back[0]` 移到 `forward[0]` 之前，返回新的 `back[0]`；否则返回 `null`                              |
-| `forward()`                      | 对称操作                                                                                                            |
-| `canGoBack()` / `canGoForward()` | `back.length > 1` / `forward.length > 0`                                                                            |
-| `clear()` / `snapshot()`         | 重置 / 导出只读状态                                                                                                 |
+| 入口 | 处理 |
+| --- | --- |
+| [侧栏](../src/renderer/components/layout/Aside/NavBar.vue)、播放栏定位、播放列表的发现音乐、打开在线歌单 | 进入其他页面使用 `push`，保留现有 `router-link`。重复点击当前栏目不新增记录。点击歌单栏目明确进入列表 |
+| 顶部搜索、歌曲行菜单、我的列表、下载任务中的搜索入口 | 共用跨页和页内判断。由其他页进入搜索用 `push`，已在搜索页换词用 `replace`。保留启动参数和深链接已有的显式来源及启动替换语义 |
+| 同页切换来源、搜索类型、筛选、排序、榜单、页码，或清空搜索结果 | 通过 `replace` 更新当前条目。换条件时重置页码，翻页保留其他条件。守卫补全缺省参数时保留原导航意图 |
+| [搜索页](../src/renderer/views/Search/index.vue) | 移除返回按钮、`returnPath` 和自行判断上页的逻辑。以目标路由的查询为准，禁止用最近一次搜索覆盖历史条目中的关键词或空白状态 |
+| [歌单列表](../src/renderer/views/songList/List/index.vue)与[详情](../src/renderer/views/songList/Detail/index.vue) | 去掉列表守卫中由 `isVisibleListDetail` 触发的跳转，直接按目标路由展示。移除详情返回按钮，`useKeyBack` 走与工具栏相同的后退判断，不按 `fromName` 补跳 |
 
-**`key` 定义**（用于去重与识别“同一页面”）：
+同步核对 `store/songList`、`PlayQueue.vue` 中的可见性标志读写及 `window.lx.songListInfo` 的类型和初始化。清理失去用途的字段与调用。现有 `fromName` 查询参数若仍用于识别搜索来源，可保留该用途，不参与导航决策。从列表直接打开或导入歌单时也应能正常返回。
 
-| 路由 `name`                     | `key` 组成             | 说明                                          |
-| ------------------------------- | ---------------------- | --------------------------------------------- |
-| `Leaderboard`                   | `source + boardId`     | 切榜单 / 换源目前是 `replace`，只更新当前条目 |
-| `Search` | `text + source + type` | `key` 用于 `push` 去重。页内换词、切来源、切类型和翻页显式使用 `replace`，即使 `key` 改变也不入栈 |
-| `SongListDetail`                | `source + id`          | 从搜索或歌单列表进入时各记一条                |
-| `SongList`                      | `route.name`           | 筛选、排序、翻页都是 `replace`                |
-| `List` / `Download` / `Setting` | `route.name`           | 页面内状态不入历史                            |
+### 3.2 恢复页面与搜索状态
 
-**与 vue-router 对接**：
+| 状态 | 保存与恢复 |
+| --- | --- |
+| 搜索 | 路由保存 `text / source / type / page`。新搜索和「上次搜索」按 2.3 提交。前进、后退直接使用目标条目，不重新套用新搜索默认值 |
+| 排行榜 | 路由保存 `source / boardId / page`。修改当前翻页直接调用 `getList` 的逻辑，改由路由变化触发取数，保留榜单栏与歌曲列表各自的滚动位置 |
+| 在线歌单列表、详情 | 列表沿用 `source / tagId / sortId / page`。详情补齐 `source / id / page` 对翻页的支持，保留封面等已有参数。路由变更后只触发一次取数 |
+| 我的列表、下载、设置 | 我的列表沿用列表 ID、播放定位及已有滚动偏好。下载和设置的标签、滚动位置按本次访问暂存，不新增持久化设置 |
 
-- 导出 `nav.push(location)`、`nav.replace(location)`、`nav.back()`、`nav.forward()`、`nav.canGoBack`、`nav.canGoForward`。`push` / `replace` 在调用 router 前写入 `pending = 'push' | 'replace'`；`back` / `forward` 在算出目标条目后以 `pending = 'history'` 调用 `router.push(target.fullPath)`。
-- 在 `router.afterEach((to, from, failure) => ...)` 中消费 `pending`：
-  - `pending = 'push'` → `record(toEntry, 'push')`；
-  - `pending = 'replace'` → `record(toEntry, 'replace')`；
-  - `pending = 'history'` → 不再改栈（`back()` / `forward()` 已改好）；
-  - 无 `pending`（守卫重定向、启动恢复、`popstate`）：
-    - 若 `to.name` 与当前页相同且 `key` 相同（如 Search / Leaderboard 的 `beforeRouteEnter` 用 `next()` 补默认 query）→ 按 `replace` 更新当前条目；
-    - 若 `to.fullPath` 等于 `forward[0].fullPath` → 按前进归位；等于 `back[1].fullPath` → 按后退归位；
-    - 否则视为外部跳转：以 `to` 重建栈（只保留当前页）。
-- `window.addEventListener('popstate')` 仅作为鼠标侧键 / 系统手势的兜底，与 `afterEach` 的匹配规则一致，避免双触发（用 `pending` 标记 + `fullPath` 比对去重）。
+扩展现有 `useSearchReturn.ts` 的恢复范围。以本次会话的历史位置区分多次访问，即使 `fullPath` 相同也能分别恢复。离开前使用当前页已确认的位置编号记录列表滚动位置和活动标签。返回时先还原标签，待数据和虚拟列表就绪后再恢复滚动位置。页内换条件时清除不再适用的位置。后退后另开页面时丢弃原前进路径的暂存状态，避免位置编号复用时带入旧页面的状态。
 
-**现有返回逻辑迁移**：
+当前页查询、输入草稿和「上次搜索」独立维护。用已确认的路由更新当前查询，按现有设置保留上次文本和查询快照。仅在用户实际提交搜索时写入搜索历史。翻页、筛选、刷新和历史遍历不重新添加历史词。页面导航记录和草稿只在本次运行有效，启动记录继续按第一节规则保存。
 
-| 位置                                                                                              | 现状                                                                                                   | 改造                                                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `views/Search/index.vue` `handleBack`                                                             | 比较 `window.history.state.back` 与 `returnPath`，决定 `router.back()` 或 `router.replace(returnPath)` | 改为 `nav.back()`；`canGoBack` 为假时回退到 `router.replace(DEFAULT_SETTING.viewPrevState.url)`；删除 `returnPath` 变量及 `fromResultDetail` 相关分支中只为返回服务的部分 |
-| `views/songList/Detail/index.vue` 返回                                                            | 按 `fromName` 与 `previous` 决定 `router.back()` / `router.replace({ name: fromName })`                | 改为 `nav.back()`；无历史时保留现有兜底                                                                                                                                   |
-| `PlayBar/*Progress.vue`、`PlayQueue.vue`、`views/songList/List/components/*.vue` 等 `router.push` | 直接调用 router                                                                                        | 保留 `push` 语义，但统一改走 `nav.push`（或依赖 `afterEach` 兜底识别）                                                                                                    |
-| 搜索提交与页内筛选 | `Toolbar/SearchInput.vue` 区分从其他页面进入和页内换词。搜索页的来源、类型、页码分别由结果页及两个列表更新 | 从其他页面进入用 `nav.push`。搜索页内换词、清空结果、换源、切类型、翻页用 `nav.replace`。仅聚焦、编辑、浏览或关闭候选不导航 |
-| 其他页内 `router.replace` | 切榜单、筛选等 | 改变 `key` 的页内操作显式用 `nav.replace`，只有同页同 `key` 的替换可沿用 `afterEach` 的识别规则 |
+### 3.3 刷新与请求结果
 
-### 3.2 刷新机制
+[View.vue](../src/renderer/components/layout/View.vue) 同时只展示一个路由组件。建议用一个响应式引用（如 `shallowRef`）保存当前可刷新视图的处理器和可用条件。视图挂载时注册，卸载时只解除自己的注册。切换歌曲与歌单、进入或离开网易云红心、清空关键词时即时更新可用性。
 
-新增 `src/renderer/utils/compositions/useRefresh.ts`：
+- **等待真实请求完成。** 处理器返回可等待的 Promise。两个搜索列表的 `useList.ts` 需要向上传递异步结果，避免内部 `void search(...)` 提前结束忙碌状态。区分正常完成、部分失败、全部失败和过期响应，不能仅以 Promise 已完成判断成功。
+- **绕过缓存。** [歌曲](../src/renderer/store/search/music/action.ts)与[歌单](../src/renderer/store/search/songlist/action.ts)查询增加显式强制刷新选项，覆盖单平台和聚合路径。普通查询保留原缓存策略。聚合时分别记录本页各来源的请求结果，保留现有同曲合并、排序和分页规则。
+- **先取数再更新。** 手动刷新与首次加载使用独立的忙碌状态。刷新期间保留可见列表，不写入会隐藏列表的加载提示，不提前清空列表或分页。排行榜和在线歌单沿用 `isRefresh` 跳过缓存，调整失败时清空数据的分支。榜单目录与当前页校验后一起更新，所选榜单已失效时明确提示。
+- **隔离并发。** 普通加载与刷新共用请求序号或取消机制。写入列表、缓存、错误提示和忙碌状态前核对视图、查询条件和请求序号。切页、改词、换源、切类型后，旧请求的成功、失败或清理回调均不得覆盖新状态。重复点击与页内刷新入口共用同一忙碌判断。
+- **复用红心逻辑。** [网易云红心](../src/renderer/views/List/NeteaseLikes.vue)沿用 [loadLikes](../src/renderer/store/heartMode/likes.ts)、账号版本校验、读写互斥和页内错误提示。避免重复提示，账号切换或退出后不得显示前一账号的旧数据。
 
-```ts
-type RefreshHandler = () => void | Promise<void>
+| 本次刷新结果 | 界面处理 |
+| --- | --- |
+| 本页所有请求均成功 | 对当前查询一次性替换数据。确实为空时显示正常空结果。尽量保留滚动位置，内容缩短时限制在有效范围内 |
+| 部分来源失败，仍有新结果 | 展示成功来源的聚合结果，提示「部分平台刷新失败，结果可能不完整」。不把旧数据混入新结果 |
+| 全部失败，或有来源失败且其余来源均为空 | 保留同一查询的旧列表和分页，提示刷新失败并允许重试。原本没有可用数据时显示加载失败，不能报为无匹配结果 |
+| 请求已取消或过期 | 不提交结果，不弹提示，不改变后续请求状态 |
 
-const handlers = new Map<string, RefreshHandler>()
-export const refreshing = ref(false)
+### 3.4 搜索组件、键盘与国际化
 
-export const useRefreshable = (name: string, handler: RefreshHandler) => {
-  onMounted(() => { handlers.set(name, handler) })
-  onBeforeUnmount(() => { if (handlers.get(name) === handler) handlers.delete(name) })
-}
-
-export const canRefresh = (name: string) => handlers.has(name)
-
-export const refreshCurrentView = async(name: string) => {
-  if (refreshing.value) return
-  const handler = handlers.get(name)
-  if (!handler) return
-  refreshing.value = true
-  try {
-    await handler()
-    // 成功轻提示
-  } catch (error) {
-    // 失败提示：刷新失败，请检查网络
-  } finally {
-    refreshing.value = false
-  }
-}
-```
-
-各页面处理器（只注册当前页，`View.vue` 每次只挂载一个路由组件）：
-
-| 页面                 | 刷新动作                                                                                     | 复用接口                                                                          |
-| -------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Leaderboard          | 重新拉取榜单列表；用 `isRefresh = true` 跳过缓存重拉当前榜单当前页                           | `store/leaderboard/action.ts` 的 `getBoardsList`、`getListDetail(id, page, true)` |
-| Search | 按已提交的 `text / source / type / page` 重新查询对应的歌曲或歌单，不提交草稿 | `views/Search/MusicList/useList.ts`、`SongListList/useList.ts` 的 `search()` |
-| SongList 列表 / 详情 | 用 `isRefresh = true` 重新拉当前页；保留旧数据直到新数据返回                                 | `store/songList/action.ts`                                                        |
-| List（我的列表）     | 重新读取当前本地列表 / 收藏数据                                                              | `store/list` 现有 action                                                          |
-| Download             | 重新读取下载列表                                                                             | `store/download`                                                                  |
-| Setting              | 不注册                                                                                       | 刷新按钮禁用，tooltip 说明当前页不可刷新                                          |
-
-交互与并发：
-
-- 点击刷新前做 800ms 频控；`refreshing` 期间按钮禁用并播放旋转动画（CSS `@keyframes` 旋转 720°，1s linear），避免重复请求。
-- 请求带递增序号或 `AbortController`，过期响应丢弃；失败保留旧列表并 toast，不清空页面。
-- 刷新不改路由、不清空搜索框草稿、不影响播放栏。
-
-### 3.3 工具栏组件与样式
-
-```text
-src/renderer/components/layout/Toolbar/
-  index.vue          导航组（NavButtons）+ 搜索框（SearchInput）；原有账户与窗口按钮保持不变
-  NavButtons.vue     后退 / 前进 / 刷新（新增）
-  SearchInput.vue    聚焦、草稿、候选分组、搜索提交与恢复
-  NeteaseAccount.vue 现有账户（不变）
-  ControlBtns.vue    现有窗口按钮（不变）
-```
-
-- `Toolbar/index.vue`：保持现有 `display: flex; align-items: center; height: @height-toolbar; padding-left: 15px; -webkit-app-region: drag;`，在 `SearchInput` 之前插入 `NavButtons`。导航组与搜索框均 `no-drag`；全屏时整条工具栏 `no-drag`（保持现有逻辑）。`NeteaseAccount` 的 `margin-left: auto` 保留，账户与窗口按钮继续靠右，位置与行为不变。
-- `material/SearchInput.vue` 按 2.1 调整尺寸。以固定高度的输入区为定位参照，浮层绝对定位，使用 `top: calc(100% + 4px)` 和 `width: 100%`。浮层连同滚动区均为 `no-drag`，不受工具栏高度裁切。焦点在输入框与清空历史按钮之间移动时保持展开。
-- `Toolbar/SearchInput.vue` 统一管理候选。沿用 `historyList`、`removeHistoryWord`、`clearHistoryList` 和 `getList(source)`，非搜索页热搜取 `all`。保留现有协议检查、联想防抖和请求取消。热搜响应须匹配当前来源，联想仍使用 `temp_source`，只接收最新输入的候选。关闭后迟到的结果不得重新打开浮层。
-- `views/Search/components/BlankView.vue` 只渲染空白提示，移除重复的历史和热搜读取及相关操作。`views/Search/index.vue` 把 `base-tab` 移到来源选择器前，移除撑开两者的自动外边距，继续使用原生 `select`。
-- 导航按钮共用一套 `.icon-btn` 样式：30×30、圆角 4px、透明背景、hover `var(--color-primary-alpha-900)`、active `var(--color-primary-alpha-800)`、disabled `opacity: .35`、`transition: background-color .2s`。
-- 刷新旋转：给图标 `svg` 加 `refreshing` 类名，`animation: toolbar-spin 1s linear`（`to { transform: rotate(720deg) }`）。
-
-### 3.4 可访问性与国际化
-
-- 每个图标按钮提供 `aria-label` 与 `title`；禁用用原生 `disabled` 属性；`focus-visible` 2px 主题色描边。
-- 沿用 `combobox`、`listbox` 和 `option`。`aria-expanded` 与浮层可见状态一致，`aria-controls` 指向候选列表，`aria-activedescendant` 只引用当前高亮项。分组使用带名称的 `group`，切换候选集时重置高亮，键盘移动时让高亮项保持可见。
-- 「清空搜索历史」使用可通过 Tab 到达的独立按钮，不嵌入 `option`。删除后若按钮消失，将焦点还给输入框。来源选择器用 `search__source` 提供无障碍名称，结果标签保留选中状态和可见焦点。
-- 复用 `back`、`search__previous`、`history_search`、`search__hot_search`、`history_clear` 等现有翻译。导航与刷新新增 `forward`（前进）、`refresh`（刷新）、`refresh_success`（已更新当前内容）、`refresh_failed`（刷新失败，请检查网络情况）、`refresh_unavailable`（当前页面不支持刷新），同步 `src/lang/zh-cn.json`、`zh-tw.json`、`en-us.json`、`ko-kr.json`。
-
-### 3.5 可选设置项
-
-| 设置键                  | 类型    | 默认   | 说明                                                               |
-| ----------------------- | ------- | ------ | ------------------------------------------------------------------ |
-| `common.showRefreshBtn` | boolean | `true` | 为 `false` 时隐藏刷新按钮，搜索框自动左移补位                      |
-
-涉及 `src/common/types/app_setting.d.ts`、`src/common/defaultSetting.ts`、`src/renderer/views/Setting/components/SettingBasic.vue`。作为 Phase 4 可选项，不影响首版。
+- [Toolbar/SearchInput.vue](../src/renderer/components/layout/Toolbar/SearchInput.vue) 管理草稿、提交和候选分组。[material/SearchInput.vue](../src/renderer/components/material/SearchInput.vue) 负责输入、按键与浮层定位。以固定高度的输入区为锚点绝对定位浮层，按整个控件的焦点变化处理收起。移除空白页重复的历史、热搜及管理逻辑。
+- 沿用 `getHistoryList`、`removeHistoryWord`、`clearHistoryList`、`getList(source)`。非搜索页热搜取 `all`，搜索页使用当前来源，联想沿用 `temp_source`。保留协议检查、防抖和请求取消。只接收本轮展开且输入与来源仍匹配的响应，关闭后迟到的请求不能重新展开浮层。
+- 搜索控件处理 Esc 后阻止事件继续冒泡，防止[全局监听](../src/renderer/core/useApp/useEventListener.ts)清空输入并强制失焦。核对 [keyEvent.ts](../src/renderer/event/keyEvent.ts) 和 [keyBind.ts](../src/renderer/utils/keyBind.ts) 的编辑态过滤，保留其他输入框、快捷键录制及已有播放快捷键的行为。
+- 保留 `combobox`、`listbox`、`option`，分组使用有名称的 `group`。同步 `aria-expanded`、`aria-controls` 和 `aria-activedescendant`。候选变化时清除旧高亮，按键移动时让高亮项可见。「清空搜索历史」为列表外的独立按钮。
+- [base-tab](../src/renderer/components/base/Tab.vue) 当前所有项均为 `tabindex="-1"`。为结果标签补齐 2.5 的键盘行为、选中状态和可见焦点。若调整共享组件，同步回归下载标签、歌单排序和换源弹窗。来源选择器保留 `search__source` 作为无障碍名称。
+- 图标按钮提供本地化的 `aria-label` 与 `title`，不可用时使用原生 `disabled`，刷新中提供可感知的忙碌状态。保留 `back`、`search__previous`、`history_search`、`search__hot_search`、`history_clear`。前进、刷新、失败提示和上次搜索摘要等文案同步更新 `src/lang/` 下的简中、繁中、英文和韩文翻译。
 
 ## 四、实施计划
 
-| 阶段                     | 范围                                                  | 主要文件                                                                                                                                                                                                                         | 完成标准                                                                                          |
-| ------------------------ | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Phase 1 导航历史         | 双栈核心、路由对接、后退 / 前进按钮、现有返回逻辑迁移 | 新增 `core/navigation/history.ts`、`core/navigation/index.ts`、`Toolbar/NavButtons.vue`；修改 `Toolbar/index.vue`、`views/Search/index.vue`、`views/songList/Detail/index.vue`、`router.ts`                                      | 任意页面跳转后前进 / 后退可用且状态正确；换源 / 翻页 / 切榜单不产生历史；原 Search 返回行为不回归 |
-| Phase 2 刷新             | 刷新注册表、各页处理器、旋转动画、频控与提示          | 新增 `utils/compositions/useRefresh.ts`；修改 `Toolbar/NavButtons.vue`、`views/Leaderboard/index.vue`、`views/Search/MusicList/*`、`views/Search/SongListList/*`、`views/songList/*`、`views/List/*`、`views/Download/index.vue` | 各主要页面刷新能拿到新数据；刷新中不可重复点击；失败保留旧数据并提示                              |
-| Phase 3 工具栏与搜索 | 导航组布局、候选浮层、空白页和结果筛选 | 修改 `Toolbar/index.vue`、`Toolbar/SearchInput.vue`、`material/SearchInput.vue`、`views/Search/index.vue`、`views/Search/components/BlankView.vue`、`tests/search-navigation.electron.cjs` | 满足 2.1 和 2.4，浮层不挤压页面，历史管理可用，筛选后关键词和返回路径正确 |
-| Phase 4 增强（可选）     | 快捷键、`common.showRefreshBtn`                       | `common/hotKey.ts`、`utils/keyBind.ts`、`common/types/app_setting.d.ts`、`common/defaultSetting.ts`、`views/Setting/components/SettingBasic.vue`                                                                                 | 快捷键可用且不与输入框冲突；设置项持久化                                                          |
+以下路径除注明外均相对 `src/renderer/`。每阶段同步更新相关测试，通过对应场景后再进入下一阶段。
 
-**完整文件清单**
+| 阶段 | 主要改动位置 | 完成条件 |
+| --- | --- | --- |
+| 1. 统一导航与状态恢复 | `router.ts`、`main.ts`、`core/useApp/`、`utils/compositions/useSearchReturn.ts`、`components/layout/Toolbar/`、`views/Search/`、`views/songList/`、`store/songList/`、`views/Leaderboard/` | 后退和前进与原生历史一致。列表可从详情正常返回，翻页和筛选可恢复。移除两个页内返回按钮及失效的跳转分支 |
+| 2. 搜索框、候选与筛选 | `components/material/SearchInput.vue`、`components/layout/Toolbar/SearchInput.vue`、`components/base/Tab.vue`、`views/Search/`、`store/search/`、`store/hotSearch.ts` | 草稿与结果分离，候选统一展示，历史可管理，类型和来源靠左成组，键盘操作完整 |
+| 3. 在线刷新 | `components/layout/Toolbar/NavButtons.vue`、刷新处理器、`store/search/{music,songlist}/action.ts`、`store/{leaderboard,songList}/action.ts`、相应视图及 `views/List/NeteaseLikes.vue` | 可用状态随当前内容变化，能强制取数，失败时保留可用内容。刷新不打断播放 |
 
-- 新增：`src/renderer/core/navigation/history.ts`、`src/renderer/core/navigation/index.ts`、`src/renderer/utils/compositions/useRefresh.ts`、`src/renderer/components/layout/Toolbar/NavButtons.vue`、`tests/navigation-history.test.cjs`、`tests/toolbar-navigation.electron.cjs`
-- 修改：`src/renderer/components/layout/Toolbar/index.vue`、`Toolbar/SearchInput.vue`、`src/renderer/components/material/SearchInput.vue`、`src/renderer/views/Search/index.vue`、`views/Search/components/BlankView.vue`、`views/Search/MusicList/index.vue`、`views/Search/SongListList/index.vue`、`views/songList/Detail/index.vue`、`views/songList/List/index.vue`、`views/Leaderboard/index.vue`、`views/List/MyList/index.vue`、`views/Download/index.vue`、`store/leaderboard/action.ts`、`src/common/hotKey.ts`、`src/common/types/app_setting.d.ts`、`src/common/defaultSetting.ts`、`src/renderer/views/Setting/components/SettingBasic.vue`、`src/lang/{zh-cn,zh-tw,en-us,ko-kr}.json`、`tests/search-navigation.electron.cjs`
+实施时同时核对以下关联入口，按实际依赖调整。
+
+- 导航与位置恢复涉及 `components/layout/Aside/NavBar.vue`、`components/layout/PlayBar/*Progress.vue`、`components/common/PlayQueue.vue`、`components/material/OnlineList/useMusicActions.js`、`views/{List,Download,Setting}/`、`core/globalData.ts` 和 `types/app.d.ts`。
+- 键盘与焦点涉及 `event/keyEvent.ts`、`utils/keyBind.ts`、`core/useApp/useEventListener.ts` 与 `views/songList/Detail/useKeyBack.ts`。刷新红心同时核对 `store/heartMode/likes.ts` 的账号与请求状态。
+- 各阶段随功能同步仓库根目录的 `src/lang/*.json`、[README 的启动与搜索说明](../README.md#启动与搜索个人定制版)及 `tests/`。保留现有用户配置和启动数据格式。
 
 ## 五、测试与验收
 
-### 5.1 单元测试（`tests/navigation-history.test.cjs`）
+以下是实施后的验证计划。复用 [搜索导航测试](../tests/search-navigation.electron.cjs) 的临时用户目录、隔离账号和模拟网络，不读取日常音乐库。为分页、部分来源失败、慢响应和重复请求准备可控数据，记录实际请求次数。
 
-沿用 `node --require ./tests/heart-mode/register.cjs --test tests/navigation-history.test.cjs` 的 TS 源码加载方式，覆盖：
+### 5.1 导航与状态恢复
 
-1. 初始只有当前页：`canGoBack === false`、`canGoForward === false`；
-2. `push` 新页面：入栈、清空前进栈；
-3. `push` 相同 `key`：不新增条目，只更新 `fullPath`；
-4. `replace` 不同 query：只更新当前条目，栈长度不变；
-5. 连续 `back` 到最早页后 `canGoBack === false`，期间 `canGoForward === true`；
-6. `forward` 恢复页面；此后新 `push` 会清空前进栈；
-7. 超过上限（30）丢弃最旧条目；
-8. 连续 `push` 相同 `fullPath` 去重；
-9. 守卫补全 query（同 `name` 同 `key` 的重定向）不产生新条目；
-10. 无 `pending` 的 `popstate` 目标匹配 `forward[0]` / `back[1]` 时正确归位，不匹配时重置栈。
+1. 启动进入排行榜，两端导航按钮禁用。接受协议前不发在线请求，接受后等待初次加载结束，再检查刷新可用。守卫补齐默认参数不会增加返回步骤。
+2. 排行榜 → 搜索 → 详情。先点工具栏后退，再触发原生后退，应依次回到搜索、排行榜。混合使用原生和工具栏前进，确认每次只移动一步。平台侧键和手势在实际支持的环境补验。
+3. 按 2.2 的嵌套搜索示例往返，核对每次查询、筛选、页码、标签与滚动位置。另测两次相同 URL 的独立访问，在不同位置返回，不能串用滚动记录。
+4. 从在线歌单列表第 2 页进入详情，详情翻到第 3 页。后退应回原列表，前进应回详情第 3 页。覆盖直接导入歌单、详情 Backspace、侧栏点击歌单，以及从播放列表进入发现音乐，不能被旧守卫送回详情。
+5. 从排行榜非首页、下载「已暂停」、设置「搜索设置」、我的列表进入其他页面再返回。核对相应页码、列表位置、标签及播放定位。后退后换源仍可前进，另开页面后原前进路径失效。重复、取消、快速连续导航不产生空白步骤。
+6. 重启恢复搜索时，原单平台查询回到聚合第 1 页，后退和前进均禁用。停在歌单详情退出时，恢复最近保存的非详情页。无历史时从侧栏离开，再后退可回启动页。
 
-### 5.2 Electron 端到端（`tests/toolbar-navigation.electron.cjs`）
+### 5.2 搜索与布局
 
-仿照 `tests/search-navigation.electron.cjs` 的隔离方式（临时 `userData` 目录 + mock 网络）：
+- **修改原有断言。** 有历史时以工具栏按钮替换 `#view` 下的 `backButton()`。重启后的 `results` 场景先断言后退禁用，再点击侧栏排行榜继续验证「上次搜索」。英文界面按结果标签的角色和名称定位，当前为 `Song`。候选按分组和 `option` 定位，避免依赖每行重复的组名。
+- **输入与提交。** 验证 2.3 的草稿示例，分别覆盖 Esc、外部点击、重新聚焦、键盘删空、点击清空、空白提交、输入法组词和右键粘贴。检查按 Enter 新搜与选择「上次搜索」恢复完整条件的区别。换词、换源、换类型回到第 1 页，行内选源不改变搜索范围。
+- **历史与异步。** 覆盖历史和热搜的开关组合、自动清空两个开关的独立作用、唯一重复词、右键移除与键盘清空历史。快速改词、换源、清空或关闭浮层后模拟旧请求晚到，确保旧候选不会覆盖新内容或重开浮层。
+- **键盘与可访问性。** 验证高亮、滚动、Enter、Esc、Tab、Shift+Tab、标签切换及清空后的焦点。检查候选展开和选中状态、禁用按钮、输入框中的 Backspace 与全屏 Esc，确保一次按键只执行预期操作。
+- **实际渲染。** 在 828×540、1114×718 和 1700×1070 下查看展开前后截图。抽查大小字号、深浅主题、长关键词、长账号名、中英文及左右窗口按钮布局。检查浮层限宽、控件对齐、焦点描边、拖拽、全屏和滚动隔离。候选变化不挤动列表，按钮禁用或账户隐藏不改变搜索框与导航组的间距。
 
-1. 首次启动进入排行榜：后退、前进禁用，刷新可用；
-2. 提交搜索进入结果页：后退可用、前进禁用；
-3. 切来源 / 翻页（`replace`）：历史栈长度不变，后退仍回到进入搜索前的页面；
-4. 从搜索结果进入歌单详情 → 后退回搜索页（关键词、来源、类型、页码一致）→ 前进回歌单详情；
-5. 刷新：让 mock 接口返回不同数据，点击刷新后列表更新，历史栈不变；刷新期间按钮禁用、不会重复请求；接口失败时旧列表保留并出现提示；
-6. 布局：导航组与搜索框按 2.1 规格排列；`controlBtnPosition = right` 时窗口按钮位于最右；窄窗口下搜索框缩窄但不溢出；
-7. 快捷键：`Cmd+[` / `Cmd+]` / `F5`（或 `Cmd+R`）行为正确，输入框内不误触发。
+### 5.3 刷新
 
-### 5.3 搜索交互回归（`tests/search-navigation.electron.cjs`）
+- 为单平台歌曲、聚合歌曲、单平台歌单和聚合歌单分别预置缓存。刷新同一查询时确认真实触发模拟接口，并使用新的响应。检查排行榜目录和内容同步更新、在线歌单保留当前页。
+- 延迟请求并重复点击，确认只启动一轮刷新，响应结束前保持忙碌且旧列表可见。快速请求完成后允许再次刷新，成功不弹提示。对照 3.3 分别模拟全部成功但为空、部分失败有结果、部分失败无结果和全部失败。
+- 刷新中切换关键词、来源、类型、页码或页面，让旧请求最后成功或失败。核对新页面内容、按钮和提示不受影响，历史、草稿、当前播放及播放队列保持正常。
+- 检查搜索空白页、本地列表、下载管理和设置均禁用刷新。进入网易云红心后验证加载、保存、切换账号和退出登录时的状态，页内与顶部入口不会重复请求。
 
-在现有隔离测试中补充以下场景。
+### 5.4 验证入口
 
-1. 在排行榜和搜索空白页分别聚焦。检查分组顺序、两个显示开关和「上次搜索」去重。热搜只在浮层出现，右键移除、键盘清空历史后重新打开，确认历史更新且其他组不受影响。
-2. 输入、快速改词、清空、关闭浮层，模拟旧请求晚到和联想失败。检查没有过期候选，仍可提交关键词。覆盖方向键、Enter、Esc、点击外部、输入法确认和焦点恢复，核对 3.4 的 ARIA 状态。
-3. 在窄窗口、深浅主题和长文本下对比展开前后的截图和控件位置。浮层与框等宽，下方列表不移动，滚动候选不带动页面，悬停可读全文。结果类型与来源在左侧相邻，账户和窗口按钮位置不变。
-4. 从其他页搜索，切到单一来源并翻页，再换类型。确认关键词、来源保留，页码回到 1。再在页内换词，后退仍回到发起页。「上次搜索」恢复完整条件，另起搜索默认聚合。行内选源不改变搜索条件。
+计划新增 `tests/navigation-history.test.cjs` 和 `tests/toolbar-refresh.test.cjs`，分别验证历史边界与状态恢复、刷新结果与竞态。现有搜索交互继续放在 `tests/search-navigation.electron.cjs`，跨页面导航与刷新放在计划新增的 `tests/toolbar-navigation.electron.cjs`。原生历史行为以 Electron 实测为准。
 
-### 5.4 命令与验收清单
+```sh
+npm run lint
+npx tsc -p src/renderer/tsconfig.json --noEmit
+node --require ./tests/heart-mode/register.cjs --test tests/navigation-history.test.cjs tests/toolbar-refresh.test.cjs
+npm run test:heart
+npm run build
+node tests/search-navigation.electron.cjs
+node tests/toolbar-navigation.electron.cjs
+```
 
-- `npm run lint`
-- 渲染进程类型检查（按仓库现有方式执行）
-- `node --require ./tests/heart-mode/register.cjs --test tests/navigation-history.test.cjs`
-- `npm run build` 后运行 `node tests/toolbar-navigation.electron.cjs`（需要图形桌面）
-- 运行 `node tests/search-navigation.electron.cjs` 验证 5.3，回归 `tests/heart-mode/*.test.cjs` 确认播放行为不变
+最后两项需要图形桌面。记录实测的平台、窗口预设及未覆盖的输入方式，不用模拟结果代替实际窗口验收。
 
-## 六、风险与边界
+## 六、范围与取舍
 
-- **`replace` 与 `push` 的语义边界**：现有代码大量用 `replace` 做页内筛选，历史层必须按“`replace` 只更新当前条目”处理，不能简单按 `key` 变化就入栈，否则翻页、换源会污染历史。
-- **路由守卫的二次导航**：Search、Leaderboard 的 `beforeRouteEnter` 会 `next` 到同一 path 补默认参数，history 层需识别为同 key 替换，避免多记一条。
-- **`popstate` 与自定义栈双触发**：所有程序内导航走 `nav.*` 并带 `pending`；仅鼠标侧键 / 系统手势触发 `popstate`，按 `fullPath` 匹配栈顶归位，匹配失败时以当前页重建栈。
-- **Search 页面状态恢复**：删除 `returnPath` 后，搜索结果页的恢复完全依赖栈中保存的 `fullPath`（`text`、`source`、`type`、`page`）以及现有 store 状态；需回归验证从详情页返回时列表与关键词不丢。
-- **刷新竞态**：请求序号 / `AbortController` 丢弃过期响应；失败不清空旧数据；刷新期间禁用按钮。
-- **无边框窗口拖拽**：工具栏是拖拽区，新增按钮、搜索框都要 `-webkit-app-region: no-drag`；全屏时工具栏取消拖拽。
-- **平台差异**：macOS 窗口按钮在侧栏（`controlBtnPosition = left`），Windows / Linux 在工具栏最右；新增导航组后，工具栏原有账户与窗口按钮的顺序和靠右布局要保持两种模式都不错位。
-- **改动范围**　仅调整顶部导航、刷新、搜索浮层与结果工具栏。账户、窗口控制、搜索聚合规则和单曲播放来源的行为保持不变。
+- 首版使用 Vue Router 自带历史。应用只维护本次运行的边界、按钮状态与必要的页面暂存数据，不额外限制历史条数。
+- 保持导航组位置稳定。首版不增加隐藏刷新按钮的设置，不为本地列表和下载任务增加手动重载。
+- 保留现有聚焦搜索、详情 Backspace 和播放快捷键。新增导航组合键、F5 或 Cmd+R 及自定义绑定暂缓，后续结合编辑态过滤、平台菜单与现有按键分配单独验证。
+- 不改变账号登录、窗口控制、搜索聚合与同曲匹配规则、单曲播放来源或播放队列行为。
