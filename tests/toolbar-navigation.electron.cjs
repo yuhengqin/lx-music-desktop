@@ -316,7 +316,7 @@ if (!process.versions.electron) {
 
     // ——— 首次启动边界与排行榜刷新 ———
     await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v1 p1")')
-    assert.equal(await js('document.activeElement === input'), true, '默认启动时聚焦搜索框')
+    assert.equal(await js('document.activeElement === input'), false, '默认启动时不聚焦搜索框')
     assert.equal(await js('backButton().disabled'), true)
     assert.equal(await js('forwardButton().disabled'), true)
     assert.equal(await js('refreshButton().disabled'), false)

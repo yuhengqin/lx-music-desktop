@@ -94,7 +94,7 @@ if (!process.versions.electron) {
       if (pass === 'first' || pass === 'browse') {
         assert.equal(result['search.isShowHistorySearch'], pass === 'first')
         assert.equal(result['search.isShowHotSearch'], pass === 'first')
-        assert.equal(result['search.isFocusSearchBox'], pass === 'first')
+        assert.equal(result['search.isFocusSearchBox'], pass === 'browse')
       }
       Object.assign(result, {
         'common.isAgreePact': pass !== 'first',
@@ -205,9 +205,9 @@ if (!process.versions.electron) {
       assert.equal(await js('requests.includes("wbd.kuwo.cn")'), false)
       await js('lxData.appSetting["common.isAgreePact"] = true')
       await wait('requests.includes("wbd.kuwo.cn") && text().includes("加载失败")')
-      // 真正保存关闭设置，下一次启动先检查旧值，再注入浏览场景。
-      await js('lxData.updateSetting({"search.isShowHistorySearch": false, "search.isShowHotSearch": false, "search.isFocusSearchBox": false})')
-      await wait('!lxData.appSetting["search.isShowHistorySearch"] && !lxData.appSetting["search.isShowHotSearch"] && !lxData.appSetting["search.isFocusSearchBox"]')
+      // 保存与默认值相反的设置，重启时先检查旧值，再注入浏览场景。
+      await js('lxData.updateSetting({"search.isShowHistorySearch": false, "search.isShowHotSearch": false, "search.isFocusSearchBox": true})')
+      await wait('!lxData.appSetting["search.isShowHistorySearch"] && !lxData.appSetting["search.isShowHotSearch"] && lxData.appSetting["search.isFocusSearchBox"]')
       return
     }
     if (pass === 'restart') {
@@ -457,7 +457,9 @@ if (!process.versions.electron) {
       return
     }
     await wait('nav("/leaderboard").ariaSelected === "true" && text().includes("榜单歌曲")')
-    assert.equal(await js('document.activeElement === input'), false, '已关闭自动聚焦时保留原设置')
+    assert.equal(await js('document.activeElement === input'), true, '手动开启自动聚焦后重启生效')
+    await js('lxData.updateSetting({"search.isFocusSearchBox": false})')
+    await wait('!lxData.appSetting["search.isFocusSearchBox"]')
     await js('songs().scrollTop = 500; document.querySelector("#view ul.scroll").scrollTop = 80')
     await click('input')
     await wait('option("林俊杰") && option("热门歌曲")')
