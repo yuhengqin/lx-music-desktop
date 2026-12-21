@@ -1,9 +1,10 @@
 import { markRawList } from '@common/utils/vueTools'
 import music from '@renderer/utils/musicSdk'
+import { restoreCachedList } from '@renderer/store/listCache'
 import { sortInsert, similar } from '@common/utils/common'
 
 import type { ListInfoItem } from './state'
-import { sources, maxPages, listInfos } from './state'
+import { sources, listInfos } from './state'
 
 interface SearchResult {
   list: ListInfoItem[]
@@ -43,18 +44,19 @@ const handleSortList = (list: ListInfoItem[], keyword: string) => {
 }
 
 
-let maxTotals: Partial<Record<LX.OnlineSource, number>> = {
+// 只保留当前聚合查询的分页上限。首次恢复到中间页或来源请求失败时，页数未知。
+let pagination: { text: string, limit: number, maxPages: Map<LX.OnlineSource, number> } | undefined
 
-}
-const setLists = (results: SearchResult[], page: number, text: string): ListInfoItem[] => {
+const setLists = (results: SearchResult[], page: number, text: string, maxPages: Map<LX.OnlineSource, number>): ListInfoItem[] => {
   let totals = []
   let limit = 0
   let list = []
   for (const source of results) {
     list.push(...source.list)
     totals.push(source.total)
-    maxTotals[source.source] = source.total
-    maxPages[source.source] = Math.ceil(source.total / source.limit)
+    if (source.limit > 0 && Number.isFinite(source.total) && source.total >= 0) {
+      maxPages.set(source.source, Math.ceil(source.total / source.limit))
+    }
     limit = Math.max(source.limit, limit)
   }
   markRawList(list)
@@ -65,6 +67,7 @@ const setLists = (results: SearchResult[], page: number, text: string): ListInfo
   else listInfo.total = limit * page
   listInfo.page = page
   listInfo.list = handleSortList(list, text)
+  pagination = { text, limit: listInfo.limit, maxPages }
   if (text && !list.length) listInfo.noItemLabel = window.i18n.t('no_item')
   else listInfo.noItemLabel = ''
   return listInfo.list
@@ -86,8 +89,8 @@ const setList = (datas: SearchResult, page: number, text: string): ListInfoItem[
 export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
   let listInfo = listInfos[sourceId]
   if (!listInfo) return []
+  if (sourceId === 'all') pagination = undefined
   listInfo.page = 1
-  listInfo.limit = 20
   listInfo.total = 0
   listInfo.list = []
   listInfo.key = null
@@ -97,13 +100,12 @@ export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
   return []
 }
 
-const failRequest = (sourceId: LX.OnlineSource | 'all', key: string, force: boolean): SearchOutcome => {
+const failRequest = (sourceId: LX.OnlineSource | 'all', force: boolean): SearchOutcome => {
   const listInfo = listInfos[sourceId]!
   if (force) {
     if (!listInfo.list.length) listInfo.noItemLabel = window.i18n.t('list__load_failed')
   } else {
     resetListInfo(sourceId)
-    listInfo.key = key
     listInfo.noItemLabel = window.i18n.t('list__load_failed')
   }
   return { status: 'failed', list: [], failedSources: [sourceId as LX.OnlineSource] }
@@ -126,16 +128,23 @@ export const searchWithOutcome = async(
   const force = !!options.force
   if (sourceId == 'all') {
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
-    listInfo.key = key
+    const limit = listInfo.limit
+    const knownPages = !force && page > 1 && pagination?.text === text && pagination.limit === limit
+      ? pagination.maxPages
+      : undefined
+    const maxPages = new Map<LX.OnlineSource, number>()
     interface SourceTask { source: LX.OnlineSource, ok: boolean, data?: SearchResult }
     const task: Array<Promise<SourceTask>> = []
     for (const source of sources) {
       if (source == 'all') continue
-      // 普通翻页跳过已确认没有更多结果的来源；刷新时不让旧上限阻止重新请求。
-      if (!force && page > 1 && page > (maxPages[source]!)) continue
+      const lastPage = knownPages?.get(source)
+      if (lastPage != null && page > lastPage) {
+        maxPages.set(source, lastPage)
+        continue
+      }
       task.push((async(): Promise<SourceTask> => {
         try {
-          const data = await music[source]?.songList.search(text, page, listInfos.all.limit)
+          const data = await music[source]?.songList.search(text, page, limit)
           if (!data || !Array.isArray(data.list)) throw new Error('invalid search result: ' + source)
           return { source, ok: true, data: { ...data, source } }
         } catch (error) {
@@ -149,23 +158,25 @@ export const searchWithOutcome = async(
     const success = results.filter(item => item.ok).map(item => item.data!)
     const failedSources = results.filter(item => !item.ok).map(item => item.source)
     const hasResult = success.some(item => item.list.length > 0)
-    if (failedSources.length && !hasResult) return failRequest(sourceId, key, force)
-    const list = setLists(success, page, text)
+    if (failedSources.length && !hasResult) return failRequest(sourceId, force)
+    const list = setLists(success, page, text, maxPages)
+    listInfo.key = key
     if (failedSources.length) return { status: 'partial', list, failedSources }
     return { status: 'success', list }
   } else {
-    if (!force && listInfo?.key == key && listInfo?.list.length) return { status: 'success', list: listInfo.list }
+    if (!force && restoreCachedList(listInfo, key)) return { status: 'success', list: listInfo.list }
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
-    listInfo.key = key
     try {
       const data = await music[sourceId]?.songList.search(text, page, listInfo.limit)
       if (!data || !Array.isArray(data.list)) throw new Error('invalid search result: ' + sourceId)
       if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
-      return { status: 'success', list: setList({ ...data, source: sourceId }, page, text) }
+      const list = setList({ ...data, source: sourceId }, page, text)
+      listInfo.key = key
+      return { status: 'success', list }
     } catch (error) {
       if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
       console.log(error)
-      return failRequest(sourceId, key, force)
+      return failRequest(sourceId, force)
     }
   }
 }

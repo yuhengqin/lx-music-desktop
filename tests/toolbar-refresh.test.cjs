@@ -164,6 +164,65 @@ test('同一查询的并发请求只让最后一次写入，旧响应返回 stal
   assert.deepEqual(music.listInfos.all.list.map(song => song.id), ['kw_22'])
 })
 
+// 第 1 页已有数据，切到第 2 页时保留第 1 页的行，不能把它们当成第 2 页的缓存。
+for (const [name, provider, load, state, result] of [
+  ['单平台歌曲', ctrl.musicSearch, page => music.searchWithOutcome('重入', page, 'kw'), music.listInfos.kw,
+    page => musicResult('kw', [musicHit('kw', page)])],
+  ['单平台歌单', ctrl.songlistSearch, page => songlistSearch.searchWithOutcome('重入', page, 'kw'), songlistSearch.listInfos.kw,
+    page => songlistResult('kw', [listItem(page)])],
+  ['排行榜', ctrl.boardList, page => leaderboard.getAndSetListDetail('kw__88', page), leaderboardState.listDetailInfo,
+    page => boardDetail('kw', 'kw__88', [musicHit('kw', page)])],
+  ['在线歌单', ctrl.songlistList, page => songList.getAndSetList('kw', '重入', 'new', page), songListState.listInfo,
+    page => songlistResult('kw', [listItem(page)])],
+  ['歌单详情', ctrl.songlistDetail, page => songList.getAndSetListDetail('88', 'kw', page), songListState.listDetailInfo,
+    page => ({ ...boardDetail('kw', '88', [musicHit('kw', page)]), info: { name: '重入' } })],
+]) {
+  test(name + '在请求结束前返回时只复用已加载的页', async() => {
+    provider.kw = async() => result(1)
+    await load(1)
+    const firstKey = state.key
+    const pending = deferred()
+    provider.kw = async() => { await pending.promise; return result(2) }
+    const abandoned = load(2)
+    assert.equal(state.noItemLabel, 'list__loading')
+    const back = load(1)
+    pending.resolve()
+    await Promise.all([abandoned, back])
+    assert.equal(state.page, 1)
+    assert.equal(state.list[0].name, result(1).list[0].name)
+    assert.equal(state.key, firstKey)
+    assert.equal(state.noItemLabel, '', '退回原页时恢复已缓存的行')
+
+    const next = deferred()
+    provider.kw = async() => { await next.promise; return result(2) }
+    const initial = load(2)
+    const reentered = load(2)
+    next.resolve()
+    await Promise.all([initial, reentered])
+    assert.equal(state.noItemLabel, '', '重返加载中的页面后要退出加载状态')
+    assert.equal(state.page, 2)
+    assert.notEqual(state.key, firstKey)
+    assert.equal(state.list[0].name, result(2).list[0].name)
+  })
+}
+
+test('聚合歌单直接恢复第 2 页及跨关键词返回时，不沿用未知或其他搜索的页数', async() => {
+  resetSonglistSearch('all')
+  for (const source of ['kw', 'kg']) {
+    ctrl.songlistSearch[source] = async(text, page, limit) =>
+      songlistResult(source, [listItem(page, source)], text === '短' ? 1 : limit * 3, limit)
+  }
+  const restore = async() => {
+    const result = await songlistSearch.searchWithOutcome('长', 2, 'all')
+    assert.equal(result.status, 'success')
+    assert.deepEqual(result.list.map(item => item.source).sort(), ['kg', 'kw'])
+    assert.equal(songlistSearch.listInfos.all.noItemLabel, '')
+  }
+  await restore()
+  await songlistSearch.searchWithOutcome('短', 1, 'all')
+  await restore()
+})
+
 test('歌单聚合刷新不再被旧分页上限跳过来源，并记录部分失败', async() => {
   resetSonglistSearch('all')
   ctrl.songlistSearch.kw = async() => songlistResult('kw', [listItem(1)])

@@ -1,6 +1,7 @@
 // import { getSongListSetting } from '@renderer/utils/data'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import musicSdk from '@renderer/utils/musicSdk'
+import { restoreCachedList } from '@renderer/store/listCache'
 import { markRaw, markRawList } from '@common/utils/vueTools'
 import {
   tags,
@@ -106,24 +107,22 @@ export const getAndSetList = async(
   // console.log(sortId)
   let key = `slist__${source}__${sortId}__${tabId}__${page}`
   const requestId = ++listRequestSequence
-  // if (state.list.list.length && state.list.key == key) return
   if (!isRefresh) {
-    if (listInfo.key == key && listInfo.list.length) return 'success'
+    if (restoreCachedList(listInfo, key)) return 'success'
     if (cache.has(key)) {
-      listInfo.key = key
       setList(cache.get(key), tabId, sortId, page)
+      listInfo.key = key
       return 'success'
     }
   }
   if (!isRefresh) listInfo.noItemLabel = window.i18n.t('list__loading')
-  listInfo.key = key
-  // clearList()
   try {
     const result = await musicSdk[source]?.songList.getList(sortId, tabId, page)
     if (!result || !Array.isArray(result.list)) throw new Error('invalid song list: ' + source)
     if (requestId != listRequestSequence) return 'stale'
     cache.set(key, result)
     setList(result, tabId, sortId, page)
+    listInfo.key = key
     return 'success'
   } catch (error) {
     if (requestId != listRequestSequence) return 'stale'
@@ -132,7 +131,6 @@ export const getAndSetList = async(
       if (!listInfo.list.length) listInfo.noItemLabel = window.i18n.t('list__load_failed')
     } else {
       clearList()
-      listInfo.key = key
       listInfo.noItemLabel = window.i18n.t('list__load_failed')
     }
     return 'failed'
@@ -219,15 +217,15 @@ export const getAndSetListDetail = async(
   let key = `sdetail__${source}__${id}__${page}`
   const requestId = ++detailRequestSequence
 
-  if (!isRefresh && !force && listDetailInfo.key == key && listDetailInfo.list.length) return 'success'
+  if (!isRefresh && !force && restoreCachedList(listDetailInfo, key)) return 'success'
 
   if (!isRefresh) listDetailInfo.noItemLabel = window.i18n.t('list__loading')
-  listDetailInfo.key = key
 
   try {
     const result = await getListDetail(id, source, page, isRefresh || force, () => requestId === detailRequestSequence)
     if (requestId != detailRequestSequence) return 'stale'
     setListDetail(result, id, page)
+    listDetailInfo.key = key
     return 'success'
   } catch (error) {
     if (requestId != detailRequestSequence) return 'stale'
@@ -236,7 +234,6 @@ export const getAndSetListDetail = async(
       if (!listDetailInfo.list.length) listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
     } else {
       clearListDetail()
-      listDetailInfo.key = key
       listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
     }
     return 'failed'

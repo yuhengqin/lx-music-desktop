@@ -1,5 +1,6 @@
 import { markRaw } from '@common/utils/vueTools'
 import music from '@renderer/utils/musicSdk'
+import { restoreCachedList } from '@renderer/store/listCache'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import { sortInsert, similar } from '@common/utils/common'
 
@@ -107,6 +108,7 @@ export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
   if (!listInfo) return []
   listInfo.groups = undefined
   listInfo.list = []
+  listInfo.key = null
   listInfo.page = 0
   listInfo.maxPage = 0
   listInfo.total = 0
@@ -114,7 +116,7 @@ export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
   return []
 }
 
-const failRequest = (sourceId: LX.OnlineSource | 'all', key: string, force: boolean): SearchOutcome => {
+const failRequest = (sourceId: LX.OnlineSource | 'all', force: boolean): SearchOutcome => {
   const listInfo = listInfos[sourceId]!
   if (force) {
     // 刷新失败时保留同一查询的旧列表与分页；原本没有可用数据才显示加载失败。
@@ -124,7 +126,6 @@ const failRequest = (sourceId: LX.OnlineSource | 'all', key: string, force: bool
     }
   } else {
     resetListInfo(sourceId)
-    listInfo.key = key
     listInfo.noItemLabel = window.i18n.t('list__load_failed')
   }
   return { status: 'failed', list: [], failedSources: [sourceId as LX.OnlineSource] }
@@ -147,7 +148,6 @@ export const searchWithOutcome = async(
   const force = !!options.force
   if (sourceId == 'all') {
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
-    listInfo.key = key
     interface SourceTask { source: LX.OnlineSource, ok: boolean, data?: SearchResult }
     const task: Array<Promise<SourceTask>> = []
     for (const source of sources) {
@@ -168,23 +168,25 @@ export const searchWithOutcome = async(
     const success = results.filter(item => item.ok).map(item => item.data!)
     const failedSources = results.filter(item => !item.ok).map(item => item.source)
     const hasResult = success.some(item => item.list.length > 0)
-    if (failedSources.length && !hasResult) return failRequest(sourceId, key, force)
+    if (failedSources.length && !hasResult) return failRequest(sourceId, force)
     const list = setLists(success, page, text)
+    listInfo.key = key
     if (failedSources.length) return { status: 'partial', list, failedSources }
     return { status: 'success', list }
   } else {
-    if (!force && listInfo?.key == key && listInfo?.list.length) return { status: 'success', list: listInfo.list }
+    if (!force && restoreCachedList(listInfo, key)) return { status: 'success', list: listInfo.list }
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
-    listInfo.key = key
     try {
       const data = await music[sourceId].musicSearch.search(text, page, listInfo.limit)
       if (!data || !Array.isArray(data.list)) throw new Error('invalid search result: ' + sourceId)
       if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
-      return { status: 'success', list: setList({ ...data, source: sourceId }, page, text) }
+      const list = setList({ ...data, source: sourceId }, page, text)
+      listInfo.key = key
+      return { status: 'success', list }
     } catch (error) {
       if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
       console.log(error)
-      return failRequest(sourceId, key, force)
+      return failRequest(sourceId, force)
     }
   }
 }

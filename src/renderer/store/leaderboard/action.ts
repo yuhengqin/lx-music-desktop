@@ -1,6 +1,7 @@
 // import { getLeaderboardSetting } from '@renderer/utils/data'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import musicSdk from '@renderer/utils/musicSdk'
+import { restoreCachedList } from '@renderer/store/listCache'
 import { markRaw, markRawList } from '@common/utils/vueTools'
 import { boards, type Board, listDetailInfo, type ListDetailInfo } from './state'
 
@@ -12,6 +13,7 @@ export const setBoard = (board: Board, source: LX.OnlineSource) => {
 
 export const setListDetail = (result: ListDetailInfo, id: string, page: number) => {
   listDetailInfo.list = markRaw([...result.list])
+  listDetailInfo.key = `${id}__${page}`
   listDetailInfo.id = id
   listDetailInfo.source = result.source
   if (page == 1 || (result.total && result.list.length)) listDetailInfo.total = result.total
@@ -117,9 +119,8 @@ export const getAndSetListDetail = async(id: string, page: number, isRefresh = f
   let key = `${id}__${page}`
   const requestId = ++detailRequestSequence
 
-  if (!isRefresh && listDetailInfo.key == key && listDetailInfo.list.length) return true
+  if (!isRefresh && restoreCachedList(listDetailInfo, key)) return true
 
-  listDetailInfo.key = key
   if (!isRefresh) listDetailInfo.noItemLabel = window.i18n.t('list__loading')
 
   try {

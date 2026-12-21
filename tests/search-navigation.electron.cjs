@@ -7,7 +7,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-search-'))
   try {
-    for (const pass of ['first', 'browse', 'restart', 'results', 'interactions', 'popover']) {
+    for (const pass of ['first', 'browse', 'restart', 'results', 'interactions', 'popover', 'playlist-restart']) {
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 30000, killSignal: 'SIGKILL', env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_SEARCH_DIR: dir }, stdio: 'inherit' })
@@ -54,7 +54,9 @@ if (!process.versions.electron) {
           const text = url.searchParams.get('all')
           data = { TOTAL: '60', abslist: [{ MUSICRID: 'MUSIC_7', SONGNAME: text + '的歌', ARTIST: text, DURATION: '218', N_MINFO: 'level:standard,bitrate:128,format:mp3,size:3M' }] }
           if (url.searchParams.get('ft') === 'playlist') {
-            data = JSON.stringify({ TOTAL: '1', abslist: [{ playlistid: 7, name: '测试歌单', nickname: text, intro: '测试', songnum: 0, playcnt: 1 }] })
+            const page = Number(url.searchParams.get('pn')) + 1
+            const total = text === '分页恢复' ? '16' : '1'
+            data = JSON.stringify({ TOTAL: total, abslist: [{ playlistid: 7, name: '测试歌单 p' + page, nickname: text, intro: '测试', songnum: 0, playcnt: 1 }] })
           }
         }
         if (host === 'nplserver.kuwo.cn') data = { result: 'ok', title: '测试详情', musiclist: [], rn: 100, total: 0, playnum: 0 }
@@ -81,6 +83,9 @@ if (!process.versions.electron) {
       }))
     }
     if (name === 'winMain_get_data') {
+      if (data === 'viewPrevState' && pass === 'playlist-restart') {
+        return { url: '/search', query: { text: '分页恢复', type: 'songlist', source: 'all', page: '2' } }
+      }
       if (data === 'viewPrevState' && ['browse', 'popover'].includes(pass)) return null
       if (data === 'leaderboardSetting' && ['browse', 'popover'].includes(pass)) return { source: 'kg', boardId: 'kg__8888' }
       if (data === 'searchHistoryList' && pass === 'browse') return ['林俊杰']
@@ -228,6 +233,13 @@ if (!process.versions.electron) {
       await js('pickSource("kw")')
       await wait('query().get("source") === "kw"')
       await delay(1300)
+      return
+    }
+    if (pass === 'playlist-restart') {
+      await wait('query().get("page") === "2" && text().includes("测试歌单 p2") && !refreshButton().disabled')
+      assert.equal(await js('query().get("source")'), 'all')
+      assert.equal(await js('backButton().disabled && forwardButton().disabled'), true)
+      await capture(wc, 'playlist-restart')
       return
     }
     if (pass === 'results') {

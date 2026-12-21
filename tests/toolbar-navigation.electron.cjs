@@ -62,8 +62,8 @@ if (!process.versions.electron) {
             if (state.failSearch) fail = true
             else {
               data = JSON.stringify({
-                TOTAL: '60',
-                abslist: Array.from({ length: 18 }, (_, i) => ({
+                TOTAL: text === '词B' ? '1' : '60',
+                abslist: Array.from({ length: text === '词B' ? 1 : 15 }, (_, i) => ({
                   playlistid: 10000 + state.searchVersion * 100 + i,
                   name: `测试歌单 v${state.searchVersion} ${text} ${i}`,
                   nickname: text,
@@ -406,10 +406,11 @@ if (!process.versions.electron) {
     assert.equal(await js('backButton().disabled'), false)
     await js('submit("词B")')
     await wait('location.hash.startsWith("#/search") && query().get("text") === "词B" && query().get("type") === "songlist" && query().get("page") === "1"')
+    await wait('text().includes("测试歌单 v1 词B") && !refreshButton().disabled')
     await click('backButton()')
     await wait('location.hash.startsWith("#/songList/detail") && text().includes("测试详情 v1")')
     await click('backButton()')
-    await wait('location.hash.startsWith("#/search") && query().get("text") === "词A" && query().get("type") === "songlist" && query().get("page") === "2" && text().includes("测试歌单 v1")')
+    await wait('location.hash.startsWith("#/search") && query().get("text") === "词A" && query().get("type") === "songlist" && query().get("page") === "2" && text().includes("测试歌单 v1 词A")')
     await click('backButton()')
     await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
     await wait('songs().scrollTop === 800 && document.querySelector("#view ul.scroll").scrollTop === 50')
@@ -477,6 +478,17 @@ if (!process.versions.electron) {
     assert.equal(await js('query().get("text")'), '并发新词')
     assert.equal(await js('text().includes("并发新词的歌 v7") && !text().includes("刷新词的歌 v6")'), true, '旧刷新响应不得覆盖新查询')
     assert.equal(await js('refreshButton().getAttribute("aria-busy") === null && !refreshButton().disabled'), true)
+
+    // 换词尚未返回时离开再后退，不能用上一个词的行冒充命中缓存。
+    await js('window.__state.holdSearch = 1; submit("慢查询")')
+    await wait('window.__pendingSearch.length === 1 && refreshButton().disabled')
+    await click('nav("/setting")')
+    await wait('location.hash.startsWith("#/setting")')
+    await click('backButton()')
+    await wait('query().get("text") === "慢查询"')
+    await js('window.__pendingSearch.shift()()')
+    await wait('text().includes("慢查询的歌 v7") && !refreshButton().disabled')
+    await cap(wc, 'search-reentered')
 
     // 无关键词的搜索空白页禁用刷新。
     await click('document.querySelector("#toolbar button[aria-label=清空搜索框]")')
