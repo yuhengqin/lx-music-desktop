@@ -1,6 +1,6 @@
 <template>
   <button
-    data-queue-trigger :class="$style.queue" :aria-label="label" :aria-expanded="queueOpen" aria-controls="play-queue"
+    data-queue-trigger :class="$style.queue" :aria-label="label" :data-tip="session ? label : undefined" :aria-expanded="queueOpen" aria-controls="play-queue"
     @keydown.space.stop.prevent="toggle" @keydown.enter.stop.prevent="toggle" @click="toggle"
   >
     <svg width="100%" viewBox="0 0 24 24" fill="none" aria-hidden="true">

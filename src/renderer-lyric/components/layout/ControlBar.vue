@@ -2,7 +2,7 @@
   <div :class="$style.container">
     <transition enter-active-class="animated-fast fadeIn" leave-active-class="animated fadeOut">
       <div v-show="!isShowThemeList" :class="$style.btns" @mousedown="handleLyricMouseDown" @touchstart="handleLyricTouchStart">
-        <button :class="$style.btn" :title="$t('desktop_lyric__close')" @click="handleClose">
+        <button :class="$style.btn" :aria-label="$t('desktop_lyric__close')" @click="handleClose">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="20px" viewBox="0 0 24 24" space="preserve">
             <use xlink:href="#icon-close" />
           </svg>
@@ -15,12 +15,12 @@
             <use xlink:href="#icon-lock" />
           </svg>
         </button>
-        <button :class="$style.btn" :title="$t('desktop_lyric__font_increase')" @click="handleFontChange('increase', 1)">
+        <button :class="$style.btn" :aria-label="$t('desktop_lyric__font_increase')" @click="handleFontChange('increase', 1)">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="20px" viewBox="0 0 24 24" space="preserve">
             <use xlink:href="#icon-font-increase" />
           </svg>
         </button>
-        <button :class="$style.btn" :title="$t('desktop_lyric__font_decrease')" @click="handleFontChange('decrease', 1)">
+        <button :class="$style.btn" :aria-label="$t('desktop_lyric__font_decrease')" @click="handleFontChange('decrease', 1)">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="20px" viewBox="0 0 24 24" space="preserve">
             <use xlink:href="#icon-font-decrease" />
           </svg>

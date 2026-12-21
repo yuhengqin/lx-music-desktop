@@ -1,7 +1,7 @@
 <template>
   <material-modal
     :show="show" :close-btn="closeBtn" :width="width" max-width="92%" max-height="92%"
-    role="dialog" aria-modal="true" :aria-label="title" ignore-tip
+    role="dialog" aria-modal="true" :aria-label="title"
     @close="emit('close')" @after-enter="focus" @after-leave="restore"
   >
     <section ref="panel" :class="$style.dialog" tabindex="-1">

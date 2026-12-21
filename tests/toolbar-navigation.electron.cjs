@@ -130,7 +130,7 @@ if (!process.versions.electron) {
               result: 'ok',
               title: `测试详情 v${state.detailVersion}`,
               pic: '',
-              info: '简介',
+              info: state.detailVersion === 1 ? '歌单简介。'.repeat(200) : '简介',
               uname: '作者',
               musiclist: [detailSong(1), detailSong(2)],
               rn: 30,
@@ -253,7 +253,7 @@ if (!process.versions.electron) {
       }
       throw new Error('Timeout: ' + code)
     }
-    const click = async expr => {
+    const hover = async expr => {
       await wait(`(() => {
         const target = ${expr}
         if (!target) return false
@@ -266,8 +266,17 @@ if (!process.versions.electron) {
       })()`)
       const point = await js('window.point')
       wc.sendInputEvent({ type: 'mouseMove', ...point })
+      return point
+    }
+    const click = async expr => {
+      const point = await hover(expr)
       wc.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
       wc.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
+    }
+    const assertNoTip = async expr => {
+      await hover(expr)
+      await delay(650)
+      assert.equal(await js('visibleTip()'), '', expr)
     }
     const key = keyCode => {
       wc.sendInputEvent({ type: 'keyDown', keyCode })
@@ -286,6 +295,8 @@ if (!process.versions.electron) {
       window.backButton = () => document.querySelector('#toolbar [role=group] > button:first-child')
       window.forwardButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(2)')
       window.refreshButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(3)')
+      window.visibleTip = () => document.querySelector('body > [role=presentation]')?.textContent.trim() || ''
+      window.songTitle = () => document.querySelector('#view .list-item .name > .name')
       window.findButton = t => [...document.querySelectorAll('#view button')].find(b => b.innerText.trim() === t)
       window.submit = text => {
         input.focus()
@@ -309,6 +320,26 @@ if (!process.versions.electron) {
     assert.equal(await js('forwardButton().disabled'), true)
     assert.equal(await js('refreshButton().disabled'), false)
     assert.equal(await js('refreshButton().getAttribute("aria-label")'), '刷新')
+    assert.equal(await js('refreshButton().getAttribute("title")'), null)
+    assert.equal(await js('backButton().title'), '没有可后退的页面')
+    assert.equal(await js('forwardButton().title'), '没有可前进的页面')
+    const searchButton = 'document.querySelector("#toolbar button[aria-label=搜索]")'
+    assert.equal(await js(searchButton + '.getAttribute("title")'), null)
+    assert.equal(await js('input.getAttribute("aria-label")'), '搜索')
+    for (const target of ['input', searchButton, 'refreshButton()', 'nav("/leaderboard")', 'document.querySelector("#player [aria-label=下一首]")']) {
+      await assertNoTip(target)
+    }
+    await hover('nav("/songList/list")')
+    await wait('visibleTip() === "歌单"')
+    const volumeButton = 'document.querySelector("#player button[aria-label^=当前音量]")'
+    const volumeValue = (await js(volumeButton + '.getAttribute("aria-label")')).split('：').at(-1)
+    await assertNoTip(volumeButton)
+    await wait('document.getElementById("player__volume_mute").closest(\'[aria-hidden="false"]\')?.innerText.includes(' + JSON.stringify(volumeValue) + ')')
+    await cap(wc, 'tooltip-volume')
+    await hover('document.querySelector("#player button[aria-label*=桌面歌词]")')
+    await wait('visibleTip().includes("右击")')
+    await assertNoTip('input')
+    await cap(wc, 'tooltip-search-suppressed')
     const initialHash = await js('location.hash')
     await click('nav("/leaderboard")')
     await delay(200)
@@ -328,7 +359,20 @@ if (!process.versions.electron) {
     // ——— 工具栏前进后退与 replace 语义 ———
     await js('submit("词A")')
     await wait('location.hash.startsWith("#/search") && query().get("text") === "词A" && text().includes("词A的歌 v1")')
+    assert.equal(await js('songTitle().getAttribute("aria-label")'), '词A的歌 v1')
+    assert.ok(await js('songTitle().clientWidth >= songTitle().scrollWidth'))
+    await assertNoTip('songTitle()')
+    await js('songTitle().style.maxWidth = "30px"')
+    await wait('songTitle().scrollWidth > songTitle().clientWidth')
+    await hover('songTitle()')
+    await wait('visibleTip() === songTitle().textContent.trim()')
+    await cap(wc, 'tooltip-clipped-song')
+    await js('songTitle().style.removeProperty("max-width")')
+    const clearButton = 'document.querySelector("#toolbar button[aria-label=清空搜索框]")'
+    assert.equal(await js(clearButton + '.getAttribute("title")'), null)
+    await assertNoTip(clearButton)
     assert.equal(await js('backButton().disabled'), false)
+    assert.equal(await js('backButton().getAttribute("title")'), null)
     assert.equal(await js('forwardButton().disabled'), true)
     await click('backButton()')
     await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
@@ -354,6 +398,10 @@ if (!process.versions.electron) {
     await wait('query().get("page") === "2" && text().includes("测试歌单 v1")')
     await click('document.querySelector("#view h4")')
     await wait('location.hash.startsWith("#/songList/detail") && text().includes("测试详情 v1")')
+    const description = 'document.querySelector("#view h3").nextElementSibling'
+    await wait(description + '.scrollHeight > ' + description + '.clientHeight')
+    await hover(description)
+    await wait('visibleTip() === ' + description + '.textContent.trim()')
     assert.equal(await js('backButton().disabled'), false)
     await js('submit("词B")')
     await wait('location.hash.startsWith("#/search") && query().get("text") === "词B" && query().get("type") === "songlist" && query().get("page") === "1"')
@@ -407,6 +455,7 @@ if (!process.versions.electron) {
     await js('window.__state.searchVersion = 5; window.__state.holdSearch = 1')
     await click('refreshButton()')
     await wait('refreshButton().disabled && refreshButton().getAttribute("aria-busy") === "true" && refreshButton().getAttribute("aria-label") === "正在刷新"')
+    assert.equal(await js('refreshButton().title'), '正在刷新')
     assert.equal(await js('text().includes("刷新词的歌 v4")'), true)
     await js('refreshButton().click()')
     await delay(150)
@@ -433,6 +482,7 @@ if (!process.versions.electron) {
     await wait('location.hash.startsWith("#/search") && !query().get("text")')
     assert.equal(await js('refreshButton().disabled'), true)
     assert.equal(await js('refreshButton().getAttribute("aria-label")'), '当前页面无法刷新')
+    assert.equal(await js('refreshButton().title'), '当前页面无法刷新')
 
     // ——— 在线歌单列表与详情刷新 ———
     await click('nav("/songList/list")')
@@ -492,6 +542,13 @@ if (!process.versions.electron) {
     await click('nav("/setting")')
     await wait('location.hash.startsWith("#/setting") && document.querySelector("#view")')
     assert.equal(await js('refreshButton().disabled'), true)
+    await assertNoTip('document.querySelector("#view [role=radio][aria-label]")')
+    await click('document.querySelector("#view [role=tab][aria-label=播放设置]")')
+    const helpIcon = 'document.querySelector("#view .help-icon[data-tip]")'
+    await hover(helpIcon)
+    await wait('visibleTip() === ' + helpIcon + '.getAttribute("aria-label")')
+    await cap(wc, 'tooltip-setting-help')
+    await click('document.querySelector("#view [role=tab][aria-label=基本设置]")')
 
     // ——— 截图验收（设置 LX_TOOLBAR_SHOTS 时）：尺寸 / 主题 / 语言 / 窗口按钮位置 ———
     if (process.env.LX_TOOLBAR_SHOTS) {
@@ -594,11 +651,20 @@ if (!process.versions.electron) {
     await wc.debugger.sendCommand('Input.insertText', { text: '周杰伦' })
     await wait('input.value === "周杰伦"')
     await wait('option("周杰伦 候选")')
+    const candidate = 'option("周杰伦 候选").querySelector("span")'
+    assert.equal(await js('option("周杰伦 候选").getAttribute("title")'), null)
+    await assertNoTip(candidate)
+    await js(candidate + '.style.maxWidth = "30px"')
+    await wait(candidate + '.scrollWidth > ' + candidate + '.clientWidth')
+    await hover(candidate)
+    await wait('visibleTip() === ' + candidate + '.textContent.trim()')
+    await js(candidate + '.style.removeProperty("max-width")')
+    await assertNoTip('input')
     await js('input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }))')
     await delay(120)
     assert.equal(await js('input.value'), '周杰伦', '组词中的 Esc 不得触发全局清空')
     assert.equal(await js('document.activeElement === input'), true)
-    await js('input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))')
+    key('Escape')
     await wait('!document.querySelector("#search-options")')
     assert.equal(await js('input.value'), '周杰伦')
 

@@ -1,5 +1,5 @@
 <template>
-  <section :class="$style.likes" :aria-label="$t('likes_title')" :aria-busy="loadingLikes || !!savingLike" ignore-tip>
+  <section :class="$style.likes" :aria-label="$t('likes_title')" :aria-busy="loadingLikes || !!savingLike">
     <header :class="$style.header" @keydown.space.stop @keyup.space.stop @keydown.enter.stop>
       <h2>{{ $t('likes_title') }}<span v-if="likedIds"> · {{ likedIds.size }}</span></h2>
       <template v-if="account.ready">

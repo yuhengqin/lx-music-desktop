@@ -12,12 +12,12 @@
           @compositionend="handleCompositionEnd"
         >
         <button
-          v-if="modelValue" type="button" :class="$style.action" :aria-label="$t('search__clear')" :title="$t('search__clear')"
+          v-if="modelValue" type="button" :class="$style.action" :aria-label="$t('search__clear')"
           @mousedown.prevent @click="clear"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-window-close" /></svg>
         </button>
-        <button type="button" :class="$style.action" :aria-label="$t('search')" :title="$t('search')" @mousedown.prevent @click="submitVisible">
+        <button type="button" :class="$style.action" :aria-label="$t('search')" @mousedown.prevent @click="submitVisible">
           <svg viewBox="0 0 30.239 30.239" aria-hidden="true"><use xlink:href="#icon-search" /></svg>
         </button>
       </div>
@@ -35,7 +35,7 @@
               v-for="entry in group.items" :id="'search-option-' + entry.index" :key="group.key + '-' + entry.index"
               role="option" :aria-selected="selected === entry.index"
               :class="[$style.item, { [$style.selected]: selected === entry.index, [$style.previous]: entry.item.kind === 'previous' }]"
-              :title="entry.item.text" @mousemove="selected = entry.index" @click="$emit('select', entry.item)"
+              @mousemove="selected = entry.index" @click="$emit('select', entry.item)"
               @contextmenu.prevent="$emit('remove', entry.item)"
             >
               <span :class="$style.itemText">{{ entry.item.text }}</span>

@@ -4,7 +4,7 @@
     @keydown.space.stop @keyup.space.stop @keydown.enter.stop @keydown.esc="escape"
   >
     <button
-      ref="trigger" type="button" :class="$style.trigger" ignore-tip
+      ref="trigger" type="button" :class="$style.trigger"
       :aria-label="signedIn ? $t('heart_account') + ' · ' + account.nickname : label"
       :aria-expanded="hasPanel ? visible : undefined" :aria-controls="visible ? 'netease-account' : undefined"
       :aria-haspopup="hasPanel ? undefined : 'dialog'" :aria-busy="busy" @click="toggle"
@@ -21,7 +21,7 @@
       <bdi :class="$style.label">{{ label }}</bdi>
       <svg v-if="hasPanel" :class="$style.arrow" viewBox="0 0 451.847 451.847" aria-hidden="true"><use xlink:href="#icon-down" /></svg>
     </button>
-    <section v-if="visible" id="netease-account" :class="$style.panel" class="scroll" :aria-label="$t('heart_account')" ignore-tip>
+    <section v-if="visible" id="netease-account" :class="$style.panel" class="scroll" :aria-label="$t('heart_account')">
       <h3>{{ $t('heart_account') }}</h3>
       <template v-if="signedIn">
         <bdi :class="$style.nickname">{{ account.nickname }}</bdi>

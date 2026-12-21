@@ -1,6 +1,6 @@
 <template>
   <div v-if="notice" :class="[$style.notice, $style[notice.kind || 'info']]" role="status">
-    <span :class="$style.text" :title="notice.text">{{ notice.text }}</span>
+    <span :class="$style.text">{{ notice.text }}</span>
     <button v-if="notice.retry" type="button" :class="$style.retry" @click="$emit('retry')">{{ $t('retry') }}</button>
   </div>
 </template>

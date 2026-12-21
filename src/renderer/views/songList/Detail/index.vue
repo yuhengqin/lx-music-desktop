@@ -5,8 +5,8 @@
         <!-- <span v-if="listDetailInfo.info.play_count" :class="$style.playNum">{{ listDetailInfo.info.play_count }}</span> -->
       </div>
       <div :class="$style.songListHeaderMiddle">
-        <h3 :title="listDetailInfo.info.name">{{ listDetailInfo.info.name }}</h3>
-        <p :title="listDetailInfo.info.desc">{{ listDetailInfo.info.desc }}</p>
+        <h3>{{ listDetailInfo.info.name }}</h3>
+        <p>{{ listDetailInfo.info.desc }}</p>
       </div>
       <div :class="$style.songListHeaderRight">
         <base-btn

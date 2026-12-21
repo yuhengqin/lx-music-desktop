@@ -11,7 +11,7 @@
           <span v-if="session">{{ $t('heart_remaining', { count: remaining(session, allowed) }) }}</span>
           <span v-else>{{ rows.length }}</span>
           <button
-            v-if="!session" ignore-tip :class="[$style.end, $style.clear]" :disabled="!rows.length" aria-haspopup="dialog"
+            v-if="!session" :class="[$style.end, $style.clear]" :disabled="!rows.length" aria-haspopup="dialog"
             @click="confirmClear = true"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -19,7 +19,7 @@
             </svg>
             {{ $t('queue_clear') }}
           </button>
-          <button ref="closeButton" ignore-tip :class="{ [$style.end]: session }" :aria-label="$t('btn_close')" @click="close">
+          <button ref="closeButton" :class="{ [$style.end]: session }" :aria-label="$t('btn_close')" @click="close">
             <svg :class="$style.removeIcon" viewBox="0 0 212.982 212.982"><use xlink:href="#icon-delete" /></svg>
           </button>
         </div>
@@ -45,7 +45,7 @@
             >
               <button
                 :class="$style.play" :aria-label="$t('player__play')" :aria-description="item.current ? $t('heart_now') + ' · ' + item.song.name : item.song.name"
-                ignore-tip data-queue-tip @click="jumpQueue(item.key)"
+                @click="jumpQueue(item.key)"
               >
                 <span v-if="!item.current" :class="$style.number">{{ String(session ? index : index + 1).padStart(2, '0') }}</span>
                 <svg aria-hidden="true" viewBox="0 0 1024 1024"><use xlink:href="#icon-play" /></svg>
@@ -61,15 +61,15 @@
               </button>
               <small :class="$style.duration">{{ item.song.interval || '–' }}</small>
               <div :class="$style.actions">
-                <common-netease-like-btn :music="item.song" compact ignore-tip data-queue-tip />
-                <button ignore-tip data-queue-tip :aria-label="$t('list__collect')" @click="addSong(item)">
+                <common-netease-like-btn :music="item.song" compact data-queue-tip />
+                <button data-queue-tip :aria-label="$t('list__collect')" @click="addSong(item)">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-collect" /></svg>
                 </button>
-                <button v-if="!item.current" ignore-tip data-queue-tip :aria-label="$t('queue_remove')" @click="remove(item)">
+                <button v-if="!item.current" :aria-label="$t('queue_remove')" @click="remove(item)">
                   <svg :class="$style.removeIcon" viewBox="0 0 212.982 212.982"><use xlink:href="#icon-delete" /></svg>
                 </button>
                 <button
-                  ignore-tip :aria-label="$t('heart_more') + ' · ' + item.song.name" :aria-expanded="menu?.key === item.key && !menu.context"
+                  :aria-label="$t('heart_more') + ' · ' + item.song.name" :aria-expanded="menu?.key === item.key && !menu.context"
                   @click="openMenu($event, item)"
                 >•••</button>
               </div>

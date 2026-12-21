@@ -1,7 +1,7 @@
 <template>
   <button
     v-if="account.ready && id" type="button" :class="[$style.like, { [$style.compact]: compact }]"
-    data-netease-like :aria-pressed="liked" :aria-label="label" :aria-description="unwrapMusicInfo(music).name"
+    data-netease-like :aria-pressed="liked" :aria-label="label" data-tip :aria-description="unwrapMusicInfo(music).name"
     :aria-busy="busy" :aria-disabled="loadingLikes || !!savingLike"
     @click.stop="toggle" @dblclick.stop @keydown.enter.stop.prevent="toggle" @keydown.space.stop.prevent="toggle" @keyup.space.stop
   >

@@ -3,7 +3,7 @@
     <span v-if="quality && (group.choice || quality !== '128k')" :class="$style.quality">{{ qualityName(quality) }}</span>
     <span :class="$style.count">{{ group.selected.song.source }} · {{ $t('search__source_count', { count: group.count }) }}</span>
     <select
-      :aria-label="$t('search__song_source', { name: group.selected.song.name + ' · ' + group.selected.song.singer })"
+      :aria-label="$t('search__song_source', { name: group.selected.song.name + ' · ' + group.selected.song.singer })" data-tip
       :value="group.choice" @change="change" @keydown.stop @keyup.stop
     >
       <option value="">

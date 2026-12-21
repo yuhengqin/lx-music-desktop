@@ -2,19 +2,19 @@
   <div :class="$style.nav" role="group" :aria-label="$t('navigation')">
     <button
       type="button" :class="$style.btn" :disabled="!navigationState.canGoBack"
-      :aria-label="backLabel" :title="backLabel" @click="handleBack"
+      :aria-label="backLabel" :title="navigationState.canGoBack ? undefined : backLabel" @click="handleBack"
     >
       <svg viewBox="0 0 451.847 451.847" aria-hidden="true"><use xlink:href="#icon-left" /></svg>
     </button>
     <button
       type="button" :class="$style.btn" :disabled="!navigationState.canGoForward"
-      :aria-label="forwardLabel" :title="forwardLabel" @click="handleForward"
+      :aria-label="forwardLabel" :title="navigationState.canGoForward ? undefined : forwardLabel" @click="handleForward"
     >
       <svg viewBox="0 0 451.846 451.847" aria-hidden="true"><use xlink:href="#icon-right" /></svg>
     </button>
     <button
       type="button" :class="$style.btn" :disabled="!refreshEnabled" :aria-busy="refreshBusy ? 'true' : undefined"
-      :aria-label="refreshLabel" :title="refreshLabel" @click="handleRefresh"
+      :aria-label="refreshLabel" :title="refreshEnabled ? undefined : refreshLabel" @click="handleRefresh"
     >
       <svg :class="{ [$style.spin]: refreshBusy }" viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-refresh" /></svg>
     </button>
