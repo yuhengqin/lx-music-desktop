@@ -22,13 +22,18 @@
   />
 </template>
 
-<script setup>
-import { watch, shallowReactive, ref } from '@common/utils/vueTools'
+<script>
+import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
+import { onMounted, watch, shallowReactive, ref } from '@common/utils/vueTools'
 import { getBoardsList, setBoard } from '@renderer/store/leaderboard/action'
 import { boards } from '@renderer/store/leaderboard/state'
 import useMenu from './useMenu'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 
+const useSearchReturn = createSearchReturn()
+</script>
+
+<script setup>
 const props = defineProps({
   source: {
     type: String,
@@ -44,6 +49,11 @@ const emit = defineEmits(['show-menu'])
 
 const router = useRouter()
 const route = useRoute()
+const dom_lists_list = ref(null)
+const previousTop = useSearchReturn(() => dom_lists_list.value.scrollTop)
+onMounted(() => {
+  if (previousTop) dom_lists_list.value.scrollTop = previousTop
+})
 
 const list = shallowReactive([])
 const rightClickItemIndex = ref(-1)

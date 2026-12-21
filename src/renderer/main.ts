@@ -29,8 +29,8 @@ import { saveViewPrevState } from './utils/data'
 
 // sync(store, router)
 
-router.afterEach((to) => {
-  if (to.path != '/songList/detail') {
+router.afterEach((to, from, failure) => {
+  if (!failure && to.name && to.name != 'SongListDetail') {
     saveViewPrevState({
       url: to.path,
       query: { ...to.query },

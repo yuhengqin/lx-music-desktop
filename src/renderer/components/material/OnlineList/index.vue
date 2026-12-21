@@ -270,6 +270,8 @@ export default {
       selectedDownloadMusicInfo,
 
       scrollToTop,
+      getScrollTop: () => listRef.value.getScrollTop(),
+      scrollTo: top => listRef.value.scrollTo(top),
       actionButtonsVisible,
     }
   },

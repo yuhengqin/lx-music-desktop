@@ -6,27 +6,27 @@ import {
   saveSearchHistoryList,
 } from '@renderer/utils/ipc'
 import { appSetting } from '../setting'
-import { searchText, historyList } from './state'
+import { historyList } from './state'
 
-
-export const setSearchText = (text: string) => {
-  searchText.value = text
-}
-
-let isInitedSearchHistory = false
+let historyReady: Promise<void> | undefined
 const saveSearchHistoryListThrottle = throttle((list: LX.List.SearchHistoryList) => {
   saveSearchHistoryList(list)
 }, 500)
 
 
 export const getHistoryList = async() => {
-  if (isInitedSearchHistory || historyList.length) return
-  historyList.push(...(await getSearchHistoryList() ?? []))
-  isInitedSearchHistory ||= true
+  // 聚焦搜索框和提交首个关键词可能同时读取同一份历史。
+  historyReady ??= getSearchHistoryList().then(list => {
+    historyList.push(...(list ?? []))
+  }).catch((error: unknown) => {
+    historyReady = undefined
+    throw error
+  })
+  return historyReady
 }
 export const addHistoryWord = async(word: string) => {
   if (!appSetting['search.isShowHistorySearch']) return
-  if (!isInitedSearchHistory) await getHistoryList()
+  await getHistoryList()
   let index = historyList.indexOf(word)
   if (index == 0) return
   if (index > -1) historyList.splice(index, 1)

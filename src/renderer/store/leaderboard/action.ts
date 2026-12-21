@@ -109,18 +109,20 @@ export const getAndSetListDetail = async(id: string, page: number, isRefresh = f
   // if (!bangId) return
   let key = `${id}__${page}`
 
-  if (!isRefresh && listDetailInfo.key == key && listDetailInfo.list.length) return
+  if (!isRefresh && listDetailInfo.key == key && listDetailInfo.list.length) return true
 
   listDetailInfo.key = key
   listDetailInfo.noItemLabel = window.i18n.t('list__loading')
 
   return getListDetail(id, page, isRefresh).then((result: ListDetailInfo) => {
-    if (key != listDetailInfo.key) return
+    if (key != listDetailInfo.key) return false
     setListDetail(result, id, page)
+    return true
   }).catch((error: any) => {
+    if (key != listDetailInfo.key) return false
     clearListDetail()
     listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
     console.log(error)
-    throw error
+    return false
   })
 }

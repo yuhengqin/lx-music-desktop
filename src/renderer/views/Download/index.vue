@@ -71,7 +71,8 @@
 <script>
 // import { checkPath, openDirInExplorer, openUrl } from '@common/utils/electron'
 
-import { ref } from '@common/utils/vueTools'
+import { ref, watch } from '@common/utils/vueTools'
+import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
 import useListInfo from './useListInfo'
 import useList from './useList'
 import useTab from './useTab'
@@ -83,11 +84,24 @@ import { downloadStatus } from '@renderer/store/download/state'
 import { appSetting } from '@renderer/store/setting'
 import { formatMusicName } from '@renderer/utils'
 
+const useSearchReturn = createSearchReturn()
+
 export default {
   name: 'Download',
   setup() {
     const listRef = ref()
     const { tabs, activeTab } = useTab()
+    const previous = useSearchReturn(() => ({ tab: activeTab.value, top: listRef.value?.getScrollTop() }))
+    if (previous) {
+      activeTab.value = previous.tab
+      if (previous.top) {
+        const stop = watch(listRef, list => {
+          if (!list) return
+          stop()
+          list.scrollTo(previous.top)
+        }, { flush: 'post' })
+      }
+    }
 
     const {
       rightClickSelectedIndex,

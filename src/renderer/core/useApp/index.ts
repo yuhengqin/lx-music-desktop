@@ -63,7 +63,7 @@ export default () => {
       if (state.url == '/search' && 'source' in query && query.source != DEFAULT_SETTING.search.source) {
         query = { ...query, source: DEFAULT_SETTING.search.source, page: '1' }
       }
-      void router.push({ path: state.url, query })
+      void router.replace({ path: state.url && state.url != '/' ? state.url : DEFAULT_SETTING.viewPrevState.url, query })
     })
 
     // 初始化我的列表、下载列表等数据

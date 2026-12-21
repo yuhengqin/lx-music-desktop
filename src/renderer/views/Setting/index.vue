@@ -47,7 +47,8 @@
 </template>
 
 <script>
-import { ref, computed, nextTick } from '@common/utils/vueTools'
+import { ref, computed, nextTick, onMounted } from '@common/utils/vueTools'
+import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
 // import { currentStting } from './setting'
 import { useI18n } from '@renderer/plugins/i18n'
 import { useRoute } from '@common/utils/vueRouter'
@@ -68,6 +69,8 @@ import SettingBackup from './components/SettingBackup.vue'
 import SettingOther from './components/SettingOther.vue'
 import SettingUpdate from './components/SettingUpdate.vue'
 import SettingAbout from './components/SettingAbout.vue'
+
+const useSearchReturn = createSearchReturn()
 
 export default {
   name: 'Setting',
@@ -119,6 +122,11 @@ export default {
     const avtiveComponentName = ref(route.query.name && tocList.value.some(t => t.id == route.query.name)
       ? route.query.name
       : tocList.value[0].id)
+    const previous = useSearchReturn(() => ({ tab: avtiveComponentName.value, top: dom_content_ref.value.scrollTop }))
+    if (previous) {
+      avtiveComponentName.value = previous.tab
+      onMounted(() => { dom_content_ref.value.scrollTop = previous.top })
+    }
 
     const toggleTab = id => {
       avtiveComponentName.value = id

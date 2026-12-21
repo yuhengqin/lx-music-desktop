@@ -1,5 +1,5 @@
 <template>
-  <div :class="$style.leaderboard">
+  <div v-if="appSetting['common.isAgreePact']" :class="$style.leaderboard">
     <div :class="$style.lists">
       <div :class="$style.listsSelect">
         <base-selection :model-value="source" :class="$style.select" :list="sourceList" item-key="id" item-name="name" @update:model-value="handleToggleSource" />
@@ -19,6 +19,7 @@ import BoardList from './BoardList/index.vue'
 import MusicList from './MusicList/index.vue'
 import { sources } from '@renderer/store/leaderboard/state'
 import { sourceNames } from '@renderer/store'
+import { appSetting } from '@renderer/store/setting'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 
 
@@ -73,6 +74,7 @@ export default {
     }
 
     return {
+      appSetting,
       source,
       boardId,
       sourceList,

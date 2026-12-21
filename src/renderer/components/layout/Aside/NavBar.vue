@@ -29,15 +29,6 @@ export default {
       const size = iconSize.value
       return [
         {
-          to: '/search',
-          tips: t('search'),
-          icon: '#icon-search-2',
-          iconSize: '0 0 425.2 425.2',
-          size,
-          name: 'Search',
-          enable: true,
-        },
-        {
           to: '/songList/list',
           tips: t('song_list'),
           icon: '#icon-album',

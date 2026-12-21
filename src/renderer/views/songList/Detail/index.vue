@@ -131,7 +131,11 @@ export default {
 
     const handleBack = () => {
       setVisibleListDetail(false)
-      if (window.lx.songListInfo.fromName) void router.replace({ name: window.lx.songListInfo.fromName })
+      const fromName = window.lx.songListInfo.fromName
+      const previous = window.history.state?.back
+      // 从歌单详情再次搜索时，上一层搜索有自己的关键词和筛选条件。
+      if (fromName == 'Search' && previous && router.resolve(previous).name == 'Search') router.back()
+      else if (fromName) void router.replace({ name: fromName })
       else router.back()
     }
 

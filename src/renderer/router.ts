@@ -1,11 +1,14 @@
 /* eslint-disable @typescript-eslint/no-var-requires */
 // import Vue from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { DEFAULT_SETTING } from '@common/constants'
 
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
+    // 等待读取上次页面，避免恢复其他页面时先加载一次排行榜。
+    { path: '/', component: { render: () => null } },
     {
       path: '/search',
       name: 'Search',
@@ -62,7 +65,7 @@ const router = createRouter({
         name: 'Setting',
       },
     },
-    { path: '/:pathMatch(.*)*', redirect: '/search' },
+    { path: '/:pathMatch(.*)*', redirect: DEFAULT_SETTING.viewPrevState.url },
   ],
   linkActiveClass: 'active-link',
   linkExactActiveClass: 'exact-active-link',
