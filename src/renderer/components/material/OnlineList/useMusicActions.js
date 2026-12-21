@@ -7,7 +7,7 @@ import { playNext } from '@renderer/core/player'
 import { playMusicInfo } from '@renderer/store/player/state'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
-import { submitSearchQuery } from '@renderer/utils/searchNavigation'
+import { submitSearchText } from '@renderer/utils/searchNavigation'
 
 
 export default ({ props }) => {
@@ -16,7 +16,7 @@ export default ({ props }) => {
 
   const handleSearch = index => {
     const info = props.list[index]
-    submitSearchQuery(router, { text: `${info.name} ${info.singer}` }).catch(error => { console.warn('搜索导航失败', error) })
+    submitSearchText(router, `${info.name} ${info.singer}`).catch(error => { console.warn('搜索导航失败', error) })
   }
 
   const handleOpenMusicDetail = index => {

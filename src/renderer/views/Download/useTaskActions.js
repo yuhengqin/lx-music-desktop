@@ -8,7 +8,7 @@ import { checkPath } from '@common/utils/nodejs'
 import { toOldMusicInfo } from '@renderer/utils/index'
 import { startDownloadTasks, pauseDownloadTasks, removeDownloadTasks } from '@renderer/store/download/action'
 import { openDirInExplorer } from '@renderer/utils/ipc'
-import { submitSearchQuery } from '@renderer/utils/searchNavigation'
+import { submitSearchText } from '@renderer/utils/searchNavigation'
 
 export default ({ list, selectedList, removeAllSelect }) => {
   const router = useRouter()
@@ -16,7 +16,7 @@ export default ({ list, selectedList, removeAllSelect }) => {
 
   const handleSearch = index => {
     const info = list.value[index].metadata.musicInfo
-    submitSearchQuery(router, { text: `${info.name} ${info.singer}` }).catch(error => { console.warn('搜索导航失败', error) })
+    submitSearchText(router, `${info.name} ${info.singer}`).catch(error => { console.warn('搜索导航失败', error) })
   }
 
   const handleOpenMusicDetail = index => {

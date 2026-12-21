@@ -26,3 +26,11 @@ export const submitSearchQuery = async(
   }
   return true
 }
+
+/** 搜索框和歌曲菜单提交新词时只沿用当前搜索页的筛选，跨页进入由路由补全默认值。 */
+export const submitSearchText = async(router: Router, text: string): Promise<boolean> => {
+  const current = router.currentRoute.value
+  if (current.name !== 'Search') return submitSearchQuery(router, { text })
+  const { source, type } = current.query
+  return submitSearchQuery(router, { text, source, type, page: '1' })
+}

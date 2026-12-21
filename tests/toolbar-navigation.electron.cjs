@@ -490,6 +490,19 @@ if (!process.versions.electron) {
     await wait('text().includes("慢查询的歌 v7") && !refreshButton().disabled')
     await cap(wc, 'search-reentered')
 
+    // 在单平台第 2 页通过歌曲菜单换词，沿用筛选并回到第 1 页。
+    await click('findButton("2")')
+    await wait('query().get("page") === "2" && !refreshButton().disabled')
+    const row = await hover('document.querySelector("#view .list-item .num")')
+    wc.sendInputEvent({ type: 'mouseDown', ...row, button: 'right', clickCount: 1 })
+    wc.sendInputEvent({ type: 'mouseUp', ...row, button: 'right', clickCount: 1 })
+    await click('document.querySelector(\'[role="toolbar"][aria-hidden="false"] [aria-label="搜索"]\')')
+    await wait('query().get("text") === "慢查询的歌 v7 慢查询" && !refreshButton().disabled')
+    assert.equal(await js('query().get("source")'), 'kw')
+    assert.equal(await js('query().get("type")'), 'music')
+    assert.equal(await js('query().get("page")'), '1')
+    await cap(wc, 'search-from-row')
+
     // 无关键词的搜索空白页禁用刷新。
     await click('document.querySelector("#toolbar button[aria-label=清空搜索框]")')
     await wait('location.hash.startsWith("#/search") && !query().get("text")')

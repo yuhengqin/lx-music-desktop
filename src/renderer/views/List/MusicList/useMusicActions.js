@@ -9,7 +9,7 @@ import { formatMusicName, toOldMusicInfo } from '@renderer/utils/index'
 import { addDislikeInfo, hasDislike } from '@renderer/core/dislikeList'
 import { playNext } from '@renderer/core/player'
 import { playMusicInfo } from '@renderer/store/player/state'
-import { submitSearchQuery } from '@renderer/utils/searchNavigation'
+import { submitSearchText } from '@renderer/utils/searchNavigation'
 
 
 export default ({ props, list, selectedList, removeAllSelect }) => {
@@ -18,7 +18,7 @@ export default ({ props, list, selectedList, removeAllSelect }) => {
 
   const handleSearch = index => {
     const info = list.value[index]
-    submitSearchQuery(router, { text: `${info.name} ${info.singer}` }).catch(error => { console.warn('搜索导航失败', error) })
+    submitSearchText(router, `${info.name} ${info.singer}`).catch(error => { console.warn('搜索导航失败', error) })
   }
 
   const handleOpenMusicDetail = index => {

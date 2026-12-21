@@ -23,7 +23,7 @@ import { sourceNames } from '@renderer/store'
 import { getSearchSetting } from '@renderer/utils/data'
 import { useI18n } from '@renderer/plugins/i18n'
 import { buildSearchCandidateGroups, readSearchQuerySummary } from '@renderer/utils/searchCandidates'
-import { submitSearchQuery } from '@renderer/utils/searchNavigation'
+import { submitSearchQuery, submitSearchText } from '@renderer/utils/searchNavigation'
 
 const t = useI18n()
 const route = useRoute()
@@ -202,18 +202,7 @@ const submitText = async rawText => {
     materialRef.value?.focusInput()
     return false
   }
-  let query
-  if (inSearch.value) {
-    query = {
-      text,
-      source: typeof route.query.source === 'string' ? route.query.source : DEFAULT_SETTING.search.source,
-      type: route.query.type == 'songlist' ? 'songlist' : 'music',
-      page: '1',
-    }
-  } else {
-    query = { text }
-  }
-  const ok = await submitSearchQuery(router, query, { replace: inSearch.value })
+  const ok = await submitSearchText(router, text)
   if (!ok) return false
   finishSubmit(text)
   return true
