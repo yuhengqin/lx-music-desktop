@@ -65,7 +65,7 @@ const setLists = (results: SearchResult[], page: number, text: string): ListInfo
   else listInfo.total = limit * page
   listInfo.page = page
   listInfo.list = handleSortList(list, text)
-  if (text && !list.length && page == 1) listInfo.noItemLabel = window.i18n.t('no_item')
+  if (text && !list.length) listInfo.noItemLabel = window.i18n.t('no_item')
   else listInfo.noItemLabel = ''
   return listInfo.list
 }
@@ -78,7 +78,7 @@ const setList = (datas: SearchResult, page: number, text: string): ListInfoItem[
   else listInfo.total = datas.limit * page
   listInfo.page = page
   listInfo.limit = datas.limit
-  if (text && !datas.list.length && page == 1) listInfo.noItemLabel = window.i18n.t('no_item')
+  if (text && !datas.list.length) listInfo.noItemLabel = window.i18n.t('no_item')
   else listInfo.noItemLabel = ''
   return listInfo.list
 }

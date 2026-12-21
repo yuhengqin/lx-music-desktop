@@ -1,5 +1,9 @@
 <template>
   <ul ref="dom_lists_list" class="scroll" :class="$style.listsContent">
+    <li v-if="loadError" :class="$style.loadError" role="status">
+      <span>{{ $t('list__load_failed') }}</span>
+      <button type="button" @click="retryLoad">{{ $t('retry') }}</button>
+    </li>
     <li
       v-for="(item, index) in list"
       :key="item.id" :class="[$style.listsItem, { [$style.active]: item.id == boardId }, { [$style.clicked]: rightClickItemIndex == index }]"
@@ -25,8 +29,8 @@
 <script>
 import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
 import { nextTick, onBeforeUnmount, watch, shallowReactive, ref } from '@common/utils/vueTools'
-import { getBoardsList, setBoard } from '@renderer/store/leaderboard/action'
-import { boardListLoading, boards } from '@renderer/store/leaderboard/state'
+import { clearListDetail, getBoardsList, setBoard } from '@renderer/store/leaderboard/action'
+import { boardListLoading, boards, listDetailInfo } from '@renderer/store/leaderboard/state'
 import useMenu from './useMenu'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 
@@ -54,6 +58,8 @@ let pendingScroll = useSearchReturn(() => dom_lists_list.value?.scrollTop ?? 0)
 
 const list = shallowReactive([])
 const rightClickItemIndex = ref(-1)
+const loadError = ref(false)
+const reloadToken = ref(0)
 let loadId = 0
 
 const handleToggleList = (id) => {
@@ -89,9 +95,15 @@ const handleMenuClick = (action) => {
 }
 
 
-watch(() => props.source, async(source) => {
-  if (!source) return
+const retryLoad = () => { reloadToken.value++ }
+
+watch([() => props.source, reloadToken], async([source]) => {
+  if (!source) {
+    boardListLoading.value = false
+    return
+  }
   const current = ++loadId
+  loadError.value = false
   let boardList = boards[source]
   if (boardList == null) {
     boardListLoading.value = true
@@ -99,13 +111,22 @@ watch(() => props.source, async(source) => {
       boardList = await getBoardsList(source)
     } catch (error) {
       console.log(error)
-      if (current === loadId) boardListLoading.value = false
+      if (current === loadId) {
+        boardListLoading.value = false
+        loadError.value = true
+        list.splice(0, list.length)
+        // 榜单目录不可用时不能继续显示上一平台的榜目录或歌曲。
+        if (!props.boardId) {
+          clearListDetail()
+          listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')
+        }
+      }
       return
     }
     if (current !== loadId || props.source !== source) return
     setBoard(boardList, source)
-    boardListLoading.value = false
   }
+  boardListLoading.value = false
   list.splice(0, list.length, ...boardList.list)
   const hasBoard = boardList.list.some(item => item.id === props.boardId)
   if (!hasBoard && boardList.list.length) {
@@ -174,7 +195,27 @@ defineExpose({ hideMenu: handleMenuClick })
   &.editing {
     padding: 0 10px;
     background-color: var(--color-primary-background-hover);
-    .listsLabel {
+    .loadError {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--color-font-label);
+  button {
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--color-font);
+    text-decoration: underline;
+    cursor: pointer;
+    &:hover { background-color: var(--color-primary-alpha-900); }
+    &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+  }
+}
+.listsLabel {
       display: none;
     }
     .listsInput {
@@ -187,6 +228,26 @@ defineExpose({ hideMenu: handleMenuClick })
   width: .9em;
   margin-left: -0.45em;
   vertical-align: -0.05em;
+}
+.loadError {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--color-font-label);
+  button {
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--color-font);
+    text-decoration: underline;
+    cursor: pointer;
+    &:hover { background-color: var(--color-primary-alpha-900); }
+    &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+  }
 }
 .listsLabel {
   display: block;

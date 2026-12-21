@@ -2,7 +2,7 @@
   <div ref="dom_menu" :class="$style.menu">
     <ul :class="$style.list" role="toolbar">
       <li v-for="item in menus" :key="item.to" :class="$style.navItem" role="presentation">
-        <router-link :class="[$style.link, {[$style.active]: $route.meta.name == item.name}]" role="tab" :aria-selected="$route.meta.name == item.name" :to="item.to" :aria-label="item.tips">
+        <router-link :class="[$style.link, {[$style.active]: $route.meta.name == item.name}]" role="tab" :aria-selected="$route.meta.name == item.name" :to="targetOf(item)" :aria-label="item.tips">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" :viewBox="item.iconSize" :height="item.size" :width="item.size" space="preserve">
             <use :xlink:href="item.icon" />
           </svg>
@@ -16,13 +16,17 @@
 import { appSetting } from '@renderer/store/setting'
 import { useI18n } from '@root/lang'
 import { ref, computed } from '@common/utils/vueTools'
+import { useRoute } from '@common/utils/vueRouter'
 import { useIconSize } from '@renderer/utils/compositions/useIconSize'
 
 export default {
   name: 'NavBar',
   setup() {
     const t = useI18n()
+    const route = useRoute()
     const dom_menu = ref<HTMLElement>()
+    // 已在该栏目的列表记录上时点击侧栏不新增历史；在歌单详情等子页面仍进入列表。
+    const targetOf = (item: { name?: string, to: string }) => route.name == item.name ? route.fullPath : item.to
     const iconSize = useIconSize(dom_menu, 0.32)
 
     const menus = computed(() => {
@@ -79,6 +83,7 @@ export default {
       appSetting,
       menus,
       dom_menu,
+      targetOf,
     }
   },
 }

@@ -12,7 +12,9 @@ export const submitSearchQuery = async(
   query: LocationQueryRaw,
   options: SearchNavigationOptions = {},
 ): Promise<boolean> => {
-  const result = options.replace
+  // 已在搜索页换词走 replace（与顶部搜索框一致），其他页面发起进入才 push。
+  const replace = options.replace ?? router.currentRoute.value.name === 'Search'
+  const result = replace
     ? await router.replace({ path: '/search', query })
     : await router.push({ path: '/search', query })
   if (isNavigationFailure(result) && !isNavigationFailure(result, NavigationFailureType.duplicated)) return false

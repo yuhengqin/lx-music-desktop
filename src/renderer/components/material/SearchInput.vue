@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" :class="$style.container" @focusout="handleFocusOut">
+  <div ref="root" :class="$style.container" @focusout="handleFocusOut" @keydown="handleRootKey">
     <div ref="anchor" :class="[$style.search, { [$style.current]: active, [$style.focused]: focused }]">
       <div :class="$style.form">
         <input
@@ -8,7 +8,8 @@
           :aria-controls="expanded ? 'search-options' : undefined"
           :aria-activedescendant="expanded && selected >= 0 ? 'search-option-' + selected : undefined"
           @input="handleInput" @focus="handleFocus" @click="$emit('open')" @keydown="handleKey"
-          @keyup="handleKeyUp" @contextmenu.prevent="paste"
+          @keyup="handleKeyUp" @contextmenu.prevent="paste" @compositionstart="handleCompositionStart"
+          @compositionend="handleCompositionEnd"
         >
         <button
           v-if="modelValue" type="button" :class="$style.action" :aria-label="$t('search__clear')" :title="$t('search__clear')"
@@ -22,7 +23,7 @@
       </div>
       <div v-if="expanded" ref="popup" :class="$style.popup" :style="popupStyle" @mousedown.prevent>
         <div
-          id="search-options" ref="options" class="scroll" :class="$style.options" role="listbox"
+          id="search-options" ref="options" class="scroll" :class="$style.options" role="listbox" tabindex="-1"
           :aria-label="$t('search')" @mouseleave="selected = -1"
         >
           <div
@@ -75,6 +76,7 @@ const options = ref(null)
 const popup = ref(null)
 const selected = ref(-1)
 const focused = ref(false)
+const composing = ref(false)
 const popupStyle = reactive({ width: '0px', left: '0px', maxHeight: '0px' })
 
 const indexedGroups = computed(() => {
@@ -150,7 +152,12 @@ onBeforeUnmount(() => {
 })
 
 const handleInput = event => {
-  if (event.isComposing) return
+  if (event.isComposing || composing.value) return
+  emit('update:modelValue', event.target.value)
+}
+const handleCompositionStart = () => { composing.value = true }
+const handleCompositionEnd = event => {
+  composing.value = false
   emit('update:modelValue', event.target.value)
 }
 const handleFocus = () => {
@@ -167,7 +174,12 @@ const handleFocusOut = event => {
 const visibleText = () => input.value?.value ?? props.modelValue
 
 const handleKey = event => {
-  if (event.isComposing || event.keyCode == 229) return
+  if (event.isComposing || event.keyCode == 229) {
+    // 组词中的按键交给输入法；标记已处理，避免全局 Escape 清空输入框或退出全屏。
+    event.lx_handled = true
+    if (event.key == 'Escape') event.stopPropagation()
+    return
+  }
   const count = expanded.value ? optionCount.value : 0
   if (event.key == 'Enter') {
     event.preventDefault()
@@ -202,6 +214,17 @@ const handleKeyUp = event => {
     event.stopPropagation()
     event.lx_handled = true
   }
+}
+const handleRootKey = event => {
+  if (event.key != 'Escape' || event.isComposing) return
+  if (event.target === input.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  event.lx_handled = true
+  selected.value = -1
+  // 焦点在按钮/滚动区时按 Esc 也要收起浮层并回到输入框（聚焦不能再重新展开）。
+  input.value?.focus()
+  emit('dismiss')
 }
 
 const paste = () => {
@@ -325,6 +348,7 @@ defineExpose({ focusInput, selectText })
   overscroll-behavior: contain;
   padding: 4px 0;
   flex: auto;
+  outline: none;
 }
 .groupLabel {
   padding: 8px 12px 4px;
@@ -363,7 +387,7 @@ defineExpose({ focusInput, selectText })
   border: 0;
   border-top: 1px solid var(--color-primary-alpha-900);
   background-color: transparent;
-  color: var(--color-button-font);
+  color: var(--color-font);
   font-size: 12px;
   padding: 10px 12px;
   text-align: right;

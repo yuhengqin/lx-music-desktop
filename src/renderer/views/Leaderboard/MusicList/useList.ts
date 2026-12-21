@@ -60,6 +60,8 @@ export default () => {
       if (current !== loadId) return
       if (!boardList || !Array.isArray(boardList.list)) throw new Error('榜单目录数据无效')
       if (!boardList.list.some(item => item.id === boardId)) {
+        // 目录已经变化：先更新目录供重选，旧页保留并明确提示。
+        setBoard(boardList, source)
         feedback.value = { textKey: 'refresh__board_invalid', kind: 'info', retry: false }
         return
       }

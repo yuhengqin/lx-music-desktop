@@ -163,7 +163,8 @@ if (!process.versions.electron) {
             }
           }
         } else if (url.hostname === 'tips.kuwo.cn') {
-          data = { WORDITEMS: [{ RELWORD: '刷新词' }] }
+          const w = url.searchParams.get('w') || ''
+          data = { WORDITEMS: [{ RELWORD: w + ' 候选' }, { RELWORD: w + ' 歌曲' }] }
         } else if (url.hostname === 'hotword.kuwo.cn') {
           data = { status: 'ok', tagvalue: [{ key: '热门歌曲' }] }
         }
@@ -276,10 +277,11 @@ if (!process.versions.electron) {
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
     await js(`
       window.input = document.querySelector('#toolbar input')
-      window.nav = path => document.querySelector('#left a[href="#' + path + '"]')
+      window.nav = path => [...document.querySelectorAll('#left a')].find(a => { const h = a.getAttribute('href'); return h === '#' + path || h?.startsWith('#' + path + '?') })
       window.query = () => new URLSearchParams(location.hash.split('?')[1])
       window.text = () => document.querySelector('#view').innerText
       window.songs = () => document.querySelector('#view .list')?.parentElement
+      window.option = text => [...document.querySelectorAll('#search-options [role=option]')].find(li => li.innerText.includes(text))
       window.listScroll = () => [...document.querySelectorAll('#view .scroll')].find(el => el.querySelector('h4'))
       window.backButton = () => document.querySelector('#toolbar [role=group] > button:first-child')
       window.forwardButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(2)')
@@ -307,6 +309,11 @@ if (!process.versions.electron) {
     assert.equal(await js('forwardButton().disabled'), true)
     assert.equal(await js('refreshButton().disabled'), false)
     assert.equal(await js('refreshButton().getAttribute("aria-label")'), '刷新')
+    const initialHash = await js('location.hash')
+    await click('nav("/leaderboard")')
+    await delay(200)
+    assert.equal(await js('location.hash'), initialHash, '再次点击当前侧栏栏目不新增历史')
+    assert.equal(await js('backButton().disabled'), true)
 
     await js('songs().scrollTop = 800; document.querySelector("#view ul.scroll").scrollTop = 50')
     const rankBefore = await js('countReq("/rank/song")')
@@ -575,6 +582,25 @@ if (!process.versions.electron) {
       await js('i18n.setLanguage("zh-cn"); true')
       await setSize(828, 540)
     }
+
+    // ——— 输入法：组词提交后草稿同步，组词中的 Esc 不清空输入框 ———
+    await click('nav("/leaderboard")')
+    await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
+    await click('input')
+    await wait('document.activeElement === input')
+    await js('input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true }))')
+    await delay(80)
+    await wc.debugger.sendCommand('Input.imeSetComposition', { text: 'zhoujielun', selectionStart: 10, selectionEnd: 10 })
+    await wc.debugger.sendCommand('Input.insertText', { text: '周杰伦' })
+    await wait('input.value === "周杰伦"')
+    await wait('option("周杰伦 候选")')
+    await js('input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }))')
+    await delay(120)
+    assert.equal(await js('input.value'), '周杰伦', '组词中的 Esc 不得触发全局清空')
+    assert.equal(await js('document.activeElement === input'), true)
+    await js('input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))')
+    await wait('!document.querySelector("#search-options")')
+    assert.equal(await js('input.value'), '周杰伦')
 
     await delay(1200)
   }

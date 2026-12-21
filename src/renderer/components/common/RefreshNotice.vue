@@ -43,8 +43,10 @@ defineEmits(['retry'])
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--color-font);
   font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
   &:hover {
     background-color: var(--color-primary-alpha-800);

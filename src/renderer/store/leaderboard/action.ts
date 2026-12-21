@@ -20,7 +20,7 @@ export const setListDetail = (result: ListDetailInfo, id: string, page: number) 
   listDetailInfo.page = page
 
   if (result.list.length) listDetailInfo.noItemLabel = ''
-  else if (page == 1) listDetailInfo.noItemLabel = window.i18n.t('no_item')
+  else listDetailInfo.noItemLabel = window.i18n.t('no_item')
 }
 export const clearListDetail = () => {
   listDetailInfo.list = []

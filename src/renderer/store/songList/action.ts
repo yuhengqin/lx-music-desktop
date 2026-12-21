@@ -40,7 +40,7 @@ export const setList = (result: ListInfo, tagId: string, sortId: string, page: n
   listInfo.tagId = tagId
   listInfo.sortId = sortId
   if (result.list.length) listInfo.noItemLabel = ''
-  else if (page == 1) listInfo.noItemLabel = window.i18n.t('no_item')
+  else listInfo.noItemLabel = window.i18n.t('no_item')
 }
 export const setListDetail = (result: ListDetailInfo, id: string, page: number) => {
   listDetailInfo.list = markRaw([...result.list])
@@ -52,7 +52,7 @@ export const setListDetail = (result: ListDetailInfo, id: string, page: number) 
   listDetailInfo.page = page
   listDetailInfo.info = markRaw({ ...result.info })
   if (result.list.length) listDetailInfo.noItemLabel = ''
-  else if (page == 1) listDetailInfo.noItemLabel = window.i18n.t('no_item')
+  else listDetailInfo.noItemLabel = window.i18n.t('no_item')
 }
 
 export const setSelectListInfo = (info: ListInfoItem) => {

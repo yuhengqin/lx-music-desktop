@@ -228,6 +228,11 @@ test('排行榜目录重新获取且详情缓存可被刷新绕过，旧请求�
   assert.equal(await first, false)
   assert.equal(leaderboardState.listDetailInfo.page, 3)
   assert.equal(leaderboardState.listDetailInfo.list[0].id, 'kw_3')
+
+  ctrl.boardList.kw = async() => boardDetail('kw', 'kw__1', [])
+  assert.equal(await leaderboard.getAndSetListDetail('kw__1', 6), true)
+  assert.equal(leaderboardState.listDetailInfo.page, 6)
+  assert.equal(leaderboardState.listDetailInfo.noItemLabel, 'no_item')
 })
 
 test('在线歌单列表刷新绕过缓存并在失败时保留旧列表，普通失败显示加载失败', async() => {
@@ -267,6 +272,15 @@ test('在线歌单列表刷新绕过缓存并在失败时保留旧列表，普�
   assert.equal(status, 'failed')
   assert.equal(songListState.listInfo.list.length, 0)
   assert.equal(songListState.listInfo.noItemLabel, 'list__load_failed')
+
+  // 第 2 页成功但为空也必须清除 loading 并给出正常空结果。
+  songList.clearList()
+  songListState.listInfo.key = ''
+  ctrl.songlistList.kw = async() => ({ source: 'kw', list: [], total: 0, limit: 36 })
+  status = await songList.getAndSetList('kw', '', 'new', 2)
+  assert.equal(status, 'success')
+  assert.equal(songListState.listInfo.page, 2)
+  assert.equal(songListState.listInfo.noItemLabel, 'no_item')
 })
 
 test('在线歌单详情强制刷新与顺序校验', async() => {
@@ -292,6 +306,12 @@ test('在线歌单详情强制刷新与顺序校验', async() => {
   assert.equal(status, 'failed')
   assert.equal(songListState.listDetailInfo.list, oldList)
   assert.equal(songListState.listDetailInfo.info, oldInfo)
+
+  ctrl.songlistDetail.kw = async() => ({ source: 'kw', list: [], total: 0, limit: 30, info: { name: '空页' } })
+  status = await songList.getAndSetListDetail('66', 'kw', 5)
+  assert.equal(status, 'success')
+  assert.equal(songListState.listDetailInfo.page, 5)
+  assert.equal(songListState.listDetailInfo.noItemLabel, 'no_item')
 
   const old = deferred()
   const latest = deferred()

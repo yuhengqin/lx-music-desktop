@@ -161,7 +161,7 @@ if (!process.versions.electron) {
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
     await js(`
       window.input = document.querySelector('#toolbar input')
-      window.nav = path => document.querySelector('#left a[href="#'+path+'"]')
+      window.nav = path => [...document.querySelectorAll('#left a')].find(a => { const h = a.getAttribute('href'); return h === '#' + path || h?.startsWith('#' + path + '?') })
       window.option = text => [...document.querySelectorAll('#search-options [role=option]')].find(li => li.innerText.includes(text))
       window.previousOption = () => document.querySelector('#search-options [role=group][aria-labelledby="search-group-previous"] [role=option]')
       window.optionsCount = () => document.querySelectorAll('#search-options [role=option]').length
