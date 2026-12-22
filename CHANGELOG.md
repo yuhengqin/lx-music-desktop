@@ -35,6 +35,7 @@ Change log format is based on [Keep a Changelog](http://keepachangelog.com/).
 - 修复歌曲右键搜索时可能丢失当前搜索来源和类型的问题
 - 修复网易云歌曲搜索在部分情况下返回空结果的问题，空结果时会自动补查一次
 - 修复切换页面、搜索条件或刷新时，较早发出的请求可能覆盖当前列表的问题
+- 修复 macOS 安装包签名不完整导致应用无法打开的问题
 
 ## [0.0.9](https://github.com/yuhengqin/lx-music-desktop/compare/84b463818107c13933505d937519f3554225f537...v0.0.9) - 2026-12-20
 

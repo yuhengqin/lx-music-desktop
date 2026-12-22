@@ -317,13 +317,9 @@ Windows 7 未开启 Aero 效果时桌面歌词会有问题，详情看上面的 
 
 ## MAC OS无法启动软件，提示 lx-music-desktop 已损坏
 
-这是因为软件没有签名，被系统阻止运行，<br>
-在终端里输入 `sudo xattr -rd com.apple.quarantine /Applications/lx-music-desktop.app`，然后输入你的电脑密码即可
+个人定制版 v0.0.10 首次发布的 macOS 安装包签名不完整。遇到此问题时，请从 [GitHub Releases](https://github.com/yuhengqin/lx-music-desktop/releases) 重新下载修复后的对应架构安装包，并核对文件校验值。
 
-还可以参考：
-
-- <http://www.pc6.com/edu/168719.html>
-- <https://blog.csdn.net/for641/article/details/104811538>
+修复后的应用使用 ad-hoc 签名，未经过 Apple 公证。首次打开时若系统提示无法验证开发者，确认下载来源和文件完整性后，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。详见 [Apple 的说明](https://support.apple.com/zh-cn/102445)。
 
 ## 数据存储路径
 

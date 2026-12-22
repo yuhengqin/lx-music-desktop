@@ -2,6 +2,14 @@ name: Build
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Build platform
+        type: choice
+        options:
+          - all
+          - mac
+        default: all
   push:
     branches:
       - master
@@ -43,6 +51,7 @@ jobs:
 
   Windows:
     name: Windows
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all'
     runs-on: windows-latest
     # needs: CheckCode
     steps:
@@ -92,8 +101,16 @@ jobs:
 
 
   Mac:
-    name: Mac
-    runs-on: macos-latest
+    name: Mac (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     # needs: CheckCode
     steps:
       - name: Check out git repository
@@ -119,20 +136,27 @@ jobs:
           npm run build
 
       - name: Build packages
-        run: |
-          npm run pack:mac:dmg
-          npm run pack:mac:dmg:arm64
+        run: node build-config/build-pack.js target=mac arch=${{ matrix.arch }} type=dmg
 
       - name: Upload packages
         uses: actions/upload-artifact@v7
         with:
-          name: lx-music-desktop-macos
+          name: lx-music-desktop-macos-${{ matrix.arch }}
           if-no-files-found: error
           compression-level: 0
           path: |
             build/*.dmg
             build/latest*.yml
             build/*.blockmap
+
+      - name: Download packages for installation test
+        uses: actions/download-artifact@v8
+        with:
+          name: lx-music-desktop-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/mac-package
+
+      - name: Verify signed DMG and installed app
+        run: node tests/mac-package.cjs "$RUNNER_TEMP"/mac-package/*-${{ matrix.arch }}.dmg
 
       - name: Generate file MD5
         run: |
@@ -141,6 +165,7 @@ jobs:
 
   Linux:
     name: Linux
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all'
     runs-on: ubuntu-latest
     # needs: CheckCode
     steps:

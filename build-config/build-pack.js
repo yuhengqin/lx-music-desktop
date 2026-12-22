@@ -111,6 +111,9 @@ const macOptions = {
   mac: {
     icon: './resources/icons/icon.icns',
     category: 'public.app-category.music',
+    // Sign the complete app bundle even without a Developer ID certificate.
+    identity: '-',
+    forceCodeSigning: true,
     // artifactName: '${productName}-${version}.${ext}',
     extendInfo: {
       NSLocalNetworkUsageDescription: '此应用需要访问本地网络，以连接局域网中的设备和服务。',
