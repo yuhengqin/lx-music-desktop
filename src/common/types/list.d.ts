@@ -59,6 +59,8 @@ declare namespace LX {
       localAddedIds: string[]
       localRemovedIds: string[]
       preserveLocalOrder: boolean
+      hasRemoteSnapshot?: boolean
+      resetId?: string
     }
 
     interface SourceListSyncState extends SourceListSnapshot {
@@ -132,7 +134,21 @@ declare namespace LX {
     interface ListActionMusicOverwrite {
       listId: string
       musicInfos: LX.Music.MusicInfo[]
-      sourceSyncState?: SourceListSyncState
+      sourceSyncState?: SourceListSyncState | null
+      sourceMerge?: SourceListMergeBase & { mode: SourceListUpdateMode }
+    }
+
+    interface SourceListMergeBase {
+      ids: string[]
+      state?: SourceListSyncState
+    }
+
+    interface SourceListManualEdit {
+      listId: string
+      source: LX.OnlineSource
+      sourceListId: string
+      addedIds: string[]
+      removedIds: string[]
     }
 
     interface SourceListUpdate {
@@ -153,7 +169,7 @@ declare namespace LX {
     }
     interface UserListInfoFull extends UserListInfo {
       list: LX.Music.MusicInfo[]
-      sourceSyncState?: SourceListSyncState
+      sourceSyncState?: SourceListSyncState | null
     }
     interface MyTempListInfoFull extends MyTempListInfo {
       list: LX.Music.MusicInfo[]

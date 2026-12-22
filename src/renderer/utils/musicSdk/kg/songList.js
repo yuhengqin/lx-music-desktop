@@ -112,7 +112,8 @@ export default {
     let listData = body.match(this.regExps.listData)
     let listInfo = body.match(this.regExps.listInfo)
     if (!listData) return this.getListDetailBySpecialId(id, page, ++tryNum)
-    let list = await this.getMusicInfos(JSON.parse(listData[1]))
+    const rawList = JSON.parse(listData[1])
+    let list = await this.getMusicInfos(rawList)
     // listData = this.filterData(JSON.parse(listData[1]))
     let name
     let pic
@@ -127,7 +128,7 @@ export default {
       list,
       page: 1,
       limit: 10000,
-      total: list.length,
+      total: this.deDuplication(rawList).length,
       source: 'kg',
       info: {
         name,
@@ -364,7 +365,7 @@ export default {
       list,
       page: 1,
       limit: info.count,
-      total: list.length,
+      total: info.count ?? this.deDuplication(songList || songInfo.list).length,
       source: 'kg',
       info: {
         name: info.name,
@@ -394,7 +395,7 @@ export default {
       list,
       page: 1,
       limit: this.listDetailLimit,
-      total: list.length,
+      total: songInfo.info.count ?? this.deDuplication(songInfo.list).length,
       source: 'kg',
       info: {
         name: songInfo.info.name,
@@ -460,7 +461,7 @@ export default {
       list: result,
       page,
       limit: this.listDetailLimit,
-      total: result.length,
+      total: listInfo.count,
       source: 'kg',
       info: {
         name: listInfo.name,
@@ -549,7 +550,7 @@ export default {
       list,
       page: 1,
       limit: this.listDetailLimit,
-      total: list.length,
+      total: info.songcount,
       source: 'kg',
       info: {
         name: info.specialname,
@@ -596,11 +597,13 @@ export default {
       this.getListInfoByChain(chain),
       this.getUserListDetailById(songInfo.id, page, limit),
     ])
+    const total = listInfo.songcount ?? songInfo.info?.count
     return {
       list: list || [],
       page,
       limit,
-      total: list.length ?? 0,
+      total: total ?? list.length,
+      snapshotComplete: total != null || list.length < limit,
       source: 'kg',
       info: {
         name: listInfo.specialname,
@@ -621,7 +624,7 @@ export default {
       list: list || [],
       page: 1,
       limit: this.listDetailLimit,
-      total: list.length ?? 0,
+      total: listInfo.songcount ?? list.length,
       source: 'kg',
       info: {
         name: listInfo.specialname,

@@ -3,7 +3,7 @@ import { openSaveDir, showSelectDialog } from '@renderer/utils/ipc'
 import { useI18n } from '@renderer/plugins/i18n'
 import { filterFileName, toNewMusicInfo, fixNewMusicInfoQuality, filterMusicList } from '@renderer/utils'
 import { getSourceListData, updateUserList, addListMusics, overwriteListMusics, createUserList } from '@renderer/store/list/action'
-import { isSourceListSyncState } from '@common/utils/listSync'
+import { restoreSourceListState } from '@common/utils/listSync'
 import { defaultList, loveList, userLists } from '@renderer/store/list/state'
 import useImportTip from '@renderer/utils/compositions/useImportTip'
 import { dialog } from '@renderer/plugins/Dialog'
@@ -62,9 +62,9 @@ export default () => {
       }
 
       const { source, sourceListId, sourceSyncState } = listData as LX.List.UserListInfoFull
-      const sourceState = listData.id !== defaultList.id && listData.id !== loveList.id && isSourceListSyncState(sourceSyncState, source, sourceListId)
-        ? sourceSyncState
-        : undefined
+      const sourceState = listData.id !== defaultList.id && listData.id !== loveList.id
+        ? restoreSourceListState(source, sourceListId, listData.list.map(music => music.id), sourceSyncState, crypto.randomUUID())
+        : null
       const targetList = [defaultList, loveList, ...userLists].find(l => l.id == listData.id)
       if (targetList) {
         const confirm = await dialog.confirm({
@@ -107,7 +107,7 @@ export default () => {
         sourceListId,
       })
       const musicInfos = listData.list.map(m => fixNewMusicInfoQuality(m))
-      if (sourceState) await overwriteListMusics({ listId: listData.id, musicInfos, sourceSyncState: sourceState })
+      if (source && sourceListId) await overwriteListMusics({ listId: listData.id, musicInfos, sourceSyncState: sourceState })
       else await addListMusics(listData.id, musicInfos)
     })
   }

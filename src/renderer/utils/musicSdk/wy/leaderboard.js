@@ -193,7 +193,7 @@ export default {
     }
     // console.log(musicDetail)
     return {
-      total: musicDetail.list.length,
+      total: resp.body.playlist.trackIds.length,
       list: musicDetail.list,
       limit: this.limit,
       page,

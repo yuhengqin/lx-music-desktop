@@ -17,6 +17,7 @@ declare global {
             list: boolean
             dislike: boolean
           }
+          sourceListSync?: boolean
 
           onClose: (handler: (err: Error) => (void | Promise<void>)) => () => void
           remote: LX.Sync.ServerSyncActions

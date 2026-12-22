@@ -12,9 +12,9 @@ const fetchList = async(source: LX.OnlineSource, sourceListId: string) => {
   if (/^board__/.test(sourceListId)) {
     const id = sourceListId.replace(/^board__/, '')
     if (!id) throw new Error('id not defined: ' + sourceListId)
-    return getBoardListAll(id, true)
+    return getBoardListAll(id, true, true)
   }
-  return getListDetailAll(sourceListId, source, true)
+  return getListDetailAll(sourceListId, source, true, true)
 }
 
 const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.SourceListUpdateMode | 'prompt', initialList?: LX.Music.MusicInfoOnline[], duplicate = false) => {

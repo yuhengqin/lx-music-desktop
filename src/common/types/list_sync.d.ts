@@ -7,7 +7,7 @@ declare namespace LX {
         snapshotKey: string
       }
 
-      type ActionList = LX.Sync.SyncAction<'list_data_overwrite', LX.List.ListActionDataOverwrite>
+      type ActionList = (LX.Sync.SyncAction<'list_data_overwrite', LX.List.ListActionDataOverwrite>
       | SyncAction<'list_create', LX.List.ListActionAdd>
       | SyncAction<'list_remove', LX.List.ListActionRemove>
       | SyncAction<'list_update', LX.List.ListActionUpdate>
@@ -18,7 +18,7 @@ declare namespace LX {
       | SyncAction<'list_music_update', LX.List.ListActionMusicUpdate>
       | SyncAction<'list_music_update_position', LX.List.ListActionMusicUpdatePosition>
       | SyncAction<'list_music_overwrite', LX.List.ListActionMusicOverwrite>
-      | SyncAction<'list_music_clear', LX.List.ListActionMusicClear>
+      | SyncAction<'list_music_clear', LX.List.ListActionMusicClear>) & { sourceEdits?: LX.List.SourceListManualEdit[] }
 
       type ListData = Omit<LX.List.ListDataFull, 'tempList'>
       type SyncMode = 'merge_local_remote'

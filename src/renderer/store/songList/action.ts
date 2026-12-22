@@ -2,6 +2,7 @@
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import musicSdk from '@renderer/utils/musicSdk'
 import { restoreCachedList } from '@renderer/store/listCache'
+import { loadCompleteSourceList } from '@renderer/store/list/loadCompleteSourceList'
 import { markRaw, markRawList } from '@common/utils/vueTools'
 import {
   tags,
@@ -168,7 +169,8 @@ export const getListDetail = async(
  * @param isRefresh 是否跳过缓存
  * @returns
  */
-export const getListDetailAll = async(id: string, source: LX.OnlineSource, isRefresh = false): Promise<LX.Music.MusicInfoOnline[]> => {
+export const getListDetailAll = async(id: string, source: LX.OnlineSource, isRefresh = false, requireComplete = false): Promise<LX.Music.MusicInfoOnline[]> => {
+  if (requireComplete) return loadCompleteSourceList(async page => musicSdk[source]?.songList.getListDetail(id, page) ?? Promise.reject(new Error('source not found: ' + source)))
   // console.log(source, id)
   // eslint-disable-next-line @typescript-eslint/promise-function-async
   const loadData = (id: string, page: number): Promise<ListDetailInfo> => {

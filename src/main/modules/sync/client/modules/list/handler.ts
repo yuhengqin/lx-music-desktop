@@ -36,12 +36,12 @@ const getSyncMode = async(socket: LX.Sync.Client.Socket): Promise<LX.Sync.List.S
 const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
   async onListSyncAction(socket, action) {
     if (!socket.moduleReadys?.list) return
-    await handleRemoteListAction(action)
+    await handleRemoteListAction(action, true)
   },
 
-  async list_sync_get_md5(socket) {
+  async list_sync_get_md5(socket, includeSourceSyncState = false) {
     logInfo('list:sync:list_sync_get_md5')
-    return toMD5(JSON.stringify(await getLocalListData()))
+    return toMD5(JSON.stringify(await getLocalListData(includeSourceSyncState)))
   },
 
 
@@ -54,9 +54,9 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
     return getLocalListData(true)
   },
 
-  async list_sync_set_list_data(socket, data) {
+  async list_sync_set_list_data(socket, data, expectedMD5) {
     logInfo('list:sync:list_sync_set_list_data')
-    await setLocalListData(data)
+    await setLocalListData(data, expectedMD5)
   },
 
   async list_sync_finished(socket) {

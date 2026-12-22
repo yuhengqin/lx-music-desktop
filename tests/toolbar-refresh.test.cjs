@@ -386,3 +386,24 @@ test('在线歌单详情强制刷新与顺序校验', async() => {
   assert.equal(songListState.listDetailInfo.page, 3)
   assert.equal(songListState.listDetailInfo.list[0].id, 'kw_33')
 })
+
+test('收藏与来源更新拒绝缺页、重页和变化中的来源总数', async() => {
+  for (const [getAll, setPageLoader] of [
+    [() => songList.getListDetailAll('complete-list', 'kw', true, true), fn => { ctrl.songlistDetail.kw = fn }],
+    [() => leaderboard.getListDetailAll('kw__complete-list', true, true), fn => { ctrl.boardList.kw = fn }],
+  ]) {
+    const page = (ids, total = '3', limit = '2') => ({ source: 'kw', list: ids.map(id => musicHit('kw', id)), total, limit })
+    setPageLoader(async(_, n) => n === 1 ? page([1, 2]) : page([]))
+    await assert.rejects(getAll(), /incomplete source list/)
+    setPageLoader(async(_, n) => n === 1 ? page([1, 2]) : page([2]))
+    await assert.rejects(getAll(), /overlapping source list pages/)
+    setPageLoader(async(_, n) => n === 1 ? page([1, 2]) : page([3], '4'))
+    await assert.rejects(getAll(), /incomplete source list/)
+    setPageLoader(async(_, n) => n === 1 ? page([1, 2]) : page([3]))
+    assert.deepEqual((await getAll()).map(song => song.id), ['kw_1', 'kw_2', 'kw_3'])
+    setPageLoader(async() => page([1, 2, 3]))
+    assert.deepEqual((await getAll()).map(song => song.id), ['kw_1', 'kw_2', 'kw_3'])
+    setPageLoader(async() => page([], '0'))
+    assert.deepEqual(await getAll(), [])
+  }
+})

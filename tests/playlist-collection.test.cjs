@@ -51,13 +51,15 @@ stub('@renderer/utils/data', {
   async setListUpdateTime(id) { updateTimes.push(id) },
 })
 stub('@renderer/store/songList/action', {
-  async getListDetailAll(id, source, refresh = false) {
+  async getListDetailAll(id, source, refresh = false, requireComplete = false) {
+    assert.equal(requireComplete, true)
     fetches.push(['songlist', source, id, refresh])
     return loadSongs(id, source, refresh)
   },
 })
 stub('@renderer/store/leaderboard/action', {
-  async getListDetailAll(id, refresh = false) {
+  async getListDetailAll(id, refresh = false, requireComplete = false) {
+    assert.equal(requireComplete, true)
     fetches.push(['board', id, refresh])
     return loadSongs(id, undefined, refresh)
   },

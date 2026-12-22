@@ -1,42 +1,73 @@
 import { LIST_IDS } from '@common/constants'
+import { buildUserListInfoFull } from '@common/utils/listSync'
 
-// 构建列表信息对象，用于统一字段位置顺序
-export const buildUserListInfoFull = ({ id, name, source, sourceListId, list, locationUpdateTime, sourceSyncState }: LX.List.UserListInfoFull) => {
-  return {
-    id,
-    name,
-    source,
-    sourceListId,
-    locationUpdateTime,
-    list,
-    ...sourceSyncState && { sourceSyncState },
-  }
+export { buildUserListInfoFull } from '@common/utils/listSync'
+
+// 来源快照和歌曲由数据库进程一次读取，兼容旧版内容哈希的字段顺序。
+export const getLocalListData = async(includeSourceSyncState = false): Promise<LX.Sync.List.ListData> => {
+  return global.lx.worker.dbService.getListDataForSync(includeSourceSyncState)
 }
 
-// 设备同步的内容哈希保持旧格式，交换完整列表数据时可同时携带来源更新快照。
-export const getLocalListData = async(includeSourceSyncState = false): Promise<LX.Sync.List.ListData> => {
-  const lists: LX.Sync.List.ListData = {
-    defaultList: await global.lx.worker.dbService.getListMusics(LIST_IDS.DEFAULT),
-    loveList: await global.lx.worker.dbService.getListMusics(LIST_IDS.LOVE),
-    userList: [],
-  }
+export const withoutSourceSyncState = (data: LX.Sync.List.ListData): LX.Sync.List.ListData => ({
+  ...data,
+  userList: data.userList.map(list => buildUserListInfoFull({ ...list, sourceSyncState: undefined })),
+})
 
-  const userListInfos = await global.lx.worker.dbService.getAllUserList()
-  for await (const list of userListInfos) {
-    if (includeSourceSyncState && list.source && list.sourceListId) {
-      const { musicInfos, sourceSyncState } = await global.lx.worker.dbService.getSourceListData(list.id)
-      lists.userList.push(buildUserListInfoFull({ ...list, list: musicInfos, sourceSyncState }))
-    } else {
-      lists.userList.push(await global.lx.worker.dbService.getListMusics(list.id)
-        .then(musics => buildUserListInfoFull({ ...list, list: musics })))
+/** 旧设备只能理解歌曲增删，普通来源更新不能将整份本地列表覆盖到对端。 */
+export const getListSyncActionsForPeer = (action: LX.Sync.List.ActionList, sourceListSync: boolean): LX.Sync.List.ActionList[] => {
+  if (sourceListSync) return [action]
+  const edits = action.sourceEdits
+  if (edits?.length) {
+    const editFor = (id: string) => edits.find(edit => edit.listId === id)
+    switch (action.action) {
+      case 'list_music_add': {
+        const edit = editFor(action.data.id)
+        if (!edit) return [action]
+        const ids = new Set(edit.addedIds)
+        const musicInfos = action.data.musicInfos.filter(music => ids.has(music.id))
+        return musicInfos.length ? [{ ...action, data: { ...action.data, musicInfos } }] : []
+      }
+      case 'list_music_remove': {
+        const edit = editFor(action.data.listId)
+        if (!edit) return [action]
+        return edit.removedIds.length ? [{ ...action, data: { ...action.data, ids: edit.removedIds } }] : []
+      }
+      case 'list_music_move': {
+        const { fromId, toId, musicInfos, addMusicLocationType } = action.data
+        const from = editFor(fromId)
+        const to = editFor(toId)
+        if (!from && !to) return [action]
+        const addedIds = to && new Set(to.addedIds)
+        const added = addedIds ? musicInfos.filter(music => addedIds.has(music.id)) : musicInfos
+        const removed = from?.removedIds ?? musicInfos.map(music => music.id)
+        const actions: LX.Sync.List.ActionList[] = []
+        if (added.length) actions.push({ action: 'list_music_add', data: { id: toId, musicInfos: added, addMusicLocationType }, ...(to ? { sourceEdits: [to] } : {}) })
+        if (removed.length) actions.push({ action: 'list_music_remove', data: { listId: fromId, ids: removed }, ...(from ? { sourceEdits: [from] } : {}) })
+        return actions
+      }
+      case 'list_music_clear': {
+        const actions: LX.Sync.List.ActionList[] = []
+        for (const edit of edits) if (edit.removedIds.length) actions.push({ action: 'list_music_remove', data: { listId: edit.listId, ids: edit.removedIds }, sourceEdits: [edit] })
+        const ids = action.data.filter(id => !editFor(id))
+        if (ids.length) actions.push({ action: 'list_music_clear', data: ids })
+        return actions
+      }
     }
   }
-
-  return lists
+  if (action.action !== 'list_music_overwrite' || action.data.sourceMerge?.mode !== 'merge') return [action]
+  const { listId, musicInfos, sourceMerge } = action.data
+  const before = new Set(sourceMerge.ids)
+  const after = new Set(musicInfos.map(music => music.id))
+  const actions: LX.Sync.List.ActionList[] = []
+  const removed = sourceMerge.ids.filter(id => !after.has(id))
+  const added = musicInfos.filter(music => !before.has(music.id))
+  if (added.length) actions.push({ action: 'list_music_add', data: { id: listId, musicInfos: added, addMusicLocationType: before.has(musicInfos[0].id) ? 'bottom' : 'top' } })
+  if (removed.length) actions.push({ action: 'list_music_remove', data: { listId, ids: removed } })
+  return actions
 }
 
-export const setLocalListData = async(listData: LX.Sync.List.ListData) => {
-  await global.lx.event_list.list_data_overwrite(listData, true)
+export const setLocalListData = async(listData: LX.Sync.List.ListData, expectedMD5?: string) => {
+  await global.lx.event_list.list_data_overwrite(listData, true, expectedMD5)
 }
 
 
@@ -61,30 +92,30 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
     if (isRemote) return
     await sendListAction({ action: 'list_update_position', data: { position, ids } })
   }
-  const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState) => {
+  const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState | null, sourceMerge?: LX.List.ListActionMusicOverwrite['sourceMerge']) => {
     if (isRemote || listId == LIST_IDS.TEMP) return
-    await sendListAction({ action: 'list_music_overwrite', data: { listId, musicInfos, sourceSyncState } })
+    await sendListAction({ action: 'list_music_overwrite', data: { listId, musicInfos, sourceSyncState, sourceMerge } })
   }
-  const list_music_add = async(id: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false) => {
+  const list_music_add = async(id: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false, edit?: LX.List.SourceListManualEdit) => {
     if (isRemote) return
-    await sendListAction({ action: 'list_music_add', data: { id, musicInfos, addMusicLocationType } })
+    await sendListAction({ action: 'list_music_add', data: { id, musicInfos, addMusicLocationType }, ...(edit ? { sourceEdits: [edit] } : {}) })
   }
-  const list_music_move = async(fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false) => {
+  const list_music_move = async(fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false, sourceEdits?: LX.List.SourceListManualEdit[]) => {
     if (isRemote) return
-    await sendListAction({ action: 'list_music_move', data: { fromId, toId, musicInfos, addMusicLocationType } })
+    await sendListAction({ action: 'list_music_move', data: { fromId, toId, musicInfos, addMusicLocationType }, ...(sourceEdits?.length ? { sourceEdits } : {}) })
   }
-  const list_music_remove = async(listId: string, ids: string[], isRemote: boolean = false) => {
+  const list_music_remove = async(listId: string, ids: string[], isRemote: boolean = false, edit?: LX.List.SourceListManualEdit) => {
     if (isRemote || listId == LIST_IDS.TEMP) return
-    await sendListAction({ action: 'list_music_remove', data: { listId, ids } })
+    await sendListAction({ action: 'list_music_remove', data: { listId, ids }, ...(edit ? { sourceEdits: [edit] } : {}) })
   }
   const list_music_update = async(musicInfos: LX.List.ListActionMusicUpdate, isRemote: boolean = false) => {
     musicInfos = musicInfos.filter(item => item.id != LIST_IDS.TEMP)
     if (isRemote || !musicInfos.length) return
     await sendListAction({ action: 'list_music_update', data: musicInfos })
   }
-  const list_music_clear = async(ids: string[], isRemote: boolean = false) => {
+  const list_music_clear = async(ids: string[], isRemote: boolean = false, sourceEdits?: LX.List.SourceListManualEdit[]) => {
     if (isRemote) return
-    await sendListAction({ action: 'list_music_clear', data: ids })
+    await sendListAction({ action: 'list_music_clear', data: ids, ...(sourceEdits?.length ? { sourceEdits } : {}) })
   }
   const list_music_update_position = async(listId: string, position: number, ids: string[], isRemote: boolean = false) => {
     if (isRemote || listId == LIST_IDS.TEMP) return
@@ -118,7 +149,8 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
   }
 }
 
-export const handleRemoteListAction = async({ action, data }: LX.Sync.List.ActionList) => {
+export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList, preferIncoming = false): Promise<LX.Sync.List.ActionList | undefined> => {
+  const { action, data, sourceEdits } = syncAction
   // console.log('handleRemoteListAction', action)
 
   switch (action) {
@@ -138,13 +170,13 @@ export const handleRemoteListAction = async({ action, data }: LX.Sync.List.Actio
       await global.lx.event_list.list_update_position(data.position, data.ids, true)
       break
     case 'list_music_add':
-      await global.lx.event_list.list_music_add(data.id, data.musicInfos, data.addMusicLocationType, true)
+      await global.lx.event_list.list_music_add(data.id, data.musicInfos, data.addMusicLocationType, true, sourceEdits?.find(edit => edit.listId === data.id))
       break
     case 'list_music_move':
-      await global.lx.event_list.list_music_move(data.fromId, data.toId, data.musicInfos, data.addMusicLocationType, true)
+      await global.lx.event_list.list_music_move(data.fromId, data.toId, data.musicInfos, data.addMusicLocationType, true, sourceEdits)
       break
     case 'list_music_remove':
-      await global.lx.event_list.list_music_remove(data.listId, data.ids, true)
+      await global.lx.event_list.list_music_remove(data.listId, data.ids, true, sourceEdits?.find(edit => edit.listId === data.listId))
       break
     case 'list_music_update':
       await global.lx.event_list.list_music_update(data, true)
@@ -153,12 +185,17 @@ export const handleRemoteListAction = async({ action, data }: LX.Sync.List.Actio
       await global.lx.event_list.list_music_update_position(data.listId, data.position, data.ids, true)
       break
     case 'list_music_overwrite':
-      await global.lx.event_list.list_music_overwrite(data.listId, data.musicInfos, true, data.sourceSyncState)
+      if (data.sourceMerge) {
+        const result = await global.lx.event_list.list_remote_source_update(data, preferIncoming)
+        return result && { action, data: result }
+      }
+      await global.lx.event_list.list_music_overwrite(data.listId, data.musicInfos, true, data.sourceSyncState ?? null)
       break
     case 'list_music_clear':
-      await global.lx.event_list.list_music_clear(data, true)
+      await global.lx.event_list.list_music_clear(data, true, sourceEdits)
       break
     default:
       throw new Error('unknown list sync action')
   }
+  return syncAction
 }

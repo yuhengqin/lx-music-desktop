@@ -15,7 +15,7 @@ export const addSongListDetail = async(id: string, name: string, source: LX.Onli
     id: `${source}_${toMD5(listId)}`,
     source,
     sourceListId: listId,
-  }, async() => getListDetailAll(id))
+  }, async() => getListDetailAll(id, false, true))
 }
 
 export const playSongListDetail = async(id: string, list?: LX.Music.MusicInfoOnline[], index: number = 0) => {

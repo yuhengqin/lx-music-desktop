@@ -193,7 +193,9 @@ export const createSortedList = (list: LX.Music.MusicInfo[], position: number, i
   const map = new Map<string, LX.Music.MusicInfo>()
   for (const item of list) map.set(item.id, item)
   for (const id of ids) {
-    infos.push(map.get(id)!)
+    const music = map.get(id)
+    if (!music) continue
+    infos.push(music)
     map.delete(id)
   }
   list = list.filter(mInfo => map.has(mInfo.id))

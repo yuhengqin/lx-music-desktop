@@ -222,7 +222,7 @@ export default {
       if (statusCode !== 200 || body.code !== this.successCode) return this.getList(bangid, page, retryNum)
       const list = filterMusicInfoList(body.columnInfo.contents.map(m => m.objectInfo))
       return {
-        total: list.length,
+        total: body.columnInfo.contents.length,
         list,
         limit: this.limit,
         page,

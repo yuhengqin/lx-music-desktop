@@ -39,7 +39,10 @@ export const SYNC_CODE = {
 export const SYNC_CLOSE_CODE = {
   normal: 1000,
   failed: 4100,
+  listChanged: 4101,
 } as const
+
+export const LIST_SYNC_CHANGED = 'list changed during sync'
 
 export const TRANS_MODE: Readonly<Record<LX.Sync.List.SyncMode, LX.Sync.List.SyncMode>> = {
   merge_local_remote: 'merge_remote_local',

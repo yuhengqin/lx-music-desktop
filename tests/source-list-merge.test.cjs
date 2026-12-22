@@ -80,3 +80,74 @@ test('覆盖更新重置快照和本地增删、排序状态', () => {
   const next = merge(['b', 'c'], ['c'], overwritten.snapshot)
   assert.deepEqual(ids(next.musicInfos), ['c'])
 })
+
+const { mergeSourceListReplicas, accountSourceListEdits, restoreSourceListState } = require('@common/utils/listSync')
+const replica = (musicInfos, snapshot, updatedAt, extra = {}) => ({
+  musicInfos,
+  sourceSyncState: { ...snapshot, source: 'kw', sourceListId: '42', updatedAt, ...extra },
+})
+const fromSource = (current, remoteIds, updatedAt, mode = 'merge', extra) => {
+  const result = mergeSourceList(current.musicInfos, songs(...remoteIds), current.sourceSyncState, mode, 'bottom')
+  return replica(result.musicInfos, result.snapshot, updatedAt, extra)
+}
+const baseOf = value => ({ ids: ids(value.musicInfos), state: value.sourceSyncState })
+const reconcile = (first, second, base) => mergeSourceListReplicas(first, second, base, 'bottom')
+
+test('设备重新连接时较新的来源观测保留另一设备的手动加入和删除', () => {
+  const common = fromSource({ musicInfos: [] }, ['a', 'remove'], 10)
+  const edited = replica(songs('a', 'pin'), accountSourceListEdits(common.sourceSyncState, ['a', 'pin'], 'bottom'), 10)
+  const first = fromSource(edited, ['a', 'pin', 'remove'], 20)
+  const second = fromSource(common, ['a', 'pin', 'remove', 'new'], 30)
+  const merged = reconcile(first, second, baseOf(common))
+  assert.deepEqual(ids(merged.musicInfos), ['a', 'pin', 'new'])
+  assert.deepEqual(merged.sourceSyncState.localAddedIds, ['pin'])
+  assert.deepEqual(merged.sourceSyncState.localRemovedIds, ['remove'])
+  assert.deepEqual(ids(fromSource(merged, ['a', 'new', 'remove'], 40).musicInfos), ['a', 'new', 'pin'])
+})
+
+test('歌曲相同的显式覆盖状态在设备重新连接时也清除旧排除意图', () => {
+  const initial = fromSource({ musicInfos: [] }, ['a', 'b'], 10)
+  const edited = replica(songs('a'), accountSourceListEdits(initial.sourceSyncState, ['a'], 'bottom'), 10)
+  const common = fromSource(edited, ['a'], 20)
+  const reset = fromSource(common, ['a'], 30, 'overwrite', { resetId: 'reset-1' })
+  const additional = replica(songs('a', 'local'), accountSourceListEdits(common.sourceSyncState, ['a', 'local'], 'bottom'), 20)
+  for (const [first, second] of [[reset, additional], [additional, reset]]) {
+    const merged = reconcile(first, second, baseOf(common))
+    assert.equal(merged.sourceSyncState.resetId, 'reset-1')
+    assert.deepEqual(merged.sourceSyncState.localRemovedIds, [])
+    assert.deepEqual(merged.sourceSyncState.localAddedIds, ['local'])
+    assert.deepEqual(ids(fromSource(merged, ['a', 'b'], 40).musicInfos), ['a', 'b', 'local'])
+  }
+})
+
+test('没有来源快照的旧设备保留未知歌曲与本地相对顺序', () => {
+  const historical = { musicInfos: songs('legacy', 'a') }
+  const updated = fromSource({ musicInfos: [] }, ['a', 'new'], 10)
+  const merged = reconcile(historical, updated)
+  assert.deepEqual(ids(merged.musicInfos), ['legacy', 'a', 'new'])
+  assert.deepEqual(merged.sourceSyncState.localAddedIds, ['legacy'])
+  assert.deepEqual(ids(fromSource(merged, ['new'], 20).musicInfos), ['legacy', 'new'])
+})
+
+test('覆盖历史歌单只移除覆盖时已知的歌曲，保留另一设备并发加入的歌曲', () => {
+  const before = { musicInfos: songs('legacy', 'old') }
+  const concurrent = { musicInfos: songs('legacy', 'old', 'added') }
+  const overwritten = fromSource(before, ['cloud'], 20, 'overwrite', { resetId: 'reset-2' })
+  const merged = mergeSourceListReplicas(concurrent, overwritten, baseOf(before), 'bottom', false)
+  assert.deepEqual(new Set(ids(merged.musicInfos)), new Set(['cloud', 'added']))
+  assert.deepEqual(merged.sourceSyncState.localAddedIds, ['added'])
+})
+
+test('离线恢复历史备份后重新连接不继承过期的来源观测', () => {
+  const initial = fromSource({ musicInfos: [] }, ['a', 'b'], 10)
+  const common = replica(songs('a'), accountSourceListEdits(initial.sourceSyncState, ['a'], 'bottom'), 10)
+  const restored = {
+    musicInfos: songs('a', 'b'),
+    sourceSyncState: restoreSourceListState('kw', '42', ['a', 'b'], undefined, 'restored-backup'),
+  }
+  const merged = reconcile(restored, common, baseOf(common))
+  assert.equal(merged.sourceSyncState.hasRemoteSnapshot, false)
+  assert.deepEqual(merged.sourceSyncState.localRemovedIds, [])
+  assert.deepEqual(ids(merged.musicInfos), ['a', 'b'])
+  assert.deepEqual(ids(fromSource(merged, ['b', 'new'], 20).musicInfos), ['a', 'b', 'new'])
+})

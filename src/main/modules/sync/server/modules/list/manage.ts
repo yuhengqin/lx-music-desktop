@@ -1,16 +1,18 @@
 import { type UserDataManage } from '../../user'
 import { SnapshotDataManage } from './snapshotDataManage'
 import { toMD5 } from '../../utils'
-import { getLocalListData } from '@main/modules/sync/listEvent'
+import { getLocalListData, withoutSourceSyncState } from '@main/modules/sync/listEvent'
 
 export class ListManage {
   snapshotDataManage: SnapshotDataManage
+  private snapshotQueue: Promise<unknown> = Promise.resolve()
+  private readonly confirmations = new Map<string, symbol>()
 
   constructor(userDataManage: UserDataManage) {
     this.snapshotDataManage = new SnapshotDataManage(userDataManage)
   }
 
-  createSnapshot = async() => {
+  private readonly saveCurrentSnapshot = async() => {
     const listData = JSON.stringify(await this.getListData())
     const md5 = toMD5(listData)
     const snapshotInfo = await this.snapshotDataManage.getSnapshotInfo()
@@ -24,6 +26,31 @@ export class ListManage {
     snapshotInfo.time = Date.now()
     this.snapshotDataManage.saveSnapshotInfo(snapshotInfo)
     return md5
+  }
+
+  createSnapshot = async() => {
+    const task = this.snapshotQueue.then(this.saveCurrentSnapshot)
+    this.snapshotQueue = task.catch(() => {})
+    return task
+  }
+
+  /** 只有设备的实际数据与快照一致时才更新共同基线，迟到的确认不能回退基线。 */
+  confirmDeviceSnapshot = async(socket: LX.Sync.Server.Socket, key: string) => {
+    const clientId = socket.keyInfo.clientId
+    const token = Symbol('list snapshot confirmation')
+    this.confirmations.set(clientId, token)
+    const includeState = !!(socket.feature.list && socket.feature.list.sourceListSync)
+    const expected = includeState ? key : await this.getLegacySnapshotKey(key)
+    if (!expected) return false
+    const actual = includeState ? await socket.remoteQueueList.list_sync_get_md5(true) : await socket.remoteQueueList.list_sync_get_md5()
+    if (actual !== expected || await this.createSnapshot() !== key || this.confirmations.get(clientId) !== token) return false
+    await this.updateDeviceSnapshotKey(clientId, key)
+    return true
+  }
+
+  getLegacySnapshotKey = async(key: string) => {
+    const snapshot = await this.snapshotDataManage.getSnapshot(key)
+    if (snapshot) return toMD5(JSON.stringify(withoutSourceSyncState(snapshot)))
   }
 
   getCurrentListInfoKey = async() => {
@@ -50,7 +77,7 @@ export class ListManage {
   }
 
   getListData = async(): Promise<LX.Sync.List.ListData> => {
-    return getLocalListData()
+    return getLocalListData(true)
   }
 }
 

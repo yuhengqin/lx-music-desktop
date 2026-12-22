@@ -9,10 +9,11 @@ const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'fi
   async getEnabledFeatures(socket, serverType, supportedFeatures) {
   // const userSpace = getUserSpace(socket.userInfo.name)
     const features: LX.Sync.EnabledFeatures = {}
+    socket.sourceListSync = featureVersion.sourceListSync === supportedFeatures.sourceListSync
     switch (serverType) {
       case 'server':
         if (featureVersion.list == supportedFeatures.list) {
-          features.list = { skipSnapshot: false }
+          features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync }
         }
         if (featureVersion.dislike == supportedFeatures.dislike) {
           features.dislike = { skipSnapshot: false }
@@ -21,7 +22,7 @@ const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'fi
       case 'desktop-app':
       default:
         if (featureVersion.list == supportedFeatures.list) {
-          features.list = { skipSnapshot: false }
+          features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync }
         }
         if (featureVersion.dislike == supportedFeatures.dislike) {
           features.dislike = { skipSnapshot: false }

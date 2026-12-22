@@ -33,6 +33,19 @@ const sourceSyncUpsert = () => getDB().prepare<[{
   ON CONFLICT("listId") DO UPDATE SET "source"=excluded.source, "sourceListId"=excluded.sourceListId, "state"=excluded.state
 `)
 
+export const writeWithSourceListSyncStates = <T>(updates: Array<{ listId: string, state: LX.List.SourceListSyncState } | undefined>, write: () => T): T => {
+  const states = updates.filter(update => update !== undefined)
+  if (!states.length) return write()
+  return getDB().transaction(() => {
+    const result = write()
+    const save = sourceSyncUpsert()
+    for (const { listId, state } of states) {
+      save.run({ listId, source: state.source, sourceListId: state.sourceListId, state: JSON.stringify(state) })
+    }
+    return result
+  })()
+}
+
 export const querySourceListSyncState = (listId: string): unknown => {
   const row = getDB().prepare<[string]>('SELECT "state" FROM "my_list_source_sync" WHERE "listId"=?').get(listId) as { state: string } | undefined
   if (!row) return
@@ -340,7 +353,7 @@ export const updateMusicInfoOrder = (listId: string, musicInfoOrders: LX.DBServi
  * @param listId 列表id
  * @param musicInfos 歌曲列表
  */
-export const overwriteMusicInfo = (listId: string, musicInfos: LX.DBService.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState) => {
+export const overwriteMusicInfo = (listId: string, musicInfos: LX.DBService.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState | null) => {
   const db = getDB()
   const musicInfoDeleteByListIdStatement = createMusicInfoDeleteByListIdStatement()
   const musicInfoOrderDeleteByListIdStatement = createMusicInfoOrderDeleteByListIdStatement()
@@ -360,7 +373,7 @@ export const overwriteMusicInfo = (listId: string, musicInfos: LX.DBService.Musi
     }
     if (sourceSyncState && saveSourceSync) {
       saveSourceSync.run({ listId, source: sourceSyncState.source, sourceListId: sourceSyncState.sourceListId, state: JSON.stringify(sourceSyncState) })
-    }
+    } else if (sourceSyncState === null) db.prepare('DELETE FROM "my_list_source_sync" WHERE "listId"=?').run(listId)
   })(listId, musicInfos)
 }
 
@@ -369,7 +382,7 @@ export const overwriteMusicInfo = (listId: string, musicInfos: LX.DBService.Musi
  * @param lists 列表
  * @param musicInfos 歌曲列表
  */
-export const overwriteListData = (lists: LX.DBService.UserListInfo[], musicInfos: LX.DBService.MusicInfo[], sourceSyncStates: Map<string, LX.List.SourceListSyncState>) => {
+export const overwriteListData = (lists: LX.DBService.UserListInfo[], musicInfos: LX.DBService.MusicInfo[], sourceSyncStates: Map<string, LX.List.SourceListSyncState | null>) => {
   const db = getDB()
   const listClearStatement = createListClearStatement()
   const listInsertStatement = createListInsertStatement()
@@ -378,6 +391,7 @@ export const overwriteListData = (lists: LX.DBService.UserListInfo[], musicInfos
   const musicInfoOrderClearStatement = createMusicInfoOrderClearStatement()
   const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
   const saveSourceSync = sourceSyncUpsert()
+  const deleteSourceSync = db.prepare<[string]>('DELETE FROM "my_list_source_sync" WHERE "listId"=?')
   const cleanupSourceSync = db.prepare(`
     DELETE FROM "my_list_source_sync" WHERE NOT EXISTS (
       SELECT 1 FROM "my_list" WHERE "my_list"."id"="my_list_source_sync"."listId"
@@ -399,7 +413,8 @@ export const overwriteListData = (lists: LX.DBService.UserListInfo[], musicInfos
     }
     cleanupSourceSync.run()
     for (const [listId, state] of sourceSyncStates) {
-      saveSourceSync.run({ listId, source: state.source, sourceListId: state.sourceListId, state: JSON.stringify(state) })
+      if (state) saveSourceSync.run({ listId, source: state.source, sourceListId: state.sourceListId, state: JSON.stringify(state) })
+      else deleteSourceSync.run(listId)
     }
     musicInfoClearStatement.run()
     musicInfoOrderClearStatement.run()

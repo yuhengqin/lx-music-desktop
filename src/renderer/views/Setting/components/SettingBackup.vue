@@ -39,7 +39,7 @@ import { dialog } from '@renderer/plugins/Dialog'
 import useImportTip from '@renderer/utils/compositions/useImportTip'
 import { useI18n } from '@renderer/plugins/i18n'
 import { getListMusics, getSourceListData, overwriteListFull, overwriteListMusics } from '@renderer/store/list/action'
-import { isSourceListSyncState } from '@common/utils/listSync'
+import { restoreSourceListState } from '@common/utils/listSync'
 import { LIST_IDS } from '@common/constants'
 import { defaultList, loveList, userLists } from '@renderer/store/list/state'
 import { appSetting, updateSetting } from '@renderer/store/setting'
@@ -76,6 +76,7 @@ export default {
           const targetList = allLists.find(l => l.id == list.id)
           if (targetList) {
             targetList.list = filterMusicList(list.list.map(m => toNewMusicInfo(m)))
+            targetList.sourceSyncState = restoreSourceListState(targetList.source, targetList.sourceListId, targetList.list.map(music => music.id), undefined, crypto.randomUUID())
           } else {
             allLists.push({
               name: list.name,
@@ -101,16 +102,17 @@ export default {
           const targetList = allLists.find(l => l.id == list.id)
           if (targetList) {
             targetList.list = filterMusicList(list.list).map(m => fixNewMusicInfoQuality(m))
-            if (isSourceListSyncState(list.sourceSyncState, targetList.source, targetList.sourceListId)) targetList.sourceSyncState = list.sourceSyncState
+            targetList.sourceSyncState = restoreSourceListState(targetList.source, targetList.sourceListId, targetList.list.map(music => music.id), list.sourceSyncState, crypto.randomUUID())
           } else {
+            const musicInfos = filterMusicList(list.list).map(m => fixNewMusicInfoQuality(m))
             allLists.push({
               name: list.name,
               id: list.id,
-              list: filterMusicList(list.list).map(m => fixNewMusicInfoQuality(m)),
+              list: musicInfos,
               source: list.source,
               sourceListId: list.sourceListId,
               locationUpdateTime: list.locationUpdateTime ?? null,
-              sourceSyncState: list.sourceSyncState,
+              sourceSyncState: restoreSourceListState(list.source, list.sourceListId, musicInfos.map(music => music.id), list.sourceSyncState, crypto.randomUUID()),
             })
           }
         } catch (err) {
