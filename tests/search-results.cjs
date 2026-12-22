@@ -67,6 +67,14 @@ exports.setup = dir => {
   let failPlay
   const account = { ready: true, nickname: '试听账号', revision: 1, persistent: false }
   const file = path.join(dir, 'preview.wav')
+  const fallbackKey = '31_' + '1'.repeat(32) + '_128k'
+  const primaryKey = 'kw_1_128k'
+  const standardRequests = []
+  const preview = key => {
+    const url = pathToFileURL(file)
+    url.searchParams.set('track', key)
+    return url.href
+  }
   const wav = Buffer.alloc(44 + 8000 * 2 * 60)
   wav.write('RIFF')
   wav.writeUInt32LE(wav.length - 8, 4)
@@ -104,11 +112,18 @@ exports.setup = dir => {
     }
     if (name === 'winMain_get_music_url') {
       heard.push(data)
-      const url = pathToFileURL(file)
-      url.searchParams.set('track', data)
-      return data === failPlay ? '' : url.href
+      // 两个平台的标准档走隔离数据库，保留实际的缓存读写。
+      if (data === primaryKey || data === fallbackKey) return
+      return data === failPlay ? '' : preview(data)
     }
-    if (name === 'winMain_request_user_api') throw new Error('offline fixture')
+    if (name === 'winMain_request_user_api') {
+      const { action, source, info } = data.data
+      if (action === 'musicUrl' && info.type === '128k' && ['kw', 'kg'].includes(source)) {
+        standardRequests.push(source)
+        return { data: { url: preview(source === 'kw' ? primaryKey : fallbackKey) } }
+      }
+      throw new Error('offline fixture')
+    }
     if (name === 'winMain_get_palyer_lyric') return { lyric: '[00:00.00]试听', tlyric: '', rlyric: '', lxlyric: '' }
     if (name === 'winMain_download_list_add') downloads.push(...data.list.map(item => [item.metadata.musicInfo.id, item.metadata.quality]))
   }
@@ -458,15 +473,34 @@ exports.setup = dir => {
     failPlay = 'kw_1_flac'
     await click('mainRow().querySelector(".num button")')
     await playing('kw_1')
-    assert.deepEqual(heard.slice(autoAttempt), ['kw_1_flac', '31_' + '1'.repeat(32) + '_128k'])
+    assert.deepEqual(heard.slice(autoAttempt), ['kw_1_flac', fallbackKey])
+    const cached = key => global.lx.worker.dbService.getMusicUrl(key)
+    assert.equal(await cached(fallbackKey), preview(fallbackKey))
+    assert.equal(await cached(primaryKey), null)
+    const replay = async () => {
+      await click('mainRow().querySelector(".num button")')
+      await delay(150)
+      await playing('kw_1')
+    }
+    await click('sourceRow("酷我").querySelector("td button")')
+    await wait('sourceRow("酷我").querySelector("td button").ariaPressed === "true"')
+    await replay()
+    assert.deepEqual(standardRequests, ['kg', 'kw'])
+    assert.equal(await cached(primaryKey), preview(primaryKey))
+    // 备用来源命中缓存也不能覆盖刚才手选的酷我地址。
+    await click('panel().querySelector("button")')
+    await replay()
+    assert.deepEqual(heard.slice(-2), ['kw_1_flac', fallbackKey])
+    assert.deepEqual(standardRequests, ['kg', 'kw'])
+    assert.equal(await cached(primaryKey), preview(primaryKey))
+    console.log('PASS fresh and cached fallback URLs only belong to their actual source')
     failPlay = null
     await js('window.standardOnly = false')
+    const beforeChoice = heard.length
     await click('hq()')
     await wait('hq().ariaPressed === "true"')
-    assert.equal(heard.length, autoAttempt + 2)
-    await click('mainRow().querySelector(".num button")')
-    await delay(150)
-    await playing('kw_1')
+    assert.equal(heard.length, beforeChoice)
+    await replay()
     assert.equal(heard.at(-1), 'kw_1_320k')
     await js('lxData.appSetting["common.sourceNameType"] = "alias"')
     await wait('panel().innerText.includes("小蜗音乐")')
