@@ -104,6 +104,26 @@ const matchesSpecial = (a: Candidate, b: Candidate) => a.film && a.film === b.fi
     return value != null && value > 0 && value === sizeMiB(b.song, q)
   })
 
+const compatible = (cluster: Candidate[]) =>
+  new Set(cluster.map(item => item.song.source)).size === cluster.length &&
+  new Set(cluster.map(item => item.film).filter(Boolean)).size <= 1
+
+const albumToleranceSeconds = 10
+const strictToleranceSeconds = 2
+
+// 按时长升序分段，再核对整段跨度。放宽后有歧义时，用原来的 2 秒规则保留可靠的小组。
+const durationClusters = (sorted: Candidate[], tolerance: number): Candidate[][] => {
+  const clusters: Candidate[][] = []
+  for (let start = 0, end = 1; end <= sorted.length; end++) {
+    if (end < sorted.length && sorted[end].seconds - sorted[end - 1].seconds <= tolerance) continue
+    const cluster = sorted.slice(start, end)
+    start = end
+    if (cluster.at(-1)!.seconds - cluster[0].seconds <= tolerance && compatible(cluster)) clusters.push(cluster)
+    else if (tolerance > strictToleranceSeconds) clusters.push(...durationClusters(cluster, strictToleranceSeconds))
+  }
+  return clusters
+}
+
 export const groupSongs = (songs: LX.Music.MusicInfo[], versions: ReadonlyMap<string, VersionInfo | null> = new Map()) => {
   const buckets = new Map<string, Candidate[]>()
   songs.forEach((song, index) => {
@@ -125,15 +145,9 @@ export const groupSongs = (songs: LX.Music.MusicInfo[], versions: ReadonlyMap<st
   const folded = new Set<Song>()
   const fold = (bucket: Candidate[]) => {
     bucket.sort((a, b) => a.seconds - b.seconds)
-    for (let start = 0, end = 1; end <= bucket.length; end++) {
-      if (end < bucket.length && bucket[end].seconds - bucket[end - 1].seconds <= 2) continue
-      const cluster = bucket.slice(start, end)
-      start = end
-      // 301、303、305 秒有两种配对方式。同源多条也无法确定对应关系，整段保留。
-      if (cluster.length < 2 || cluster.at(-1)!.seconds - cluster[0].seconds > 2) continue
-      if (new Set(cluster.map(item => item.film).filter(Boolean)).size > 1) continue
+    for (const cluster of durationClusters(bucket, albumToleranceSeconds)) {
+      if (cluster.length < 2) continue
       const members = cluster.sort((a, b) => a.index - b.index).map(item => item.song)
-      if (new Set(members.map(song => song.source)).size !== members.length) continue
       groups.set(members[0].id, members)
       for (const song of members.slice(1)) folded.add(song)
     }
@@ -185,7 +199,7 @@ export const resolveGroup = (songs: Song[], supported: LX.QualityList, preferred
 
 export type SourceGroup = ReturnType<typeof resolveGroup>
 
-// 红心可以单独放宽时长，但必须能核对同一张专辑、完整署名和版本。
+// 组外红心关联单独判断时长，仍须核对同一张专辑、完整署名和版本。
 export const sameReleaseKey = (song: Song, info?: VersionInfo) => {
   const album = normalizeAlbum(song.meta.albumName)
   if (!album || unknown.test(album)) return

@@ -24,13 +24,15 @@ const page = (songs, versions = new Map()) => {
   return likeLookup(songs[0])
 }
 
-test('降温相差三秒，各平台保留原分组、播放源和曲目，共用网易云红心', () => {
+test('降温相差三秒，五个平台折叠成一行，保留原曲目并共用网易云红心', () => {
   const others = ['kw', 'kg', 'tx', 'mg'].map((source, i) => song(source, i + 1))
   const wy = song('wy', 167727)
   const list = [...others, wy]
   const before = structuredClone(list)
   indexLikeMatches(list, new Map())
-  assert.deepEqual(groupSongs(list).list, [others[0], wy])
+  const grouped = groupSongs(list)
+  assert.deepEqual(grouped.list, [others[0]])
+  assert.deepEqual(grouped.groups.get(others[0].id), list)
   for (const item of list) assert.equal(likeLookup(item), wy)
   const playing = withPlaybackSources(others[0], others.map(song => ({ song, quality: '128k' })))
   assert.equal(likeLookup(playing), wy)

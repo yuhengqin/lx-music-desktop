@@ -126,15 +126,50 @@ test('电影特别版核对片名、时长和文件规格，不能只靠歌名�
   }
 })
 
-test('信息不足或候选存在歧义时不折叠，时长不通过中间曲目传递', () => {
+test('同专辑同版本的时长最多相差 10 秒，按原搜索顺序保留各来源', () => {
+  const a = song('kw', 1, { interval: '05:05' })
+  const b = song('wy', 2, { interval: '04:55' })
+  const c = song('kg', 3)
+  for (const list of [[a, b], [b, a], [c, a, b]]) {
+    const result = groupSongs(list)
+    assert.deepEqual(result.list, [list[0]])
+    assert.deepEqual(result.groups.get(list[0].id), list)
+  }
+  assert.equal(groupSongs([a, { ...b, interval: '04:54' }]).groups.size, 0)
+  assert.equal(groupSongs([a, b], new Map([[b.id, { versionHints: ['伴奏'] }]])).groups.size, 0)
+  assert.equal(groupSongs([a, song('wy', 2, { album: '精选集' })]).groups.size, 0)
+})
+
+test('相邻时差不超过 10 秒但总跨度超限时，只保留原本明确的小组', () => {
+  const a = song('kw', 1)
+  const b = song('wy', 2, { interval: '05:03' })
+  const c = song('kg', 3, { interval: '05:11' })
+  const d = song('tx', 4, { interval: '05:12' })
+  const result = groupSongs([d, b, a, c])
+  assert.deepEqual(result.list, [d, b])
+  assert.deepEqual(result.groups.get(d.id), [d, c])
+  assert.deepEqual(result.groups.get(b.id), [b, a])
+  const middle = song('wy', 5, { interval: '05:07' })
+  for (const list of [[a, middle, d], [d, a, middle]]) assert.deepEqual(groupSongs(list).list, list)
+})
+
+test('同一平台有多个候选时，只保留 2 秒内没有歧义的分组', () => {
+  const a = song('kw', 1)
+  const b = song('wy', 2, { interval: '05:03' })
+  const duplicate = song('wy', 5, { interval: '05:09' })
+  assert.deepEqual(groupSongs([a, b, duplicate]).list, [a, duplicate])
+  const close = song('wy', 3)
+  assert.deepEqual(groupSongs([a, b, close]).list, [a, b, close])
+})
+
+test('信息不足或只有同平台候选时不折叠', () => {
   for (const field of [{ album: '' }, { album: '未知专辑' }, { singer: '群星' }, { singer: '' }, { name: '' },
     ...['--/--', '00:00', '04:61', null, 0].map(interval => ({ interval }))]) {
     assert.equal(groupSongs([song('kw', 1, field), song('wy', 2, field)]).groups.size, 0)
   }
   const a = song('kw', 1)
   const b = song('wy', 2, { interval: '05:03' })
-  const c = song('kg', 3, { interval: '05:05' })
-  for (const list of [[a, song('wy', 0)], [a, song('kw', 10)], [a, b, song('wy', 20)], [a, c], [a, b, c], [c, a, b]]) {
+  for (const list of [[a, song('wy', 0)], [a, song('kw', 10)]]) {
     assert.deepEqual(groupSongs(list).list, list)
   }
   assert.equal(groupSongs([a, b, song('wy', 3, { interval: '05:30' })]).list.length, 2)
@@ -190,7 +225,7 @@ test('搜索入口只折叠当前聚合页，副标题和单平台结果不被�
     sdk[id] = { musicSearch: { search: async(text, page, limit) => {
       calls.push([id, text, page])
       const raw = {
-        name: text, singer: '朴树', source: id, songmid: page, albumName: '猎户星座', interval: '05:01',
+        name: text, singer: '朴树', source: id, songmid: page, albumName: '猎户星座', interval: id === 'wy' ? '05:11' : '05:01',
         types: [], _types: {}, versionHints: id === 'tx' ? ['Live'] : [],
       }
       return { source: id, allPage: 2, total: 60, limit, list: page === 1 || id === 'kw' ? [raw] : [] }
