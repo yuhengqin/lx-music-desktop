@@ -197,11 +197,15 @@ export default {
   // max-height: 100%;
   // overflow: hidden;
   h2 {
-    font-size: 13px;
+    font-size: 18px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    overflow-y: auto;
+    max-height: 25vh;
     color: var(--color-font);
-    line-height: 1.3;
+    line-height: 26px;
     text-align: center;
-    padding: 15px;
+    padding: 24px;
   }
 }
 

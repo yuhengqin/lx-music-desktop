@@ -70,8 +70,6 @@ const fullscreenExit = () => {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 
-@control-btn-width: @height-toolbar * .26;
-
 :global(.fullscreen) {
   .header {
     -webkit-app-region: no-drag;
@@ -88,7 +86,7 @@ const fullscreenExit = () => {
 }
 .header {
   position: relative;
-  flex: 0 0 @height-toolbar;
+  flex: 0 0 var(--toolbar-height);
   -webkit-app-region: drag;
   width: 100%;
 
@@ -120,7 +118,7 @@ const fullscreenExit = () => {
     padding: 0 @control-btn-width;
     left: 0;
     flex-direction: row-reverse;
-    height: @height-toolbar * .7;
+    height: calc(var(--toolbar-height) * .7);
     transition: opacity @transition-normal;
     opacity: .5;
     &.hover {

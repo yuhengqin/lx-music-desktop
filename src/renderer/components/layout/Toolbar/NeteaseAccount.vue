@@ -127,7 +127,7 @@ const signOut = async() => {
 .trigger {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   max-width: 100%;
   height: 34px;
   border: 0;
@@ -135,7 +135,7 @@ const signOut = async() => {
   padding: 0 8px;
   cursor: pointer;
   color: var(--color-font);
-  font-size: 13px;
+  font-size: @font-body;
   background: transparent;
   &:hover, &[aria-expanded=true] { background: var(--color-primary-alpha-900); }
   &[aria-expanded=true] .arrow { transform: rotate(180deg); }
@@ -143,8 +143,8 @@ const signOut = async() => {
 }
 .avatar {
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   object-fit: cover;
   color: var(--color-primary);

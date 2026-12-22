@@ -185,6 +185,7 @@ defineExpose({ hideMenu: handleMenuClick })
   &.active {
     // background-color:
     color: var(--color-primary);
+    font-weight: 500;
   }
   &.selected {
     background-color: var(--color-primary-font-active);
@@ -193,7 +194,7 @@ defineExpose({ hideMenu: handleMenuClick })
     background-color: var(--color-primary-background-hover);
   }
   &.editing {
-    padding: 0 10px;
+    padding: 0 12px;
     background-color: var(--color-primary-background-hover);
     .loadError {
   display: flex;
@@ -252,9 +253,9 @@ defineExpose({ hideMenu: handleMenuClick })
 .listsLabel {
   display: block;
   height: 100%;
-  padding: 0 10px;
-  font-size: 13px;
-  line-height: 36px;
+  padding: 0 12px;
+  font-size: 14px;
+  line-height: 40px;
   .mixin-ellipsis-1();
 }
 

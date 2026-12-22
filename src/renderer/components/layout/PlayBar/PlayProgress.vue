@@ -128,7 +128,8 @@ export default {
   position: relative;
   // flex: none;
   color: var(--color-550);
-  font-size: 13px;
+  font-size: @font-secondary;
+  font-variant-numeric: tabular-nums;
   // padding-left: 10px;
   // display: flex;
   // flex-flow: column nowrap;

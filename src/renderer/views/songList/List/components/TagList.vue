@@ -122,7 +122,7 @@ onBeforeUnmount(() => {
 @import '@renderer/assets/styles/layout.less';
 
 .tagList {
-  font-size: 12px;
+  font-size: @font-body;
   position: relative;
 
   &.active {
@@ -142,7 +142,9 @@ onBeforeUnmount(() => {
 }
 
 .label {
-  padding: 8px 15px;
+  padding: 0 12px;
+  height: var(--tab-height);
+  align-items: center;
   // background-color: var(--color-button-background);
   transition: color @transition-normal;
   // border-top: 2px solid @color-tab-border-bottom;

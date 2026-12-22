@@ -134,8 +134,6 @@ export default {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 
-@control-btn-width: @height-toolbar * .26;
-
 .container {
   position: absolute;
   display: flex;
@@ -261,7 +259,8 @@ export default {
   min-height: 0;
   p {
     line-height: 1.5;
-    font-size: 14px;
+    font-size: @font-emphasis;
+    font-weight: 500;
     overflow-wrap: break-word;
   }
 }

@@ -217,8 +217,9 @@ export default {
       color: var(--color-450);
     }
     .line-content {
-      line-height: 1.2;
-      padding: calc(var(--playDetail-lrc-font-size, 16px) / 2) 1px;
+      line-height: 1.4;
+      padding: calc(var(--playDetail-lrc-font-size, 16px) * .4) 1px;
+      &.active .font-lrc { font-weight: 500; }
       overflow-wrap: break-word;
       color: var(--color-450);
       transition: @transition-normal;

@@ -1,13 +1,74 @@
 @import './colors.less';
 
 
-// Width
-@width-app-left: 6.6%;
+// 窗口宽度决定分栏，窗口高度决定列表密度。文字、行高和控件跟随根字号。
+.window-metrics() {
+  --song-action-size: clamp(24px, 1.75rem, 28px);
+  --song-actions: calc(3 * var(--song-action-size));
+  --song-meta-column: 22%;
+  --song-duration: min(4.5rem, 76px);
+  --rail-size: 72px;
+  --rail-icon: 24px;
+  --rail-item: 56px;
+  --secondary-size: 168px;
+  --page-inset: 24px;
+  --search-width: 15.5rem;
+  --playlist-cover: 120px;
 
-// Height
-@height-toolbar: 54px;
-@height-player: 66px;
+  @media (width < 1000px) {
+    --song-meta-column: 18%;
+    --rail-size: 60px;
+    --rail-icon: 20px;
+    --rail-item: 48px;
+    --secondary-size: 136px;
+    --page-inset: 16px;
+    --search-width: 13rem;
+    --playlist-cover: 96px;
+  }
+  @media (width >= 1320px) {
+    --rail-size: 80px;
+    --rail-icon: 26px;
+    --rail-item: 60px;
+    --secondary-size: 192px;
+    --page-inset: 28px;
+    --search-width: 18rem;
+    --playlist-cover: 144px;
+  }
 
+  --toolbar-height: 3.5rem;
+  --player-height: 4.5rem;
+  --player-cover: 3.5rem;
+  --query-height: 2.25rem;
+  --tab-height: 2.125rem;
+  --table-head-height: 2rem;
+  --song-row-base: 44;
+  @media (height < 640px) {
+    --toolbar-height: 3.25rem;
+    --player-height: 4rem;
+    --player-cover: 3rem;
+    --query-height: 2rem;
+    --tab-height: 2rem;
+    --song-row-base: 40;
+  }
+  @media (height >= 850px) {
+    --toolbar-height: 3.75rem;
+    --player-height: 5rem;
+    --player-cover: 3.75rem;
+    --query-height: 2.75rem;
+    --tab-height: 2.5rem;
+    --table-head-height: 2.25rem;
+    --song-row-base: 48;
+  }
+}
+
+@control-btn-width: 14px;
+@font-title: 22px;
+@font-section: 16px;
+@font-emphasis: 15px;
+@font-body: 14px;
+@font-secondary: 13px;
+@font-caption: 12px;
+@font-tag: 11px;
 
 // Shadow
 @shadow-app: 8px;

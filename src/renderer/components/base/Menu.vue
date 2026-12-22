@@ -121,7 +121,7 @@ export default {
 @import '@renderer/assets/styles/layout.less';
 
 .list {
-  font-size: 12px;
+  font-size: @font-body;
   position: absolute;
   opacity: 0;
   transform: scale(0);
@@ -132,7 +132,8 @@ export default {
   background-color: var(--color-content-background);
   box-shadow: 0 1px 8px 0 rgba(0,0,0,.2);
   z-index: 10;
-  overflow: hidden;
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
   // will-change: transform;
 }
 .keyboard .listItem:focus-visible {

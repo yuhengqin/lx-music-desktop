@@ -51,11 +51,10 @@ onBeforeUnmount(() => {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 
-@control-btn-width: @height-toolbar * .26;
-@control-btn-height: 6%;
+@control-btn-height: var(--toolbar-height);
 .controlBtn {
   box-sizing: border-box;
-  padding: 0 7px;
+  padding: 0 4px;
   display: flex;
   align-items: center;
   justify-content: space-evenly;

@@ -139,7 +139,7 @@ body {
 
 #left {
   flex: none;
-  width: @width-app-left;
+  width: var(--rail-size);
 }
 #right {
   flex: auto;

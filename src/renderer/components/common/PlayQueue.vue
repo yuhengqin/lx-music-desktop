@@ -409,9 +409,9 @@ onBeforeUnmount(unbind)
 .panel {
   position: absolute;
   z-index: 10;
-  top: @height-toolbar + 6px;
+  top: calc(var(--toolbar-height) + 6px);
   right: 12px;
-  bottom: @height-player + 8px;
+  bottom: calc(var(--player-height) + 8px);
   width: min(360px, calc(100% - 24px));
   display: flex;
   flex-direction: column;
@@ -424,7 +424,7 @@ onBeforeUnmount(unbind)
   &.detail { bottom: 104px; }
   &.hidden { opacity: 0; transform: translateX(10px); pointer-events: none; }
   header { padding: 12px 12px 8px 18px; border-bottom: 1px solid var(--color-primary-alpha-800); }
-  h2 { font-size: 17px; font-weight: bold; }
+  h2 { font-size: 18px; font-weight: 600; }
   p { line-height: 1.5; }
   button {
     display: flex;

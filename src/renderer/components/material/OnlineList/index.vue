@@ -13,17 +13,17 @@
             <tr v-if="actionButtonsVisible">
               <th class="num" style="width: 5%;">#</th>
               <th class="nobreak">{{ $t('music_name') }}</th>
-              <th class="nobreak" style="width: 22%;">{{ $t('music_singer') }}</th>
-              <th class="nobreak" style="width: 22%;">{{ $t('music_album') }}</th>
-              <th class="nobreak" style="width: 9%;">{{ $t('music_time') }}</th>
-              <th class="nobreak" style="width: 16%;">{{ $t('action') }}</th>
+              <th class="nobreak" style="width: var(--song-meta-column);">{{ $t('music_singer') }}</th>
+              <th class="nobreak" style="width: var(--song-meta-column);">{{ $t('music_album') }}</th>
+              <th class="nobreak" style="width: var(--song-duration);">{{ $t('music_time') }}</th>
+              <th class="nobreak" style="width: var(--song-actions);">{{ $t('action') }}</th>
             </tr>
             <tr v-else>
               <th class="num" style="width: 5%;">#</th>
               <th class="nobreak">{{ $t('music_name') }}</th>
               <th class="nobreak" style="width: 24%;">{{ $t('music_singer') }}</th>
               <th class="nobreak" style="width: 27%;">{{ $t('music_album') }}</th>
-              <th class="nobreak" style="width: 10%;">{{ $t('music_time') }}</th>
+              <th class="nobreak" style="width: var(--song-duration);">{{ $t('music_time') }}</th>
             </tr>
           </thead>
         </table>
@@ -57,10 +57,10 @@
                   <span v-else-if="item.meta._qualitys.ape || item.meta._qualitys.flac || item.meta._qualitys.wav" class="no-select badge badge-theme-primary">{{ $t('tag__lossless') }}</span>
                   <span v-else-if="item.meta._qualitys['320k']" class="no-select badge badge-theme-secondary">{{ $t('tag__high_quality') }}</span>
                 </div>
-                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 22%' : '0 0 24%' }"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
-                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 22%' : '0 0 27%' }"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
-                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 9%' : '0 0 10%' }"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
-                <div v-if="actionButtonsVisible" class="list-item-cell" style="flex: 0 0 16%; padding-left: 0; padding-right: 0;">
+                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 var(--song-meta-column)' : '0 0 24%' }"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
+                <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 var(--song-meta-column)' : '0 0 27%' }"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
+                <div class="list-item-cell" style="flex: 0 0 var(--song-duration);"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
+                <div v-if="actionButtonsVisible" class="list-item-cell" style="flex: 0 0 var(--song-actions); padding-left: 0; padding-right: 0;">
                   <material-list-buttons :index="index" :remove-btn="false" :download-btn="canPlay(item)" :play-btn="checkApiSource ? canPlay(item) : true" @btn-click="handleListBtnClick" />
                 </div>
               </div>
@@ -316,8 +316,8 @@ export default {
       selectedDownloadMusicInfo,
 
       scrollToTop,
-      getScrollTop: () => listRef.value.getCollapsedScrollTop(),
-      scrollTo: top => listRef.value.scrollTo(top),
+      getRowPosition: () => listRef.value.getRowPosition(),
+      scrollToRowPosition: position => listRef.value.scrollToRowPosition(position),
       actionButtonsVisible,
     }
   },
@@ -328,8 +328,10 @@ export default {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 .songList {
-  --song-source-width: 6.75rem;
-  --song-columns: 2.5rem minmax(0, 1.5fr) minmax(0, 1fr) clamp(4rem, calc(45% - 15rem), 22%) 3.75rem var(--song-source-width) 7rem;
+  --song-source-width: 7rem;
+  --song-number: 40px;
+  --song-columns: var(--song-number) minmax(0, 1fr) clamp(88px, calc(20% - 2.625rem), 20%)
+    clamp(4rem, calc(35% - 11rem), 22%) var(--song-duration) var(--song-source-width) calc(4 * var(--song-action-size));
   overflow: hidden;
   height: 100%;
   display: flex;
@@ -359,8 +361,9 @@ export default {
   display: grid;
   grid-template-columns: var(--song-columns);
   align-items: center;
-  height: 38px;
-  font-size: 12px;
+  font-size: @font-secondary;
+  font-weight: 500;
+  line-height: 18px;
   span { padding: 0 6px; .mixin-ellipsis-1(); }
   span:first-child { text-align: center; color: var(--color-font-label); }
 }

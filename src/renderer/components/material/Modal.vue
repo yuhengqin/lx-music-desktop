@@ -289,9 +289,11 @@ export default {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  height: 18px;
+  height: 24px;
 
   button {
+    min-width: 28px;
+    height: 100%;
     border: none;
     cursor: pointer;
     padding: 4px 7px;

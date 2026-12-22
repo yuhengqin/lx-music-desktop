@@ -12,7 +12,7 @@ const useSearchReturn = createSearchReturn<number>()
 
 export default () => {
   const listRef = ref<any>(null)
-  let pendingScroll = useSearchReturn(() => listRef.value?.getScrollTop() ?? 0)
+  let pendingScroll = useSearchReturn(() => listRef.value?.getRowPosition() ?? 0)
   let loadId = 0
   const loading = ref(false)
   const refreshing = ref(false)
@@ -56,7 +56,7 @@ export default () => {
   const restoreScroll = async(current: number, restore: number | undefined) => {
     await nextTick()
     if (current !== loadId) return false
-    if (restore != null) listRef.value?.scrollTo(restore)
+    if (restore != null) listRef.value?.scrollToRowPosition(restore)
     else listRef.value?.scrollToTop()
     return true
   }
@@ -87,7 +87,7 @@ export default () => {
     const current = ++loadId
     refreshing.value = true
     searchRefreshNotice.value = null
-    const top = listRef.value?.getScrollTop() ?? 0
+    const top = listRef.value?.getRowPosition() ?? 0
     const outcome = await searchWithOutcome(text, page, source, { force: true })
     if (current !== loadId) return
     refreshing.value = false
@@ -100,7 +100,7 @@ export default () => {
     await nextTick()
     if (current !== loadId) return
     // 内容缩短时由滚动容器自动限制到新的有效范围。
-    listRef.value?.scrollTo(top)
+    listRef.value?.scrollToRowPosition(top)
   }
 
   onBeforeUnmount(() => {

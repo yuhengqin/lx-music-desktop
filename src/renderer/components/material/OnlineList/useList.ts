@@ -1,8 +1,6 @@
-import { computed, watch, ref, onBeforeUnmount, type Ref } from '@common/utils/vueTools'
+import { watch, ref, onBeforeUnmount, type Ref } from '@common/utils/vueTools'
 import { isMac } from '@common/utils'
-import { isFullscreen } from '@renderer/store'
-import { appSetting } from '@renderer/store/setting'
-import { getFontSizeWithScreen } from '@renderer/utils'
+import { useSongRowHeight } from '@renderer/utils/compositions/useSongRowHeight'
 
 const useKeyEvent = ({ handleSelectAllData, listRef }: {
   handleSelectAllData: () => void
@@ -59,9 +57,7 @@ export default ({ props, listRef }: {
 }) => {
   const selectedList = ref<LX.Music.MusicInfoOnline[]>([])
   let lastSelectIndex = -1
-  const listItemHeight = computed(() => {
-    return Math.ceil((isFullscreen.value ? getFontSizeWithScreen() : appSetting['common.fontSize']) * 2.3)
-  })
+  const listItemHeight = useSongRowHeight()
 
   const removeAllSelect = () => {
     selectedList.value = []

@@ -264,20 +264,22 @@ export default {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 
-@lists-item-height: 36px;
+@lists-item-height: 40px;
 .lists {
   flex: none;
-  width: 16%;
-  min-width: 120px;
+  width: var(--secondary-size);
   display: flex;
   flex-flow: column nowrap;
 }
 .listHeader {
   position: relative;
   display: flex;
-  flex-flow: row nowrap;
+  align-items: center;
+  flex: none;
+  height: var(--table-head-height);
+  box-sizing: border-box;
   border-bottom: var(--color-list-header-border-bottom);
-  &:hover {
+  &:hover, &:focus-within {
     .listsAdd {
       opacity: 1;
     }
@@ -285,9 +287,10 @@ export default {
 }
 .listsTitle {
   flex: auto;
-  font-size: 12px;
-  line-height: 38px;
-  padding: 0 10px;
+  font-size: @font-secondary;
+  font-weight: 500;
+  line-height: 20px;
+  padding-left: 12px;
   .mixin-ellipsis-1();
 }
 .headerBtns {
@@ -295,20 +298,22 @@ export default {
   display: flex;
 }
 .listsAdd {
-  // position: absolute;
-  // right: 0;
-  margin-top: 6px;
+  display: grid;
+  place-items: center;
+  padding: 0;
   background: none;
-  height: 30px;
+  width: var(--song-action-size);
+  height: var(--song-action-size);
   border: none;
-  outline: none;
+  &:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
   border-radius: @radius-border;
   cursor: pointer;
-  opacity: .1;
+  opacity: .65;
   transition: opacity @transition-normal;
   color: var(--color-button-font);
   svg {
-    vertical-align: bottom;
+    width: 16px;
+    height: 16px;
   }
   &:active {
     opacity: .7 !important;
@@ -353,6 +358,7 @@ export default {
   &.active {
     // background-color:
     color: var(--color-primary);
+    font-weight: 500;
   }
   &.selected {
     background-color: var(--color-primary-font-active);
@@ -364,7 +370,7 @@ export default {
     opacity: .5;
   }
   &.editing {
-    padding: 0 10px;
+    padding: 0 12px;
     background-color: var(--color-primary-background-hover);
     .listsLabel {
       display: none;
@@ -383,8 +389,8 @@ export default {
 .listsLabel {
   display: block;
   height: @lists-item-height;
-  padding: 0 10px;
-  font-size: 13px;
+  padding: 0 12px;
+  font-size: 14px;
   line-height: @lists-item-height;
   .mixin-ellipsis-1();
 }
@@ -408,13 +414,13 @@ export default {
   background: none !important;
   border-radius: 0;
   // outline: none;
-  font-size: 13px;
+  font-size: 14px;
   display: none;
   // font-family: inherit;
 }
 
 .listsNew {
-  padding: 0 10px;
+  padding: 0 12px;
   background-color: var(--color-primary-background-hover) !important;
   .listsInput {
     display: block;

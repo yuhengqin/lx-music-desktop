@@ -28,8 +28,8 @@ const toggle = event => {
 <style lang="less" module>
 button.queue[data-queue-trigger] {
   flex: none;
-  width: 24px;
-  min-height: 24px;
+  width: var(--playback-control-size, 1.5rem);
+  min-height: var(--playback-control-size, 1.5rem);
   padding: 0;
   border: 0;
   background: none;

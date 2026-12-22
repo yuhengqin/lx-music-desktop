@@ -161,7 +161,7 @@ export default {
 
 
 .select {
-  font-size: 12px;
+  font-size: @font-body;
   width: auto;
   flex: none;
   padding: 0 5px;

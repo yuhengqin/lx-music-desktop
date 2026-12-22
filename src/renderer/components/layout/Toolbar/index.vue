@@ -25,9 +25,9 @@ import NavButtons from './NavButtons.vue'
 
 .toolbar {
   display: flex;
-  height: @height-toolbar;
+  height: var(--toolbar-height);
   align-items: center;
-  padding-left: 15px;
+  padding-left: var(--page-inset);
   -webkit-app-region: drag;
   z-index: 2;
 

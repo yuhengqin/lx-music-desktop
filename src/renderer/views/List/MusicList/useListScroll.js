@@ -3,12 +3,15 @@ import { useRoute, useRouter } from '@common/utils/vueRouter'
 import { setListPosition, getListPosition } from '@renderer/utils/data'
 import { appSetting } from '@renderer/store/setting'
 
+// 存储仍使用像素，以旧版默认行高为基准，保留原有位置数据与读写格式。
+const savedRowHeight = 37
+
 export default ({ props, listRef, list, handleRestoreScroll }) => {
   const route = useRoute()
   const router = useRouter()
 
   const saveListPosition = () => {
-    setListPosition(props.listId, listRef.value?.getScrollTop() || 0)
+    setListPosition(props.listId, (listRef.value?.getRowPosition() ?? 0) * savedRowHeight)
   }
 
   const handleScrollList = (index, isAnimation, callback = () => {}) => {
@@ -19,9 +22,9 @@ export default ({ props, listRef, list, handleRestoreScroll }) => {
     // console.log(index, isAnimation)
     if (!list.value.length) return
     if (index == null) {
-      let location = await getListPosition(props.listId) || 0
+      const location = await getListPosition(props.listId)
       if (appSetting['list.isSaveScrollLocation'] && location != null) {
-        listRef.value?.scrollTo(location)
+        listRef.value?.scrollToRowPosition(location / savedRowHeight)
       }
       return
     }

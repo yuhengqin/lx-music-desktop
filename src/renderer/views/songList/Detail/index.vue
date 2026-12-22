@@ -170,16 +170,17 @@ export default {
   flex: none;
   display: flex;
   flex-flow: row nowrap;
-  height: 80px;
+  gap: 16px;
+  padding: 0 var(--page-inset);
+  margin-bottom: 16px;
 }
 .songListHeaderLeft {
   flex: none;
-  margin-left: 15px;
-  height: 100%;
-  aspect-ratio: 1 / 1;
+  width: var(--playlist-cover);
+  height: var(--playlist-cover);
   position: relative;
   overflow: hidden;
-  border-radius: 4px;
+  border-radius: 6px;
   background-position: center;
   background-size: cover;
   opacity: .9;
@@ -200,18 +201,19 @@ export default {
 
 .songListHeaderMiddle {
   flex: auto;
-  padding: 2px 7px;
   min-width: 0;
   h3 {
     .mixin-ellipsis-1();
-    line-height: 1.2;
-    padding-bottom: 5px;
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 28px;
+    margin-bottom: 8px;
     color: var(--color-font);
   }
   p {
     .mixin-ellipsis(3);
-    font-size: 12px;
-    line-height: 1.2;
+    font-size: 13px;
+    line-height: 20px;
     color: var(--color-font-label);
   }
 }
@@ -219,10 +221,11 @@ export default {
   flex: none;
   display: flex;
   align-items: center;
-  padding-right: 15px;
 
   .headerRightBtn {
+    height: 32px;
     padding-inline: 10px;
+    font-size: 14px;
     border-radius: 0;
     &:first-child {
       border-top-left-radius: 4px;

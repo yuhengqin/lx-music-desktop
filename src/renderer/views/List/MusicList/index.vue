@@ -6,17 +6,17 @@
           <tr v-if="actionButtonsVisible">
             <th class="num" style="width: 5%;">#</th>
             <th class="nobreak">{{ $t('music_name') }}</th>
-            <th class="nobreak" style="width: 22%;">{{ $t('music_singer') }}</th>
-            <th class="nobreak" style="width: 22%;">{{ $t('music_album') }}</th>
-            <th class="nobreak" style="width: 9%;">{{ $t('music_time') }}</th>
-            <th class="nobreak" style="width: 16%;">{{ $t('action') }}</th>
+            <th class="nobreak" style="width: var(--song-meta-column);">{{ $t('music_singer') }}</th>
+            <th class="nobreak" style="width: var(--song-meta-column);">{{ $t('music_album') }}</th>
+            <th class="nobreak" style="width: var(--song-duration);">{{ $t('music_time') }}</th>
+            <th class="nobreak" style="width: var(--song-actions);">{{ $t('action') }}</th>
           </tr>
           <tr v-else>
             <th class="num" style="width: 5%;">#</th>
             <th class="nobreak">{{ $t('music_name') }}</th>
             <th class="nobreak" style="width: 25%;">{{ $t('music_singer') }}</th>
             <th class="nobreak" style="width: 28%;">{{ $t('music_album') }}</th>
-            <th class="nobreak" style="width: 10%;">{{ $t('music_time') }}</th>
+            <th class="nobreak" style="width: var(--song-duration);">{{ $t('music_time') }}</th>
           </tr>
         </thead>
       </table>
@@ -46,10 +46,10 @@
             <span class="select name">{{ item.name }}</span>
             <span v-if="isShowSource" class="no-select label-source">{{ item.source }}</span>
           </div>
-          <div class="list-item-cell" style="flex: 0 0 22%;"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
-          <div class="list-item-cell" style="flex: 0 0 22%;"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
-          <div class="list-item-cell" style="flex: 0 0 9%;"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
-          <div class="list-item-cell" style="flex: 0 0 16%; padding-left: 0; padding-right: 0;">
+          <div class="list-item-cell" style="flex: 0 0 var(--song-meta-column);"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
+          <div class="list-item-cell" style="flex: 0 0 var(--song-meta-column);"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
+          <div class="list-item-cell" style="flex: 0 0 var(--song-duration);"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
+          <div class="list-item-cell" style="flex: 0 0 var(--song-actions); padding-left: 0; padding-right: 0;">
             <material-list-buttons :index="index" :download-btn="assertApiSupport(item.source) && item.source != 'local'" @btn-click="handleListBtnClick" />
           </div>
         </div>
@@ -81,7 +81,7 @@
           </div>
           <div class="list-item-cell" style="flex: 0 0 25%;"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
           <div class="list-item-cell" style="flex: 0 0 28%;"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
-          <div class="list-item-cell" style="flex: 0 0 10%;"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
+          <div class="list-item-cell" style="flex: 0 0 var(--song-duration);"><span class="no-select">{{ item.interval || '--/--' }}</span></div>
         </div>
       </base-virtualized-list>
     </div>
@@ -381,9 +381,12 @@ export default {
   :global {
     .label-source {
       color: var(--color-primary);
-      padding: 5px;
-      font-size: .8em;
-      line-height: 1.2;
+      flex: none;
+      margin-left: 6px;
+      padding: 1px 4px;
+      font-size: @font-tag;
+      font-weight: 500;
+      line-height: 16px;
       opacity: .75;
       display: inline-block;
     }

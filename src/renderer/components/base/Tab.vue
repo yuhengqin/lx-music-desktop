@@ -87,9 +87,10 @@ export default {
 .list {
   display: flex;
   flex-flow: row nowrap;
-  font-size: 12px;
-  gap: 25px;
-  padding: 0 15px;
+  font-size: @font-emphasis;
+  font-weight: 500;
+  gap: 24px;
+  padding: 0 var(--page-inset);
 
   &.left {
     justify-content: flex-start;
@@ -132,9 +133,11 @@ export default {
 }
 
 .label {
-  display: block;
   position: relative;
-  padding: 8px 0;
+  display: flex;
+  align-items: center;
+  min-height: var(--tab-height);
+  line-height: 22px;
   &:after {
     .mixin-after();
     left: 0;

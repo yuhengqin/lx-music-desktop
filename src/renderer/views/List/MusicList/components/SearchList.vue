@@ -229,7 +229,7 @@ export default {
   transform: translateX(-50%);
   top: 20px;
   width: 45%;
-  height: @height-toolbar * 0.52;
+  height: 34px;
   z-index: 99;
 }
 
@@ -261,7 +261,7 @@ export default {
   }
   .form {
     display: flex;
-    height: @height-toolbar * 0.52;
+    height: 34px;
     position: relative;
     input {
       flex: auto;
@@ -274,11 +274,10 @@ export default {
       border: none;
 
       outline: none;
-      // height: @height-toolbar * .7;
       padding: 0 5px;
       overflow: hidden;
-      font-size: 13.5px;
-      line-height: @height-toolbar * 0.52 + 5px;
+      font-size: @font-body;
+      line-height: 34px;
       &::placeholder {
         color: var(--color-button-font);
         font-size: .98em;

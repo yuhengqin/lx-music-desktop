@@ -57,12 +57,12 @@ onBeforeUnmount(restore)
   display: flex;
   flex-flow: column;
   min-height: 0;
-  padding: 10px 20px 20px;
+  padding: 12px 24px 24px;
   gap: 12px;
   line-height: 1.45;
   overflow: auto;
   overflow-wrap: anywhere;
-  h3 { font-size: 16px; }
+  h3 { font-size: 18px; font-weight: 600; }
   button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
 }
 </style>

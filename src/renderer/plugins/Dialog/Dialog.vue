@@ -75,7 +75,7 @@ export default {
 .main {
   flex: auto;
   min-height: 40px;
-  padding: 15px 15px 0;
+  padding: 24px 24px 0;
   font-size: 14px;
   // max-width: 320px;
   min-width: 220px;
@@ -85,7 +85,7 @@ export default {
 
 .footer {
   flex: none;
-  padding: 15px;
+  padding: 16px 24px 24px;
   display: flex;
   flex-flow: row nowrap;
   justify-content: flex-end;

@@ -1,0 +1,28 @@
+@import '@renderer/assets/styles/layout.less';
+
+.main {
+  padding: 24px;
+  gap: 12px;
+  max-width: 400px;
+  min-width: 200px;
+  display: flex;
+  flex-flow: column nowrap;
+  overflow-y: auto;
+  @media (height < 640px) {
+    padding: 16px 24px;
+    gap: 8px;
+  }
+  h2 {
+    font-size: 18px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    color: var(--color-font);
+    line-height: 26px;
+    text-align: center;
+  }
+}
+
+.btn {
+  flex: none;
+  display: block;
+}

@@ -104,22 +104,21 @@ export default {
 @import '@renderer/assets/styles/layout.less';
 
 .btns {
+  display: flex;
   line-height: 1.2;
 
   button {
     background-color: transparent;
     border: none;
     border-radius: @form-radius;
-    margin-right: 5px;
+    width: var(--song-action-size);
+    height: 28px;
     cursor: pointer;
-    padding: 4px 7px;
+    padding: 0;
     color: var(--color-button-font);
-    outline: none;
+    &:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
     transition: background-color 0.2s ease;
     line-height: 0;
-    &:last-child {
-      margin-right: 0;
-    }
 
     svg {
       height: 16px;

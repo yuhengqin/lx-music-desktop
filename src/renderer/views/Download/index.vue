@@ -13,7 +13,7 @@
               <th class="nobreak" style="width: 20%;">{{ $t('download__progress') }}</th>
               <th class="nobreak" style="width: 22%;">{{ $t('download__status') }}</th>
               <th class="nobreak" style="width: 10%;">{{ $t('download__quality') }}</th>
-              <th class="nobreak" style="width: 13%;">{{ $t('action') }}</th>
+              <th class="nobreak" style="width: var(--song-actions);">{{ $t('action') }}</th>
             </tr>
           </thead>
         </table>
@@ -45,7 +45,7 @@
             <div class="list-item-cell" style="flex: 0 0 20%;">{{ item.progress }}%<span v-if="item.status == downloadStatus.RUN && item.speed"> - {{ item.speed }}/s</span></div>
             <div class="list-item-cell" style="flex: 0 0 22%;" :aria-label="item.statusText">{{ item.statusText }}</div>
             <div class="list-item-cell" style="flex: 0 0 10%;">{{ getTypeName(item.metadata.quality) }}</div>
-            <div class="list-item-cell" style="flex: 0 0 13%; padding-left: 0; padding-right: 0;">
+            <div class="list-item-cell" style="flex: 0 0 var(--song-actions); padding-left: 0; padding-right: 0;">
               <material-list-buttons
                 :index="index" :download-btn="false" :file-btn="item.status != downloadStatus.ERROR" remove-btn="remove-btn"
                 :start-btn="!item.isComplate && item.status != downloadStatus.WAITING && (item.status != downloadStatus.RUN)"
@@ -91,14 +91,14 @@ export default {
   setup() {
     const listRef = ref()
     const { tabs, activeTab } = useTab()
-    const previous = useSearchReturn(() => ({ tab: activeTab.value, top: listRef.value?.getScrollTop() }))
+    const previous = useSearchReturn(() => ({ tab: activeTab.value, top: listRef.value?.getRowPosition() }))
     if (previous) {
       activeTab.value = previous.tab
       if (previous.top) {
         const stop = watch(listRef, list => {
           if (!list) return
           stop()
-          list.scrollTo(previous.top)
+          list.scrollToRowPosition(previous.top)
         }, { flush: 'post' })
       }
     }

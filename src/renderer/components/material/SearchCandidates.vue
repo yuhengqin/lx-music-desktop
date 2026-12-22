@@ -198,7 +198,7 @@ defineExpose({ handleKey, selectedId, resetSelection })
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  font-size: 13px;
+  font-size: @font-body;
   color: var(--color-font);
   background-color: var(--color-content-background);
   border: 1px solid color-mix(in srgb, var(--color-font) 9%, transparent);
@@ -236,20 +236,20 @@ defineExpose({ handleKey, selectedId, resetSelection })
 .options {
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px 6px 8px 12px;
+  padding: 12px;
   scrollbar-gutter: stable;
   outline: none;
 }
 .section + .section {
-  margin-top: 10px;
+  margin-top: 16px;
 }
 .heading {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
   min-height: 24px;
-  font-size: 12px;
+  font-size: @font-secondary;
   > span {
     margin-right: auto;
     font-weight: 600;
@@ -270,7 +270,7 @@ defineExpose({ handleKey, selectedId, resetSelection })
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 29px;
+  min-height: 36px;
   padding: 0 6px;
   margin: 0 -6px;
   cursor: pointer;
@@ -286,7 +286,7 @@ defineExpose({ handleKey, selectedId, resetSelection })
   small {
     flex: none;
     max-width: 100%;
-    font-size: 11.5px;
+    font-size: @font-caption;
     color: var(--muted);
     .mixin-ellipsis-1();
   }
@@ -308,8 +308,8 @@ defineExpose({ handleKey, selectedId, resetSelection })
     color: var(--accent);
   }
 }
-@chipHeight: 28px;
-@chipGap: 6px;
+@chipHeight: 30px;
+@chipGap: 8px;
 .collapsed {
   max-height: (2 * @chipHeight + @chipGap);
   overflow: clip;
@@ -336,7 +336,7 @@ defineExpose({ handleKey, selectedId, resetSelection })
   }
   .remove {
     position: absolute;
-    top: 2px;
+    top: 3px;
     right: 1px;
     width: 24px;
     height: 24px;

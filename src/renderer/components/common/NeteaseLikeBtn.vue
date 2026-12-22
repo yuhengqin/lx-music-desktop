@@ -140,8 +140,8 @@ const toggle = async event => {
 }
 button.like[data-netease-like] {
   flex: none;
-  width: 24px;
-  min-height: 24px;
+  width: var(--playback-control-size, 1.5rem);
+  min-height: var(--playback-control-size, 1.5rem);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -163,6 +163,8 @@ button.like[data-netease-like] {
   &[aria-disabled=true] { cursor: default; }
   &[aria-busy=true] { cursor: progress; opacity: .5; }
   &.search {
+    width: var(--song-action-size);
+    height: 28px;
     position: relative;
     margin: 0;
     opacity: 1;

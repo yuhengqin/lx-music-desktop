@@ -133,7 +133,7 @@ export default {
 
 .lists {
   flex: none;
-  width: 14.8%;
+  width: var(--secondary-size);
   display: flex;
   flex-flow: column nowrap;
 }
@@ -142,7 +142,7 @@ export default {
 }
 
 .listsSelect {
-  font-size: 12px;
+  font-size: 14px;
 
   &:hover {
     :global(.icon) {
@@ -156,8 +156,8 @@ export default {
   }
   :global(.label-content) {
     background-color: transparent !important;
-    line-height: 38px;
-    height: 38px;
+    line-height: var(--table-head-height);
+    height: var(--table-head-height);
     border-radius: 0;
     &:hover {
       background: none !important;
@@ -177,7 +177,7 @@ export default {
     li {
       // background-color: var(--color-main-background);
       line-height: 38px;
-      font-size: 13px;
+      font-size: 14px;
       &:hover {
         background-color: var(--color-button-background-hover);
       }

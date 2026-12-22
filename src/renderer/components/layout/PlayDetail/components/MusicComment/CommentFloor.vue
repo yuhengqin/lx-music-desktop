@@ -136,7 +136,7 @@ export default {
 .comment_text {
   text-align: justify;
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 22px;
   word-break: break-all;
   overflow-wrap: break-word;
   white-space: pre-wrap;

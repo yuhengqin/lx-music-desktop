@@ -68,7 +68,7 @@ const updatePosition = () => {
   const margin = 8
   const viewportWidth = window.innerWidth
   const viewportHeight = window.innerHeight
-  const preferred = Math.max(Math.round(rect.width), 340)
+  const preferred = Math.max(Math.round(rect.width), 360)
   let width = Math.min(preferred, viewportWidth - margin * 2)
   let left = Math.round(rect.left)
   if (left + width > viewportWidth - margin) left = viewportWidth - margin - width
@@ -183,9 +183,9 @@ defineExpose({ focusInput, selectText })
 .container {
   position: relative;
   flex: 0 1 auto;
-  width: clamp(168px, 21vw, 294px);
+  width: var(--search-width);
   min-width: 0;
-  height: 30px;
+  height: 34px;
   -webkit-app-region: no-drag;
 }
 
@@ -211,7 +211,7 @@ defineExpose({ focusInput, selectText })
 
   .form {
     display: flex;
-    height: 30px;
+    height: 34px;
     position: relative;
     input {
       flex: auto;
@@ -220,10 +220,10 @@ defineExpose({ focusInput, selectText })
       outline: none;
       background-color: transparent;
       border-radius: 8px 0 0 8px;
-      padding: 0 5px 0 10px;
+      padding: 0 4px 0 12px;
       overflow: hidden;
-      font-size: 13.5px;
-      line-height: 30px;
+      font-size: @font-body;
+      line-height: 34px;
       &::placeholder {
         color: color-mix(in srgb, var(--color-font) 80%, var(--color-content-background));
         font-size: .98em;
@@ -239,7 +239,7 @@ defineExpose({ focusInput, selectText })
       background-color: transparent;
       cursor: pointer;
       height: 100%;
-      padding: 0 7px;
+      padding: 0 8px;
       color: var(--color-button-font);
       transition: background-color .2s ease;
       &:last-child {

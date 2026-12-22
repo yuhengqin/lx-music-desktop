@@ -114,11 +114,11 @@ export default {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 
-@selection-height: 28px;
+@selection-height: 32px;
 
 .select {
   display: inline-block;
-  font-size: 12px;
+  font-size: @font-body;
   position: relative;
   width: var(--selection-width, 300px);
 

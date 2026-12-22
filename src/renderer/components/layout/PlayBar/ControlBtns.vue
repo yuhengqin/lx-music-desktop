@@ -56,47 +56,41 @@ export default {
 @import '@renderer/assets/styles/layout.less';
 
 .controlBtn {
-  padding-left: 20px;
-  padding-right: 10px;
+  --playback-control-size: 2rem;
   flex: none;
   display: flex;
-  flex-flow: row nowrap;
-  gap: 10px;
+  align-items: center;
+  padding: 0 12px;
+  gap: 4px;
 
-  button {
-    color: var(--color-button-font);
+  > button, > div > button {
+    width: var(--playback-control-size);
+    height: var(--playback-control-size);
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    svg { width: 20px; height: 20px; }
+    &:focus-visible { outline: 2px solid currentColor; }
+  }
+
+  > div > button, > button[data-queue-trigger] { color: var(--color-button-font); }
+
+  @media (width < 1000px) {
+    gap: 0;
+    padding: 0 6px;
   }
 }
 
 .titleBtn {
-  flex: none;
-  height: 100%;
-  width: 24px;
-  transition: @transition-fast;
-  transition-property: color, opacity;
-  // color: var(--color-button-font);
-  display: flex;
-  flex-flow: column nowrap;
-  justify-content: center;
-  align-items: center;
-  background-color: transparent;
+  background: transparent;
   border: none;
-  width: 24px;
-  padding: 0;
-
-  opacity: .6;
+  color: var(--color-button-font);
   cursor: pointer;
-
-  svg {
-    filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.2));
-  }
-  &:hover {
-    opacity: 1;
-  }
-  &:active {
-    opacity: 1;
-  }
+  opacity: .7;
+  transition: color @transition-fast, opacity @transition-fast;
+  svg { filter: drop-shadow(0 0 1px rgba(0, 0, 0, .2)); }
+  &:hover, &:focus-visible { opacity: 1; }
+  &:active { opacity: .6; }
 }
-
-
 </style>

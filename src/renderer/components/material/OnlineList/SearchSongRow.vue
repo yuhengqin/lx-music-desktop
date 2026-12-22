@@ -158,7 +158,7 @@ const more = (event: MouseEvent) => {
 .result {
   --accent: color-mix(in srgb, var(--color-primary-dark-400) 65%, var(--color-font));
   --secondary: color-mix(in srgb, var(--color-font) 76%, transparent);
-  font-size: 12px;
+  font-size: @font-secondary;
   button {
     background: transparent;
     color: inherit;
@@ -166,7 +166,7 @@ const more = (event: MouseEvent) => {
     padding: 0 6px;
     border-radius: @form-radius;
     font: inherit;
-    height: 26px;
+    height: 28px;
     min-width: 24px;
     white-space: nowrap;
     cursor: pointer;
@@ -197,16 +197,22 @@ const more = (event: MouseEvent) => {
 .number {
   color: var(--secondary);
   justify-content: center;
-  font-size: 11px;
+  font-size: @font-caption;
+  font-variant-numeric: tabular-nums;
   svg { display: none; color: var(--accent); width: 13px; height: 13px; }
+}
+.title > span:first-child {
+  font-size: @font-body;
+  font-weight: 500;
 }
 .time { font-variant-numeric: tabular-nums; }
 .badge {
   flex: none;
   margin-left: 6px;
   padding: 0 4px;
-  font-size: 10px;
-  line-height: 1.4;
+  font-size: @font-tag;
+  font-weight: 500;
+  line-height: 16px;
   color: var(--accent);
   border: 1px solid color-mix(in srgb, currentColor 46%, transparent);
   border-radius: 3px;
@@ -235,15 +241,15 @@ const more = (event: MouseEvent) => {
     &[aria-expanded=true]::after { transform: translateY(20%) rotate(225deg); }
   }
 }
-.heart { width: 28px; justify-content: center; }
+.heart { width: var(--song-action-size); justify-content: center; }
 .shortcuts {
   opacity: 0;
   pointer-events: none;
-  button { padding: 0; width: 26px; display: grid; place-items: center; }
+  button { padding: 0; width: var(--song-action-size); display: grid; place-items: center; }
   &.always { opacity: 1; pointer-events: auto; }
 }
 .panel {
-  padding: 0 10px 0 40px;
+  padding: 0 var(--page-inset) 0 calc(var(--page-inset) + var(--song-number));
   background: color-mix(in srgb, var(--color-primary) 5%, transparent);
   button[aria-pressed=true] {
     font-weight: 600;
@@ -254,6 +260,8 @@ const more = (event: MouseEvent) => {
   table { table-layout: fixed; overflow: visible; }
   td, th { vertical-align: middle; white-space: nowrap; }
   th {
+    font-size: @font-secondary;
+    font-weight: 500;
     line-height: 1.3;
     span { display: inline-block; max-width: 100%; vertical-align: middle; .mixin-ellipsis-1(); }
     div { display: flex; align-items: center; gap: 8px; }
@@ -279,7 +287,7 @@ const more = (event: MouseEvent) => {
 // 格式和码率在同一格内分两行显示，保留原按钮的点击区域。
 .quality:is(:hover, :focus-visible) {
   width: min(90px, 100%);
-  padding-bottom: 11px;
+  padding: 0 0 12px;
   line-height: 13px;
   .hint { display: block; }
 }
@@ -290,7 +298,7 @@ const more = (event: MouseEvent) => {
   left: 50%;
   transform: translateX(-50%);
   top: 50%;
-  font-size: 10px;
+  font-size: @font-tag;
   font-weight: normal;
 }
 </style>

@@ -7,6 +7,7 @@
 }
 
 :root {
+  .window-metrics();
   --color-primary: rgb(77, 175, 124);
   --color-primary-alpha-100: rgba(77, 175, 124, 0.90);
   --color-primary-alpha-200: rgba(77, 175, 124, 0.80);
@@ -449,10 +450,29 @@ input, textarea {
 }
 
 
+.scroll:has(> .list) {
+  scrollbar-gutter: stable;
+}
+
 .thead {
   border-bottom: var(--color-list-header-border-bottom);
-  padding-right: 6px;
+  box-sizing: border-box;
+  height: var(--table-head-height);
+  padding: 0 calc(var(--page-inset) + 6px) 0 var(--page-inset);
   flex: none;
+
+  > table {
+    table-layout: fixed;
+    height: 100%;
+    th {
+      box-sizing: border-box;
+      font-size: @font-secondary;
+      font-weight: 500;
+      line-height: 18px;
+      vertical-align: middle;
+      .mixin-ellipsis-1();
+    }
+  }
 
   .num {
     .nobreak();
@@ -495,7 +515,9 @@ table {
     transition-property: background-color, color;
     // border-bottom: 1px solid @color-theme_2-line;
     box-sizing: border-box;
-    font-size: 12px;
+    padding: 0 var(--page-inset);
+    font-size: @font-secondary;
+    line-height: 20px;
 
     &:hover {
       background-color: var(--color-primary-background-hover);
@@ -518,7 +540,7 @@ table {
       padding: 0 6px;
       position: relative;
       // transition:  0.3s cubic-bezier(0.4, 0, 0.2, 1);
-      line-height: 16px;
+      line-height: 20px;
       vertical-align: middle;
       box-sizing: border-box;
       .mixin-ellipsis-1();
@@ -532,7 +554,8 @@ table {
         .center();
         padding-left: 3px;
         padding-right: 3px;
-        font-size: 11px;
+        font-size: @font-caption;
+        font-variant-numeric: tabular-nums;
         color: var(--color-font-label);
       }
 
@@ -545,12 +568,18 @@ table {
         align-items: center;
 
         >.name {
+          font-size: @font-body;
+          font-weight: 500;
           .mixin-ellipsis-1();
         }
       }
       .badge {
-        margin-left: 3px;
-        opacity: .85;
+        flex: none;
+        font-weight: 500;
+        font-size: @font-tag;
+        line-height: 16px;
+        padding: 1px 4px;
+        margin-left: 6px;
       }
     }
 

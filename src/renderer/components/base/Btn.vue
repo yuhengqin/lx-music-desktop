@@ -35,12 +35,15 @@ export default {
   border: none;
   border-radius: @form-radius;
   cursor: pointer;
-  padding: 8px 15px;
+  padding: 6px 16px;
+  line-height: 20px;
+  font-weight: 500;
+  &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
   color: var(--color-button-font);
   outline: none;
   transition: background-color 0.2s ease;
   background-color: var(--color-button-background);
-  font-size: 14px;
+  font-size: @font-body;
   &[disabled] {
     opacity: .4;
     cursor: default;
@@ -60,6 +63,7 @@ export default {
 
 .min {
   padding: 3px 8px;
+  line-height: 18px;
   font-size: 12px;
 }
 

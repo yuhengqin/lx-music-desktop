@@ -20,7 +20,7 @@ export interface LeaderboardFeedback {
 
 export default () => {
   const listRef = ref<any>(null)
-  let pendingScroll = useSearchReturn(() => listRef.value?.getScrollTop() ?? 0)
+  let pendingScroll = useSearchReturn(() => listRef.value?.getRowPosition() ?? 0)
   let loadId = 0
   const loading = ref(false)
   const refreshing = ref(false)
@@ -43,7 +43,7 @@ export default () => {
     if (!loaded) return false
     await nextTick()
     if (current !== loadId) return false
-    if (restore != null) listRef.value?.scrollTo(restore)
+    if (restore != null) listRef.value?.scrollToRowPosition(restore)
     else listRef.value?.scrollToTop()
     return true
   }
@@ -53,7 +53,7 @@ export default () => {
     const current = ++loadId
     refreshing.value = true
     feedback.value = null
-    const top = listRef.value?.getScrollTop() ?? 0
+    const top = listRef.value?.getRowPosition() ?? 0
     try {
       // 先校验榜单目录，再取当前页；两者都成功后才一起替换。
       const boardList = await getBoardsList(source)
@@ -72,7 +72,7 @@ export default () => {
       setListDetail({ ...result, source: result.source ?? source }, boardId, page)
       await nextTick()
       if (current !== loadId) return
-      listRef.value?.scrollTo(top)
+      listRef.value?.scrollToRowPosition(top)
     } catch (error) {
       if (current !== loadId) return
       console.log(error)

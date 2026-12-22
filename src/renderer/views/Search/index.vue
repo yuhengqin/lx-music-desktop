@@ -157,14 +157,15 @@ export default {
 .queryTitle {
   flex: none;
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   box-sizing: border-box;
-  padding: 10px 15px 8px;
-  font-size: 18px;
+  min-height: var(--query-height);
+  padding: 0 var(--page-inset);
+  align-items: center;
+  font-size: @font-title;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 30px;
   white-space: nowrap;
 }
 
@@ -175,7 +176,7 @@ export default {
 .queryText {
   min-width: 0;
   .mixin-ellipsis-1();
-  color: color-mix(in srgb, var(--color-primary-dark-400) 90%, var(--color-font));
+  color: var(--color-font);
   font-weight: 500;
   user-select: text;
 }
@@ -198,7 +199,7 @@ export default {
   display: flex;
   align-items: center;
   margin: 0;
-  font-size: 12px;
+  font-size: @font-body;
   color: var(--color-font);
 
   select, select::picker(select) {
@@ -216,7 +217,7 @@ export default {
 
   select {
     min-width: 0;
-    min-height: 28px;
+    min-height: 30px;
     padding: 0 8px;
     align-items: center;
     background-color: transparent;

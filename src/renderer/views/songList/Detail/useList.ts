@@ -8,7 +8,7 @@ const useSearchReturn = createSearchReturn<number>()
 
 export default () => {
   const listRef = ref<any>(null)
-  let pendingScroll = useSearchReturn(() => listRef.value?.getScrollTop() ?? 0)
+  let pendingScroll = useSearchReturn(() => listRef.value?.getRowPosition() ?? 0)
   let loadId = 0
   const loading = ref(false)
   const refreshing = ref(false)
@@ -27,7 +27,7 @@ export default () => {
     if (status !== 'success') return false
     await nextTick()
     if (current !== loadId) return false
-    if (restore != null) listRef.value?.scrollTo(restore)
+    if (restore != null) listRef.value?.scrollToRowPosition(restore)
     else listRef.value?.scrollToTop()
     return true
   }
@@ -37,7 +37,7 @@ export default () => {
     const current = ++loadId
     refreshing.value = true
     feedback.value = null
-    const top = listRef.value?.getScrollTop() ?? 0
+    const top = listRef.value?.getRowPosition() ?? 0
     const status = await getAndSetListDetail(id, source, page, true)
     if (current !== loadId) return
     refreshing.value = false
@@ -48,7 +48,7 @@ export default () => {
     if (status !== 'success') return
     await nextTick()
     if (current !== loadId) return
-    listRef.value?.scrollTo(top)
+    listRef.value?.scrollToRowPosition(top)
   }
 
   const handlePlayList = (index: number) => {

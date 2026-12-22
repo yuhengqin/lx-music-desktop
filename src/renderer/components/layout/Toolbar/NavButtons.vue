@@ -53,7 +53,7 @@ const handleRefresh = () => { void runRefresh() }
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   -webkit-app-region: no-drag;
 }
 
@@ -61,8 +61,8 @@ const handleRefresh = () => { void runRefresh() }
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -72,8 +72,8 @@ const handleRefresh = () => { void runRefresh() }
   transition: background-color 0.2s ease, opacity 0.2s ease;
 
   svg {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
   }
 
   &:hover:not(:disabled) {

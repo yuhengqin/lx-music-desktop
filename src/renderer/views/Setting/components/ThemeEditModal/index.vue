@@ -699,14 +699,12 @@ export default {
   }
 }
 
-@control-btn-width: @height-toolbar * .26;
 .controlBtn {
   display: flex;
   -webkit-app-region: no-drag;
   align-items: center;
   padding: 0 @control-btn-width;
   flex-direction: row-reverse;
-  // height: @height-toolbar * .7;
   transition: opacity @transition-normal;
   opacity: .5;
   &:hover {

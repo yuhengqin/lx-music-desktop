@@ -1,9 +1,9 @@
 <template>
-  <div ref="dom_menu" :class="$style.menu">
+  <div :class="$style.menu">
     <ul :class="$style.list" role="toolbar">
       <li v-for="item in menus" :key="item.to" :class="$style.navItem" role="presentation">
         <router-link :class="[$style.link, {[$style.active]: $route.meta.name == item.name}]" role="tab" :aria-selected="$route.meta.name == item.name" :to="targetOf(item)" :aria-label="item.label">
-          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" :viewBox="item.iconSize" :height="item.size" :width="item.size" space="preserve">
+          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" :viewBox="item.iconSize" space="preserve">
             <use :xlink:href="item.icon" />
           </svg>
         </router-link>
@@ -15,29 +15,24 @@
 <script lang="ts">
 import { appSetting } from '@renderer/store/setting'
 import { useI18n } from '@root/lang'
-import { ref, computed } from '@common/utils/vueTools'
+import { computed } from '@common/utils/vueTools'
 import { useRoute } from '@common/utils/vueRouter'
-import { useIconSize } from '@renderer/utils/compositions/useIconSize'
 
 export default {
   name: 'NavBar',
   setup() {
     const t = useI18n()
     const route = useRoute()
-    const dom_menu = ref<HTMLElement>()
     // 已在该栏目的列表记录上时点击侧栏不新增历史；在歌单详情等子页面仍进入列表。
     const targetOf = (item: { name?: string, to: string }) => route.name == item.name ? route.fullPath : item.to
-    const iconSize = useIconSize(dom_menu, 0.32)
 
     const menus = computed(() => {
-      const size = iconSize.value
       return [
         {
           to: '/songList/list',
           label: t('song_list'),
           icon: '#icon-album',
           iconSize: '0 0 425.2 425.2',
-          size,
           name: 'SongList',
           enable: true,
         },
@@ -46,7 +41,6 @@ export default {
           label: t('leaderboard'),
           icon: '#icon-leaderboard',
           iconSize: '0 0 425.22 425.2',
-          size,
           name: 'Leaderboard',
           enable: true,
         },
@@ -55,7 +49,6 @@ export default {
           label: t('my_list'),
           icon: '#icon-love',
           iconSize: '0 0 444.87 391.18',
-          size,
           name: 'List',
           enable: true,
         },
@@ -64,7 +57,6 @@ export default {
           label: t('download'),
           icon: '#icon-download-2',
           iconSize: '0 0 425.2 425.2',
-          size,
           enable: appSetting['download.enable'],
           name: 'Download',
         },
@@ -73,7 +65,6 @@ export default {
           label: t('setting'),
           icon: '#icon-setting',
           iconSize: '0 0 493.23 436.47',
-          size,
           enable: true,
           name: 'Setting',
         },
@@ -82,7 +73,6 @@ export default {
     return {
       appSetting,
       menus,
-      dom_menu,
       targetOf,
     }
   },
@@ -120,12 +110,8 @@ export default {
 }
 .navItem {
   position: relative;
-  &:before {
-    content: '';
-    display: block;
-    width: 100%;
-    padding-bottom: 84%;
-  }
+  height: var(--rail-item);
+  svg { width: var(--rail-icon); height: var(--rail-icon); }
 }
 .link {
   position: absolute;
@@ -169,6 +155,8 @@ export default {
     transform: translateX(-100%);
     transition: transform @transition-fast;
   }
+
+  &:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 
   &.active {
     // border-left-color: @color-theme-active;

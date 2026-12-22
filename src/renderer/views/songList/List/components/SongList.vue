@@ -19,7 +19,6 @@
             </div>
           </div>
         </li>
-        <li v-for="(i, index) in 6" :key="index" :class="$style.item" style="margin-bottom: 0;height: 0;" />
       </ul>
       <div :class="$style.pagination">
         <material-pagination :count="props.listInfo.total" :limit="props.listInfo.limit" :page="props.listInfo.page" @btn-click="togglePage" />
@@ -104,22 +103,20 @@ defineExpose({
   flex-flow: column nowrap;
   font-size: 14px;
   box-sizing: border-box;
-  padding: 15px 15px 0;
+  padding: 16px var(--page-inset) 0;
 
   ul {
-    display: flex;
-    flex-flow: row wrap;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 288px), 1fr));
+    column-gap: 16px;
+    row-gap: 20px;
   }
 }
 .item {
-  max-width: 360px;
-  width: 32%;
+  min-width: 0;
   box-sizing: border-box;
   display: flex;
-  // flex-flow: column nowrap;
-  // padding: 10px;
-  margin-bottom: 20px;
+  gap: 12px;
   cursor: pointer;
   transition: opacity @transition-normal;
   &:hover {
@@ -128,11 +125,12 @@ defineExpose({
 }
 .image {
   flex: none;
-  width: 40%;
+  width: var(--playlist-cover);
+  align-self: flex-start;
   display: flex;
   background-position: center;
   background-size: cover;
-  border-radius: 4px;
+  border-radius: 6px;
   overflow: hidden;
   opacity: .9;
   aspect-ratio: 1 / 1;
@@ -147,47 +145,47 @@ defineExpose({
 
 .desc {
   flex: auto;
-  padding: 2px 15px 2px 7px;
+  min-width: 0;
+  padding: 0;
   overflow: hidden;
   h4 {
     font-size: 14px;
-    // height: 2.6em;
+    font-weight: 500;
     text-align: justify;
-    line-height: 1.3;
+    line-height: 20px;
     .mixin-ellipsis-2();
   }
 }
 .songlist_info {
   display: flex;
-  flex-flow: row nowrap;
-  gap: 15px;
-  margin-top: 8px;
+  flex-flow: row wrap;
+  gap: 4px;
+  margin-top: 4px;
   font-size: 12px;
-  .mixin-ellipsis-1();
   text-align: justify;
-  line-height: 1.2;
-  // text-indent: 24px;
+  line-height: 18px;
   color: var(--color-font-label);
+  span {
+    overflow-wrap: anywhere;
+  }
   svg {
     margin-right: 2px;
   }
 }
 .author {
-  margin-top: 6px;
-  font-size: 12px;
+  margin-top: 4px;
+  font-size: 13px;
   .mixin-ellipsis-1();
   text-align: justify;
-  line-height: 1.3;
-  // text-indent: 24px;
+  line-height: 18px;
   color: var(--color-font-label);
 }
 .time {
-  margin-top: 3px;
+  margin-top: 4px;
   font-size: 12px;
   .mixin-ellipsis-1();
   text-align: justify;
-  line-height: 1.3;
-  // text-indent: 24px;
+  line-height: 18px;
   color: var(--color-font-label);
 }
 .pagination {

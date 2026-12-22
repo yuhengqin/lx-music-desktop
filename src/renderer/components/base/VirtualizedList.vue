@@ -4,7 +4,7 @@
     ref="dom_scrollContainer"
     :class="containerClass"
     tabindex="0"
-    style="outline: none; height: 100%; overflow-y: auto; position: relative; display: block; contain: strict;"
+    style="outline: none; height: 100%; overflow-y: auto; overflow-anchor: none; position: relative; display: block; contain: strict;"
   >
     <component :is="contentEl" :class="contentClass" :style="contentStyle">
       <div v-for="item in views" :key="item.key" :style="item.style">
@@ -143,11 +143,11 @@ export default {
 
     const itemTop = index => index * props.itemHeight +
       (props.expansion && index > props.expansion.index ? props.expansion.height : 0)
-    const collapsedOffset = (offset, expansion = props.expansion) => {
+    const collapsedOffset = (offset, expansion = props.expansion, height = props.itemHeight) => {
       if (!expansion?.height) return offset
-      const bottom = (expansion.index + 1) * props.itemHeight
+      const bottom = (expansion.index + 1) * height
       if (offset < bottom) return offset
-      if (offset < bottom + expansion.height) return bottom - props.itemHeight
+      if (offset < bottom + expansion.height) return bottom - height
       return offset - expansion.height
     }
 
@@ -277,23 +277,24 @@ export default {
         views.value = []
       }
     }
-    watch(() => props.expansion, (next, previous) => {
+    watch([() => props.expansion, () => props.itemHeight], ([next, height], [previous, oldHeight]) => {
       const container = dom_scrollContainer.value
-      if (!container || !next || (next.index === previous?.index && next.height === previous.height)) return
-      // 折叠前一个展开区后再定位新行，尽量同时露出详情，过高时保留主行。
-      let top = collapsedOffset(container.scrollTop, previous)
-      if (next.height) {
-        const row = next.index * props.itemHeight
-        const min = row + props.itemHeight + next.height - container.clientHeight
+      if (!container) return
+      const resized = height !== oldHeight
+      if (!resized && (!next || (next.index === previous?.index && next.height === previous.height))) return
+
+      // 由虚拟列表统一补偿滚动，容器禁用浏览器的二次锚定。展开区也按整行计高。
+      const keepExpansion = resized && next?.index === previous?.index
+      let top = (keepExpansion ? container.scrollTop : collapsedOffset(container.scrollTop, previous, oldHeight)) * height / oldHeight
+      if (!keepExpansion && next?.height) {
+        const row = next.index * height
+        const min = row + height + next.height - container.clientHeight
         top = Math.min(row, Math.max(top, min))
       }
       cachedList = Array(props.list.length)
       startIndex = -1
       updateView(top)
       void nextTick(() => { if (dom_scrollContainer.value) scrollTo(top) })
-    })
-    watch(() => props.itemHeight, () => {
-      handleReset(props.list)
     })
     watch(() => props.list, (list) => {
       handleReset(list)
@@ -331,7 +332,9 @@ export default {
       scrollTo,
       scrollToIndex,
       getScrollTop,
-      getCollapsedScrollTop: () => collapsedOffset(getScrollTop()),
+      // 跨页面返回时展开区已收起，按歌曲行数恢复，兼容不同的窗口密度。
+      getRowPosition: () => collapsedOffset(getScrollTop()) / props.itemHeight,
+      scrollToRowPosition: position => { scrollTo(position * props.itemHeight) },
     }
   },
 }

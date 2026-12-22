@@ -72,6 +72,8 @@ const play = async index => {
 </script>
 
 <style lang="less" module>
+@import '@renderer/assets/styles/layout.less';
+
 .likes {
   flex: 1;
   min-width: 0;
@@ -83,9 +85,9 @@ const play = async index => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  padding: 5px 12px;
-  gap: 6px;
-  h2 { margin-right: auto; font-size: 14px; }
+  padding: 6px var(--page-inset);
+  gap: 8px;
+  h2 { margin-right: auto; font-size: @font-section; font-weight: 600; }
   button {
     min-height: 28px;
     &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
@@ -94,7 +96,7 @@ const play = async index => {
 .status {
   font-size: 13px;
   line-height: 1.5;
-  &:not(:empty) { padding: 4px 12px; }
+  &:not(:empty) { padding: 4px var(--page-inset); }
   &.empty { margin: auto; text-align: center; }
 }
 .likes[aria-busy=true] .status:not(.empty) {

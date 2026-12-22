@@ -150,6 +150,22 @@ exports.setup = dir => {
     assert.equal(await js('mainRow().children[1].lastElementChild.textContent'), 'Hi-Res')
     win.setResizable(true)
     await wait('heart()?.ariaPressed === "true"')
+    // 在同一结果集上调整窗口和字号，确保虚拟行、展开区与表头使用同一套尺寸。
+    for (const [width, height, font, row, mode] of [
+      [828, 540, 19, 48, 'middle'], [1700, 1070, 14, 42, 'full'], [1114, 718, 16, 44, 'mini'],
+    ]) {
+      win.setContentSize(width, height)
+      await js(`lxData.appSetting['common.fontSize'] = ${font}; lxData.appSetting['common.playBarProgressStyle'] = '${mode}'`)
+      await wait(`innerWidth === ${width} && innerHeight === ${height} && mainRow()?.offsetHeight === ${row}`)
+      await wait(`Math.abs(rows()[1].getBoundingClientRect().top - mainRow().getBoundingClientRect().top - ${row}) < 1`)
+      assert.ok(await js(`[...document.querySelectorAll('#view .thead > span')].every((cell, i) =>
+        Math.abs(cell.getBoundingClientRect().left - mainRow().children[i].getBoundingClientRect().left) < 1)`))
+      assert.ok(await js(`['#toolbar', '#player', '#view .thead'].every(selector => {
+        const el = document.querySelector(selector)
+        return el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+      }) && mainRow().scrollWidth <= mainRow().clientWidth`))
+      await capture(wc, 'layout-' + width + '-' + font)
+    }
     for (const [size, width, height] of [['default', 1114, 718], ['minimum', 828, 540]]) {
       win.setContentSize(width, height)
       await wait('innerWidth === ' + width)
@@ -401,6 +417,7 @@ exports.setup = dir => {
     await wait('mainRow()')
     await click('trigger()')
     await wait('panel()')
+    const expandedHeight = await js('panel().offsetHeight')
     await js('songs().scrollTop = 555')
     await wait('!mainRow()')
     await js('window.failRefresh = true')
@@ -408,10 +425,21 @@ exports.setup = dir => {
     await wait('text().includes("刷新失败")')
     assert.equal(await js('songs().scrollTop'), 555)
     await js('window.failRefresh = false')
+    // 展开行已经回收，改变密度或字号不能把视口拉回展开入口。
+    await js('songs().scrollTop = ' + (expandedHeight + 10 * 40))
+    const anchored = 'songAt(10) && !panel() && Math.abs(songAt(10).getBoundingClientRect().top - songs().getBoundingClientRect().top) < 1'
+    await wait(anchored)
+    win.setContentSize(1114, 718)
+    await wait('songAt(10)?.offsetHeight === 44 && ' + anchored)
+    await js('lxData.appSetting["common.fontSize"] = 19')
+    await wait('songAt(10)?.offsetHeight === 53 && ' + anchored)
     await click('nav("/setting")')
     await wait('location.hash.startsWith("#/setting")')
+    win.setContentSize(828, 540)
+    await js('lxData.appSetting["common.fontSize"] = 16')
+    await wait('innerWidth === 828 && getComputedStyle(document.documentElement).fontSize === "16px"')
     await click('backButton()')
-    await wait('query().get("page") === "2" && songs()?.scrollTop === 370 && !panel()')
+    await wait('query().get("page") === "2" && songs()?.scrollTop === 400 && ' + anchored)
     console.log('PASS range selection, recycling, last row, pagination and return')
 
     await js('songs().scrollTop = 0')
