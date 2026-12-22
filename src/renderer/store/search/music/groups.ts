@@ -184,3 +184,16 @@ export const resolveGroup = (songs: Song[], supported: LX.QualityList, preferred
 }
 
 export type SourceGroup = ReturnType<typeof resolveGroup>
+
+// 红心可以单独放宽时长，但必须能核对同一张专辑、完整署名和版本。
+export const sameReleaseKey = (song: Song, info?: VersionInfo) => {
+  const album = normalizeAlbum(song.meta.albumName)
+  if (!album || unknown.test(album)) return
+  const recording = identity(song, info)
+  if (!recording) return
+  const title = normalize(song.name)
+  const hints = Array.isArray(info?.versionHints) ? info.versionHints : []
+  if ([title, album, ...hints, info?.edition].some(field => liveEvent.test(normalize(field))) &&
+    !namedEvent.test(album) && !namedEvent.test(title)) return
+  return JSON.stringify([title, album, recording.key, recording.film, recording.special])
+}

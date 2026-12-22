@@ -1,3 +1,5 @@
+export const matchToleranceSeconds = 5
+
 export const versionChars = [
   // 伴奏 / 无人声
   // instrumental: [

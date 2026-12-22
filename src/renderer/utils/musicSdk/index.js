@@ -6,7 +6,7 @@ import mg from './mg/index'
 import bd from './bd/index'
 import xm from './xm'
 import { supportQuality } from './api-source'
-import { versionChars } from './versionChars'
+import { matchToleranceSeconds, versionChars } from './versionChars'
 
 
 const sources = {
@@ -118,7 +118,7 @@ export default {
     const fSinger = filterStr(sortSingle(singer)).toLowerCase()
     const fAlbumName = filterStr(albumName).toLowerCase()
     const fInterval = getIntv(interval)
-    const isEqualsInterval = (intv) => Math.abs((fInterval || intv) - (intv || fInterval)) <= 5
+    const isEqualsInterval = (intv) => Math.abs((fInterval || intv) - (intv || fInterval)) <= matchToleranceSeconds
     const isEqualsVersionMusicNameChar = (name) => {
       for (const char of versionChars) {
         if (name.includes(char) != fMusicName.includes(char)) return false

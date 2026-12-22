@@ -70,9 +70,13 @@
 
 「我的列表」单独提供「网易云红心」。登录时读取歌曲 ID，进入页面或点击「刷新红心」时按云端顺序加载详情。缺少详情的歌曲仍计入红心数，页面提示暂时无法展示的数量。LX 不喜欢规则只影响推荐和选种，不隐藏云端红心。播放全部复用在线歌单的临时播放列表。
 
-聚合搜索中，折叠行的红心和右键「以此歌曲开启心动模式」使用组内网易云歌曲的 ID，即使当前播放来源是其他平台。该关联仅用于这条搜索结果，收藏和播放列表仍保留所选平台的原始歌曲。未折叠的其他版本不会共用该 ID。
+聚合搜索中，折叠行有网易云版本时，红心和右键「以此歌曲开启心动模式」使用组内网易云歌曲的 ID，即使当前播放来源是其他平台。收藏和播放列表仍保留所选平台的原始歌曲。
 
-登录后，播放栏、详情页、播放列表、在线列表、本地列表和已完成下载中的网易云歌曲共用红心按钮。点击时提交该曲目的网易云 ID 和目标状态，成功后同步各处图标和歌单。修改红心不重排已有队列，后续推荐继续传本人红心歌单 ID。「收藏」按钮统一使用带加号的收纳盒图标，点击后选择目标 LX 歌单。收藏快捷键和开放 API 直接操作 LX「我的收藏」。
+其他平台的歌曲也能关联红心。优先查找同页的网易云候选，没有对应版本时复用心动模式的定向检索，只向网易云发送歌名和歌手。仅对已登录时停留在可视区域的歌曲补查，相同查询合并，最多两条并发。候选在内存中缓存 5 分钟，不保存到本地歌单。本地音频文件不自动查询。
+
+关联要求歌名、完整歌手名单、专辑和版本相符。优先选择时长一致的版本，否则接受相差不超过 5 秒的版本。信息不足或同一优先级有多个网易云 ID 时不显示按钮。红心匹配不采用推荐的模糊匹配或随机选种，也不改变搜索分组、播放来源或右键菜单。
+
+登录后，播放栏、详情页、播放列表、在线列表、本地列表和已完成下载中的同一网易云版本共用红心状态。点击时提交该曲目的网易云 ID 和目标状态，成功后同步各处图标和歌单。修改红心不重排已有队列，后续推荐继续传本人红心歌单 ID。「收藏」按钮统一使用带加号的收纳盒图标，点击后选择目标 LX 歌单。收藏快捷键和开放 API 直接操作 LX「我的收藏」。
 
 启动时并行读取本机红心缓存和校验账号。已保存登录的账号可以在离线重启后查看上次同步的红心和已获取的歌曲详情。只同步 ID 时按新顺序保留仍在歌单中的详情，未加载过的歌曲仍计入红心数。退出登录、确认登录失效或换号后清除原账号的缓存，旧响应不能覆盖新账号。
 
@@ -354,6 +358,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [player/heartMode.ts](../src/renderer/core/player/heartMode.ts) | 选择种子、协调登录与启动、检查可播性、补充推荐和退出 |
 | [HeartDialog.vue](../src/renderer/components/common/HeartDialog.vue)、[NeteaseLoginModal.vue](../src/renderer/components/common/NeteaseLoginModal.vue)、[PlayQueue.vue](../src/renderer/components/common/PlayQueue.vue) | 弹窗焦点和键盘处理、扫码、待播列表、单曲操作及换批 |
 | [NeteaseAccount.vue](../src/renderer/components/layout/Toolbar/NeteaseAccount.vue) | 展示账号、可用状态和登录管理入口 |
+| [likeMatch.ts](../src/renderer/store/heartMode/likeMatch.ts) | 按版本和时长为其他平台歌曲查找唯一的网易云红心目标 |
 | [likes.ts](../src/renderer/store/heartMode/likes.ts)、[NeteaseLikes.vue](../src/renderer/views/List/NeteaseLikes.vue)、[NeteaseLikeBtn.vue](../src/renderer/components/common/NeteaseLikeBtn.vue) | 按账号同步红心状态、展示歌单和处理单曲红心操作 |
 
 ### 现有接入点
@@ -431,6 +436,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | --- | --- |
 | [auth.test.cjs](../tests/heart-mode/auth.test.cjs) | 头像地址校验、二维码、响应 Cookie、轮询取消与迟到、歌单归属、凭据保存与重加密、退出失败和重试 |
 | [recommendation.test.cjs](../tests/heart-mode/recommendation.test.cjs) | 取种游标、请求参数、补全乱序与部分失败、歌单外种子、失效重试、红心读写及账号隔离 |
+| [likeMatch.test.cjs](../tests/heart-mode/likeMatch.test.cjs) | 同页跨平台红心、版本差异与歧义、定向检索、请求合并和取消 |
 | [likes.test.cjs](../tests/heart-mode/likes.test.cjs) | 按需加载红心、离线恢复、退避重试、下载项解包、超时回读、重复提交、迟到响应及换号清理 |
 | [normalization.test.cjs](../tests/heart-mode/normalization.test.cjs) | 下载项解包、云盘、权限缺项、重复与不喜欢过滤、网易云定向匹配和云搜索补查，原搜索、歌单和歌词 SDK |
 | [queue.test.cjs](../tests/heart-mode/queue.test.cjs) | 两类种子、历史游标、待提交歌曲、重复事件、跳过和预览 |
@@ -438,7 +444,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [playback.test.cjs](../tests/heart-mode/playback.test.cjs) | 跨平台选种、匹配期间切歌、红心随机选种与原曲续播、五种模式和切换竞争、插播回退、设备与停止状态、重排与删除、迟到事件、退出预览、换批与曲尾等待、扫码换号、不喜欢过滤、三类错误及定时停止 |
 | [audio.test.cjs](../tests/heart-mode/audio.test.cjs) | 设备继承、失败重试、切换与迟到请求、下载文件 URL 和换源 |
 | [cover.test.cjs](../tests/heart-mode/cover.test.cjs) | 400,000 和 400,001 字节边界、特殊文件名、跨目录同名音频的不同大封面、同名 JPG 与 PNG、无封面 |
-| [electron.cjs](../tests/heart-mode/electron.cjs) | 酷我曲目匹配、无匹配时保持暂停、曲尾接入推荐、顶栏账号与两种窗口按钮布局、键盘和焦点、长昵称和头像降级、红心歌单同步和播放、断网重启与恢复联网、本地收藏隔离、同账号断点续播、换号回到普通播放、队列添加后持久化、开放 API、系统停止后恢复、空播及活跃会话重新选种时换号、曲尾退出与换批、两种播放来源的下载大封面 |
+| [electron.cjs](../tests/heart-mode/electron.cjs) | 酷我曲目匹配、跨平台红心与播放栏联动、无匹配时保持暂停、曲尾接入推荐、顶栏账号与两种窗口按钮布局、键盘和焦点、长昵称和头像降级、红心歌单同步和播放、断网重启与恢复联网、本地收藏隔离、同账号断点续播、换号回到普通播放、队列添加后持久化、开放 API、系统停止后恢复、空播及活跃会话重新选种时换号、曲尾退出与换批、两种播放来源的下载大封面 |
 
 [playback.test.cjs](../tests/heart-mode/playback.test.cjs) 对以下两组场景检查事件顺序和播放状态。
 

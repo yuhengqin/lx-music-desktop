@@ -4,6 +4,7 @@ import { restoreCachedList } from '@renderer/store/listCache'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import { sortInsert, similar } from '@common/utils/common'
 
+import { indexLikeMatches } from '@renderer/store/heartMode/likeMatch'
 import { groupSongs, type VersionInfo } from './groups'
 import { sources, maxPages, listInfos } from './state'
 
@@ -54,6 +55,18 @@ const handleSortList = (list: LX.Music.MusicInfo[], keyword: string) => {
 }
 
 
+const convertResults = (list: SearchHit[]) => {
+  const versions = new Map<string, VersionInfo | null>()
+  const songs = deduplicationList(list.map(raw => {
+    const song = markRaw(toNewMusicInfo(raw))
+    // 同一 ID 重复出现时仍按原逻辑去重，但不让后一条的版本信息覆盖前一条。
+    versions.set(song.id, versions.has(song.id) ? null : raw)
+    return song
+  }))
+  indexLikeMatches(songs, versions)
+  return { songs, versions }
+}
+
 const setLists = (results: SearchResult[], page: number, text: string): LX.Music.MusicInfo[] => {
   let pages = []
   let totals = []
@@ -67,13 +80,7 @@ const setLists = (results: SearchResult[], page: number, text: string): LX.Music
     pages.push(source.allPage)
     totals.push(source.total)
   }
-  const versions = new Map<string, VersionInfo | null>()
-  const songs = deduplicationList(list.map(raw => {
-    const song = markRaw(toNewMusicInfo(raw))
-    // 同一 ID 重复出现时仍按原逻辑去重，但不让后一条的版本信息覆盖前一条。
-    versions.set(song.id, versions.has(song.id) ? null : raw)
-    return song
-  }))
+  const { songs, versions } = convertResults(list)
   let listInfo = listInfos.all
   listInfo.maxPage = Math.max(0, ...pages)
   const total = Math.max(0, ...totals)
@@ -92,7 +99,7 @@ const setLists = (results: SearchResult[], page: number, text: string): LX.Music
 const setList = (datas: SearchResult, page: number, text: string): LX.Music.MusicInfo[] => {
   // console.log(datas.source, datas.list)
   let listInfo = listInfos[datas.source]!
-  listInfo.list = deduplicationList(datas.list.map(s => markRaw(toNewMusicInfo(s))))
+  listInfo.list = convertResults(datas.list).songs
   if (page == 1 || (datas.total && datas.list.length)) listInfo.total = datas.total
   else listInfo.total = datas.limit * page
   listInfo.maxPage = datas.allPage

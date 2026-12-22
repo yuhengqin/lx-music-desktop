@@ -1,6 +1,6 @@
 <template>
   <button
-    v-if="(account.ready || cachedLikes) && id" type="button" :class="[$style.like, { [$style.compact]: compact }]"
+    v-if="id" type="button" :class="[$style.like, { [$style.compact]: compact }]"
     data-netease-like :aria-pressed="liked" :aria-label="label" data-tip :aria-description="unwrapMusicInfo(music).name"
     :aria-busy="busy" :aria-disabled="disabled"
     @click.stop="toggle" @dblclick.stop @keydown.enter.stop.prevent="toggle" @keydown.space.stop.prevent="toggle" @keyup.space.stop
@@ -13,10 +13,12 @@
       <path v-else fill="none" stroke-linecap="round" d="M20 11a8 8 0 1 0-2 6.3M16 10l4 1 1-4" />
     </svg>
   </button>
+  <span v-else-if="lookup?.query" ref="probe" aria-hidden="true" :class="$style.probe" />
 </template>
 
 <script setup>
-import { computed } from '@common/utils/vueTools'
+import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
+import { findLikeMatch, likeLookup } from '@renderer/store/heartMode/likeMatch'
 import { account } from '@renderer/store/heartMode/account'
 import { cachedLikes, likedIds, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
 import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
@@ -25,7 +27,44 @@ import { useI18n } from '@renderer/plugins/i18n'
 
 const props = defineProps({ music: { type: Object, default: null }, compact: Boolean })
 const t = useI18n()
-const id = computed(() => seedId(props.music))
+const canShow = computed(() => account.value.ready || cachedLikes.value)
+const lookup = computed(() => {
+  if (props.music && canShow.value) return likeLookup(unwrapMusicInfo(props.music))
+})
+const probe = ref(null)
+const matched = shallowRef()
+const target = computed(() => lookup.value?.query ? matched.value : lookup.value)
+const id = computed(() => seedId(target.value))
+
+// 虚拟列表会预渲染屏幕外的歌曲。只为停留在视口内的行补查，换行、离线或退出时取消等待。
+watch(lookup, () => { matched.value = undefined }, { flush: 'sync' })
+const canSearch = computed(() => account.value.ready && !offline.value)
+watch([lookup, probe, canSearch], ([item, element, online], _, cleanup) => {
+  if (!element || !item?.query || !online) return
+  let disposed = false
+  let timer
+  let controller
+  const stop = () => {
+    clearTimeout(timer)
+    controller?.abort()
+  }
+  const observer = new IntersectionObserver(entries => {
+    stop()
+    if (disposed || !entries.at(-1).isIntersecting) return
+    timer = setTimeout(async() => {
+      controller = new AbortController()
+      const { signal } = controller
+      const result = await findLikeMatch(item, signal)
+      if (!signal.aborted && item === lookup.value) matched.value = result
+    }, 250)
+  })
+  observer.observe(element)
+  cleanup(() => {
+    disposed = true
+    observer.disconnect()
+    stop()
+  })
+})
 const liked = computed(() => likedIds.value?.has(id.value))
 const busy = computed(() => loadingLikes.value || savingLike.value === id.value)
 const disabled = computed(() => offline.value || !account.value.ready || loadingLikes.value || !!savingLike.value)
@@ -36,18 +75,24 @@ const label = computed(() => {
   return t(liked.value ? 'likes_remove' : 'likes_add')
 })
 const toggle = async event => {
-  if (event.repeat || event.detail > 1 || disabled.value) return
+  if (event.repeat || event.detail > 1 || disabled.value || !id.value) return
   if (!likedIds.value || cachedLikes.value) {
     await loadLikes()
     if (likesError.value) void dialog(t('heart_' + likesError.value))
     return
   }
-  const error = await toggleLike(props.music)
+  const error = await toggleLike(target.value)
   if (error && error !== 'cancel') void dialog(t(error === 'unconfirmed' ? 'likes_unconfirmed' : 'heart_' + error))
 }
 </script>
 
 <style lang="less" module>
+.probe {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
 button.like[data-netease-like] {
   flex: none;
   width: 24px;
