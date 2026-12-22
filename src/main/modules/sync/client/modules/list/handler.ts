@@ -3,6 +3,7 @@ import {
   handleRemoteListAction,
   getLocalListData,
   setLocalListData,
+  withLegacySourceMerge,
 } from '@main/modules/sync/listEvent'
 import { toMD5 } from '@common/utils/nodejs'
 import { removeSelectModeListener, sendCloseSelectMode, sendSelectMode } from '@main/modules/winMain'
@@ -36,6 +37,7 @@ const getSyncMode = async(socket: LX.Sync.Client.Socket): Promise<LX.Sync.List.S
 const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
   async onListSyncAction(socket, action) {
     if (!socket.moduleReadys?.list) return
+    if (!socket.sourceListSync && action.action === 'list_music_overwrite') action = { ...action, data: withLegacySourceMerge(action.data) }
     await handleRemoteListAction(action, true)
   },
 

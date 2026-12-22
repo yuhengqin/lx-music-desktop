@@ -143,6 +143,14 @@ declare namespace LX {
       state?: SourceListSyncState
     }
 
+    interface SourceListOrder {
+      listId: string
+      source: LX.OnlineSource
+      sourceListId: string
+      ids: string[]
+      preserveLocalOrder: boolean
+    }
+
     interface SourceListManualEdit {
       listId: string
       source: LX.OnlineSource

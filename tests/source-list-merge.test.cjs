@@ -151,3 +151,16 @@ test('离线恢复历史备份后重新连接不继承过期的来源观测', ()
   assert.deepEqual(ids(merged.musicInfos), ['a', 'b'])
   assert.deepEqual(ids(fromSource(merged, ['b', 'new'], 20).musicInfos), ['a', 'b', 'new'])
 })
+
+test('旧端重连时已知来源增删不会被误认成手动加入或排除', () => {
+  const common = fromSource({ musicInfos: [] }, ['a', 'b', 'c'], 10)
+  const cloud = fromSource(common, ['a', 'c', 'cloud'], 20)
+  const modern = replica(songs('a', 'cloud', 'modern'), accountSourceListEdits(cloud.sourceSyncState, ['a', 'cloud', 'modern'], 'bottom'), 20)
+  for (const oldState of [undefined, common.sourceSyncState]) {
+    const old = { musicInfos: songs('cloud', 'legacy'), sourceSyncState: oldState }
+    const merged = reconcile(modern, old, baseOf(common))
+    assert.deepEqual(merged.sourceSyncState.localAddedIds, ['legacy', 'modern'])
+    assert.deepEqual(merged.sourceSyncState.localRemovedIds, ['a', 'c'])
+    assert.deepEqual(ids(fromSource(merged, ['a', 'b', 'c', 'new'], 30).musicInfos), ['b', 'new', 'modern', 'legacy'])
+  }
+})

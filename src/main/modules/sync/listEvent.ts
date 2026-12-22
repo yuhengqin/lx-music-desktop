@@ -1,5 +1,5 @@
 import { LIST_IDS } from '@common/constants'
-import { buildUserListInfoFull } from '@common/utils/listSync'
+import { buildUserListInfoFull, isSourceListSyncState } from '@common/utils/listSync'
 
 export { buildUserListInfoFull } from '@common/utils/listSync'
 
@@ -12,6 +12,64 @@ export const withoutSourceSyncState = (data: LX.Sync.List.ListData): LX.Sync.Lis
   ...data,
   userList: data.userList.map(list => buildUserListInfoFull({ ...list, sourceSyncState: undefined })),
 })
+
+/** 支持来源状态但尚未携带合并基线的旧客户端会发送整表更新。 */
+export const withLegacySourceMerge = (data: LX.List.ListActionMusicOverwrite, base?: LX.List.UserListInfoFull): LX.List.ListActionMusicOverwrite => {
+  if (data.sourceMerge) return data
+  if (!data.sourceSyncState) return data
+  const { source, sourceListId } = data.sourceSyncState
+  if (!isSourceListSyncState(data.sourceSyncState, source, sourceListId)) return data
+  const matching = base?.source === source && base.sourceListId === sourceListId ? base : undefined
+  return {
+    ...data,
+    sourceMerge: {
+      ids: matching?.list.map(music => music.id) ?? [],
+      state: isSourceListSyncState(matching?.sourceSyncState, source, sourceListId) ? matching.sourceSyncState : undefined,
+      mode: 'merge',
+    },
+  }
+}
+
+// 顺序以服务端提交后的实际列表为准，附加在原同步操作上，兼容忽略此字段的旧客户端。
+export const getSourceListOrders = (action: LX.Sync.List.ActionList, data: LX.Sync.List.ListData): LX.List.SourceListOrder[] => {
+  let ids: string[]
+  switch (action.action) {
+    case 'list_music_add':
+      ids = [action.data.id]
+      break
+    case 'list_music_move':
+      ids = [action.data.fromId, action.data.toId]
+      break
+    case 'list_music_remove':
+    case 'list_music_update_position':
+    case 'list_music_overwrite':
+      ids = [action.data.listId]
+      break
+    case 'list_music_clear':
+      ids = action.data
+      break
+    default: return []
+  }
+  const affected = new Set(ids)
+  const orders: LX.List.SourceListOrder[] = []
+  for (const list of data.userList) {
+    if (!affected.has(list.id) || !list.source || !list.sourceListId) continue
+    orders.push({
+      listId: list.id,
+      source: list.source,
+      sourceListId: list.sourceListId,
+      ids: list.list.map(music => music.id),
+      preserveLocalOrder: !!list.sourceSyncState?.preserveLocalOrder,
+    })
+  }
+  return orders
+}
+
+export const withSourceListOrders = (actions: LX.Sync.List.ActionList[], orders: LX.List.SourceListOrder[]): LX.Sync.List.ActionList[] => {
+  if (!orders.length) return actions
+  if (!actions.length) return [{ action: 'list_music_update_position', data: { listId: orders[0].listId, position: 0, ids: [] }, sourceOrders: orders }]
+  return [...actions.slice(0, -1), { ...actions.at(-1)!, sourceOrders: orders }]
+}
 
 /** 旧设备只能理解歌曲增删，普通来源更新不能将整份本地列表覆盖到对端。 */
 export const getListSyncActionsForPeer = (action: LX.Sync.List.ActionList, sourceListSync: boolean): LX.Sync.List.ActionList[] => {
@@ -151,6 +209,7 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
 
 export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList, preferIncoming = false): Promise<LX.Sync.List.ActionList | undefined> => {
   const { action, data, sourceEdits } = syncAction
+  let resolved = syncAction
   // console.log('handleRemoteListAction', action)
 
   switch (action) {
@@ -187,9 +246,9 @@ export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList,
     case 'list_music_overwrite':
       if (data.sourceMerge) {
         const result = await global.lx.event_list.list_remote_source_update(data, preferIncoming)
-        return result && { action, data: result }
-      }
-      await global.lx.event_list.list_music_overwrite(data.listId, data.musicInfos, true, data.sourceSyncState ?? null)
+        if (!result) return
+        resolved = { action, data: result }
+      } else await global.lx.event_list.list_music_overwrite(data.listId, data.musicInfos, true, data.sourceSyncState ?? null)
       break
     case 'list_music_clear':
       await global.lx.event_list.list_music_clear(data, true, sourceEdits)
@@ -197,5 +256,6 @@ export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList,
     default:
       throw new Error('unknown list sync action')
   }
-  return syncAction
+  if (preferIncoming) for (const order of syncAction.sourceOrders ?? []) await global.lx.event_list.list_remote_source_order(order)
+  return resolved
 }

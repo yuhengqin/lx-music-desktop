@@ -1,5 +1,5 @@
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
-import { getListSyncActionsForPeer, registerListActionEvent } from '../../../../listEvent'
+import { getListSyncActionsForPeer, getSourceListOrders, registerListActionEvent, withSourceListOrders } from '../../../../listEvent'
 import { getUserSpace } from '../../../user'
 
 // let socket: LX.Sync.Server.Socket | null
@@ -9,12 +9,15 @@ let unregisterLocalListAction: (() => void) | null
 const sendListAction = async(wss: LX.Sync.Server.SocketServer, action: LX.Sync.List.ActionList) => {
   // console.log('sendListAction', action.action)
   const userSpace = getUserSpace()
-  let key = ''
+  let snapshot: Awaited<ReturnType<typeof userSpace.listManage.createSnapshotWithData>> | undefined
   for (const client of wss.clients) {
     if (!client.moduleReadys?.list) continue
     // eslint-disable-next-line require-atomic-updates
-    if (!key) key = await userSpace.listManage.createSnapshot()
-    const actions = getListSyncActionsForPeer(action, !!(client.feature.list && client.feature.list.sourceListSync))
+    snapshot ??= await userSpace.listManage.createSnapshotWithData()
+    const { key, data } = snapshot
+    const capable = !!(client.feature.list && client.feature.list.sourceListSync)
+    const compatible = getListSyncActionsForPeer(action, capable)
+    const actions = capable ? withSourceListOrders(compatible, getSourceListOrders(action, data)) : compatible
     void Promise.all(actions.map(async item => client.remoteQueueList.onListSyncAction(item))).then(async() => {
       await userSpace.listManage.confirmDeviceSnapshot(client, key)
     }).catch(err => {

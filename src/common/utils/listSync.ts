@@ -195,6 +195,22 @@ const changedOrder = (baseIds: string[], ids: string[]) => {
   return !sameIds(baseIds.filter(id => set.has(id)), ids.filter(id => baseSet.has(id)))
 }
 
+/** 旧设备收到来源增删事件后没有更新来源快照，不能把这些已知变化再次记作手动编辑。 */
+const accountReplicaEdits = (state: LX.List.SourceListSyncState | undefined, ids: string[], other: LX.List.SourceListSyncState | undefined, location: LX.AddMusicLocationType) => {
+  if (!state) return
+  const result = accountSourceListEdits(state, ids, location)
+  if (!other || state.hasRemoteSnapshot === false || other.hasRemoteSnapshot === false || other.updatedAt < state.updatedAt || sameIds(state.remoteIds, other.remoteIds)) return result
+  const previousRemote = new Set(state.remoteIds)
+  const latestRemote = new Set(other.remoteIds)
+  const recordedAdds = new Set(state.localAddedIds)
+  const recordedRemovals = new Set(state.localRemovedIds)
+  return {
+    ...result,
+    localAddedIds: result.localAddedIds.filter(id => recordedAdds.has(id) || previousRemote.has(id) || !latestRemote.has(id)),
+    localRemovedIds: result.localRemovedIds.filter(id => recordedRemovals.has(id) || !previousRemote.has(id) || latestRemote.has(id)),
+  }
+}
+
 /** 两个设备的数据以共同快照为依据，来源观测与用户的加入、删除意图分别合并。 */
 export const mergeSourceListReplicas = <T extends { id: string }>(
   first: SourceReplica<T>,
@@ -208,8 +224,8 @@ export const mergeSourceListReplicas = <T extends { id: string }>(
   const baseState = base?.state
   const firstState = first.sourceSyncState ?? (inferLegacyEdits ? baseState : undefined)
   const secondState = second.sourceSyncState ?? (inferLegacyEdits ? baseState : undefined)
-  const local = firstState && accountSourceListEdits(firstState, firstIds, location)
-  const remote = secondState && accountSourceListEdits(secondState, secondIds, location)
+  const local = accountReplicaEdits(firstState, firstIds, secondState, location)
+  const remote = accountReplicaEdits(secondState, secondIds, firstState, location)
   if (!local && !remote) return { musicInfos: mergeMusicLists(first.musicInfos, second.musicInfos, base?.ids, location) }
 
   // 同一来源以最新的有效观测为准。历史歌单的本地编辑不能成为来源观测。

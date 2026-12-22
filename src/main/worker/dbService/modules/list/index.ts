@@ -534,6 +534,37 @@ export const musicsPositionUpdate = (listId: string, position: number, ids: stri
   musicLists.set(listId, newTargetList)
 }
 
+/** 服务端确认的顺序只调整已存在歌曲，保留尚未同步的本地操作。 */
+export const applySourceListOrder = (order: LX.List.SourceListOrder, location: LX.AddMusicLocationType) => {
+  const { listId } = order
+  const info = getSourceListEditInfo(listId, [], [])
+  if (!info || info.source !== order.source || info.sourceListId !== order.sourceListId) return
+  const current = getSourceListData(listId)
+  const remaining = new Map(current.musicInfos.map(music => [music.id, music]))
+  const ordered: LX.Music.MusicInfo[] = []
+  for (const id of order.ids) {
+    const music = remaining.get(id)
+    if (!music) continue
+    ordered.push(music)
+    remaining.delete(id)
+  }
+  const extras = [...remaining.values()]
+  const musics = location === 'top' ? [...extras, ...ordered] : [...ordered, ...extras]
+  const previous = current.sourceSyncState
+  const unchanged = musics.every((music, index) => music.id === current.musicInfos[index].id)
+  if (unchanged && (!previous || previous.preserveLocalOrder || !order.preserveLocalOrder)) return
+  const state = previous && accountSourceListEdits(previous, current.musicInfos.map(music => music.id), location)
+  if (state) {
+    state.appliedIds = musics.map(music => music.id)
+    state.preserveLocalOrder ||= order.preserveLocalOrder
+  }
+  writeWithSourceListSyncStates([state ? { listId, state } : undefined], () => {
+    if (!unchanged) updateMusicInfoOrder(listId, musics.map((music, index) => ({ listId, musicInfoId: music.id, order: index })))
+  })
+  musicLists.set(listId, musics)
+  return { musicInfos: musics, sourceSyncState: state }
+}
+
 /**
  * 覆盖所有列表数据
  * @param myListData 完整列表数据

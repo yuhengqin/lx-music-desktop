@@ -102,14 +102,18 @@ const createUserListDataObj = (listData: LX.Sync.List.ListData): UserDataObj => 
   return userListDataObj
 }
 
-const mergeUserListContent = (first: LX.List.UserListInfoFull, second: LX.List.UserListInfoFull, source: LX.OnlineSource | undefined, sourceListId: string | undefined, snapshot: LX.List.UserListInfoFull | undefined, location: LX.AddMusicLocationType) => {
+const mergeUserListContent = (first: LX.List.UserListInfoFull, second: LX.List.UserListInfoFull, source: LX.OnlineSource | undefined, sourceListId: string | undefined, snapshot: LX.List.UserListInfoFull | undefined, location: LX.AddMusicLocationType, legacySecond = false) => {
   const ids = snapshot?.list.map(music => music.id)
   if (!source || !sourceListId) return { list: mergeMusicLists(first.list, second.list, ids, location), sourceSyncState: undefined }
   const getState = (list?: LX.List.UserListInfoFull) => isSourceListSyncState(list?.sourceSyncState, source, sourceListId) ? list.sourceSyncState : undefined
+  const baseState = getState(snapshot)
+  const secondState = getState(second)
+  // 已确认的共同基线可能晚于旧设备最后一次保存的来源观测。
+  const legacyState = legacySecond && baseState && secondState && secondState.updatedAt < baseState.updatedAt ? baseState : secondState
   const result = mergeSourceListReplicas(
     { musicInfos: first.list, sourceSyncState: getState(first) },
-    { musicInfos: second.list, sourceSyncState: getState(second) },
-    ids ? { ids, state: getState(snapshot) } : undefined, location,
+    { musicInfos: second.list, sourceSyncState: legacyState },
+    ids ? { ids, state: baseState } : undefined, location,
   )
   return { list: result.musicInfos, sourceSyncState: result.sourceSyncState ?? null }
 }
@@ -257,7 +261,7 @@ const handleSyncList = async(socket: LX.Sync.Server.Socket, selectMode: () => Pr
 const checkListLatest = async(socket: LX.Sync.Server.Socket) => {
   const userSpace = getUserSpace(socket.userInfo.name)
   const currentListInfoKey = await userSpace.listManage.getCurrentListInfoKey()
-  return userSpace.listManage.confirmDeviceSnapshot(socket, currentListInfoKey)
+  return userSpace.listManage.confirmDeviceSnapshot(socket, currentListInfoKey, false)
 }
 const selectData = <T>(snapshot: T | null, local: T, remote: T): T => {
   return snapshot == local
@@ -307,7 +311,7 @@ const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, sna
         source,
         sourceListId,
         locationUpdateTime: list.locationUpdateTime,
-        ...mergeUserListContent(list, remoteList, source, sourceListId, previousList, addMusicLocationType),
+        ...mergeUserListContent(list, remoteList, source, sourceListId, previousList, addMusicLocationType, !supportsSourceSync(socket)),
       })
     } else {
       newList = { ...list }

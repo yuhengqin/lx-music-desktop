@@ -18,7 +18,10 @@ declare namespace LX {
       | SyncAction<'list_music_update', LX.List.ListActionMusicUpdate>
       | SyncAction<'list_music_update_position', LX.List.ListActionMusicUpdatePosition>
       | SyncAction<'list_music_overwrite', LX.List.ListActionMusicOverwrite>
-      | SyncAction<'list_music_clear', LX.List.ListActionMusicClear>) & { sourceEdits?: LX.List.SourceListManualEdit[] }
+      | SyncAction<'list_music_clear', LX.List.ListActionMusicClear>) & {
+        sourceEdits?: LX.List.SourceListManualEdit[]
+        sourceOrders?: LX.List.SourceListOrder[]
+      }
 
       type ListData = Omit<LX.List.ListDataFull, 'tempList'>
       type SyncMode = 'merge_local_remote'

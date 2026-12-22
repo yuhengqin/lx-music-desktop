@@ -117,6 +117,13 @@ export class Event extends EventEmitter {
     return result
   }
 
+  async list_remote_source_order(order: LX.List.SourceListOrder) {
+    const result = await global.lx.worker.dbService.applySourceListOrder(order, global.lx.appSetting['list.addMusicLocationType'])
+    if (!result) return
+    this.emit('list_music_overwrite', order.listId, result.musicInfos, true, result.sourceSyncState)
+    this.list_changed()
+  }
+
   /**
    * 批量添加歌曲到列表
    * @param listId 列表id

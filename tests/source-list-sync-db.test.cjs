@@ -362,3 +362,55 @@ test('实际重连处理器在对端并发编辑时重新合并，不提前确�
     delete global.lx
   }
 })
+
+test('服务端顺序修正保留尚未同步的本地新增、排除意图及来源排序状态', async () => {
+  setupListEvent()
+  try {
+    const { getSourceListOrders, withSourceListOrders, handleRemoteListAction } = require('@main/modules/sync/listEvent')
+    lists.createUserLists(0, [info])
+    update(tracks('a', 'b'))
+    lists.musicsAdd(info.id, tracks('first', 'second'), 'bottom')
+    const action = { action: 'list_music_add', data: { id: info.id, musicInfos: tracks('second'), addMusicLocationType: 'bottom' } }
+    const orders = getSourceListOrders(action, lists.getListDataForSync(true))
+    lists.musicsPositionUpdate(info.id, 0, []) // 无实际移动，不建立本地排序意图。
+    lists.musicsRemove(info.id, ['b'])
+    lists.musicsAdd(info.id, tracks('pending'), 'bottom')
+    // 服务端可能还持有已被客户端删除的旧歌曲，也可能已经接收另一端的新增。
+    const [corrected] = withSourceListOrders([], [{ ...orders[0], ids: ['a', 'b', 'second', 'first', 'unknown'] }])
+    await handleRemoteListAction(corrected, true)
+    reloadWorker()
+    const state = lists.getSourceListSyncState(info.id)
+    assert.deepEqual(trackIds(lists.getListMusics(info.id)), ['a', 'second', 'first', 'pending'])
+    assert.deepEqual(state.appliedIds, ['a', 'second', 'first', 'pending'])
+    assert.deepEqual(state.localAddedIds, ['first', 'pending', 'second'])
+    assert.deepEqual(state.localRemovedIds, ['b'])
+    assert.equal(state.preserveLocalOrder, false)
+  } finally {
+    delete global.lx
+  }
+})
+
+test('旧端仅来源歌单顺序不同可以推进增删共同基线，集合不同则拒绝', async () => {
+  setupListEvent()
+  try {
+    lists.createUserLists(0, [info])
+    update(tracks('a', 'b'))
+    const manager = new ListManage({})
+    const key = await manager.createSnapshot()
+    const { withoutSourceSyncState } = require('@main/modules/sync/listEvent')
+    const remote = withoutSourceSyncState(structuredClone(lists.getListDataForSync(true)))
+    remote.userList.find(list => list.id === info.id).list.reverse()
+    const peer = { keyInfo: { clientId: 'old' }, feature: { list: {} }, remoteQueueList: {
+      async list_sync_get_md5() { return digest(remote) },
+      async list_sync_get_list_data() { return remote },
+    } }
+    assert.equal(await manager.confirmDeviceSnapshot(peer, key), false, '歌曲顺序不同不能报告内容完全相同')
+    assert.equal(await manager.getDeviceCurrentSnapshotKey('old'), key)
+    lists.musicsAdd(info.id, tracks('new'), 'bottom')
+    const next = await manager.createSnapshot()
+    assert.equal(await manager.confirmDeviceSnapshot(peer, next), false)
+    assert.equal(await manager.getDeviceCurrentSnapshotKey('old'), key, '旧端缺少新增歌曲时不能推进共同基线')
+  } finally {
+    delete global.lx
+  }
+})

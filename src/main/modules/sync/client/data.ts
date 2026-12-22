@@ -1,42 +1,66 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { File } from '../../../../common/constants_sync'
-import { exists } from '../utils'
 
 
-let syncAuthKeys: Record<string, LX.Sync.ClientKeyInfo>
+type AuthKeys = Record<string, LX.Sync.ClientKeyInfo>
+let initialized: Promise<AuthKeys> | undefined
+let saveQueue: Promise<unknown> = Promise.resolve()
+
+const authFilePath = () => path.join(global.lxDataPath, File.clientDataPath, File.syncAuthKeysJSON)
 
 
-const saveSyncAuthKeys = async() => {
-  const syncAuthKeysFilePath = path.join(global.lxDataPath, File.clientDataPath, File.syncAuthKeysJSON)
-  return fs.promises.writeFile(syncAuthKeysFilePath, JSON.stringify(syncAuthKeys), 'utf8')
-}
-
-export const initClientInfo = async() => {
-  if (syncAuthKeys != null) return
-  const syncAuthKeysFilePath = path.join(global.lxDataPath, File.clientDataPath, File.syncAuthKeysJSON)
-  if (await fs.promises.stat(syncAuthKeysFilePath).then(() => true).catch(() => false)) {
-    // eslint-disable-next-line require-atomic-updates
-    syncAuthKeys = JSON.parse((await fs.promises.readFile(syncAuthKeysFilePath)).toString())
-  } else {
-    // eslint-disable-next-line require-atomic-updates
-    syncAuthKeys = {}
-    const syncDataPath = path.join(global.lxDataPath, File.clientDataPath)
-    if (!await exists(syncDataPath)) {
-      await fs.promises.mkdir(syncDataPath, { recursive: true })
-    }
-    void saveSyncAuthKeys()
+const saveSyncAuthKeys = async(keys: AuthKeys) => {
+  const file = authFilePath()
+  const temporary = `${file}.${randomUUID()}.tmp`
+  await fs.promises.mkdir(path.dirname(file), { recursive: true })
+  try {
+    await fs.promises.writeFile(temporary, JSON.stringify(keys), { encoding: 'utf8', mode: 0o600 })
+    await fs.promises.rename(temporary, file)
+  } finally {
+    await fs.promises.rm(temporary, { force: true })
   }
 }
 
+const loadSyncAuthKeys = async(): Promise<AuthKeys> => {
+  const file = authFilePath()
+  let text: string
+  try {
+    text = await fs.promises.readFile(file, 'utf8')
+  } catch (error: any) {
+    if (error.code === 'ENOENT') return {}
+    throw error
+  }
+  try {
+    const keys = JSON.parse(text)
+    if (keys && typeof keys === 'object' && !Array.isArray(keys)) return keys
+  } catch { /* 损坏的 JSON 保留备份，并允许重新配对。 */ }
+  await fs.promises.rename(file, `${file}.${Date.now()}.${randomUUID()}.bak`)
+  console.warn('同步授权缓存格式无效，已保留备份')
+  return {}
+}
+
+const getKeys = async() => {
+  if (!initialized) {
+    const task = loadSyncAuthKeys()
+    initialized = task
+    void task.catch(() => { if (initialized === task) initialized = undefined })
+  }
+  return initialized
+}
+
 export const getSyncAuthKey = async(serverId: string) => {
-  await initClientInfo()
-  return syncAuthKeys[serverId] ?? null
+  return (await getKeys())[serverId] ?? null
 }
 export const setSyncAuthKey = async(serverId: string, info: LX.Sync.ClientKeyInfo) => {
-  await initClientInfo()
-  syncAuthKeys[serverId] = info
-  void saveSyncAuthKeys()
+  const keys = await getKeys()
+  const task = saveQueue.then(async() => {
+    await saveSyncAuthKeys({ ...keys, [serverId]: info })
+    keys[serverId] = info
+  })
+  saveQueue = task.catch(() => {})
+  await task
 }
 
 // let syncHost: string

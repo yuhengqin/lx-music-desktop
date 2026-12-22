@@ -5,7 +5,9 @@
 // import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { getUserSpace } from '@main/modules/sync/server/user'
-import { getListSyncActionsForPeer, handleRemoteListAction } from '@main/modules/sync/listEvent'
+import { getListSyncActionsForPeer, getSourceListOrders, handleRemoteListAction, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
+import { restoreSourceListState } from '@common/utils/listSync'
+import { randomUUID } from 'node:crypto'
 // import { encryptMsg } from '@/utils/tools'
 
 // let wss: LX.SocketServer | null
@@ -149,10 +151,25 @@ import { getListSyncActionsForPeer, handleRemoteListAction } from '@main/modules
 const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
   async onListSyncAction(socket, action) {
     if (!socket.moduleReadys.list) return
+    const userSpace = getUserSpace(socket.userInfo.name)
+    const capable = !!(socket.feature.list && socket.feature.list.sourceListSync)
+    let legacySourceUpdate: LX.List.ListActionMusicOverwrite | undefined
+    if (!capable && action.action === 'list_music_overwrite' && !action.data.sourceMerge) {
+      const overwrite = action.data
+      const list = (await global.lx.worker.dbService.getAllUserList()).find(list => list.id === overwrite.listId)
+      if (list?.source && list.sourceListId) {
+        const key = await userSpace.listManage.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId)
+        const baseline = key ? await userSpace.listManage.snapshotDataManage.getSnapshot(key) : undefined
+        const base = baseline?.userList.find(list => list.id === overwrite.listId)
+        legacySourceUpdate = overwrite
+        const state = overwrite.sourceSyncState ?? restoreSourceListState(list.source, list.sourceListId, overwrite.musicInfos.map(music => music.id), undefined, randomUUID())
+        action = { ...action, data: withLegacySourceMerge({ ...overwrite, sourceSyncState: state }, base) }
+      }
+    }
     const resolved = await handleRemoteListAction(action)
     if (!resolved) return
-    const userSpace = getUserSpace(socket.userInfo.name)
-    const key = await userSpace.listManage.createSnapshot()
+    const { key, data } = await userSpace.listManage.createSnapshotWithData()
+    const orders = getSourceListOrders(resolved, data)
     const currentUserName = socket.userInfo.name
     const currentId = socket.keyInfo.clientId
     const isSourceUpdate = (resolved.action === 'list_music_overwrite' && !!resolved.data.sourceMerge) || !!resolved.sourceEdits?.length
@@ -164,15 +181,21 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
         console.log(err.message)
       })
     }
-    const echo = isSourceUpdate && socket.feature.list && socket.feature.list.sourceListSync
+    let echo = isSourceUpdate && capable
       ? resolved.sourceEdits?.length
         ? getListSyncActionsForPeer(resolved, false).filter(item => item.sourceEdits?.length)
         : [resolved]
       : []
-    send(socket, echo)
+    if (legacySourceUpdate && resolved.action === 'list_music_overwrite' && resolved.data.sourceMerge) {
+      // 老设备已应用自己发来的完整列表，只补发合并结果与它的实际差异。
+      echo = getListSyncActionsForPeer({ ...resolved, data: { ...resolved.data, sourceMerge: { ...resolved.data.sourceMerge, ids: legacySourceUpdate.musicInfos.map(music => music.id), mode: 'merge' } } }, false)
+    }
+    send(socket, capable ? withSourceListOrders(echo, orders) : echo)
     socket.broadcast((client) => {
       if (client.keyInfo.clientId == currentId || !client.moduleReadys?.list || client.userInfo.name != currentUserName) return
-      send(client, getListSyncActionsForPeer(resolved, !!(client.feature.list && client.feature.list.sourceListSync)))
+      const capable = !!(client.feature.list && client.feature.list.sourceListSync)
+      const actions = getListSyncActionsForPeer(resolved, capable)
+      send(client, capable ? withSourceListOrders(actions, orders) : actions)
     })
   },
 }
