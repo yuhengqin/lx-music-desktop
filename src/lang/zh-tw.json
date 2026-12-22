@@ -392,7 +392,7 @@
   "search__standard": "標準",
   "search__high": "高品",
   "search__lossless": "無損",
-  "search__highest": "最高{quality}",
+  "search__highest": "最高 · {quality}",
   "search__preferred": "目前優先使用{selection}",
   "search__chosen": "已手選 · {selection}",
   "search__add_to_list": "加入歌單",

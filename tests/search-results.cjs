@@ -147,7 +147,7 @@ exports.setup = dir => {
     assert.equal(await js('trigger(byArtist("尼奥"))'), null)
     assert.equal(await js('trigger(rows()[4]).textContent.trim()'), '音质')
     assert.equal(await js('trigger(rows()[3]).textContent.trim()'), '发行版本')
-    assert.equal(await js('mainRow().children[1].innerText.includes("Hi-Res")'), true)
+    assert.equal(await js('mainRow().children[1].lastElementChild.textContent'), 'Hi-Res')
     win.setResizable(true)
     await wait('heart()?.ariaPressed === "true"')
     for (const [size, width, height] of [['default', 1114, 718], ['minimum', 828, 540]]) {
@@ -179,7 +179,7 @@ exports.setup = dir => {
       await js('blurRow()')
       await capture(wc, size + '-selected')
       assert.equal(await js('trigger().textContent.trim()'), '酷我 · 高品')
-      assert.ok(await js('mainRow().innerText.includes("最高Hi-Res")'))
+      assert.equal(await js('mainRow().children[1].lastElementChild.textContent'), '最高 · Hi-Res')
       assert.equal(await js('lxData.appSetting["player.playQuality"]'), 'flac')
       await click('trigger()')
       await wait('panel()')
@@ -417,6 +417,7 @@ exports.setup = dir => {
     const played = heard.length
     await click('browse(true)')
     await wait('browse(true).ariaPressed === "true" && edition().children[3].innerText.includes("实体CD版")')
+    assert.equal(await js('edition().children[1].lastElementChild.textContent'), '最高 · 高品')
     await capture(wc, 'browse-releases')
     assert.equal(await js('!!edition().querySelector(".num button, [aria-label=下载]")'), false)
     await click('heart(edition())')
