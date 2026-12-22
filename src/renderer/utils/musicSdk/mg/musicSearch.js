@@ -136,6 +136,7 @@ export default {
 
         const types = []
         const _types = {}
+        const recordingBytes = { lossless: [] }
         data.audioFormats && data.audioFormats.forEach(type => {
           let size
           switch (type.formatType) {
@@ -147,6 +148,7 @@ export default {
               }
               break
             case 'HQ':
+              recordingBytes.hq = type.asize ?? type.isize
               size = sizeFormate(type.asize ?? type.isize)
               types.push({ type: '320k', size })
               _types['320k'] = {
@@ -154,6 +156,7 @@ export default {
               }
               break
             case 'SQ':
+              recordingBytes.lossless.push(type.asize ?? type.isize)
               size = sizeFormate(type.asize ?? type.isize)
               types.push({ type: 'flac', size })
               _types.flac = {
@@ -161,6 +164,7 @@ export default {
               }
               break
             case 'ZQ24':
+              recordingBytes.lossless.push(type.asize ?? type.isize)
               size = sizeFormate(type.asize ?? type.isize)
               types.push({ type: 'flac24bit', size })
               _types.flac24bit = {
@@ -177,6 +181,7 @@ export default {
           singer: formatSingerName(data.singerList),
           name: data.name,
           versionHints: [data.subName, data.version, data.songName, data.songDescs],
+          recordingBytes,
           albumName: data.album,
           albumId: data.albumId,
           songmid: data.songId,

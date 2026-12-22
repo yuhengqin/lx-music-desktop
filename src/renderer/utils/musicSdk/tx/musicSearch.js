@@ -109,6 +109,7 @@ export default {
         name: item.title,
         edition: item.title_extra,
         versionHints: [item.name, item.subtitle],
+        recordingBytes: { hq: file.size_320mp3, lossless: [file.size_flac, file.size_hires] },
         albumName,
         albumId,
         source: 'tx',

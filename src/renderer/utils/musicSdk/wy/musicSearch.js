@@ -4,9 +4,13 @@ import { eapiRequest } from './utils/index'
 
 const toList = (items) => {
   const songs = items.filter(song => heartId(song?.id) && typeof song.name === 'string' && song.name.trim() && song.privilege)
-  const aliases = new Map(songs.map(song => [song.id, song.alia]))
+  const originals = new Map(songs.map(song => [song.id, song]))
   const list = musicDetail.filterList({ songs, privileges: songs.map(song => song.privilege) })
-  for (const song of list) song.versionHints = aliases.get(song.songmid)
+  for (const song of list) {
+    const raw = originals.get(song.songmid)
+    song.versionHints = raw.alia
+    if (!raw.pc) song.recordingBytes = { hq: raw.h?.size, lossless: [raw.sq?.size, raw.hr?.size] }
+  }
   return list
 }
 

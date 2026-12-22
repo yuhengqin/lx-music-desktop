@@ -1,8 +1,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { toNewMusicInfo } = require('@common/utils/tools')
-const { withPlaybackSources } = require('@renderer/core/music/playbackSources')
-const { groupSongs } = require('@renderer/store/search/music/groups')
+const { withPlaybackSources, getPlaybackSources, tryPlaybackSources } = require('@renderer/core/music/playbackSources')
+const { groupSongs, resolveGroup } = require('@renderer/store/search/music/groups')
 const sdk = {}
 require.cache[require.resolve('@renderer/utils/musicSdk')] = { exports: sdk, loaded: true }
 const { indexLikeMatches, likeLookup, findLikeMatch } = require('@renderer/store/heartMode/likeMatch')
@@ -37,6 +37,74 @@ test('降温相差三秒，五个平台折叠成一行，保留原曲目并共�
   const playing = withPlaybackSources(others[0], others.map(song => ({ song, quality: '128k' })))
   assert.equal(likeLookup(playing), wy)
   assert.deepEqual(list, before)
+})
+
+test('同专辑网易云版本仅供浏览时，播放可回退到另一发行，红心仍跟随所选专辑', async() => {
+  const hash = '0123456789abcdef0123456789abcdef'
+  const albumName = '苏格拉没有底实体CD版'
+  const kg = { hash, _types: { flac: { hash, size: '32.17 MiB' } } }
+  const regular = song('kg', 1, kg)
+  const cd = song('kg', 2, { ...kg, albumName })
+  const wy = song('wy', 3, { interval: '03:53' })
+  const wyCd = song('wy', 4, { interval: '03:53', albumName, _types: { '320k': {} } })
+  const list = [regular, cd, wy, wyCd]
+  indexLikeMatches(list, new Map())
+  const members = groupSongs(list).groups.get(regular.id)
+  assert.deepEqual(members, list)
+  const resolve = choice => resolveGroup(members, { kg: ['flac'], wy: ['320k'] }, 'flac', choice)
+  const group = resolve()
+  assert.equal(group.selected.song, regular)
+  assert.equal(group.netease, wy)
+  const playing = withPlaybackSources(regular, group.playback)
+  assert.equal(likeLookup(playing), group.netease)
+  const tried = []
+  await tryPlaybackSources(getPlaybackSources(playing), async({ song }) => {
+    tried.push(song)
+    if (song === regular) throw new Error('offline')
+    return 'ok'
+  })
+  assert.deepEqual(tried, [regular, wyCd])
+  assert.equal(likeLookup(playing), wy)
+  const manual = resolve(group.choices.find(option => option.song === cd).key)
+  assert.equal(manual.netease, wyCd)
+  assert.equal(likeLookup(withPlaybackSources(cd, manual.playback)), wyCd)
+  assert.equal(likeLookup(playing), wy)
+  assert.equal(getPlaybackSources(regular), undefined)
+})
+
+test('红心排除同一角色署名冲突的候选，再优先匹配时长，允许缺少单方署名', () => {
+  const tx = song('tx', 1)
+  const exact = song('wy', 2, { interval: tx.interval })
+  const near = song('wy', 3)
+  for (const [left, right] of [['作词：甲', '词：乙'], ['词曲：甲', '作曲：乙'], ['原唱：甲', '原唱：乙'], ['作者：甲', '作者：乙']]) {
+    const versions = new Map([[tx.id, { edition: left }], [exact.id, { versionHints: [right] }]])
+    assert.equal(groupSongs([tx, exact], versions).groups.size, 0)
+    assert.equal(page([tx, exact], versions), undefined, left)
+    assert.equal(page([tx, exact, near], versions), near)
+    assert.equal(page([tx, near], versions), near)
+  }
+  const versions = new Map([[tx.id, { edition: '作词：甲、乙' }], [exact.id, { versionHints: ['词:乙/甲'] }]])
+  assert.equal(page([tx, exact], versions), exact)
+})
+
+test('定向检索和复用同名缓存都按当前曲目的署名筛选红心', async() => {
+  const name = '同名歌曲'
+  let calls = 0
+  sdk.searchMusic = async() => {
+    calls++
+    return [{ list: [
+      hit('wy', 41, { name, interval: '03:53', versionHints: ['作词：甲'] }),
+      hit('wy', 42, { name, versionHints: ['作词：乙'] }),
+    ] }]
+  }
+  const lookup = author => {
+    const tx = song('tx', 1, { name })
+    return page([tx], new Map([[tx.id, { edition: '词：' + author }]]))
+  }
+  assert.equal((await findLikeMatch(lookup('乙'), new AbortController().signal)).id, 'wy_42')
+  assert.equal(lookup('甲').id, 'wy_41')
+  assert.equal(lookup('丙'), undefined)
+  assert.equal(calls, 1)
 })
 
 test('时长最多差五秒，精确时长优先，不猜测多个网易云 ID，原组对应关系优先', () => {

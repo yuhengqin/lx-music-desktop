@@ -175,6 +175,188 @@ test('信息不足或只有同平台候选时不折叠', () => {
   assert.equal(groupSongs([a, b, song('wy', 3, { interval: '05:30' })]).list.length, 2)
 })
 
+const evidence = (tracks, hq = 12042645, lossless = [49149340]) =>
+  new Map(tracks.map(t => [t.id, { recordingBytes: { hq, lossless } }]))
+
+test('不同专辑可依据两档原始字节数合并，舍入后的大小、时长或单一档位不足以认定同曲', () => {
+  const a = song('kg', 1)
+  const b = song('mg', 2, { album: '另一张精选集' })
+  const pair = [a, b]
+  for (const s of pair) s.meta._qualitys = { '320k': { size: '11.48 MiB' }, flac: { size: '46.87 MiB' } }
+  assert.equal(groupSongs(pair).groups.size, 0)
+  const info = evidence(pair)
+  info.get(b.id).recordingBytes = { hq: '12042645', lossless: ['49149340', '106736782'] }
+  assert.deepEqual(groupSongs(pair, info).groups.get(a.id), pair)
+  assert.deepEqual(groupSongs([b, a], info).groups.get(b.id), [b, a])
+  assert.equal(groupSongs([a, { ...b, interval: '05:02' }], info).groups.size, 0)
+  for (const recordingBytes of [
+    { hq: 12042646, lossless: [49149340] }, { hq: 12042645, lossless: [49149341] },
+    { hq: 12042645 }, { hq: 12042645, lossless: [null, 0] }, { hq: '12042645x', lossless: [49149340] },
+  ]) {
+    info.set(b.id, { recordingBytes })
+    assert.equal(groupSongs(pair, info).groups.size, 0)
+  }
+  for (const hq of [0, -1, null, '0', true, 2 ** 53]) {
+    assert.equal(groupSongs(pair, evidence(pair, hq)).groups.size, 0)
+  }
+})
+
+test('即使文件规格相同，也不跨歌手、合作名单、版本或冲突的词曲署名合并', () => {
+  const a = song('kg', 1)
+  const b = song('tx', 2, { album: '精选集' })
+  const info = evidence([a, b])
+  for (const change of [
+    { singer: '周深' }, { singer: '朴树、周深' }, { name: '平凡之路（伴奏）' },
+    ...['演唱会', '翻唱集锦', '2024 重制', 'Demo', 'Remix', '伴奏', '实体CD版', '3D环绕'].map(album => ({ album })),
+  ]) assert.equal(groupSongs([a, song('tx', 2, change)], info).groups.size, 0, JSON.stringify(change))
+  for (const hint of ['Live', '清唱', 'Acoustic', '重录版', 'DJ', '3D环绕']) {
+    info.get(b.id).versionHints = [hint]
+    assert.equal(groupSongs([a, b], info).groups.size, 0, hint)
+  }
+  for (const [left, right] of [['原唱：甲', '原唱: 乙'], ['作词：甲', '词:乙'], ['词曲：甲', '作曲：乙'], ['作者：甲', '作者：乙']]) {
+    info.get(a.id).versionHints = [left]
+    info.get(b.id).versionHints = [right]
+    assert.equal(groupSongs([a, b], info).groups.size, 0)
+    assert.equal(groupSongs([a, song('tx', 2), song('wy', 3)], info).groups.size, 0)
+  }
+})
+
+test('实体发行与同一期赛制名简写要求时长和两档大小一致，保留普通版和其他季、期、赛制', () => {
+  const track = (source, album, name = '平凡之路') => {
+    const s = song(source, 1, { album, name })
+    s.meta._qualitys = { '128k': { size: '4.59 MB' }, '320k': { size: '11.48 MiB' } }
+    return s
+  }
+  const a = track('kg', '猎户星座实体CD版')
+  const b = track('wy', '猎户星座 (实体专辑版)')
+  const digital = track('tx', '猎户星座')
+  assert.deepEqual(groupSongs([a, digital, b]).list, [a, digital])
+  assert.equal(groupSongs([a, { ...b, interval: '05:02' }]).groups.size, 0)
+  b.meta._qualitys['128k'].size = '4.60 MB'
+  assert.equal(groupSongs([a, b]).groups.size, 0)
+  const show = (source, album) => track(source, album, '平凡之路 (Live)')
+  const bare = show('wy', '歌手第四季 第九期')
+  const full = show('tx', '歌手第四季 第9期：踢馆赛')
+  const other = show('kg', '歌手第四季 第9期：排位赛')
+  assert.deepEqual(groupSongs([bare, full]).list, [bare])
+  assert.equal(groupSongs([full, bare, other]).groups.size, 0)
+  for (const album of ['歌手第三季 第9期', '歌手第四季 第10期', '歌手第四季 第9期：重唱']) {
+    assert.equal(groupSongs([full, show('kg', album)]).groups.size, 0)
+  }
+})
+
+test('同一场演出仅一边省略年份时核对原始字节，不能将年份或城市不同的演出合并', () => {
+  const show = (source, album) => song(source, 1, { name: '平凡之路 (Live)', album })
+  const a = show('kg', '歌手2017 歌王之战')
+  const b = show('tx', '歌手 歌王之战')
+  const c = show('wy', '歌手2018 歌王之战')
+  const info = evidence([a, b, c])
+  assert.equal(groupSongs([a, b]).groups.size, 0)
+  assert.equal(groupSongs([a, b], info).groups.size, 1)
+  assert.equal(groupSongs([a, c], info).groups.size, 0)
+  assert.equal(groupSongs([b, a, c], info).groups.size, 0)
+  assert.equal(groupSongs([show('kg', '巡演2017 上海站'), show('tx', '巡演 北京站')], info).groups.size, 0)
+  assert.equal(groupSongs([show('kg', ''), show('tx', '')], info).groups.size, 0)
+})
+
+test('跨专辑要求每对成员相符，同源歧义或仅部分成员吻合时保留原有同专辑分组', () => {
+  const a = song('kg', 1)
+  const b = song('tx', 2)
+  const c = song('mg', 3, { album: '精选集' })
+  const d = song('mg', 4, { album: '另一张精选集' })
+  const info = evidence([a, b, c, d])
+  assert.deepEqual(groupSongs([a, c, b], info).groups.get(a.id), [a, c, b])
+  assert.deepEqual(groupSongs([c, a, b, d], info).list, [c, a, d])
+  info.delete(b.id)
+  assert.deepEqual(groupSongs([c, a, b], info).list, [c, a])
+})
+
+const fileHash = '0123456789abcdef0123456789abcdef'
+const withHash = (track, quality = 'flac', hash = fileHash) => {
+  track.meta._qualitys[quality] = { hash, size: '46.87 MiB' }
+  return track
+}
+
+test('跨专辑匹配不拆散相差 10 秒的同专辑分组，也不把容差扩大到其他专辑', () => {
+  const regular = withHash(song('kg', 1))
+  const cd = withHash(song('kg', 2, { album: '猎户星座实体CD版' }))
+  const wy = song('wy', 3, { interval: '05:11' })
+  const { list, groups } = groupSongs([regular, cd, wy])
+  assert.deepEqual(list, [regular, cd])
+  assert.deepEqual(groups.get(regular.id), [regular, wy])
+})
+
+test('相同无损哈希合并普通发行与实体发行，仍可选回每条记录，电影原声带单独显示', () => {
+  const regular = withHash(song('kg', 1))
+  const cd = withHash(song('kg', 2, { album: '猎户星座实体CD版' }), 'flac', fileHash.toUpperCase())
+  const ost = withHash(song('kg', 3, { album: '后会无期 电影原声带' }), 'flac', '1' + fileHash.slice(1))
+  const wy = song('wy', 4, { interval: '05:02' })
+  const wyCd = song('wy', 5, { album: '猎户星座 (实体专辑版)' })
+  for (const s of [cd, wyCd]) {
+    s.meta._qualitys['128k'].size = '4.59 MiB'
+    s.meta._qualitys['320k'].size = '11.48 MiB'
+  }
+  const tracks = [wy, regular, cd, ost, wyCd]
+  const { list, groups } = groupSongs(tracks)
+  assert.deepEqual(list, [wy, ost])
+  const members = groups.get(wy.id)
+  assert.deepEqual(members, [wy, regular, cd, wyCd])
+  assert.deepEqual(groupSongs([cd, regular]).list, [cd])
+  for (const supported of [{}, { kg: ['flac'], wy: ['320k'] }]) {
+    const auto = resolveGroup(members, supported, 'flac')
+    assert.equal(auto.count, 2)
+    assert.equal(new Set(auto.choices.map(item => item.key)).size, 4)
+    for (const option of auto.choices) {
+      assert.equal(option.album, option.song.meta.albumName)
+      const chosen = resolveGroup(members, supported, 'flac', option.key)
+      assert.equal(chosen.selected.song, option.song)
+      assert.equal(chosen.netease, [cd, wyCd].includes(option.song) ? wyCd : wy)
+      assert.equal(chosen.playback[0].song, option.song)
+      assert.equal(chosen.playback.length, 2)
+      assert.notEqual(chosen.playback[1].song.source, option.song.source)
+    }
+  }
+})
+
+test('同档有损哈希可以识别同平台重复发行，不覆盖标题、歌手、版本或作者冲突', () => {
+  const track = (id, fields = {}) => withHash(song('kg', id, { album: '专辑' + id, ...fields }), '320k')
+  const a = track(1)
+  const b = track(2)
+  assert.deepEqual(groupSongs([a, b]).list, [a])
+  assert.equal(resolveGroup([a, b], {}, '320k').count, 1)
+  for (const fields of [{ singer: '周深' }, { singer: '朴树、周深' }, { interval: '05:02' },
+    { album: '猎户星座重制版' }, { album: '某音乐节现场' }, { album: '伴奏' }, { name: '平凡之路 (Live)' }]) {
+    assert.equal(groupSongs([a, track(2, fields)]).groups.size, 0, JSON.stringify(fields))
+  }
+  const versions = ['舒缓版', '翻唱版'].map((v, i) => track(i, { singer: '打扰一下乐团', name: '平凡之路 (' + v + ')' }))
+  assert.equal(groupSongs(versions).groups.size, 0)
+  const shows = [2017, 2019].map(year => track(year, { album: year + '跨年演唱会', name: '平凡之路 (Live)' }))
+  assert.equal(groupSongs(shows).groups.size, 0)
+  const hints = new Map([[a.id, { versionHints: ['作词：甲'] }], [b.id, { versionHints: ['作词：乙'] }]])
+  assert.equal(groupSongs([a, b], hints).groups.size, 0)
+  hints.set(b.id, { versionHints: ['清唱版'] })
+  assert.equal(groupSongs([a, b], hints).groups.size, 0)
+  withHash(a, 'flac', '1' + fileHash.slice(1))
+  withHash(b, 'flac', '2' + fileHash.slice(1))
+  assert.equal(groupSongs([a, b]).groups.size, 0)
+})
+
+test('哈希必须完整有效、音质相同、大小无冲突，不能通过多个音质链式合并', () => {
+  const track = (id, quality, hash) => withHash(song('kg', id, { album: '专辑' + id }), quality, hash)
+  for (const bad of [null, '', 'abc', '0'.repeat(32), 'f'.repeat(32), 'd41d8cd98f00b204e9800998ecf8427e', 'x'.repeat(32)]) {
+    assert.equal(groupSongs([track(1, 'flac', bad), track(2, 'flac', bad)]).groups.size, 0)
+  }
+  const a = track(1, 'flac')
+  const b = track(2, 'flac')
+  const c = track(3, '320k')
+  assert.equal(groupSongs([a, c]).groups.size, 0)
+  withHash(b, '320k')
+  assert.equal(groupSongs([a, b, c]).groups.size, 0)
+  assert.equal(groupSongs([c, a, b]).groups.size, 0)
+  b.meta._qualitys.flac.size = '40.12 MiB'
+  assert.equal(groupSongs([a, b]).groups.size, 0)
+})
+
 test('优先能播放且可用音质高的来源，同档偏好网易云，手选失效后自动恢复', () => {
   const kw = song('kw', 1, { qualities: ['flac24bit', 'flac', '128k'] })
   const wy = song('wy', 2)

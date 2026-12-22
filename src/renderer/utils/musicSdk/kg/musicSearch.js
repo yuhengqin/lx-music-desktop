@@ -52,6 +52,7 @@ export default {
       name: decodeName(`${rawData.OriSongName}${rawData.Suffix ? ` ${rawData.Suffix}` : ''}`),
       albumName: decodeName(rawData.AlbumName),
       versionHints: [rawData.SongName, rawData.Subtitle, rawData.Auxiliary, rawData.OriOtherName, rawData.OtherName],
+      recordingBytes: { hq: rawData.HQFileSize, lossless: [rawData.SQFileSize, rawData.ResFileSize] },
       albumId: rawData.AlbumID,
       songmid: rawData.Audioid,
       albumAudioId: rawData.MixSongID,

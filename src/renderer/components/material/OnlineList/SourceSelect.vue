@@ -9,9 +9,11 @@
       <option value="">
         {{ $t('search__auto_source') }} · {{ sourceName(group.automatic.song.source) }}
         {{ group.automatic.quality ? qualityName(group.automatic.quality) : '' }}
+        {{ group.automatic.album ? ' · ' + group.automatic.album : '' }}
       </option>
       <option v-for="option in group.choices" :key="option.key" :value="option.key">
         {{ sourceName(option.song.source) }} · {{ option.quality ? qualityName(option.quality) : $t('search__browse_only') }}
+        {{ option.album ? ' · ' + option.album : '' }}
       </option>
     </select>
   </label>
