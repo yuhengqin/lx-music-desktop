@@ -74,7 +74,11 @@
 
 登录后，播放栏、详情页、播放列表、在线列表、本地列表和已完成下载中的网易云歌曲共用红心按钮。点击时提交该曲目的网易云 ID 和目标状态，成功后同步各处图标和歌单。修改红心不重排已有队列，后续推荐继续传本人红心歌单 ID。「收藏」按钮统一使用带加号的收纳盒图标，点击后选择目标 LX 歌单。收藏快捷键和开放 API 直接操作 LX「我的收藏」。
 
-红心请求与取种、补充推荐使用独立的取消信号。写入期间防止重复提交，明确失败保留原状态。写入结果不明时只回读一次，确认前不再发送写请求。退出登录、登录失效或换号时清除红心视图和状态，旧响应不能覆盖新账号。单独刷新失败时保留同一账号已显示的歌曲。
+启动时并行读取本机红心缓存和校验账号。已保存登录的账号可以在离线重启后查看上次同步的红心和已获取的歌曲详情。只同步 ID 时按新顺序保留仍在歌单中的详情，未加载过的歌曲仍计入红心数。退出登录、确认登录失效或换号后清除原账号的缓存，旧响应不能覆盖新账号。
+
+断网时保留上次确认的状态，恢复联网后自动同步。系统仍报告在线时，账号校验或红心读取遇到网络错误会依次等待 2 秒、5 秒、15 秒、30 秒、1 分钟，此后每 5 分钟重试一次。HTTP 错误或响应解析失败最多重试 3 次。业务拒绝、登录失效和存储错误不触发定时重试。红心页可见时同步详情，其他页面只同步 ID。
+
+红心请求与取种、补充推荐使用独立的取消信号。写入期间防止重复提交，明确失败保留原状态。写入结果不明时主动回读，回读失败按上述规则重试。缓存状态在同步确认前只读，点亮和取消红心的写请求都不自动重发。
 
 ### 心动列表面板
 
@@ -138,8 +142,8 @@
 
 1. 主进程每页查 100 个歌单，只接受 `specialType === 5` 且创建者 UID 为当前用户的有效歌单。红心歌单 ID 只在当前账号下缓存。取种或推荐时如果歌单归属或类型不匹配、接口明确报告歌单失效，核对原账号、重新识别并重试一次。普通业务码 400 和红心写入不自动重试。
 2. 种子使用解包后的网易云歌曲 ID（`source === 'wy'` 对应的 `meta.songId`）。LX 内部的 `wy_…` 歌曲 ID、`love` 列表 ID、导入链接和普通自建歌单 ID 均不直接传给 `playlistId` 或 `songId`。
-3. [专用 IPC](../src/main/modules/winMain/rendererEvent/netease.ts)校验主窗口、主框架和页面来源。[命令类型](../src/common/types/heartMode.d.ts)限定 `status`、`refresh`、`create`、`poll`、`cancel`、`logout`、`seed`、`recommend`、`likes`、`setLike`。服务校验 ID、游标及重试标志，红心读写还需匹配当前账号版本。调用方不能指定 URL，服务不返回原始凭据或响应头。
-4. [session.ts](../src/main/modules/netease/session.ts) 用 Electron 异步 `safeStorage` 加密用户数据目录下的 `netease.session`，与设置、备份和列表数据分开。读取 `decryptStringAsync()` 的 `result`，遇到 `shouldReEncrypt` 则重新加密。加密不可用或 Linux 后端为 `basic_text`、`unknown` 时，新登录只在内存保留。无法解密已有凭据时提示存储错误。
+3. [专用 IPC](../src/main/modules/winMain/rendererEvent/netease.ts)校验主窗口、主框架和页面来源。[命令类型](../src/common/types/heartMode.d.ts)限定 `status`、`refresh`、`create`、`poll`、`cancel`、`logout`、`seed`、`recommend`、`cachedLikes`、`likes`、`setLike`。服务校验 ID、游标及重试标志，云端红心读写还需匹配当前账号版本。`cachedLikes` 只读取本机缓存，不授予登录状态。调用方不能指定 URL，服务不返回原始凭据或响应头。
+4. [session.ts](../src/main/modules/netease/session.ts) 用 Electron 异步 `safeStorage` 加密用户数据目录下的 `netease.session`，与设置、备份和列表数据分开。读取 `decryptStringAsync()` 的 `result`，遇到 `shouldReEncrypt` 则重新加密。加密不可用或 Linux 后端为 `basic_text`、`unknown` 时，新登录只在内存保留。无法解密已有凭据时提示存储错误。红心 ID 与精简的歌曲详情单独加密写入 `netease.session.likes`，绑定当前登录文件和已验证账号的稳定标识。损坏的缓存会被忽略，下次同步成功后重新生成。
 5. 登录凭据、二维码内容和原始账号响应不进入路由、日志、同步数据或自定义音源。新账号模块不复用原有歌单链接中的凭据拼接方式，也不将凭据交给现有的 [HTTP 批量请求入口](../src/renderer/utils/musicSdk/wy/utils/index.js)。
 6. 登录自然过期时停止补充，保留当前队列。使用红心随机种子首次推荐时若登录过期，重新扫码后从新账号重新取种。主动退出登录会取消请求、清空推荐和心动历史并尝试删除密文。原列表恢复位置保留至下一次切歌。删除失败时以 `clearPending` 标记未清除状态，本进程拒绝恢复旧凭据，同时尝试写入 `netease.session.logout` 标记。如果连标记也无法写入，跨重启保护无法保证，须在重启前点击右上角的「网易云音乐」，选择「重试清除」。
 
@@ -427,14 +431,14 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | --- | --- |
 | [auth.test.cjs](../tests/heart-mode/auth.test.cjs) | 头像地址校验、二维码、响应 Cookie、轮询取消与迟到、歌单归属、凭据保存与重加密、退出失败和重试 |
 | [recommendation.test.cjs](../tests/heart-mode/recommendation.test.cjs) | 取种游标、请求参数、补全乱序与部分失败、歌单外种子、失效重试、红心读写及账号隔离 |
-| [likes.test.cjs](../tests/heart-mode/likes.test.cjs) | 按需加载红心、下载项解包、超时回读、重复提交、迟到响应及换号清理 |
+| [likes.test.cjs](../tests/heart-mode/likes.test.cjs) | 按需加载红心、离线恢复、退避重试、下载项解包、超时回读、重复提交、迟到响应及换号清理 |
 | [normalization.test.cjs](../tests/heart-mode/normalization.test.cjs) | 下载项解包、云盘、权限缺项、重复与不喜欢过滤、网易云定向匹配和云搜索补查，原搜索、歌单和歌词 SDK |
 | [queue.test.cjs](../tests/heart-mode/queue.test.cjs) | 两类种子、历史游标、待提交歌曲、重复事件、跳过和预览 |
 | [refill.test.cjs](../tests/heart-mode/refill.test.cjs) | 有效余量、并发合并、两次上限、重复结果、换批失败及取消 |
 | [playback.test.cjs](../tests/heart-mode/playback.test.cjs) | 跨平台选种、匹配期间切歌、红心随机选种与原曲续播、五种模式和切换竞争、插播回退、设备与停止状态、重排与删除、迟到事件、退出预览、换批与曲尾等待、扫码换号、不喜欢过滤、三类错误及定时停止 |
 | [audio.test.cjs](../tests/heart-mode/audio.test.cjs) | 设备继承、失败重试、切换与迟到请求、下载文件 URL 和换源 |
 | [cover.test.cjs](../tests/heart-mode/cover.test.cjs) | 400,000 和 400,001 字节边界、特殊文件名、跨目录同名音频的不同大封面、同名 JPG 与 PNG、无封面 |
-| [electron.cjs](../tests/heart-mode/electron.cjs) | 酷我曲目匹配、无匹配时保持暂停、曲尾接入推荐、顶栏账号与两种窗口按钮布局、键盘和焦点、长昵称和头像降级、红心歌单同步和播放、本地收藏隔离、同账号断点续播、换号回到普通播放、队列添加后持久化、开放 API、系统停止后恢复、空播及活跃会话重新选种时换号、曲尾退出与换批、两种播放来源的下载大封面 |
+| [electron.cjs](../tests/heart-mode/electron.cjs) | 酷我曲目匹配、无匹配时保持暂停、曲尾接入推荐、顶栏账号与两种窗口按钮布局、键盘和焦点、长昵称和头像降级、红心歌单同步和播放、断网重启与恢复联网、本地收藏隔离、同账号断点续播、换号回到普通播放、队列添加后持久化、开放 API、系统停止后恢复、空播及活跃会话重新选种时换号、曲尾退出与换批、两种播放来源的下载大封面 |
 
 [playback.test.cjs](../tests/heart-mode/playback.test.cjs) 对以下两组场景检查事件顺序和播放状态。
 

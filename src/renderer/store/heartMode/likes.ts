@@ -2,7 +2,7 @@ import type { Command, HeartError, Reply } from '@common/types/heartMode'
 import { computed, ref, shallowRef, toRaw, watch } from '@common/utils/vueTools'
 import { netease } from '@renderer/utils/ipc'
 import { convertTracks, seedId, unwrapMusicInfo, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
-import { account, accountError } from './account'
+import { account, accountBusy, accountError, checkAccount, loginOpen } from './account'
 
 // 只用作「我的列表」的页面标识，不创建 LX 本地歌单。
 export const LIKES_VIEW = 'netease-likes'
@@ -12,9 +12,38 @@ export const likedSongs = shallowRef<LX.Music.MusicInfoOnline[]>()
 export const likesError = ref<HeartError>()
 export const loadingLikes = ref(false)
 export const savingLike = ref<string>()
+export const offline = ref(!(globalThis.navigator?.onLine ?? true))
 const owner = computed(() => account.value.ready ? account.value.revision : undefined)
+const needsSync = ref(false)
+export const cachedLikes = computed(() => !!likedIds.value && (needsSync.value || offline.value || !owner.value))
+let snapshotOwner: string | undefined
 let generation = 0
 let reloadAfterSave = false
+
+const applyLikes = (ids: string[], tracks?: Reply['tracks']) => {
+  likedIds.value = new Set(ids)
+  // 不喜欢规则只过滤推荐，不能隐藏用户在网易云点过红心的歌曲。
+  if (tracks) likedSongs.value = convertTracks(tracks).map(track => track.musicInfo)
+  else if (likedSongs.value) {
+    const songs = new Map(likedSongs.value.map(song => [seedId(song), song]))
+    likedSongs.value = ids.flatMap(id => songs.get(id) ?? [])
+  }
+}
+
+// 账号校验可能需要等到网络超时。只读缓存不参与登录判断，也不覆盖已同步的结果。
+export const restoreLikes = async() => {
+  const initial = account.value
+  const { cachedLikes: saved } = await netease({ op: 'cachedLikes' }).catch((): Reply => {
+    console.warn('无法恢复网易云红心缓存，将从云端重新同步')
+    return { account: account.value, error: 'storage' }
+  })
+  if (!saved || likedIds.value || account.value.clearPending) return
+  if (account.value.revision && saved.owner !== account.value.resumeKey) return
+  if (!account.value.persistent && (account.value !== initial || account.value.revision || accountError.value)) return
+  snapshotOwner = saved.owner
+  needsSync.value = true
+  applyLikes(saved.likedIds, saved.tracks)
+}
 
 // 红心请求独立于心动模式的取消序号。只有登录态或歌单失效时才回传账号变化。
 const request = async(command: Extract<Command, { op: 'likes' | 'setLike' }>, token: number) => {
@@ -29,7 +58,7 @@ const request = async(command: Extract<Command, { op: 'likes' | 'setLike' }>, to
 }
 
 export const loadLikes = async() => {
-  if (!owner.value) return
+  if (!owner.value || offline.value) return
   if (savingLike.value) {
     reloadAfterSave = true
     return
@@ -43,31 +72,98 @@ export const loadLikes = async() => {
     if (!result || token !== generation) return
     if (result.error || !result.likedIds || (details && !result.tracks)) {
       likesError.value = result.error && result.error !== 'cancel' ? result.error : 'invalid'
+      needsSync.value = true
       return
     }
-    likedIds.value = new Set(result.likedIds)
-    // 不喜欢规则只过滤推荐，不能隐藏用户在网易云点过红心的歌曲。
-    likedSongs.value = result.tracks && convertTracks(result.tracks).map(track => track.musicInfo)
+    snapshotOwner = account.value.resumeKey
+    applyLikes(result.likedIds, result.tracks)
+    needsSync.value = offline.value
   } finally {
     if (token === generation) loadingLikes.value = false
   }
 }
 
-export const watchLikes = () => watch(owner, revision => {
-  generation++
-  reloadAfterSave = false
-  likedIds.value = undefined
-  likedSongs.value = undefined
-  likesError.value = undefined
-  savingLike.value = undefined
-  loadingLikes.value = false
-  if (revision) void loadLikes()
-}, { immediate: true, flush: 'sync' })
+const retryDelays = [2000, 5000, 15000, 30000, 60000, 300000]
+export const watchLikes = () => {
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let failures = 0
+  let reconnectPending = false
+  const stopOwner = watch(account, (current, previous) => {
+    // 账号请求也会返回相同的账号信息。初次校验确认未登录时版本仍为 0，必须清掉预读缓存。
+    if (previous && current.ready === previous.ready && current.revision === previous.revision &&
+        current.resumeKey === previous.resumeKey && (current.ready || current.persistent)) return
+    generation++
+    failures = 0
+    reconnectPending = false
+    reloadAfterSave = false
+    if (!snapshotOwner || (current.resumeKey ? current.resumeKey !== snapshotOwner : !current.persistent)) {
+      snapshotOwner = undefined
+      likedIds.value = undefined
+      likedSongs.value = undefined
+    }
+    needsSync.value = !!likedIds.value
+    likesError.value = undefined
+    savingLike.value = undefined
+    loadingLikes.value = false
+    if (current.ready) void loadLikes()
+  }, { immediate: true, flush: 'sync' })
+
+  const sync = () => {
+    if (offline.value || loginOpen.value || accountBusy.value) return
+    if (owner.value) void loadLikes()
+    else if (account.value.persistent || account.value.nickname != null) void checkAccount(true)
+  }
+  const disconnected = () => {
+    offline.value = true
+    needsSync.value = true
+    clearTimeout(retry)
+  }
+  const connected = () => {
+    if (!offline.value && loadingLikes.value) return
+    offline.value = false
+    failures = 0
+    clearTimeout(retry)
+    reconnectPending = loginOpen.value || accountBusy.value
+    if (!reconnectPending) sync()
+  }
+  const stopRetry = watch([owner, accountBusy, accountError, loginOpen, offline, loadingLikes, savingLike, likesError], () => {
+    clearTimeout(retry)
+    if (offline.value || loginOpen.value || accountBusy.value || loadingLikes.value || savingLike.value) return
+    if (reconnectPending) {
+      reconnectPending = false
+      sync()
+      return
+    }
+    const error = owner.value ? likesError.value : accountError.value
+    if (!error || !['network', 'http', 'invalid'].includes(error) ||
+        (!owner.value && !account.value.persistent && account.value.nickname == null)) {
+      failures = 0
+      return
+    }
+    // 系统可能一直报告在线。网络中断时逐渐降频，协议/响应异常只做有限重试。
+    if (error !== 'network' && failures >= 3) return
+    retry = setTimeout(sync, retryDelays[Math.min(failures++, retryDelays.length - 1)])
+  }, { immediate: true })
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', connected)
+    window.addEventListener('offline', disconnected)
+  }
+  return () => {
+    stopOwner()
+    stopRetry()
+    clearTimeout(retry)
+    generation++
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', connected)
+      window.removeEventListener('offline', disconnected)
+    }
+  }
+}
 
 export const toggleLike = async(music: Music): Promise<HeartError | 'unconfirmed' | undefined> => {
   const song = toRaw(unwrapMusicInfo(music))
   const id = seedId(song)
-  if (!owner.value || !id || song.source !== 'wy' || savingLike.value || loadingLikes.value || !likedIds.value) return
+  if (!owner.value || !id || song.source !== 'wy' || savingLike.value || loadingLikes.value || !likedIds.value || cachedLikes.value) return
   const like = !likedIds.value.has(id)
   const token = ++generation
   savingLike.value = id
@@ -75,9 +171,9 @@ export const toggleLike = async(music: Music): Promise<HeartError | 'unconfirmed
     const result = await request({ op: 'setLike', revision: owner.value, id, like }, token)
     if (!result) return
     if (result.error) {
-      // 响应丢失时服务端可能已经写入。只重新读取一次，绝不自动重发写操作。
+      // 响应丢失时服务端可能已经写入。保留上次确认的状态，只回读，绝不自动重发写操作。
       if (['network', 'http', 'invalid'].includes(result.error) && token === generation) {
-        likedIds.value = undefined
+        needsSync.value = true
         reloadAfterSave = true
         return 'unconfirmed'
       }

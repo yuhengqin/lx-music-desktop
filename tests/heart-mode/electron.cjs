@@ -9,7 +9,7 @@ if (!process.versions.electron) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
   try {
     const profiles = new Map()
-    for (const pass of ['match', 'likes', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'queue-restart', 'start', 'restart']) {
+    for (const pass of ['match', 'likes', 'cache-start', 'cache-offline', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'queue-restart', 'start', 'restart']) {
       const group = pass === 'restart' ? 'start' : pass.split('-')[0]
       if (!profiles.has(group)) profiles.set(group, fs.mkdtempSync(path.join(root, 'lx-heart-')))
       const dir = profiles.get(group)
@@ -36,19 +36,21 @@ if (!process.versions.electron) {
   const resume = process.argv.at(-1).startsWith('resume-') ? process.argv.at(-1) : ''
   const checking = resume === 'resume-paused' ? Promise.withResolvers() : null
   const credentialPath = path.join(dir, 'netease.session')
+  const cacheTest = process.argv.at(-1).startsWith('cache-')
   // 重启时模拟本地已有会话，始终与系统钥匙串隔离。
-  safeStorage.isAsyncEncryptionAvailable = async() => !!(restart || resume) && fs.existsSync(credentialPath)
-  if (restart || resume) {
-    fs.writeFileSync(credentialPath, 'test-only')
+  safeStorage.isAsyncEncryptionAvailable = async() => !!(restart || resume || cacheTest) && fs.existsSync(credentialPath)
+  if (restart || resume || cacheTest) {
+    if (!process.argv.includes('cache-offline')) fs.writeFileSync(credentialPath, JSON.stringify({ MUSIC_U: 'sample' }))
     safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret'
-    safeStorage.decryptStringAsync = async() => ({ result: JSON.stringify({ MUSIC_U: 'sample' }), shouldReEncrypt: false })
+    safeStorage.encryptStringAsync = async text => Buffer.from(text)
+    safeStorage.decryptStringAsync = async bytes => ({ result: bytes.toString(), shouldReEncrypt: false })
   }
   const { MockAgent, setGlobalDispatcher } = require('undici')
   const mock = new MockAgent()
   mock.disableNetConnect()
   setGlobalDispatcher(mock)
   let batch = 0
-  let fail = restart ? 'liked' : ''
+  let fail = restart ? 'liked' : process.argv.includes('cache-offline') ? 'offline' : ''
   let scans = 0
   let uid = resume === 'resume-other' ? 9 : 8
   let nickname = 'LX Test'
@@ -74,7 +76,10 @@ if (!process.versions.electron) {
   api('/eapi/login/qrcode/unikey', () => ({ unikey: 'test-only' }))
   api('/eapi/login/qrcode/client/login', () => ({ code: ++scans === 1 ? 802 : 803 }), { 'set-cookie': ['MUSIC_U=sample; Path=/'] })
   const likedSong = () => song(uid === 8 ? 1 : 2)
-  api('/weapi/nuser/account/get', () => ({ profile: { nickname, userId: uid, avatarUrl: avatar } }))
+  api('/weapi/nuser/account/get', () => {
+    if (cacheTest && fail === 'offline') throw new Error('offline')
+    return { profile: { nickname, userId: uid, avatarUrl: avatar } }
+  })
   api('/weapi/user/playlist', () => ({ playlist: fail === 'liked' ? [] : [{ specialType: 5, creator: { userId: uid }, id: uid + 10 }] }))
   let likes
   const writes = []
@@ -306,7 +311,7 @@ if (!process.versions.electron) {
       return point
     }
     if (process.argv.includes('match')) return checkMatch({ js, wait, open, openQueue })
-    if (process.argv.includes('likes')) {
+    if (process.argv.includes('likes') || cacheTest) {
       likes = [1]
       await js(`
         window.likedView = () => document.querySelector('#my-list section[aria-label="网易云红心"]')
@@ -316,6 +321,29 @@ if (!process.versions.electron) {
         document.querySelector('#my-list button[aria-label="网易云红心"]').focus()
       `)
       keyboard('Enter')
+      if (cacheTest) {
+        await wait('cloudRows().length === 1 && cloudRows()[0].querySelector("[data-netease-like]")?.ariaPressed === "true"')
+        assert.ok(fs.existsSync(credentialPath + '.likes'))
+        if (process.argv.includes('cache-start')) return
+        await wait('likedView().innerText.includes(i18n.t("likes_cached"))')
+        await js('window.dispatchEvent(new Event("offline")); cloudRows()[0].querySelector("[data-netease-like]").focus()')
+        keyboard('Space')
+        assert.equal(await js('document.activeElement.ariaDisabled'), 'true')
+        await capture(wc, 'offline-likes')
+        fail = ''
+        likes = [3, 5]
+        await js('window.dispatchEvent(new Event("online"))')
+        await wait('cloudRows().length === 2 && cloudRows()[0].innerText.includes("测试歌曲 3") && !likedView().innerText.includes(i18n.t("likes_cached"))')
+        assert.equal(await js('cloudRows()[0].querySelector("[data-netease-like]").ariaDisabled'), 'false')
+        assert.equal(writes.length, 0)
+        await capture(wc, 'reconnected-likes')
+        await js('accountButton().click()')
+        await wait('findText("退出登录")')
+        await js('findText("退出登录").click()')
+        await wait('!cloudRows().length && likedView().innerText.includes("登录网易云音乐")')
+        assert.equal(fs.existsSync(credentialPath + '.likes'), false)
+        return
+      }
       await wait('likedView()?.innerText.includes("登录网易云音乐")')
       await js('likedView().querySelector("header button").click()')
       await wait('cloudRows().length === 1 && !document.querySelector("[role=dialog]")', 11000)

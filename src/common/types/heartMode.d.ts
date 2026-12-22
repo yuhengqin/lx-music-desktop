@@ -28,14 +28,20 @@ export interface RawTrack {
   alg?: string
   songInfo: Song
 }
+export interface LikesSnapshot {
+  owner: string
+  likedIds: string[]
+  tracks?: RawTrack[]
+}
 export type Command =
-  | { op: 'status' | 'refresh' | 'logout' | 'create' | 'poll' | 'cancel' }
+  | { op: 'status' | 'refresh' | 'logout' | 'create' | 'poll' | 'cancel' | 'cachedLikes' }
   | { op: 'seed', cursor?: number }
   | { op: 'recommend', id: string, lastAttempt?: boolean }
   | { op: 'likes', revision: number, details: boolean }
   | { op: 'setLike', revision: number, id: string, like: boolean }
 export interface Reply {
   account: Account
+  cachedLikes?: LikesSnapshot
   error?: HeartError
   qr?: string
   code?: 800 | 801 | 802 | 803

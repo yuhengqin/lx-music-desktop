@@ -1,8 +1,8 @@
 <template>
   <button
-    v-if="account.ready && id" type="button" :class="[$style.like, { [$style.compact]: compact }]"
+    v-if="(account.ready || cachedLikes) && id" type="button" :class="[$style.like, { [$style.compact]: compact }]"
     data-netease-like :aria-pressed="liked" :aria-label="label" data-tip :aria-description="unwrapMusicInfo(music).name"
-    :aria-busy="busy" :aria-disabled="loadingLikes || !!savingLike"
+    :aria-busy="busy" :aria-disabled="disabled"
     @click.stop="toggle" @dblclick.stop @keydown.enter.stop.prevent="toggle" @keydown.space.stop.prevent="toggle" @keyup.space.stop
   >
     <svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
@@ -18,7 +18,7 @@
 <script setup>
 import { computed } from '@common/utils/vueTools'
 import { account } from '@renderer/store/heartMode/account'
-import { likedIds, likesError, loadingLikes, loadLikes, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
+import { cachedLikes, likedIds, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
 import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
@@ -28,10 +28,16 @@ const t = useI18n()
 const id = computed(() => seedId(props.music))
 const liked = computed(() => likedIds.value?.has(id.value))
 const busy = computed(() => loadingLikes.value || savingLike.value === id.value)
-const label = computed(() => t(busy.value ? 'likes_syncing' : liked.value == null ? 'likes_refresh' : liked.value ? 'likes_remove' : 'likes_add'))
+const disabled = computed(() => offline.value || !account.value.ready || loadingLikes.value || !!savingLike.value)
+const label = computed(() => {
+  if (offline.value || !account.value.ready) return t(cachedLikes.value ? 'likes_cached' : 'likes_offline')
+  if (busy.value) return t('likes_syncing')
+  if (liked.value == null || cachedLikes.value) return t('likes_refresh')
+  return t(liked.value ? 'likes_remove' : 'likes_add')
+})
 const toggle = async event => {
-  if (event.repeat || event.detail > 1 || loadingLikes.value || savingLike.value) return
-  if (!likedIds.value) {
+  if (event.repeat || event.detail > 1 || disabled.value) return
+  if (!likedIds.value || cachedLikes.value) {
     await loadLikes()
     if (likesError.value) void dialog(t('heart_' + likesError.value))
     return
@@ -64,7 +70,7 @@ button.like[data-netease-like] {
   &[aria-pressed=true] { color: #e44458; opacity: 1; }
   &:hover, &:focus-visible { opacity: 1; background: var(--color-primary-alpha-900); }
   &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
-  &[aria-disabled=true] { cursor: progress; }
-  &[aria-busy=true] { opacity: .5; }
+  &[aria-disabled=true] { cursor: default; }
+  &[aria-busy=true] { cursor: progress; opacity: .5; }
 }
 </style>

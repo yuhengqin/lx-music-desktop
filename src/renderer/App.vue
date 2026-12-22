@@ -20,14 +20,15 @@
 
 <script setup>
 import NeteaseLoginModal from './components/common/NeteaseLoginModal.vue'
-import { onMounted } from '@common/utils/vueTools'
+import { onBeforeUnmount, onMounted } from '@common/utils/vueTools'
 // import BubbleCursor from '@common/utils/effects/cursor-effects/bubbleCursor'
 // import '@common/utils/effects/snow.min'
 import useApp from '@renderer/core/useApp'
-import { watchLikes } from '@renderer/store/heartMode/likes'
+import { restoreLikes, watchLikes } from '@renderer/store/heartMode/likes'
 
 useApp()
-watchLikes()
+onBeforeUnmount(watchLikes())
+void restoreLikes()
 
 onMounted(() => {
   document.getElementById('root').style.display = 'block'

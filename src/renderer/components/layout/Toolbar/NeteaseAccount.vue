@@ -38,7 +38,7 @@
         <base-btn v-if="account.clearPending" min :disabled="busy" @click="signOut">{{ $t('heart_retryClear') }}</base-btn>
         <template v-else>
           <base-btn v-if="!account.ready && (signedIn || error)" min :disabled="busy" @click="refresh">{{ $t('heart_refresh') }}</base-btn>
-          <base-btn v-if="signedIn || error === 'storage'" min :disabled="busy" @click="signOut">{{ $t('heart_logout') }}</base-btn>
+          <base-btn v-if="signedIn || account.persistent || error === 'storage'" min :disabled="busy" @click="signOut">{{ $t('heart_logout') }}</base-btn>
         </template>
       </div>
     </section>

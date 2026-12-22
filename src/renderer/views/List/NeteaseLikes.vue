@@ -3,11 +3,11 @@
     <header :class="$style.header" @keydown.space.stop @keyup.space.stop @keydown.enter.stop>
       <h2>{{ $t('likes_title') }}<span v-if="likedIds"> · {{ likedIds.size }}</span></h2>
       <template v-if="account.ready">
-        <base-btn min :disabled="loadingLikes || !!savingLike" @click="loadLikes">{{ $t('likes_refresh') }}</base-btn>
+        <base-btn min :disabled="offline || loadingLikes || !!savingLike" @click="loadLikes">{{ $t('likes_refresh') }}</base-btn>
         <base-btn min :disabled="!likedSongs?.length" @click="play(0)">{{ $t('likes_play') }}</base-btn>
         <base-btn min :disabled="!likedSongs?.length || preparing" @click="startHeart(null)">{{ $t('heart_play') }}</base-btn>
       </template>
-      <base-btn v-else-if="account.nickname != null || accountError === 'network'" min :disabled="accountBusy" @click="checkAccount(true)">
+      <base-btn v-else-if="cachedLikes || account.persistent || account.nickname != null || accountError === 'network'" min :disabled="offline || accountBusy" @click="checkAccount(true)">
         {{ $t('heart_refresh') }}
       </base-btn>
       <base-btn v-else min :disabled="accountBusy" @click="openLogin">{{ $t('heart_signIn') }}</base-btn>
@@ -25,7 +25,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from '@common/utils/vueTool
 import { LIST_IDS } from '@common/constants'
 import { useI18n } from '@renderer/plugins/i18n'
 import { account, accountBusy, accountError, checkAccount, openLogin } from '@renderer/store/heartMode/account'
-import { likedIds, likedSongs, likesError, LIKES_VIEW, loadingLikes, loadLikes, savingLike, viewingLikes } from '@renderer/store/heartMode/likes'
+import { cachedLikes, likedIds, likedSongs, likesError, LIKES_VIEW, loadingLikes, loadLikes, offline, savingLike, viewingLikes } from '@renderer/store/heartMode/likes'
 import { preparing } from '@renderer/store/heartMode/state'
 import { startHeart } from '@renderer/core/player/heartMode'
 import { playList } from '@renderer/core/player/action'
@@ -44,12 +44,14 @@ onMounted(() => {
 onBeforeUnmount(() => { viewingLikes.value = false })
 
 useRefreshHandler({
-  can: () => account.value.ready,
+  can: () => account.value.ready && !offline.value,
   busy: () => loadingLikes.value || !!savingLike.value || accountBusy.value,
   run: async() => { await loadLikes() },
 })
 
 const status = computed(() => {
+  if (cachedLikes.value && (offline.value || (likesError.value ?? accountError.value) === 'network')) return t('likes_cached')
+  if (offline.value && (account.value.ready || account.value.persistent)) return t('likes_offline')
   if (accountBusy.value || loadingLikes.value || savingLike.value) return t('likes_syncing')
   if (!account.value.ready) {
     if (accountError.value && accountError.value !== 'cancel') return t('heart_' + accountError.value)
@@ -62,7 +64,7 @@ const status = computed(() => {
 
 const play = async index => {
   const songs = likedSongs.value
-  if (!songs?.[index]) return
+  if (!account.value.ready || !songs?.[index]) return
   const revision = account.value.revision
   await setTempList(LIKES_VIEW, [...songs])
   if (account.value.ready && account.value.revision === revision) playList(LIST_IDS.TEMP, index)

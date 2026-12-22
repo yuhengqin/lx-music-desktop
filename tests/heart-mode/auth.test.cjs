@@ -236,3 +236,94 @@ test('扫码未返回登录凭据或新授权无效时不清除原账号', async
     assert.equal(cleared, 0)
   }
 })
+
+test('红心缓存只接受当前持久登录，保留按序详情与已确认的增删，损坏或换号可恢复', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heart-cache-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  const file = path.join(dir, 'test')
+  const cache = file + '.likes'
+  const storage = {
+    isAsyncEncryptionAvailable: async() => true,
+    encryptStringAsync: async value => Buffer.from(value).reverse(),
+    decryptStringAsync: async bytes => ({ result: bytes.reverse().toString(), shouldReEncrypt: false }),
+  }
+  const session = sessionFile(file, storage, 'darwin')
+  const signal = new AbortController().signal
+  await session.save(extract(headers), signal)
+  let ids = [5, 4]
+  let failed = false
+  let owner = 9
+  t.mock.method(http, 'request', async url => {
+    if (failed) throw new Error('offline')
+    const body = url.endsWith('account/get') ? { profile: { nickname: 'Test', userId: owner } }
+      : url.endsWith('/playlist') ? { playlist: [{ id: 8, creator: { userId: owner }, specialType: 5 }] }
+        : url.endsWith('playlist/detail') ? { playlist: {
+          id: 8, creator: { userId: owner }, specialType: 5, trackIds: ids.map(id => ({ id })),
+          tracks: ids.map(id => ({ id, name: 'Song ' + id, dt: 3000, privilege: { id, maxbr: 0 } })),
+        } } : {}
+    return { statusCode: 200, headers: {}, raw: Buffer.from(JSON.stringify({ code: 200, ...body })) }
+  })
+  const service = createService(session)
+  const restore = () => createService(sessionFile(file, storage, 'darwin'))({ op: 'cachedLikes' }).then(r => r.cachedLikes)
+  const { account } = await service({ op: 'status' })
+  const read = details => service({ op: 'likes', revision: 1, details })
+  const change = (id, like) => service({ op: 'setLike', revision: 1, id, like })
+  assert.equal((await read(true)).error, undefined)
+  assert.equal(fs.readFileSync(cache).includes('Song 5'), false)
+  const first = await restore()
+  assert.equal(first.owner, account.resumeKey)
+  assert.deepEqual(first.likedIds, ['5', '4'])
+  assert.equal(first.tracks[0].songInfo.name, 'Song 5')
+  ids = [4, 5, 6]
+  await read(false)
+  assert.deepEqual((await restore()).tracks.map(t => t.id), ['4', '5'])
+  assert.equal((await change('4', false)).error, undefined)
+  assert.equal((await change('3', true)).error, undefined)
+  failed = true
+  assert.equal((await change('5', false)).error, 'network')
+  assert.equal((await read(false)).error, 'network')
+  const saved = await restore()
+  assert.deepEqual(saved.likedIds, ['3', '5', '6'])
+  assert.deepEqual(saved.tracks.map(t => t.id), ['5'])
+  fs.writeFileSync(file + '.logout', '')
+  assert.equal(await restore(), undefined)
+  fs.rmSync(file + '.logout')
+  const original = fs.readFileSync(file)
+  fs.writeFileSync(file, 'different session')
+  assert.equal(await restore(), undefined)
+  fs.writeFileSync(file, original)
+  fs.writeFileSync(cache, 'bad cache')
+  assert.equal(await restore(), undefined)
+  assert.equal((await session.load(signal)).persistent, true)
+  failed = false
+  ids = []
+  assert.equal((await read(true)).error, undefined)
+  assert.deepEqual((await restore()).likedIds, [])
+  owner++
+  await service({ op: 'refresh' })
+  assert.equal(await restore(), undefined)
+  assert.equal(fs.existsSync(cache), false)
+})
+
+test('加密期间退出登录，迟到的红心缓存不能写回', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heart-cache-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  const file = path.join(dir, 'test')
+  fs.writeFileSync(file, JSON.stringify(extract(headers)))
+  const pending = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const session = sessionFile(file, {
+    isAsyncEncryptionAvailable: async() => true,
+    decryptStringAsync: async bytes => ({ result: bytes.toString(), shouldReEncrypt: false }),
+    encryptStringAsync: async() => { entered.resolve(); return pending.promise },
+  }, 'darwin')
+  const controller = new AbortController()
+  await session.load(controller.signal)
+  const saving = session.saveLikes({ owner: 'a'.repeat(64), likedIds: ['1'] }, controller.signal)
+  await entered.promise
+  controller.abort()
+  session.clear()
+  pending.resolve(Buffer.from('late'))
+  await saving
+  assert.deepEqual(fs.readdirSync(dir), [])
+})

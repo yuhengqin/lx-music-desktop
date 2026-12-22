@@ -38,6 +38,8 @@
   "likes_remove": "Unlike on NetEase",
   "likes_refresh": "Refresh likes",
   "likes_syncing": "Syncing NetEase likes…",
+  "likes_cached": "Showing your last synced likes. They’ll update when you reconnect.",
+  "likes_offline": "You’re offline. Likes will sync when you reconnect.",
   "likes_login": "Sign in to NetEase to see and manage your liked songs.",
   "likes_empty": "Tap the heart next to a NetEase song to add it here.",
   "likes_unconfirmed": "NetEase did not confirm the change. Check the heart before trying again.",

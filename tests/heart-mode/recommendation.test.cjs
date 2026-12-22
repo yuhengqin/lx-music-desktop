@@ -50,7 +50,7 @@ test('HTTP、业务码、格式异常、空结果与部分失败', async() => {
 })
 
 const mockService = async(t, handle) => {
-  const service = createService({ load: async() => ({ cookies: auth, persistent: true }), clear() {} })
+  const service = createService({ load: async() => ({ cookies: auth, persistent: true }), clear() {}, async saveLikes() {} })
   t.mock.method(crypto, 'eapi', (url, p) => p)
   t.mock.method(crypto, 'weapi', p => p)
   t.mock.method(http, 'request', async(url, opts) => {

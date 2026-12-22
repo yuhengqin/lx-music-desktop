@@ -38,6 +38,8 @@
   "likes_remove": "取消網易雲喜歡",
   "likes_refresh": "重新整理紅心",
   "likes_syncing": "正在同步網易雲紅心…",
+  "likes_cached": "顯示上次同步的紅心，連線恢復後會自動更新",
+  "likes_offline": "網路已中斷，恢復連線後會自動同步紅心",
   "likes_login": "登入網易雲音樂，查看和管理紅心歌曲",
   "likes_empty": "還沒有紅心歌曲，點選網易雲歌曲旁的愛心即可加入",
   "likes_unconfirmed": "未收到網易雲的確認，請核對紅心狀態後再操作。",

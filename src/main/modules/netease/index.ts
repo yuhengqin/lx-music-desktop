@@ -1,10 +1,27 @@
 import { createHash } from 'node:crypto'
-import type { Account, Command, Reply } from '@common/types/heartMode'
+import type { Account, Command, LikesSnapshot, RawTrack, Reply } from '@common/types/heartMode'
 import { heartId } from '@common/utils/heartId'
 import { post, RequestError, type Cookies } from './request'
 import { extract, type sessionFile } from './session'
 import { getLikes, randomSeed, recommend } from './heartMode'
 import { createCode, findLiked, verify } from './auth'
+
+// 仅保留歌曲列表转换用到的字段，避免把整份接口响应常驻内存和写入缓存。
+const compactTrack = ({ id, songInfo: song }: RawTrack): RawTrack => {
+  const { name, dt, ar, al, pc, privilege } = song
+  return {
+    id,
+    songInfo: {
+      id: song.id,
+      name,
+      dt,
+      ar: Array.isArray(ar) ? ar.map(artist => ({ name: artist?.name })) : undefined,
+      al: al && { id: al.id, name: al.name, picUrl: al.picUrl },
+      pc: pc && { sn: pc.sn, ar: pc.ar, alb: pc.alb },
+      privilege: privilege && { id: privilege.id, maxbr: privilege.maxbr, maxBrLevel: privilege.maxBrLevel },
+    },
+  }
+}
 
 export const createService = (file: ReturnType<typeof sessionFile>) => {
   let current: AbortController | undefined
@@ -16,6 +33,21 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
   let seedPool: number[] | undefined
   let cursor = 0
   let account: Account = { nickname: null, ready: false, persistent: false, revision: 0 }
+  let snapshot: LikesSnapshot | undefined
+  let restoring: Promise<void> | undefined
+
+  const saveLikes = async(likedIds: string[], tracks: RawTrack[] | undefined, signal: AbortSignal) => {
+    if (restoring) await restoring
+    if (!account.persistent || !account.resumeKey || signal.aborted) return
+    // 只同步 ID 时保留已获取的详情，按本次云端顺序剔除不再喜欢的歌曲。
+    if (tracks) tracks = tracks.map(compactTrack)
+    else if (snapshot?.tracks) {
+      const previous = new Map(snapshot.tracks.map(track => [track.id, track]))
+      tracks = likedIds.flatMap(id => previous.get(id) ?? [])
+    }
+    snapshot = { owner: account.resumeKey, likedIds, tracks }
+    await file.saveLikes(snapshot, signal)
+  }
 
   const stopSync = () => {
     syncing?.controller.abort()
@@ -28,6 +60,8 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
   }
   const forget = (expired = false) => {
     stopSync()
+    restoring = undefined
+    snapshot = undefined
     key = liked = ''
     cookies = null
     // 自然过期时仅在内存保留身份用于识别重新扫码是否切换账号。
@@ -63,6 +97,10 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
     uid = profile.userId
     // revision 仅在本进程内有效，重启时用已验证账号的稳定标识匹配本地播放记录。
     const resumeKey = createHash('sha256').update('lx-heart:' + uid).digest('hex')
+    if (snapshot && (snapshot.owner !== resumeKey || !persistent)) {
+      snapshot = undefined
+      file.clearLikes()
+    }
     account = { nickname: profile.nickname, avatarUrl: profile.avatarUrl, ready: !!liked, persistent, revision, resumeKey }
     if (unavailable) throw unavailable
   }
@@ -114,12 +152,21 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
       case 'setLike': {
         if (!cookies || !uid) return { error: 'login' }
         if (!liked) throw new RequestError('liked')
-        if (command.op === 'likes') return getLikes(liked, uid, cookies, signal, command.details)
+        if (command.op === 'likes') {
+          const data = await getLikes(liked, uid, cookies, signal, command.details)
+          await saveLikes(data.likedIds, data.tracks, signal)
+          return data
+        }
         // 只修改主进程已核对归属的红心歌单，单次只提交用户点击的歌曲。
         const { body } = await post('setLike', {
           op: command.like ? 'add' : 'del', pid: liked, trackIds: JSON.stringify([command.id]), imme: 'true',
         }, cookies, signal)
         if (body.playlistId != null && heartId(body.playlistId) !== liked) throw new RequestError('invalid')
+        if (snapshot && !signal.aborted) {
+          const ids = snapshot.likedIds.filter(id => id !== command.id)
+          if (command.like) ids.unshift(command.id)
+          await saveLikes(ids, undefined, signal)
+        }
         break
       }
       case 'seed':
@@ -154,6 +201,18 @@ export const createService = (file: ReturnType<typeof sessionFile>) => {
   }
 
   return async(command: Command): Promise<Reply> => {
+    // 启动时与在线校验并行读取。不得取消登录、推荐或正在同步的红心。
+    if (command?.op === 'cachedLikes') {
+      if (!snapshot && !account.clearPending) {
+        const read = restoring ??= file.loadLikes().then(saved => {
+          if (read !== restoring || !saved || account.clearPending) return
+          if (!account.revision || (account.persistent && saved.owner === account.resumeKey)) snapshot = saved
+          else file.clearLikes()
+        })
+        await read
+      }
+      return { account, cachedLikes: snapshot }
+    }
     if (!command || !['status', 'refresh', 'logout', 'create', 'poll', 'cancel', 'seed', 'recommend', 'likes', 'setLike'].includes(command.op) ||
         (command.op === 'recommend' && (!heartId(command.id) || typeof command.id !== 'string' ||
           (command.lastAttempt !== undefined && typeof command.lastAttempt !== 'boolean')))) {
