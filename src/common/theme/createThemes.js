@@ -13,6 +13,13 @@ const defaultThemes = [
     config: {
       primary: 'rgb(77, 175, 124)',
       font: 'rgb(33, 33, 33)',
+      textColors: {
+        '--color-song-title': '#25282b',
+        '--color-song-meta': '#626c66',
+        '--color-caption': '#6b746e',
+        '--color-control': '#59635f',
+        '--color-accent-text': '#18764d',
+      },
       '--color-app-background': 'var(--color-primary-light-600-alpha-700)',
       '--color-main-background': 'rgba(255, 255, 255, 1)',
       '--color-nav-font': 'var(--color-primary)',
@@ -369,12 +376,12 @@ const defaultThemes = [
   },
 ]
 
-const themes = defaultThemes.map(({ config: { primary, font, ...extInfo }, ...themeInfo }) => {
+const themes = defaultThemes.map(({ config: { primary, font, textColors, ...extInfo }, ...themeInfo }) => {
   return {
     ...themeInfo,
     isCustom: false,
     config: {
-      themeColors: createThemeColors(primary, font, themeInfo.isDark),
+      themeColors: { ...createThemeColors(primary, font, themeInfo.isDark), ...textColors },
       extInfo,
     },
   }

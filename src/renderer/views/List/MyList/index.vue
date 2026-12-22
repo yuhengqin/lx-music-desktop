@@ -21,15 +21,7 @@
         :aria-label="$t(defaultList.name)" :aria-selected="defaultList.id == listId"
         @contextmenu="handleListsItemRigthClick($event, -2)" @click="handleListToggle(defaultList.id)"
       >
-        <!-- <div v-if="defaultList.id == listId" :class="$style.activeIcon">
-          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="40%" viewBox="0 0 451.846 451.847" space="preserve">
-            <use xlink:href="#icon-right" />
-          </svg>
-        </div> -->
         <span :class="$style.listsLabel">
-          <transition name="list-active">
-            <svg-icon v-if="defaultList.id == listId" name="angle-right-solid" :class="$style.activeIcon" />
-          </transition>
           {{ $t(defaultList.name) }}
         </span>
       </li>
@@ -39,9 +31,6 @@
         @contextmenu="handleListsItemRigthClick($event, -1)" @click="handleListToggle(loveList.id)"
       >
         <span :class="$style.listsLabel">
-          <transition name="list-active">
-            <svg-icon v-if="loveList.id == listId" name="angle-right-solid" :class="$style.activeIcon" />
-          </transition>
           {{ $t(loveList.name) }}
         </span>
       </li>
@@ -50,7 +39,6 @@
           type="button" :class="[$style.listsLabel, $style.likes]" :aria-current="listId === LIKES_VIEW ? 'page' : undefined"
           :aria-label="$t('likes_title')" @click="handleListToggle(LIKES_VIEW)" @keydown.space.stop @keyup.space.stop @keydown.enter.stop
         >
-          <svg-icon v-if="listId === LIKES_VIEW" name="angle-right-solid" :class="$style.activeIcon" />
           {{ $t('likes_title') }}
         </button>
       </li>
@@ -61,9 +49,6 @@
         :data-index="index" :aria-label="item.name" :aria-selected="defaultList.id == listId" @contextmenu="handleListsItemRigthClick($event, index)"
       >
         <span :class="$style.listsLabel" @click="handleListToggle(item.id)">
-          <transition name="list-active">
-            <svg-icon v-if="item.id == listId" name="angle-right-solid" :class="$style.activeIcon" />
-          </transition>
           {{ item.name }}
         </span>
         <base-input
@@ -279,11 +264,6 @@ export default {
   height: var(--table-head-height);
   box-sizing: border-box;
   border-bottom: var(--color-list-header-border-bottom);
-  &:hover, &:focus-within {
-    .listsAdd {
-      opacity: 1;
-    }
-  }
 }
 .listsTitle {
   flex: auto;
@@ -308,18 +288,17 @@ export default {
   &:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
   border-radius: @radius-border;
   cursor: pointer;
-  opacity: .65;
-  transition: opacity @transition-normal;
-  color: var(--color-button-font);
+  transition: color @transition-fast;
+  color: var(--color-control);
   svg {
     width: 16px;
     height: 16px;
   }
   &:active {
-    opacity: .7 !important;
+    opacity: .7;
   }
   &:hover {
-    opacity: .6 !important;
+    color: var(--color-accent-text);
   }
 }
 .listsContent {
@@ -356,8 +335,7 @@ export default {
     }
   }
   &.active {
-    // background-color:
-    color: var(--color-primary);
+    color: var(--color-accent-text);
     font-weight: 500;
   }
   &.selected {
@@ -380,12 +358,6 @@ export default {
     }
   }
 }
-.activeIcon {
-  height: .9em;
-  width: .9em;
-  margin-left: -0.45em;
-  vertical-align: -0.05em;
-}
 .listsLabel {
   display: block;
   height: @lists-item-height;
@@ -399,6 +371,7 @@ export default {
   padding-right: 4px;
   background: transparent;
   color: inherit;
+  font-weight: inherit;
   border: 0;
   cursor: pointer;
   text-align: left;

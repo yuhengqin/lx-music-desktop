@@ -25,7 +25,8 @@
         >
           <div
             class="list-item"
-            :class="[{[$style.active]: playTaskId == item.id }, { selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
+            :aria-current="playTaskId === item.id || undefined"
+            :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
             @click="handleListItemClick($event, index)" @contextmenu="handleListItemRightClick($event, index)"
           >
             <div class="list-item-cell no-select" :class="$style.num" style="flex: 0 0 5%;">
@@ -268,12 +269,6 @@ export default {
   height: 100%;
   display: flex;
   flex-flow: column nowrap;
-
-  :global(.list-item) {
-    &.active {
-      color: var(--color-button-font);
-    }
-  }
 }
 .num {
   height: 100%;
@@ -292,8 +287,7 @@ export default {
   align-items: center;
   justify-content: center;
 
-  color: var(--color-button-font);
-  opacity: .7;
+  color: var(--color-accent-text);
 }
 
 .content {

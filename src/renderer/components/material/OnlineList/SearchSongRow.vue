@@ -1,16 +1,10 @@
 <template>
   <div :class="$style.result" :style="{ '--line': height + 'px' }" @keydown.space.stop @keyup.space.stop @keydown.enter.stop @keyup.enter.stop>
     <div
-      class="list-item" :class="[$style.row, { selected, active }]"
+      class="list-item" :aria-current="current || undefined" :class="[$style.row, { selected, active }]"
       @click="$emit('row-click', $event)" @contextmenu="$emit('menu', $event)"
     >
-      <div class="num no-select" :class="$style.number" @click.stop>
-        <button v-if="group.selected.quality" type="button" :aria-label="$t('list__play')" :aria-description="song.name" @click="$emit('play')">
-          <span>{{ index + 1 }}</span>
-          <svg aria-hidden="true" viewBox="0 0 1024 1024"><use xlink:href="#icon-play" /></svg>
-        </button>
-        <span v-else>{{ index + 1 }}</span>
-      </div>
+      <SongNumber :index="index" :name="song.name" :playable="!!group.selected.quality" @play="$emit('play')" />
       <div class="name" :class="$style.title">
         <span class="select name" :aria-label="song.name">{{ song.name }}</span>
         <span v-if="badge" class="no-select" :class="$style.badge">{{ badge }}</span>
@@ -98,9 +92,11 @@ import { sourceNames } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 import { useI18n } from '@renderer/plugins/i18n'
 import { qualityTier, type SourceGroup } from '@renderer/store/search/music/groups'
+import SongNumber from './SongNumber.vue'
 
 const props = defineProps<{
   group: SourceGroup
+  currentId?: string
   index: number
   height: number
   expanded: boolean
@@ -116,6 +112,7 @@ const emit = defineEmits<{
   download: [song?: LX.Music.MusicInfoOnline]
   add: []
 }>()
+const current = computed(() => props.group.releases.some((release: SourceGroup['releases'][number]) => release.song.id === props.currentId))
 const t = useI18n()
 const sourceName = (source: LX.OnlineSource) => sourceNames.value[source]
 const tiers = ['standard', 'high', 'lossless', 'hires'] as const
@@ -156,8 +153,8 @@ const more = (event: MouseEvent) => {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 .result {
-  --accent: color-mix(in srgb, var(--color-primary-dark-400) 65%, var(--color-font));
-  --secondary: color-mix(in srgb, var(--color-font) 76%, transparent);
+  --accent: var(--color-accent-text);
+  --secondary: var(--color-caption);
   font-size: @font-secondary;
   button {
     background: transparent;
@@ -184,28 +181,19 @@ const more = (event: MouseEvent) => {
   &:focus-within:not(:global(.active)) { background: var(--color-primary-background-hover); }
   &:hover, &:focus-within {
     .shortcuts { opacity: 1; pointer-events: auto; }
-    .number button {
-      span { display: none; }
-      svg { display: block; }
-    }
   }
+  &[aria-current=true] .title > span:first-child { color: var(--accent); }
 }
-.number, .actions, .shortcuts, .heart, .title, .summary {
+.actions, .shortcuts, .heart, .title, .summary {
   display: flex;
   align-items: center;
 }
-.number {
-  color: var(--secondary);
-  justify-content: center;
-  font-size: @font-caption;
-  font-variant-numeric: tabular-nums;
-  svg { display: none; color: var(--accent); width: 13px; height: 13px; }
-}
 .title > span:first-child {
+  color: var(--color-song-title);
   font-size: @font-body;
   font-weight: 500;
 }
-.time { font-variant-numeric: tabular-nums; }
+.time { color: var(--color-caption); font-variant-numeric: tabular-nums; }
 .badge {
   flex: none;
   margin-left: 6px;

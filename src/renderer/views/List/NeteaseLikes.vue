@@ -3,14 +3,16 @@
     <header :class="$style.header" @keydown.space.stop @keyup.space.stop @keydown.enter.stop>
       <h2>{{ $t('likes_title') }}<span v-if="likedIds"> · {{ likedIds.size }}</span></h2>
       <template v-if="account.ready">
-        <base-btn min :disabled="offline || loadingLikes || !!savingLike" @click="loadLikes">{{ $t('likes_refresh') }}</base-btn>
-        <base-btn min :disabled="!likedSongs?.length" @click="play(0)">{{ $t('likes_play') }}</base-btn>
-        <base-btn min :disabled="!likedSongs?.length || preparing" @click="startHeart(null)">{{ $t('heart_play') }}</base-btn>
+        <base-btn primary :disabled="!likedSongs?.length" @click="play(0)">
+          <svg aria-hidden="true" viewBox="0 0 1024 1024"><use xlink:href="#icon-play" /></svg>
+          {{ $t('likes_play') }}
+        </base-btn>
+        <base-btn :disabled="!likedSongs?.length || preparing" @click="startHeart(null)">{{ $t('heart_play') }}</base-btn>
       </template>
-      <base-btn v-else-if="cachedLikes || account.persistent || account.nickname != null || accountError === 'network'" min :disabled="offline || accountBusy" @click="checkAccount(true)">
+      <base-btn v-else-if="cachedLikes || account.persistent || account.nickname != null || accountError === 'network'" :disabled="offline || accountBusy" @click="checkAccount(true)">
         {{ $t('heart_refresh') }}
       </base-btn>
-      <base-btn v-else min :disabled="accountBusy" @click="openLogin">{{ $t('heart_signIn') }}</base-btn>
+      <base-btn v-else :disabled="accountBusy" @click="openLogin">{{ $t('heart_signIn') }}</base-btn>
     </header>
     <p role="status" :class="[$style.status, { [$style.empty]: !likedSongs?.length }]">{{ status }}</p>
     <material-online-list
@@ -85,11 +87,20 @@ const play = async index => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  padding: 6px var(--page-inset);
+  padding: 8px var(--page-inset);
   gap: 8px;
-  h2 { margin-right: auto; font-size: @font-section; font-weight: 600; }
+  h2 {
+    margin-right: auto;
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--color-song-title);
+    span { font-size: @font-secondary; font-weight: 400; color: var(--color-caption); }
+  }
   button {
-    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    svg { width: 14px; height: 14px; }
     &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
   }
 }

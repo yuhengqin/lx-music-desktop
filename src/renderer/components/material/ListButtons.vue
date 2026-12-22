@@ -115,7 +115,7 @@ export default {
     height: 28px;
     cursor: pointer;
     padding: 0;
-    color: var(--color-button-font);
+    color: var(--color-control);
     &:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
     transition: background-color 0.2s ease;
     line-height: 0;
@@ -125,6 +125,7 @@ export default {
     }
 
     &:hover {
+      color: var(--color-accent-text);
       background-color: var(--color-button-background-hover);
     }
     &:active {

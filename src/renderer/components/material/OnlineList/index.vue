@@ -38,7 +38,7 @@
             <template #default="{ item, index }">
               <search-song-row
                 v-if="sourceGroups?.has(item.id)" :group="sourceGroups.get(item.id)" :index="index" :height="listItemHeight"
-                :expanded="expansion.index === index" :selected="rightClickSelectedIndex === index" :active="selectedList.includes(item)"
+                :current-id="currentSongId" :expanded="expansion.index === index" :selected="rightClickSelectedIndex === index" :active="selectedList.includes(item)"
                 @toggle="$emit('update:expandedIndex', expandedIndex === index ? -1 : index)"
                 @choose="$emit('select-source', rowKey(item), $event)"
                 @row-click="handleListItemClick($event, index)" @menu="handleListItemRightClick($event, index)"
@@ -46,10 +46,10 @@
                 @add="handleShowMusicAddModal(index, true)"
               />
               <div
-                v-else class="list-item" :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
+                v-else class="list-item" :aria-current="item.id === currentSongId || undefined" :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
                 @click="handleListItemClick($event, index)" @contextmenu="handleListItemRightClick($event, index)"
               >
-                <div class="list-item-cell no-select num" style="flex: 0 0 5%;" @click.stop>{{ index + 1 }}</div>
+                <song-number style="flex: 0 0 5%;" :index="index" :name="item.name" :playable="!checkApiSource || canPlay(item)" @play="playRow(index)" />
                 <div class="list-item-cell auto name">
                   <common-netease-like-btn :music="item" compact />
                   <span class="select name" :aria-label="item.name">{{ item.name }}</span>
@@ -95,6 +95,8 @@
 import { clipboardWriteText } from '@common/utils/electron'
 import { assertApiSupport } from '@renderer/store/utils'
 import { computed, ref } from '@common/utils/vueTools'
+import { playMusicInfo } from '@renderer/store/player/state'
+import SongNumber from './SongNumber.vue'
 import SearchSongRow from './SearchSongRow.vue'
 import useList from './useList'
 import useMenu from './useMenu'
@@ -105,7 +107,7 @@ import useMusicActions from './useMusicActions'
 import { appSetting } from '@renderer/store/setting'
 export default {
   name: 'MaterialOnlineList',
-  components: { SearchSongRow },
+  components: { SearchSongRow, SongNumber },
   props: {
     list: {
       type: Array,
@@ -140,7 +142,12 @@ export default {
   setup(props, { emit }) {
     const rowKey = item => props.sourceGroups?.get(item.id)?.id ?? item.id
     const canPlay = item => assertApiSupport(item.source)
-    const actionButtonsVisible = appSetting['list.actionButtonsVisible']
+    const actionButtonsVisible = computed(() => appSetting['list.actionButtonsVisible'])
+    const currentSongId = computed(() => {
+      const song = playMusicInfo.musicInfo
+      if (!song) return
+      return 'progress' in song ? song.metadata.musicInfo.id : song.id
+    })
     const rightClickSelectedIndex = ref(-1)
     const dom_listContent = ref(null)
     const listRef = ref(null)
@@ -159,6 +166,7 @@ export default {
     const {
       handlePlayMusic,
       handlePlayMusicLater,
+      playRow,
       doubleClickPlay,
     } = usePlay({ selectedList: playableSelection, props, removeAllSelect, emit })
 
@@ -318,6 +326,8 @@ export default {
       scrollToTop,
       getRowPosition: () => listRef.value.getRowPosition(),
       scrollToRowPosition: position => listRef.value.scrollToRowPosition(position),
+      playRow,
+      currentSongId,
       actionButtonsVisible,
     }
   },
@@ -362,10 +372,11 @@ export default {
   grid-template-columns: var(--song-columns);
   align-items: center;
   font-size: @font-secondary;
-  font-weight: 500;
+  color: var(--color-caption);
+  font-weight: 400;
   line-height: 18px;
   span { padding: 0 6px; .mixin-ellipsis-1(); }
-  span:first-child { text-align: center; color: var(--color-font-label); }
+  span:first-child { text-align: center; }
 }
 .pagination {
   text-align: center;

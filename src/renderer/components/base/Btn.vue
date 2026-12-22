@@ -1,6 +1,6 @@
 <template>
   <button
-    :class="[$style.btn, {[$style.min]: min}, {[$style.outline]: outline}]"
+    :class="[$style.btn, {[$style.primary]: primary}, {[$style.min]: min}, {[$style.outline]: outline}]"
     tabindex="0"
     :disabled="disabled"
   >
@@ -11,6 +11,7 @@
 <script>
 export default {
   props: {
+    primary: Boolean,
     min: {
       type: Boolean,
     },
@@ -39,7 +40,7 @@ export default {
   line-height: 20px;
   font-weight: 500;
   &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
-  color: var(--color-button-font);
+  color: var(--color-accent-text);
   outline: none;
   transition: background-color 0.2s ease;
   background-color: var(--color-button-background);
@@ -49,14 +50,22 @@ export default {
     cursor: default;
   }
 
+  &.primary {
+    color: var(--color-content-background);
+    background-color: var(--color-accent-text);
+    &:hover:not(:disabled) { background-color: color-mix(in srgb, var(--color-accent-text) 85%, var(--color-font)); }
+    &:active:not(:disabled) { background-color: color-mix(in srgb, var(--color-accent-text) 70%, var(--color-font)); }
+    &:focus-visible { outline-offset: 2px; }
+  }
+
   &.outline {
     background-color: transparent;
   }
 
-  &:hover {
+  &:hover:not(:disabled) {
     background-color: var(--color-button-background-hover);
   }
-  &:active {
+  &:active:not(:disabled) {
     background-color: var(--color-button-background-active);
   }
 }

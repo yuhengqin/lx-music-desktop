@@ -10,6 +10,7 @@
       </div>
       <div :class="$style.songListHeaderRight">
         <base-btn
+          primary
           :class="$style.headerRightBtn"
           :disabled="!!listDetailInfo.noItemLabel"
           @click="playSongListDetail(listDetailInfo.id, listDetailInfo.source, listDetailInfo.list)"
@@ -222,19 +223,11 @@ export default {
   display: flex;
   align-items: center;
 
+  gap: 8px;
   .headerRightBtn {
     height: 32px;
     padding-inline: 10px;
     font-size: 14px;
-    border-radius: 0;
-    &:first-child {
-      border-top-left-radius: 4px;
-      border-bottom-left-radius: 4px;
-    }
-    &:last-child {
-      border-top-right-radius: 4px;
-      border-bottom-right-radius: 4px;
-    }
   }
 }
 

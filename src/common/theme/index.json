@@ -238,7 +238,12 @@
         "--color-150": "rgb(222,222,222)",
         "--color-100": "rgb(233,233,233)",
         "--color-050": "rgb(244,244,244)",
-        "--color-000": "rgb(255,255,255)"
+        "--color-000": "rgb(255,255,255)",
+        "--color-song-title": "#25282b",
+        "--color-song-meta": "#626c66",
+        "--color-caption": "#6b746e",
+        "--color-control": "#59635f",
+        "--color-accent-text": "#18764d"
       },
       "extInfo": {
         "--color-app-background": "var(--color-primary-light-600-alpha-700)",

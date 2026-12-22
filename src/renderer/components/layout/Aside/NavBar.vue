@@ -133,7 +133,7 @@ export default {
   // border-left: 5px solid transparent;
   transition: @transition-fast;
   transition-property: background-color, opacity;
-  color: var(--color-nav-font);
+  color: var(--color-control);
   cursor: pointer;
   // font-size: 11.5px;
   text-align: center;
@@ -159,7 +159,7 @@ export default {
   &:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 
   &.active {
-    // border-left-color: @color-theme-active;
+    color: var(--color-accent-text);
     background-color: var(--color-primary-light-300-alpha-700);
 
     &:before {
@@ -173,10 +173,9 @@ export default {
 
 
   &:hover {
-    color: var(--color-nav-font);
+    color: var(--color-accent-text);
 
     &:not(.active) {
-      opacity: .8;
       background-color: var(--color-primary-light-400-alpha-700);
     }
   }

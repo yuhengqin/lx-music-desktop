@@ -28,7 +28,8 @@
         @scroll="saveListPosition" @contextmenu.capture="handleListRightClick"
       >
         <div
-          class="list-item" :class="[{ [$style.active]: playerInfo.isPlayList && playerInfo.playIndex === index }, { selected: selectedIndex == index || rightClickSelectedIndex == index }, { active: selectedList.includes(item) }, { disabled: !assertApiSupport(item.source) }]"
+          class="list-item" :aria-current="(playerInfo.isPlayList && playerInfo.playIndex === index) || undefined"
+          :class="[{ selected: selectedIndex == index || rightClickSelectedIndex == index }, { active: selectedList.includes(item) }, { disabled: !assertApiSupport(item.source) }]"
           @click="handleListItemClick($event, index)" @contextmenu="handleListItemRightClick($event, index)"
         >
           <div class="list-item-cell no-select" :class="$style.num" style="flex: 0 0 5%;">
@@ -61,7 +62,8 @@
       >
         <div
           class="list-item"
-          :class="[{ [$style.active]: playerInfo.isPlayList && playerInfo.playIndex === index }, { selected: selectedIndex == index || rightClickSelectedIndex == index }, { active: selectedList.includes(item) }, { disabled: !assertApiSupport(item.source) }]"
+          :aria-current="(playerInfo.isPlayList && playerInfo.playIndex === index) || undefined"
+          :class="[{ selected: selectedIndex == index || rightClickSelectedIndex == index }, { active: selectedList.includes(item) }, { disabled: !assertApiSupport(item.source) }]"
           @click="handleListItemClick($event, index)" @contextmenu="handleListItemRightClick($event, index)"
         >
           <div class="list-item-cell no-select" :class="$style.num" style="flex: 0 0 5%;">
@@ -373,21 +375,15 @@ export default {
   display: flex;
   flex-flow: column nowrap;
 
-  :global(.list-item) {
-    &.active {
-      color: var(--color-button-font);
-    }
-  }
   :global {
     .label-source {
-      color: var(--color-primary);
+      color: var(--color-accent-text);
       flex: none;
       margin-left: 6px;
       padding: 1px 4px;
       font-size: @font-tag;
       font-weight: 500;
       line-height: 16px;
-      opacity: .75;
       display: inline-block;
     }
   }
@@ -409,8 +405,7 @@ export default {
   align-items: center;
   justify-content: center;
 
-  color: var(--color-button-font);
-  opacity: .7;
+  color: var(--color-accent-text);
 }
 .content {
   min-height: 0;

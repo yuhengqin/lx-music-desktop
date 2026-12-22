@@ -10,9 +10,6 @@
       :aria-label="item.name" @click="handleToggleList(item.id)" @contextmenu="handleRigthClick($event, index)"
     >
       <span :class="$style.listsLabel">
-        <transition name="list-active">
-          <svg-icon v-if="item.id == boardId" name="angle-right-solid" :class="$style.activeIcon" />
-        </transition>
         {{ item.name }}
       </span>
     </li>
@@ -183,8 +180,7 @@ defineExpose({ hideMenu: handleMenuClick })
     cursor: pointer;
   }
   &.active {
-    // background-color:
-    color: var(--color-primary);
+    color: var(--color-accent-text);
     font-weight: 500;
   }
   &.selected {
@@ -223,12 +219,6 @@ defineExpose({ hideMenu: handleMenuClick })
       display: block;
     }
   }
-}
-.activeIcon {
-  height: .9em;
-  width: .9em;
-  margin-left: -0.45em;
-  vertical-align: -0.05em;
 }
 .loadError {
   display: flex;

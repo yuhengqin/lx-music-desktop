@@ -282,6 +282,11 @@
 
   --color-font: var(--color-850);
   --color-font-label: var(--color-450);
+  --color-song-title: var(--color-950);
+  --color-song-meta: var(--color-750);
+  --color-caption: var(--color-650);
+  --color-control: var(--color-800);
+  --color-accent-text: color-mix(in srgb, var(--color-primary-dark-400) 68%, var(--color-font));
   --color-primary-font: var(--color-primary);
   --color-primary-font-hover: var(--color-primary-alpha-300);
   --color-primary-font-active: var(--color-primary-dark-100-alpha-200);
@@ -431,24 +436,16 @@ input, textarea {
     background-color: rgba(0, 0, 0, 0);
   }
   &::-webkit-scrollbar-track {
-    background-color: var(--color-primary-light-100-alpha-800);
-    border-radius: 3px;
-    // background-color: rgba(0, 0, 0, 0.1);
+    background-color: transparent;
   }
   &::-webkit-scrollbar-thumb {
     border-radius: 3px;
-    background-color: var(--color-primary-alpha-600);
-    // background-color: rgba(0, 0, 0, 0.2);
-    transition: background-color 0.4s ease;
+    background-color: color-mix(in srgb, var(--color-control) 25%, transparent);
   }
   &::-webkit-scrollbar-thumb:hover {
-    border-radius: 3px;
-    background-color: var(--color-primary-alpha-400);
-    // background-color: rgba(0, 0, 0, 0.4);
-    transition: background-color 0.4s ease;
+    background-color: color-mix(in srgb, var(--color-control) 48%, transparent);
   }
 }
-
 
 .scroll:has(> .list) {
   scrollbar-gutter: stable;
@@ -466,8 +463,9 @@ input, textarea {
     height: 100%;
     th {
       box-sizing: border-box;
+      color: var(--color-caption);
       font-size: @font-secondary;
-      font-weight: 500;
+      font-weight: 400;
       line-height: 18px;
       vertical-align: middle;
       .mixin-ellipsis-1();
@@ -477,7 +475,7 @@ input, textarea {
   .num {
     .nobreak();
     .center();
-    color: var(--color-font-label);
+    color: var(--color-caption);
   }
   // box-shadow: 0 0 2px var(--color-primary-dark-500-alpha-800);
   // position: relative;
@@ -501,7 +499,7 @@ table {
 .list {
   width: 100%;
   overflow: hidden;
-  color: var(--color-font);
+  color: var(--color-song-meta);
   flex: auto;
 
 
@@ -535,6 +533,9 @@ table {
     &.disabled {
       opacity: .5;
     }
+    &[aria-current=true] .list-item-cell.name > .name {
+      color: var(--color-accent-text);
+    }
     .list-item-cell {
       flex: none;
       padding: 0 6px;
@@ -556,7 +557,7 @@ table {
         padding-right: 3px;
         font-size: @font-caption;
         font-variant-numeric: tabular-nums;
-        color: var(--color-font-label);
+        color: var(--color-caption);
       }
 
       &.name {
@@ -568,6 +569,7 @@ table {
         align-items: center;
 
         >.name {
+          color: var(--color-song-title);
           font-size: @font-body;
           font-weight: 500;
           .mixin-ellipsis-1();
@@ -620,18 +622,6 @@ table {
 
 .color-picker {
   border-radius: @radius-border !important;
-}
-
-.list-active-enter-active,
-.list-active-leave-active {
-  transition: .13s ease;
-  transition-property: width, opacity;
-}
-
-.list-active-enter-from,
-.list-active-leave-to {
-  width: 0.25em !important;
-  opacity: 0;
 }
 
 .play-active-enter-active,

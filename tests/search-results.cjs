@@ -164,6 +164,33 @@ exports.setup = dir => {
         const el = document.querySelector(selector)
         return el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
       }) && mainRow().scrollWidth <= mainRow().clientWidth`))
+      assert.ok(await js(`(() => {
+        const player = document.querySelector('#player')
+        const rect = player.getBoundingClientRect()
+        const controls = [...player.querySelectorAll('button')].filter(btn => btn.offsetWidth)
+        const play = controls.find(btn => btn.ariaLabel === i18n.t('player__play') || btn.ariaLabel === i18n.t('player__pause'))
+        const circle = play.getBoundingClientRect()
+        return player.dataset.progress === '${mode}' && Math.abs(circle.width - ${height < 640 ? 40 : 44} * ${font} / 16) < 1 &&
+          circle.width === circle.height && getComputedStyle(play).borderRadius === '50%' &&
+          Math.abs(circle.left + circle.width / 2 - rect.left - rect.width / 2) < 1 &&
+          controls.every(btn => {
+            const b = btn.getBoundingClientRect()
+            return b.left >= rect.left && b.right <= rect.right && b.top >= rect.top && b.bottom <= rect.bottom
+          })
+      })()`))
+      if (mode === 'mini') {
+        const mini = 'document.querySelector("#player [role=button][aria-expanded]")'
+        await hover(mini)
+        await wait(mini + '.ariaExpanded === "true"')
+        await delay(200)
+        assert.ok(await js(`['player__prev', 'player__play', 'player__next'].every(key => {
+          const btn = [...document.querySelectorAll('#player button')].find(el => el.ariaLabel === i18n.t(key))
+          const rect = btn.getBoundingClientRect()
+          return btn.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+        })`))
+        await hover('queryHeading()')
+        await wait(mini + '.ariaExpanded === "false"')
+      }
       await capture(wc, 'layout-' + width + '-' + font)
     }
     for (const [size, width, height] of [['default', 1114, 718], ['minimum', 828, 540]]) {
@@ -315,11 +342,13 @@ exports.setup = dir => {
     })
     await click('mainRow().querySelector(".num button")')
     await playing('kw_1')
+    assert.equal(await js('mainRow().ariaCurrent'), 'true')
     assert.equal(heard.at(-1), 'kw_1_320k')
     await click('trigger()')
     await wait('panel()')
     await click('button(sourceRow("网易"), "播放")')
     await playing('wy_101')
+    assert.equal(await js('mainRow().ariaCurrent'), 'true')
     assert.equal(heard.at(-1), 'wy_101_flac')
     assert.equal(await js('hq().ariaPressed'), 'true')
     const download = async (source, quality) => {
@@ -540,6 +569,7 @@ exports.setup = dir => {
     await wait('hq().ariaPressed === "true"')
     assert.equal(heard.length, beforeChoice)
     await replay()
+    assert.equal(await js('mainRow().ariaCurrent'), 'true')
     assert.equal(heard.at(-1), 'kw_1_320k')
     await js('lxData.appSetting["common.sourceNameType"] = "alias"')
     await wait('panel().innerText.includes("小蜗音乐")')

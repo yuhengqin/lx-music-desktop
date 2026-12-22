@@ -110,7 +110,7 @@ export default {
   border-radius: 3px;
 
   &:hover {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
   }
 
   &:focus-visible {
@@ -119,7 +119,7 @@ export default {
   }
 
   &.active {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
     cursor: default;
 
     >.label {

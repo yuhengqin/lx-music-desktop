@@ -14,7 +14,7 @@
         <use xlink:href="#icon-desktop-lyric-off" />
       </svg>
     </button>
-    <common-volume-btn />
+    <common-volume-btn :class="$style.volume" />
     <common-toggle-play-mode-btn />
     <common-play-queue-btn />
     <common-list-add-modal v-model:show="isShowAddMusicTo" :music-info="playMusicInfo.musicInfo" />
@@ -56,12 +56,12 @@ export default {
 @import '@renderer/assets/styles/layout.less';
 
 .controlBtn {
-  --playback-control-size: 2rem;
-  flex: none;
+  --playback-control-size: clamp(28px, 2rem, 34px);
   display: flex;
   align-items: center;
-  padding: 0 12px;
-  gap: 4px;
+  justify-content: flex-end;
+  gap: 8px;
+  .volume { margin-left: 8px; }
 
   > button, > div > button {
     width: var(--playback-control-size);
@@ -70,27 +70,26 @@ export default {
     display: flex;
     align-items: center;
     justify-content: center;
-    svg { width: 20px; height: 20px; }
-    &:focus-visible { outline: 2px solid currentColor; }
+    svg { width: 20px; height: 20px; opacity: 1; filter: none; }
   }
 
-  > div > button, > button[data-queue-trigger] { color: var(--color-button-font); }
+  > div > button:not([data-tip]), > button[data-queue-trigger], .titleBtn {
+    color: var(--color-control);
+    opacity: 1;
+    &:hover, &:focus-visible, &[aria-expanded=true] { color: var(--color-accent-text); }
+    &:active { opacity: .7; }
+  }
 
   @media (width < 1000px) {
-    gap: 0;
-    padding: 0 6px;
+    gap: 2px;
+    .volume { margin-left: 4px; }
   }
 }
 
 .titleBtn {
   background: transparent;
   border: none;
-  color: var(--color-button-font);
   cursor: pointer;
-  opacity: .7;
-  transition: color @transition-fast, opacity @transition-fast;
-  svg { filter: drop-shadow(0 0 1px rgba(0, 0, 0, .2)); }
-  &:hover, &:focus-visible { opacity: 1; }
-  &:active { opacity: .6; }
+  transition: color @transition-fast;
 }
 </style>

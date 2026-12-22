@@ -354,6 +354,9 @@ export default {
               }
             }
             const theme = copyTheme(themes[0])
+            // 新主题沿用基础色阶，文字和控件色随自选配色变化。
+            const colors = theme.config.themeColors
+            theme.config.themeColors = createThemeColors(colors['--color-primary'], colors['--color-1000'], theme.isDark, theme.isDarkFont)
             theme.id = 'user_theme_' + Date.now()
             theme.name = ''
             theme.isCustom = true
