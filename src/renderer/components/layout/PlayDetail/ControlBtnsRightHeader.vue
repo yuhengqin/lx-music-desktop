@@ -20,7 +20,6 @@ div(:class="$style.header")
 
 <script setup>
 import { onMounted, onBeforeUnmount, ref, useCssModule } from '@common/utils/vueTools'
-import { isFullscreen } from '@renderer/store'
 import { setShowPlayerDetail } from '@renderer/store/player/action'
 import { closeWindow, minWindow, setFullScreen } from '@renderer/utils/ipc'
 
@@ -66,9 +65,7 @@ const hide = () => {
 const dom_fullscreen_btn = ref()
 const fullscreenExit = () => {
   dom_fullscreen_btn.value?.classList.remove(cssModule.hover)
-  void setFullScreen(false).then((fullscreen) => {
-    isFullscreen.value = fullscreen
-  })
+  setFullScreen(false)
 }
 
 </script>

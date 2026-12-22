@@ -1,7 +1,7 @@
 import initRendererEvent, { handleKeyDown, hotKeyConfigUpdate } from './rendererEvent'
 
 import { APP_EVENT_NAMES } from '@common/constants'
-import { createWindow, minimize, setProgressBar, setProxy, setThumbarButtons, toggleHide, toggleMinimize } from './main'
+import { applyWindowSize, createWindow, minimize, setProgressBar, setProxy, setThumbarButtons, toggleHide, toggleMinimize } from './main'
 import initUpdate from './autoUpdate'
 import { HOTKEY_COMMON } from '@common/hotKey'
 import { quitApp } from '@main/app'
@@ -98,6 +98,7 @@ export default () => {
     }
   })
   global.lx.event_app.on('updated_config', (keys, setting) => {
+    if (keys.includes('common.windowSizeId')) applyWindowSize()
     if (keys.includes('player.isShowTaskProgess')) {
       showProgress = setting['player.isShowTaskProgess']!
       if (showProgress) {

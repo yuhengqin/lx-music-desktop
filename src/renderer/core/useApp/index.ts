@@ -1,7 +1,7 @@
 import { checkUpdate, getEnvParams, getViewPrevState, sendInited } from '@renderer/utils/ipc'
 import { DEFAULT_SETTING } from '@common/constants'
 
-import { proxy, isFullscreen, themeId } from '@renderer/store'
+import { proxy, themeId } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 
 import useSync from './useSync'
@@ -23,7 +23,6 @@ export default () => {
   proxy.enable = appSetting['network.proxy.enable']
   proxy.host = appSetting['network.proxy.host']
   proxy.port = appSetting['network.proxy.port']
-  isFullscreen.value = appSetting['common.startInFullscreen']
   themeId.value = appSetting['theme.id']
 
   const router = useRouter()

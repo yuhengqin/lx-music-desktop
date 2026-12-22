@@ -47,7 +47,7 @@ import ControlBtnsLeftHeader from './ControlBtnsLeftHeader.vue'
 import ControlBtnsRightHeader from './ControlBtnsRightHeader.vue'
 import { registerAutoHideMounse, unregisterAutoHideMounse } from './autoHideMounse'
 import { appSetting } from '@renderer/store/setting'
-import { closeWindow, maxWindow, minWindow, setFullScreen } from '@renderer/utils/ipc'
+import { closeWindow, maxWindow, minWindow } from '@renderer/utils/ipc'
 
 export default {
   name: 'CorePlayDetail',
@@ -93,8 +93,9 @@ export default {
       unregisterAutoHideMounse()
     }
 
-    watch(isFullscreen, isFullscreen => {
-      (isFullscreen ? registerAutoHideMounse : unregisterAutoHideMounse)()
+    watch(isFullscreen, fullscreen => {
+      if (fullscreen && visibled.value) registerAutoHideMounse()
+      else unregisterAutoHideMounse()
     })
 
 
@@ -111,11 +112,6 @@ export default {
       handleAfterLeave,
       visibled,
       isFullscreen,
-      fullscreenExit() {
-        void setFullScreen(false).then((fullscreen) => {
-          isFullscreen.value = fullscreen
-        })
-      },
       min() {
         minWindow()
       },

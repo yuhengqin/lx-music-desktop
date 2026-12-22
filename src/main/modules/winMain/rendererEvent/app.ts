@@ -13,7 +13,7 @@ import {
   clearCache,
   getCacheSize,
   toggleDevTools,
-  setWindowBounds,
+  isFullScreen,
   setIgnoreMouseEvents,
   // setThumbnailClip,
   toggleMinimize,
@@ -64,9 +64,11 @@ export default () => {
     closeWindow()
   })
   // 全屏
-  mainHandle<boolean, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen, async({ params: isFullscreen }) => {
-    global.lx.event_app.main_window_fullscreen(isFullscreen)
-    return setFullScreen(isFullscreen)
+  mainOn<boolean>(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen, ({ params }) => {
+    setFullScreen(params)
+  })
+  mainOn(WIN_MAIN_RENDERER_EVENT_NAME.get_fullscreen, () => {
+    sendFullscreen(isFullScreen())
   })
 
   // 选择目录
@@ -97,10 +99,6 @@ export default () => {
 
   mainOn(WIN_MAIN_RENDERER_EVENT_NAME.open_dev_tools, () => {
     toggleDevTools()
-  })
-
-  mainOn<Partial<Electron.Rectangle>>(WIN_MAIN_RENDERER_EVENT_NAME.set_window_size, ({ params }) => {
-    setWindowBounds(params)
   })
 
   mainOn<boolean>(WIN_MAIN_RENDERER_EVENT_NAME.set_ignore_mouse_events, ({ params: isIgnored }) => {
@@ -135,6 +133,10 @@ export default () => {
 
 export const sendFocus = () => {
   sendEvent(WIN_MAIN_RENDERER_EVENT_NAME.focus)
+}
+
+export const sendFullscreen = (fullscreen: boolean) => {
+  sendEvent(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen_changed, fullscreen)
 }
 
 export const sendTaskbarButtonClick = (action: LX.Player.StatusButtonActions, data?: unknown) => {

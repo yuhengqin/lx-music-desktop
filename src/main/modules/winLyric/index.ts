@@ -1,12 +1,11 @@
 import { APP_EVENT_NAMES } from '@common/constants'
 import initRendererEvent, { sendMainWindowInitedEvent } from './rendererEvent'
+import { isFullScreen } from '../winMain/main'
 import { setLrcConfig } from './config'
 import { HOTKEY_DESKTOP_LYRIC } from '@common/hotKey'
 import { closeWindow, createWindow, isExistWindow } from './main'
 // import main from './main'
 // import { Event, EVENT_NAMES } from './event'
-
-let isMainWidnowFullscreen = false
 
 export default () => {
   initRendererEvent()
@@ -14,10 +13,8 @@ export default () => {
   // global.app_event.winMain.
 
   global.lx.event_app.on('main_window_inited', () => {
-    isMainWidnowFullscreen = global.lx.appSetting['common.startInFullscreen']
-
     if (global.lx.appSetting['desktopLyric.enable']) {
-      if (global.lx.appSetting['desktopLyric.fullscreenHide'] && isMainWidnowFullscreen) {
+      if (global.lx.appSetting['desktopLyric.fullscreenHide'] && isFullScreen()) {
         closeWindow()
       } else {
         if (isExistWindow()) sendMainWindowInitedEvent()
@@ -27,7 +24,7 @@ export default () => {
   })
   global.lx.event_app.on('updated_config', (keys, setting) => {
     setLrcConfig(keys, setting)
-    if (keys.includes('desktopLyric.fullscreenHide') && global.lx.appSetting['desktopLyric.enable'] && isMainWidnowFullscreen) {
+    if (keys.includes('desktopLyric.fullscreenHide') && global.lx.appSetting['desktopLyric.enable'] && isFullScreen()) {
       if (global.lx.appSetting['desktopLyric.fullscreenHide']) closeWindow()
       else if (!isExistWindow()) createWindow()
     }
@@ -36,7 +33,6 @@ export default () => {
     closeWindow()
   })
   global.lx.event_app.on('main_window_fullscreen', (isFullscreen) => {
-    isMainWidnowFullscreen = isFullscreen
     if (global.lx.appSetting['desktopLyric.enable'] && global.lx.appSetting['desktopLyric.fullscreenHide']) {
       if (isFullscreen) closeWindow()
       else if (!isExistWindow()) createWindow()

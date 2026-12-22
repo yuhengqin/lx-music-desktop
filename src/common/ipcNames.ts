@@ -49,6 +49,8 @@ const modules = {
     min: 'min',
     max: 'max',
     fullscreen: 'fullscreen',
+    get_fullscreen: 'get_fullscreen',
+    fullscreen_changed: 'fullscreen_changed',
     set_app_name: 'set_app_name',
     clear_cache: 'clear_cache',
     get_cache_size: 'get_cache_size',
@@ -71,7 +73,6 @@ const modules = {
     update_downloaded: 'update_downloaded',
     update_not_available: 'update_not_available',
     set_ignore_mouse_events: 'set_ignore_mouse_events',
-    set_window_size: 'set_window_size',
 
     handle_request: 'handle_request',
     cancel_request: 'cancel_request',

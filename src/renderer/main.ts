@@ -17,10 +17,11 @@ import router from './router'
 // import store from './store'
 
 
-import { getSetting, updateSetting } from './utils/ipc'
+import { getSetting, onFullscreenChanged, updateSetting } from './utils/ipc'
 import { langList } from '@root/lang'
 import type { I18n } from '@root/lang/i18n'
 
+import { isFullscreen } from './store'
 import { initSetting, appSetting } from './store/setting'
 // import { bubbleCursor } from './utils/cursor-effects/bubbleCursor'
 
@@ -50,6 +51,10 @@ router.afterEach((to, from, failure) => {
 
 initNavigation(router)
 
+onFullscreenChanged(({ params }) => {
+  isFullscreen.value = params
+})
+
 void getSetting().then(setting => {
   // window.lx.appSetting = setting
   // Set language automatically
@@ -73,10 +78,6 @@ void getSetting().then(setting => {
   }
   window.setLang(setting['common.langId'])
   window.i18n.setLanguage(setting['common.langId'])
-
-  if (!setting['common.startInFullscreen'] && (document.body.clientHeight > window.screen.availHeight || document.body.clientWidth > window.screen.availWidth) && setting['common.windowSizeId'] > 1) {
-    void updateSetting({ 'common.windowSizeId': 1 })
-  }
 
   // store.commit('setSetting', setting)
   initSetting(setting)

@@ -1,10 +1,20 @@
 // import fs from 'fs'
 import path from 'node:path'
-import { type WindowSize, windowSizeList } from '@common/config'
+import { windowSizeList } from '@common/config'
 import { nativeImage } from 'electron'
 
-export const getWindowSizeInfo = (windowSizeId: number | string): WindowSize => {
-  return windowSizeList.find(i => i.id == windowSizeId) ?? windowSizeList[0]
+export const getWindowBounds = (sizeId: number, area: Electron.Rectangle, position?: Electron.Point): Electron.Rectangle => {
+  const size = windowSizeList.find(i => i.id == sizeId) ?? windowSizeList[0]
+  const width = Math.min(size.width, area.width)
+  const height = Math.min(size.height, area.height)
+  const maxX = area.x + area.width - width
+  const maxY = area.y + area.height - height
+  return {
+    width,
+    height,
+    x: position ? Math.max(area.x, Math.min(position.x, maxX)) : Math.round((area.x + maxX) / 2),
+    y: position ? Math.max(area.y, Math.min(position.y, maxY)) : Math.round((area.y + maxY) / 2),
+  }
 }
 
 const getIconPath = (name: string): Electron.NativeImage => {

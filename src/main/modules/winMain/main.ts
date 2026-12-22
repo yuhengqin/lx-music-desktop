@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, session } from 'electron'
+import { app, BrowserWindow, dialog, screen, session } from 'electron'
 import path from 'node:path'
-import { createTaskBarButtons, getWindowSizeInfo } from './utils'
+import { createTaskBarButtons, getWindowBounds } from './utils'
 import { getOSVersion, getPlatform, isLinux, isMac, isWin } from '@common/utils'
 import { getProxy, openDevTools as handleOpenDevTools } from '@main/utils'
 import { mainSend } from '@common/mainIpc'
-import { sendFocus, sendTaskbarButtonClick } from './rendererEvent'
+import { sendFocus, sendFullscreen, sendTaskbarButtonClick } from './rendererEvent'
 import { encodePath } from '@common/utils/electron'
 
 let browserWindow: Electron.BrowserWindow | null = null
@@ -42,23 +42,29 @@ const winEvent = () => {
   browserWindow.on('blur', () => {
     global.lx.event_app.main_window_blur()
   })
-  browserWindow.on('enter-full-screen', () => {
+  const win = browserWindow
+  // 先建立普通窗口，再走与 F11 相同的切换流程。隐藏启动时等到第一次显示。
+  if (global.lx.appSetting['common.startInFullscreen']) {
+    win.once('show', () => {
+      setFullScreen(true)
+    })
+  }
+  let normalBounds = win.getNormalBounds()
+  win.on('enter-full-screen', () => {
+    normalBounds = win.getNormalBounds()
+    sendFullscreen(true)
     global.lx.event_app.main_window_fullscreen(true)
   })
-  browserWindow.on('leave-full-screen', () => {
+  win.on('leave-full-screen', () => {
+    // macOS 退出时可能只还原了位置，仍保留全屏尺寸。
+    applyWindowSize(normalBounds)
+    if (win.isResizable()) win.setResizable(false)
+    sendFullscreen(false)
     global.lx.event_app.main_window_fullscreen(false)
-
-    // macOS needs here to set resizable to false after exiting full screen
-    if (isMac) {
-      if (browserWindow?.resizable) {
-        browserWindow.setResizable(false)
-      }
-    }
   })
 
   // https://github.com/electron/electron/issues/48859
   let isWindowShown = false
-  const win = browserWindow
   const showWindowHandle = () => {
     if (isWindowShown || browserWindow !== win) return
     isWindowShown = true
@@ -87,7 +93,6 @@ const winEvent = () => {
 
 export const createWindow = () => {
   closeWindow()
-  const windowSizeInfo = getWindowSizeInfo(global.lx.appSetting['common.windowSizeId'])
 
   const { shouldUseDarkColors, theme } = global.lx.theme
   const ses = getMainWindowSession()
@@ -98,9 +103,8 @@ export const createWindow = () => {
    * Initial window options
    */
   const options: Electron.BrowserWindowConstructorOptions = {
-    height: windowSizeInfo.height,
+    ...getWindowBounds(global.lx.appSetting['common.windowSizeId'], screen.getPrimaryDisplay().workArea),
     useContentSize: true,
-    width: windowSizeInfo.width,
     frame: false,
     transparent: !global.envParams.cmdParams.dt,
     hasShadow: global.envParams.cmdParams.dt,
@@ -124,10 +128,6 @@ export const createWindow = () => {
     },
   }
   if (global.envParams.cmdParams.dt) options.backgroundColor = theme.colors['--color-primary-light-1000']
-  if (global.lx.appSetting['common.startInFullscreen']) {
-    options.fullscreen = true
-    if (isLinux) options.resizable = true
-  }
   browserWindow = new BrowserWindow(options)
 
   const winURL = process.env.NODE_ENV !== 'production' ? 'http://localhost:9080' : `file://${path.join(encodePath(__dirname), 'index.html')}`
@@ -229,9 +229,15 @@ export const hideWindow = () => {
   if (!browserWindow) return
   browserWindow.hide()
 }
-export const setWindowBounds = (options: Partial<Electron.Rectangle>) => {
-  if (!browserWindow) return
-  browserWindow.setBounds(options)
+export const applyWindowSize = (previous?: Electron.Rectangle) => {
+  if (!browserWindow || browserWindow.isFullScreen()) return
+  const current = browserWindow.getBounds()
+  const position = previous ?? current
+  const { workArea } = screen.getDisplayMatching(position)
+  const bounds = getWindowBounds(global.lx.appSetting['common.windowSizeId'], workArea, position)
+  if (bounds.x != current.x || bounds.y != current.y || bounds.width != current.width || bounds.height != current.height) {
+    browserWindow.setBounds(bounds)
+  }
 }
 export const setProgressBar = (progress: number, options?: Electron.ProgressBarOptions) => {
   if (!browserWindow) return
@@ -250,24 +256,13 @@ export const toggleDevTools = () => {
   }
 }
 
-export const setFullScreen = (isFullscreen: boolean): boolean => {
-  if (!browserWindow) return false
-  // https://github.com/any-listen/any-listen/issues/190
-  // in electron ^41.2.0, windows -dt mode need to set resizable to true before setting full screen
-  if (!!global.envParams.cmdParams.dt || isLinux) {
-    // linux 需要先设置为可调整窗口大小才能全屏
-    if (isFullscreen) {
-      browserWindow.setResizable(isFullscreen)
-      browserWindow.setFullScreen(isFullscreen)
-    } else {
-      browserWindow.setFullScreen(isFullscreen)
-      // windows/linux need to set resizable to true after exiting full screen
-      if (!isMac) browserWindow.setResizable(isFullscreen)
-    }
-  } else {
-    browserWindow.setFullScreen(isFullscreen)
-  }
-  return isFullscreen
+export const isFullScreen = () => browserWindow?.isFullScreen() ?? false
+
+export const setFullScreen = (fullscreen: boolean) => {
+  if (!browserWindow || browserWindow.isFullScreen() == fullscreen) return
+  // Linux 和非透明窗口需要先允许调整尺寸，macOS 在退出动画完成后才能锁回固定尺寸。
+  if (fullscreen && (isLinux || isMac || global.envParams.cmdParams.dt)) browserWindow.setResizable(true)
+  browserWindow.setFullScreen(fullscreen)
 }
 
 const taskBarButtonFlags: LX.TaskBarButtonFlags = {

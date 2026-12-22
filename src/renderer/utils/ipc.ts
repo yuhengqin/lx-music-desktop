@@ -561,20 +561,6 @@ export const clearCache = async() => {
   await rendererInvoke(WIN_MAIN_RENDERER_EVENT_NAME.clear_cache)
 }
 
-/**
- * 设置窗口大小
- * @param {*} width
- * @param {*} height
- */
-export const setWindowSize = (width: number, height: number) => {
-  const params: Partial<Electron.Rectangle> = {
-    width,
-    height,
-  }
-  rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.set_window_size, params)
-}
-
-
 export const getPlayerLyric = async(musicInfo: LX.Music.MusicInfo) => {
   return rendererInvoke<string, LX.Player.LyricInfo>(WIN_MAIN_RENDERER_EVENT_NAME.get_palyer_lyric, musicInfo.id)
 }
@@ -776,13 +762,14 @@ export const onUpdateHotkey = (listener: LX.IpcRendererEventListenerParams<LX.Ho
   }
 }
 
-/**
- * 设置全屏
- * @param isFullscreen 是否全屏
- * @returns
- */
-export const setFullScreen = async(isFullscreen: boolean): Promise<boolean> => {
-  return rendererInvoke<boolean, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen, isFullscreen)
+export const setFullScreen = (fullscreen: boolean) => {
+  rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen, fullscreen)
+}
+
+export const onFullscreenChanged = (listener: LX.IpcRendererEventListenerParams<boolean>) => {
+  // 首次加载和页面重载都先订阅，再通过同一通道接收当前状态和后续变化。
+  rendererOn(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen_changed, listener)
+  rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.get_fullscreen)
 }
 
 /**
