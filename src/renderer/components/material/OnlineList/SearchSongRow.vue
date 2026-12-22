@@ -63,7 +63,7 @@
             <template v-if="release.quality">
               <td v-for="tier in tiers" :key="tier">
                 <button
-                  v-for="option in release.cells.get(tier)" :key="option.key" type="button" ignore-tip
+                  v-for="option in release.cells.get(tier)" :key="option.key" type="button" :class="$style.quality" ignore-tip
                   :aria-pressed="song.id === release.song.id && group.selected.quality === option.quality"
                   :aria-label="sourceName(release.song.source) + ' · ' + tierName(tier) + ' · ' + format(option.quality)"
                   :aria-description="release.album"
@@ -78,7 +78,13 @@
                 <button v-if="appSetting['download.enable']" type="button" @click="$emit('download', release.song)">{{ $t('list__download') }}</button>
               </td>
             </template>
-            <td v-else colspan="5" :class="$style.browse">{{ $t('search__browse_only') }}</td>
+            <td v-else colspan="5" :class="$style.browse">
+              <button
+                type="button" :aria-pressed="song.id === release.song.id"
+                :aria-description="[sourceName(release.song.source), release.album].filter(Boolean).join(' · ')"
+                @click="$emit('choose', release.choices[0].key)"
+              >{{ $t('search__browse_only') }}</button>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -129,17 +135,16 @@ const badge = computed(() => {
 const entry = computed(() => {
   const { count, selected, choice, releases } = props.group
   if (props.expanded) return t('history_collapse')
-  if (choice && selected.quality) {
+  if (choice) {
     const name = sourceName(selected.song.source).replace(/音[乐樂]$/, '')
-    return name + ' · ' + tierName(qualityTier(selected.quality))
+    return name + ' · ' + (selected.quality ? tierName(qualityTier(selected.quality)) : t('search__browse_only'))
   }
   if (count > 1) return t('search__source_count', { count })
   return t(releases.length > 1 ? 'search__releases' : 'search__quality')
 })
 const status = computed(() => {
   const { choice, selected: { song, quality, album } } = props.group
-  if (!quality) return t('search__browse_only')
-  const selection = [sourceName(song.source), tierName(qualityTier(quality)), album].filter(Boolean).join(' · ')
+  const selection = [sourceName(song.source), quality ? tierName(qualityTier(quality)) : t('search__browse_only'), album].filter(Boolean).join(' · ')
   return t(choice ? 'search__chosen' : 'search__preferred', { selection })
 })
 const more = (event: MouseEvent) => {
@@ -209,6 +214,7 @@ const more = (event: MouseEvent) => {
 .source {
   min-width: 0;
   color: var(--secondary);
+  &:has(button) + .actions { --heart-hint-gap: calc(var(--song-source-width) + 6px); }
   > span { display: block; padding-left: 6px; .mixin-ellipsis-1(); }
   button {
     display: flex;
@@ -261,7 +267,7 @@ const more = (event: MouseEvent) => {
   .commands {
     button { display: inline-block; }
   }
-  .browse { color: var(--secondary); text-align: left; padding-left: 12px; }
+  .browse button { color: var(--secondary); margin-left: 6px; }
 }
 .summary {
   height: var(--line);
@@ -270,19 +276,21 @@ const more = (event: MouseEvent) => {
   button { flex: none; color: var(--accent); }
   span { .mixin-ellipsis-1(); }
 }
+// 格式和码率在同一格内分两行显示，保留原按钮的点击区域。
+.quality:is(:hover, :focus-visible) {
+  width: min(90px, 100%);
+  padding-bottom: 11px;
+  line-height: 13px;
+  .hint { display: block; }
+}
 .hint {
   position: absolute;
   display: none;
-  z-index: 1;
+  pointer-events: none;
   left: 50%;
   transform: translateX(-50%);
-  bottom: 100%;
-  padding: 5px 8px;
-  background: var(--color-content-background);
-  color: var(--color-font);
-  border-radius: @form-radius;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, .2);
+  top: 50%;
+  font-size: 10px;
   font-weight: normal;
-  button:hover &, button:focus-visible & { display: block; }
 }
 </style>

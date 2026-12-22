@@ -350,16 +350,17 @@ export const resolveGroup = (songs: Song[], supported: LX.QualityList, preferred
   })
   const rank = (item: typeof options[number]) => item.qualities.length ? QUALITYS.indexOf(item.qualities[0]) : QUALITYS.length
   options.sort((a, b) => rank(a) - rank(b) || Number(b.song.source === 'wy') - Number(a.song.source === 'wy'))
-  const choices = options.flatMap(({ song, qualities, album }) =>
-    (qualities.length ? qualities : [undefined]).map(quality => ({
-      song, quality, album, key: song.source + ':' + (quality ?? '') + (album ? ':' + song.id : ''),
-    })))
+  const releases = options.map(option => {
+    const { song, qualities, album } = option
+    const choices = (qualities.length ? qualities : [undefined]).map(quality => ({
+      song, quality, album, key: song.source + ':' + (quality ?? '') + (platforms.get(song.source)!.length > 1 ? ':' + song.id : ''),
+    }))
+    const cells = Map.groupBy(choices.filter(c => c.quality), c => qualityTier(c.quality!))
+    return { ...option, choices, cells, lines: Math.max(1, ...Array.from(cells.values(), cell => cell.length)) }
+  })
+  const choices = releases.flatMap(release => release.choices)
   const manual = choices.find(option => option.key === choice)
   const selected = manual ?? options[0]
-  const releases = options.map(option => {
-    const cells = Map.groupBy(choices.filter(c => c.song === option.song && c.quality), c => qualityTier(c.quality!))
-    return { ...option, cells, lines: Math.max(1, ...Array.from(cells.values(), cell => cell.length)) }
-  })
   return {
     id: songs[0].id,
     count: platforms.size,

@@ -176,7 +176,8 @@ button.like[data-netease-like] {
 .reason {
   position: absolute;
   display: none;
-  right: 100%;
+  pointer-events: none;
+  right: calc(100% + var(--heart-hint-gap, 0px));
   z-index: 2;
   width: max-content;
   max-width: 60vw;

@@ -86,7 +86,7 @@
     <common-list-add-modal v-model:show="isShowListAdd" :music-info="selectedAddMusicInfo" teleport="#view" />
     <common-list-add-multiple-modal v-model:show="isShowListAddMultiple" :music-list="selectedList" teleport="#view" @confirm="removeAllSelect" />
     <common-download-modal v-model:show="isShowDownload" :music-info="selectedDownloadMusicInfo" teleport="#view" />
-    <common-download-multiple-modal v-model:show="isShowDownloadMultiple" :list="selectedList" teleport="#view" @confirm="removeAllSelect" />
+    <common-download-multiple-modal v-model:show="isShowDownloadMultiple" :list="playableSelection" teleport="#view" @confirm="removeAllSelect" />
     <base-menu v-model="isShowItemMenu" :keyboard="!!sourceGroups" :menus="menus" :xy="menuLocation" item-name="name" @menu-click="handleMenuClick" />
   </div>
 </template>
@@ -152,11 +152,15 @@ export default {
       removeAllSelect,
     } = useList({ props, listRef })
 
+    // 仅浏览发行可加入歌单和操作红心，但不进入批量播放或下载。
+    const playableSelection = computed(() => props.sourceGroups
+      ? selectedList.value.filter(song => props.sourceGroups.get(song.id)?.selected.quality)
+      : selectedList.value)
     const {
       handlePlayMusic,
       handlePlayMusicLater,
       doubleClickPlay,
-    } = usePlay({ selectedList, props, removeAllSelect, emit })
+    } = usePlay({ selectedList: playableSelection, props, removeAllSelect, emit })
 
     const {
       isShowListAdd,
@@ -170,7 +174,7 @@ export default {
       isShowDownloadMultiple,
       selectedDownloadMusicInfo,
       handleShowDownloadModal,
-    } = useMusicDownload({ selectedList, props })
+    } = useMusicDownload({ selectedList: playableSelection, props })
 
     const {
       handleSearch,
@@ -286,6 +290,7 @@ export default {
       listItemHeight,
       handleListItemClick,
       selectedList,
+      playableSelection,
       handleListItemRightClick,
       removeAllSelect,
       handleListBtnClick,
@@ -323,7 +328,8 @@ export default {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 .songList {
-  --song-columns: 2.5rem minmax(0, 1.5fr) minmax(0, 1fr) clamp(4rem, calc(45% - 15rem), 22%) 3.75rem 6.75rem 7rem;
+  --song-source-width: 6.75rem;
+  --song-columns: 2.5rem minmax(0, 1.5fr) minmax(0, 1fr) clamp(4rem, calc(45% - 15rem), 22%) 3.75rem var(--song-source-width) 7rem;
   overflow: hidden;
   height: 100%;
   display: flex;

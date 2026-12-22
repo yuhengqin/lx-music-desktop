@@ -82,7 +82,7 @@ export default ({
   const showMenu = (event, musicInfo) => {
     const group = props.sourceGroups?.get(musicInfo.id)
     heartTarget = group?.netease ?? musicInfo
-    itemMenuControl.heart = selectedList.value.length < 2 && !!seedId(heartTarget)
+    itemMenuControl.heart = selectedList.value.length < 2 && !!seedId(heartTarget) && (!group || !!group.selected.quality)
     itemMenuControl.sourceDetail = !!musicSdk[musicInfo.source]?.getMusicDetailPageUrl
     // this.listMenu.itemMenuControl.play =
     //   this.listMenu.itemMenuControl.playLater =

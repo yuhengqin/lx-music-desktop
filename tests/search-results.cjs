@@ -49,6 +49,11 @@ function response(url) {
       privilege: window.standardOnly ? { id, maxbr: 128000 } : { id, maxbr: 999000, maxBrLevel: hires ? 'hires' : 'lossless' },
     })
     const songs = [track(101, singer, album, 211, true), track(102, '周大初', '风吹过的夏天', 197)]
+    if (window.browseReleases) {
+      for (const [id, title] of [[103, '北风'], [104, '北风 (实体CD版)']]) {
+        songs.push({ ...track(id, '远山乐队', title, 211), privilege: { id, maxbr: 0 } })
+      }
+    }
     return { code: 200, data: { totalCount: 60, resources: songs.map(simpleSongData => ({ baseInfo: { simpleSongData } })) } }
   }
 }
@@ -147,7 +152,7 @@ exports.setup = dir => {
       await wait('panel()')
       await capture(wc, size + '-expanded')
       assert.ok(await js('panel().innerText.includes("当前优先使用网易音乐 · 无损")'))
-      assert.equal(await js('sourceRow("企鹅").querySelectorAll("button").length'), 0)
+      assert.deepEqual(await js('[...sourceRow("企鹅").querySelectorAll("button")].map(btn => btn.innerText)'), ['仅浏览'])
       assert.equal(await js('sourceRow("酷我").querySelectorAll("td")[3].childElementCount'), 0)
       assert.ok(await js('Math.abs(rows()[1].getBoundingClientRect().top - panel().getBoundingClientRect().bottom) < 1'))
       assert.equal(await js('panel().scrollWidth <= panel().clientWidth'), true)
@@ -169,6 +174,43 @@ exports.setup = dir => {
       await wait('!panel()')
     }
 
+    // 直接移到相邻按钮中心并点击，不让 hover() 的命中等待掩盖提示层拦截。
+    const directClick = async expr => {
+      const point = await js(`(() => {
+        const rect = (${expr}).getBoundingClientRect()
+        return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+      })()`)
+      wc.sendInputEvent({ type: 'mouseMove', ...point })
+      const hit = await js(`(${expr}).contains(document.elementFromPoint(${point.x}, ${point.y}))`)
+      for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 })
+      return hit
+    }
+    await wait('heart(songAt(4))?.ariaLabel.includes("未找到")')
+    await click('heart(songAt(4))')
+    await wait('document.activeElement === heart(songAt(4)) && heart(songAt(4)).querySelector("[role=tooltip]").offsetWidth > 0')
+    await capture(wc, 'heart-feedback')
+    assert.ok(await js('heart(songAt(4)).querySelector("[role=tooltip]").getBoundingClientRect().right <= trigger(songAt(4)).getBoundingClientRect().left'))
+    assert.ok(await directClick('trigger(songAt(4))'))
+    await wait('panel()?.id === "search-releases-4"')
+    await click('trigger(songAt(4))')
+    await wait('!panel()')
+    await js('songs().scrollTop = 0')
+    await click('trigger()')
+    await wait('panel()')
+    const wyHigh = 'sourceRow("网易").querySelectorAll("td")[1].querySelector("button")'
+    await hover('hq()')
+    await wait('hq().querySelector("[role=tooltip]").offsetWidth > 0')
+    await capture(wc, 'quality-feedback')
+    assert.ok(await js('hq().querySelector("[role=tooltip]").getBoundingClientRect().top >= ' + wyHigh + '.getBoundingClientRect().bottom'))
+    assert.ok(await directClick(wyHigh))
+    await wait(wyHigh + '.ariaPressed === "true"')
+    assert.ok(await js('panel().querySelector("[role=status]").textContent.includes("网易音乐 · 高品")'))
+    await click('panel().querySelector("button")')
+    await click('trigger()')
+    await wait('!panel()')
+    assert.deepEqual(writes, [])
+    console.log('PASS direct pointer transitions from heart and quality hints')
+
     assert.deepEqual(heard, [])
     await js('trigger().focus()')
     key('Space')
@@ -176,6 +218,9 @@ exports.setup = dir => {
     await js('hq().focus()')
     await wait('hq().querySelector("[role=tooltip]").offsetWidth > 0')
     assert.equal(await js('hq().querySelector("[role=tooltip]").textContent'), 'MP3 · 320 kbps')
+    assert.ok(await directClick(wyHigh))
+    await wait(wyHigh + '.ariaPressed === "true"')
+    await js('hq().focus()')
     key('Enter')
     await wait('hq().ariaPressed === "true"')
     key('Escape')
@@ -320,6 +365,7 @@ exports.setup = dir => {
     await wait('panel()?.id === "search-releases-29"')
     await js('songs().scrollTop = songs().scrollHeight')
     await modifierClick(29)
+    await js('window.browseReleases = true')
     await click('songs().querySelector("[aria-label=下一页]")')
     await wait('query().get("page") === "2" && !panel() && songs().scrollTop === 0 && mainRow()')
     assert.equal(await js('trigger().textContent.trim()'), '4 源')
@@ -343,14 +389,62 @@ exports.setup = dir => {
     await wait('query().get("page") === "2" && songs()?.scrollTop === 370 && !panel()')
     console.log('PASS range selection, recycling, last row, pagination and return')
 
-    await js('window.failLookup = true; pickSource("kw")')
+    await js('songs().scrollTop = 0')
+    await wait('mainRow() && byArtist("远山乐队")')
+    await click('trigger(byArtist("远山乐队"))')
+    await wait('panel()?.querySelectorAll("tr").length === 4')
+    await js(`
+      window.browse = cd => [...panel().querySelectorAll("tr")].find(row =>
+        row.innerText.includes("网易") && row.innerText.includes("实体CD版") === cd).querySelector("button")
+      window.edition = () => byArtist("远山乐队")
+      true
+    `)
+    const played = heard.length
+    await click('browse(true)')
+    await wait('browse(true).ariaPressed === "true" && edition().children[3].innerText.includes("实体CD版")')
+    await capture(wc, 'browse-releases')
+    assert.equal(await js('!!edition().querySelector(".num button, [aria-label=下载]")'), false)
+    await click('heart(edition())')
+    await wait('heart(edition()).ariaPressed === "true"')
+    await js('browse(false).focus()')
+    key('Enter')
+    await wait('browse(false).ariaPressed === "true" && edition().children[3].innerText === "北风" && heart(edition()).ariaPressed === "false"')
+    await click('heart(edition())')
+    await wait('heart(edition()).ariaPressed === "true"')
+    assert.deepEqual(writes.slice(2), [['104', true], ['103', true]])
+    await click('trigger(edition())')
+    await wait('!panel() && trigger(edition()).innerText.includes("仅浏览")')
+    await click('edition().children[1]')
+    await click('edition().children[1]')
+    await click('edition().querySelector("[aria-label=歌曲操作]")')
+    await wait('document.querySelector("[role=toolbar][aria-hidden=false] li[aria-label=播放]")')
+    for (const action of ['播放', '稍后播放', '下载']) {
+      assert.ok(await js('document.querySelector("[role=toolbar][aria-hidden=false] li[aria-label=' + action + ']").hasAttribute("disabled")'))
+    }
+    key('Escape')
+    await wait('!document.querySelector("[role=toolbar][aria-hidden=false]")')
+    assert.equal(heard.length, played)
+    await js('songs().scrollTop = 0')
+    const editionIndex = await js('Number(edition().querySelector(".num").textContent) - 1')
+    await modifierClick(editionIndex)
+    await modifierClick(editionIndex + 1)
+    await click('songAt(' + (editionIndex + 1) + ').querySelector("[aria-label=歌曲操作]")')
+    await click('document.querySelector("[role=toolbar][aria-hidden=false] li[aria-label=下载]")')
+    await wait('document.querySelector("[data-lx-modal] main h2")?.innerText.includes("已选择 1 首歌曲")')
+    await click('document.querySelector("[data-lx-modal] main button")')
+    await wait('!document.querySelector("[data-lx-modal]")')
+    assert.equal(downloads.length, 3)
+    assert.deepEqual(downloads.at(-1), ['kw_8', '128k'])
+    console.log('PASS browse-only release selection, like targets and batch restrictions')
+
+    await js('window.browseReleases = false; window.failLookup = true; pickSource("kw")')
     await wait('query().get("source") === "kw" && trigger()?.textContent.trim() === "音质"')
     await wait('heart()?.ariaBusy === "true" && heart().ariaLabel.includes("正在匹配")')
     await wait('heart()?.ariaLabel.includes("点击重试")')
     await js('window.failLookup = false')
     await click('heart()')
     await wait('heart()?.ariaPressed === "true"')
-    assert.equal(writes.length, 2)
+    assert.equal(writes.length, 4)
     await js('lxData.appSetting["list.actionButtonsVisible"] = true; lxData.appSetting["download.enable"] = false')
     await hover('queryHeading()')
     await wait('getComputedStyle(rows()[1].querySelector("[aria-label=加入歌单]").parentElement).opacity === "1"')
