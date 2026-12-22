@@ -4,7 +4,7 @@
     :class="[$style.like, { [$style.compact]: compact, [$style.search]: searchResult, [$style.unavailable]: !id && !busy }]"
     data-netease-like :aria-pressed="liked" :aria-label="label" :data-tip="statusTip" :ignore-tip="reason ? '' : undefined" :aria-description="unwrapMusicInfo(music).name"
     :aria-busy="busy" :aria-disabled="disabled"
-    @mouseenter="dismissed = false" @focus="dismissed = false" @keydown.esc="dismiss"
+    @mouseenter="showHint" @focus="showHint" @mouseleave="leaveHint" @blur="leaveHint"
     @click.stop="toggle" @dblclick.stop @keydown.enter.stop.prevent="toggle" @keydown.space.stop.prevent="toggle" @keyup.space.stop
   >
     <svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
@@ -14,12 +14,12 @@
       />
       <path v-else fill="none" stroke-linecap="round" d="M20 11a8 8 0 1 0-2 6.3M16 10l4 1 1-4" />
     </svg>
-    <span v-if="reason && !dismissed" role="tooltip" :class="$style.reason">{{ reason }}</span>
+    <span v-if="hintVisible" role="tooltip" :class="$style.reason">{{ reason }}</span>
   </button>
   <span v-else-if="lookup?.query" ref="probe" aria-hidden="true" :class="$style.probe" />
 </template>
 
-<script setup>
+<script>
 import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { findLikeMatch, likeLookup } from '@renderer/store/heartMode/likeMatch'
 import { account, accountBusy, accountError, checkAccount } from '@renderer/store/heartMode/account'
@@ -28,6 +28,11 @@ import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
 
+// 只有最后操作的搜索红心显示提示，悬停不移动键盘焦点。
+const hintOwner = shallowRef()
+</script>
+
+<script setup>
 const props = defineProps({ music: { type: Object, default: null }, compact: Boolean, searchResult: Boolean })
 const t = useI18n()
 const canShow = computed(() => canShowLikes(props.searchResult))
@@ -38,7 +43,6 @@ const probe = ref(null)
 const matched = shallowRef()
 const matchState = ref('pending')
 const retry = ref(0)
-const dismissed = ref(false)
 const target = computed(() => lookup.value?.query ? matched.value : lookup.value)
 const id = computed(() => seedId(target.value))
 
@@ -101,12 +105,25 @@ const reason = computed(() => {
   if (likesError.value) return t(likesError.value === 'network' ? 'likes_network_retry' : 'likes_sync_retry')
   if (liked.value == null || cachedLikes.value) return t('likes_refresh')
 })
-const dismiss = event => {
-  if (reason.value && !dismissed.value) {
-    dismissed.value = true
+const hintId = Symbol('like-hint')
+const hintVisible = computed(() => visible.value && !!reason.value && hintOwner.value === hintId)
+const showHint = () => {
+  if (props.searchResult) hintOwner.value = hintId
+}
+const leaveHint = event => {
+  if (hintOwner.value === hintId && !event.currentTarget.matches(':hover, :focus-visible')) hintOwner.value = undefined
+}
+// 悬停的红心可能并未获得焦点，Esc 只关闭当前可见的提示。
+watch(hintVisible, (visible, _, cleanup) => {
+  if (!visible) return
+  const dismiss = event => {
+    if (event.key !== 'Escape') return
+    hintOwner.value = undefined
     event.stopPropagation()
   }
-}
+  document.addEventListener('keydown', dismiss, true)
+  cleanup(() => { document.removeEventListener('keydown', dismiss, true) })
+})
 const statusTip = computed(() => {
   if (props.searchResult) return
   if (offline.value || !account.value.ready) return t(cachedLikes.value ? 'likes_cached' : 'likes_offline')
@@ -115,7 +132,7 @@ const statusTip = computed(() => {
 })
 const label = computed(() => reason.value ?? statusTip.value ?? t(liked.value ? 'likes_remove' : 'likes_add'))
 const toggle = async event => {
-  dismissed.value = false
+  if (event) showHint()
   if (event?.repeat || event?.detail > 1 || disabled.value || !visible.value) return
   if (retryAccount.value) return checkAccount(true)
   if (retryMatch.value) {
@@ -176,12 +193,10 @@ button.like[data-netease-like] {
     &[aria-pressed=true] { color: #e44458; }
     &.unavailable { color: var(--color-font-label); }
     &.unavailable svg { opacity: .55; }
-    &:hover, &:focus { .reason { display: block; } }
   }
 }
 .reason {
   position: absolute;
-  display: none;
   pointer-events: none;
   right: calc(100% + var(--heart-hint-gap, 0px));
   z-index: 2;
