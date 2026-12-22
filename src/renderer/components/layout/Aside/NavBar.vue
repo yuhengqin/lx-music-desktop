@@ -2,7 +2,7 @@
   <div ref="dom_menu" :class="$style.menu">
     <ul :class="$style.list" role="toolbar">
       <li v-for="item in menus" :key="item.to" :class="$style.navItem" role="presentation">
-        <router-link :class="[$style.link, {[$style.active]: $route.meta.name == item.name}]" role="tab" :aria-selected="$route.meta.name == item.name" :to="targetOf(item)" :aria-label="item.label" :data-tip="item.showTip ? item.label : undefined">
+        <router-link :class="[$style.link, {[$style.active]: $route.meta.name == item.name}]" role="tab" :aria-selected="$route.meta.name == item.name" :to="targetOf(item)" :aria-label="item.label">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" :viewBox="item.iconSize" :height="item.size" :width="item.size" space="preserve">
             <use :xlink:href="item.icon" />
           </svg>
@@ -35,7 +35,6 @@ export default {
         {
           to: '/songList/list',
           label: t('song_list'),
-          showTip: true,
           icon: '#icon-album',
           iconSize: '0 0 425.2 425.2',
           size,
@@ -54,7 +53,6 @@ export default {
         {
           to: '/list',
           label: t('my_list'),
-          showTip: true,
           icon: '#icon-love',
           iconSize: '0 0 444.87 391.18',
           size,

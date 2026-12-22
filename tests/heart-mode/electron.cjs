@@ -353,6 +353,12 @@ if (!process.versions.electron) {
       assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").getAttribute("aria-label")'), await js('i18n.t("refresh")'))
       await js('findText("心动播放").click()')
       await wait('likesBtn()?.ariaPressed === "true" && songId() === "wy_1" && out.length')
+      await hover('mode()')
+      await wait('visibleTip().includes("剩余") && visibleTip() === mode().ariaLabel')
+      await hover('queueButton()')
+      await delay(550)
+      assert.equal(await js('queueButton().ariaLabel'), '心动列表')
+      assert.equal(await js('visibleTip()'), '')
       for (const [name, selector] of [
         ['player', 'document.querySelector("#player button[aria-label=收藏]")'],
         ['song', 'cloudRows()[0].querySelector("button[aria-label=收藏]")'],

@@ -104,7 +104,7 @@
 
 ### 2.4 刷新当前页
 
-刷新按钮保持固定位置。页面没有可更新的在线内容、尚未同意协议、当前查询正在加载或刷新时禁用。按钮的名称和提示反映可用状态。刷新只更新当前内容，保持路由、草稿、筛选、滚动位置和播放状态。
+刷新按钮保持固定位置。页面没有可更新的在线内容、尚未同意协议、当前查询正在加载或刷新时禁用。按钮的可访问名称反映可用状态。刷新只更新当前内容，保持路由、草稿、筛选、滚动位置和播放状态。
 
 | 页面 | 刷新范围 |
 | --- | --- |
@@ -184,7 +184,7 @@
 - 搜索控件处理 Esc 后阻止事件继续冒泡，防止[全局监听](../src/renderer/core/useApp/useEventListener.ts)清空输入并强制失焦。核对 [keyEvent.ts](../src/renderer/event/keyEvent.ts) 和 [keyBind.ts](../src/renderer/utils/keyBind.ts) 的编辑态过滤，保留其他输入框、快捷键录制及已有播放快捷键的行为。
 - 保留 `combobox`、`listbox`、`option`，分组使用有名称的 `group`。同步 `aria-expanded`、`aria-controls` 和 `aria-activedescendant`。分组通过 `aria-owns` 关联可见候选，收起的历史标签不进入键盘导航。候选消失时清除旧高亮，按键移动时让高亮项可见。管理按钮独立于候选列表。
 - [base-tab](../src/renderer/components/base/Tab.vue) 当前所有项均为 `tabindex="-1"`。为结果标签补齐 2.5 的键盘行为、选中状态和可见焦点。若调整共享组件，同步回归下载标签、歌单排序和换源弹窗。来源选择器保留 `search__source` 作为无障碍名称。
-- 图标按钮提供本地化的 `aria-label`，前进、后退或刷新不可用及刷新中时通过 `title` 提供状态说明。不可用时使用原生 `disabled`，刷新中提供可感知的忙碌状态。主窗口中需要文字补充说明的控件显式使用 `data-tip`，搜索候选和其他使用省略样式的文本仅在实际截断时显示全文。保留 `back`、`search__previous`、`history_search`、`search__hot_search`、`history_clear`。前进、刷新、失败提示和上次搜索摘要等文案同步更新 `src/lang/` 下的简中、繁中、英文和韩文翻译。
+- 图标按钮提供本地化的 `aria-label`，前进、后退和刷新的可用状态通过名称和按钮状态表达，不弹出悬浮文字。不可用时使用原生 `disabled`，刷新中提供可感知的忙碌状态。主窗口中需要文字补充说明的控件显式使用 `data-tip`，搜索候选和其他使用省略样式的文本仅在实际截断时显示全文。保留 `back`、`search__previous`、`history_search`、`search__hot_search`、`history_clear`。前进、刷新、失败提示和上次搜索摘要等文案同步更新 `src/lang/` 下的简中、繁中、英文和韩文翻译。
 
 ## 四、实施计划
 

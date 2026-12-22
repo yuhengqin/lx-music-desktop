@@ -10,9 +10,9 @@ dd
 dd(:aria-label="$t('setting__download_path_title')")
   h3#download_path {{ $t('setting__download_path') }}
   div
-    .p
+    .p(:class="$style.pathRow")
       | {{ $t('setting__download_path_label') }}
-      span.auto-hidden.hover(:class="$style.savePath" :aria-label="$t('setting__download_path_open_label')" data-tip="" @click="openDirInExplorer(appSetting['download.savePath'])") {{ appSetting['download.savePath'] }}
+      span.auto-hidden.hover(:aria-label="$t('setting__download_path_open_label')" @click="openDirInExplorer(appSetting['download.savePath'])") {{ appSetting['download.savePath'] }}
     .p
       base-btn.btn(min @click="handleChangeSavePath") {{ $t('setting__download_path_change_btn') }}
 
@@ -132,9 +132,11 @@ export default {
 </script>
 
 <style lang="less" module>
-// .savePath {
-//   font-size: 12px;
-// }
+.pathRow {
+  display: flex;
+  white-space: nowrap;
+  column-gap: .25em;
+}
 .selectWidth {
   width: 60px;
 }

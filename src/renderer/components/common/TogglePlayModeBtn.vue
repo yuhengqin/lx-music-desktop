@@ -1,7 +1,7 @@
 <template>
   <material-popup-btn ref="btn_ref" :class="$style.btnContent">
     <button
-      ref="trigger" :class="[$style.btn, { [$style.heart]: session }]" :aria-label="label" data-tip :aria-expanded="!!btn_ref?.visible"
+      ref="trigger" :class="[$style.btn, { [$style.heart]: session }]" :aria-label="label" :data-tip="session ? label : undefined" :aria-expanded="!!btn_ref?.visible"
       @keydown.enter.stop.prevent="open" @keydown.space.stop.prevent="open" @keydown.down.stop.prevent="open" @keydown.esc="hide"
     >
       <svg v-if="session" viewBox="0 0 24 24" width="100%" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
@@ -76,7 +76,7 @@
         </div>
         <button v-if="session" :class="$style.entry" @click="exit">{{ $t('heart_exit') }}</button>
         <button v-else-if="preparing" :class="$style.entry" @click="exit">{{ $t('heart_cancel') }}</button>
-        <button v-else :class="$style.entry" :title="$t('heart_preference')" @click="start">
+        <button v-else :class="$style.entry" :aria-description="$t('heart_preference')" @click="start">
           <svg viewBox="0 0 24 24" width="18" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
           {{ $t('heart_mode') }}
         </button>

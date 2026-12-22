@@ -277,6 +277,7 @@ if (!process.versions.electron) {
       await hover(expr)
       await delay(650)
       assert.equal(await js('visibleTip()'), '', expr)
+      assert.equal(await js('!!(' + expr + ').closest("[title]")'), false, expr)
     }
     const key = keyCode => {
       wc.sendInputEvent({ type: 'keyDown', keyCode })
@@ -322,23 +323,27 @@ if (!process.versions.electron) {
     assert.equal(await js('refreshButton().disabled'), false)
     assert.equal(await js('refreshButton().getAttribute("aria-label")'), '刷新')
     assert.equal(await js('refreshButton().getAttribute("title")'), null)
-    assert.equal(await js('backButton().title'), '没有可后退的页面')
-    assert.equal(await js('forwardButton().title'), '没有可前进的页面')
+    assert.equal(await js('backButton().ariaLabel'), '没有可后退的页面')
+    assert.equal(await js('forwardButton().ariaLabel'), '没有可前进的页面')
+    assert.equal(await js('backButton().hasAttribute("title") || forwardButton().hasAttribute("title")'), false)
     const searchButton = 'document.querySelector("#toolbar button[aria-label=搜索]")'
     assert.equal(await js(searchButton + '.getAttribute("title")'), null)
     assert.equal(await js('input.getAttribute("aria-label")'), '搜索')
     for (const target of ['input', searchButton, 'refreshButton()', 'nav("/leaderboard")', 'document.querySelector("#player [aria-label=下一首]")']) {
       await assertNoTip(target)
     }
-    await hover('nav("/songList/list")')
-    await wait('visibleTip() === "歌单"')
+    await assertNoTip('nav("/songList/list")')
+    await assertNoTip('nav("/list")')
     const volumeButton = 'document.querySelector("#player button[aria-label^=当前音量]")'
     const volumeValue = (await js(volumeButton + '.getAttribute("aria-label")')).split('：').at(-1)
     await assertNoTip(volumeButton)
     await wait('document.getElementById("player__volume_mute").closest(\'[aria-hidden="false"]\')?.innerText.includes(' + JSON.stringify(volumeValue) + ')')
     await cap(wc, 'tooltip-volume')
-    await hover('document.querySelector("#player button[aria-label*=桌面歌词]")')
-    await wait('visibleTip().includes("右击")')
+    await assertNoTip('document.querySelector("#player button[aria-label*=桌面歌词]")')
+    await assertNoTip('document.querySelector("#player [aria-label^=播放详情页]")')
+    await assertNoTip('document.querySelector("#player button[aria-expanded]:not([data-queue-trigger])")')
+    await hover('document.querySelector("button[aria-label=单曲循环播放]")')
+    await wait('visibleTip() === "单曲循环播放"')
     await assertNoTip('input')
     await cap(wc, 'tooltip-search-suppressed')
     const initialHash = await js('location.hash')
@@ -457,7 +462,7 @@ if (!process.versions.electron) {
     await js('window.__state.searchVersion = 5; window.__state.holdSearch = 1')
     await click('refreshButton()')
     await wait('refreshButton().disabled && refreshButton().getAttribute("aria-busy") === "true" && refreshButton().getAttribute("aria-label") === "正在刷新"')
-    assert.equal(await js('refreshButton().title'), '正在刷新')
+    assert.equal(await js('refreshButton().getAttribute("title")'), null)
     assert.equal(await js('text().includes("刷新词的歌 v4")'), true)
     await js('refreshButton().click()')
     await delay(150)
@@ -508,7 +513,7 @@ if (!process.versions.electron) {
     await wait('location.hash.startsWith("#/search") && !query().get("text")')
     assert.equal(await js('refreshButton().disabled'), true)
     assert.equal(await js('refreshButton().getAttribute("aria-label")'), '当前页面无法刷新')
-    assert.equal(await js('refreshButton().title'), '当前页面无法刷新')
+    assert.equal(await js('refreshButton().getAttribute("title")'), null)
 
     // ——— 在线歌单列表与详情刷新 ———
     await click('nav("/songList/list")')
@@ -574,6 +579,18 @@ if (!process.versions.electron) {
     await hover(helpIcon)
     await wait('visibleTip() === ' + helpIcon + '.getAttribute("aria-label")')
     await cap(wc, 'tooltip-setting-help')
+    await click('document.querySelector("#view [role=tab][aria-label=下载设置]")')
+    const savePath = 'document.querySelector("#view [aria-label=点击打开当前路径]")'
+    const previousPath = await js('lxData.appSetting["download.savePath"]')
+    await js('lxData.appSetting["download.savePath"] = "/Music"')
+    await assertNoTip(savePath)
+    await hover('document.querySelector("#view [role=tab][aria-label=下载设置]")')
+    await js('lxData.appSetting["download.savePath"] = "/Music".repeat(40)')
+    await wait(savePath + '.scrollWidth > ' + savePath + '.clientWidth')
+    await hover(savePath)
+    await wait('visibleTip() === lxData.appSetting["download.savePath"]')
+    await cap(wc, 'tooltip-clipped-path')
+    await js('lxData.appSetting["download.savePath"] = ' + JSON.stringify(previousPath))
     await click('document.querySelector("#view [role=tab][aria-label=基本设置]")')
 
     // ——— 截图验收（设置 LX_TOOLBAR_SHOTS 时）：尺寸 / 主题 / 语言 / 窗口按钮位置 ———

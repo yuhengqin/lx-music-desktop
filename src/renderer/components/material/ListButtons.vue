@@ -1,6 +1,6 @@
 <template>
   <div :class="$style.btns">
-    <button v-if="playBtn" type="button" :aria-label="$t('list__play')" data-tip @contextmenu.capture.stop @click.stop="handleClick('play')">
+    <button v-if="playBtn" type="button" :aria-label="$t('list__play')" @contextmenu.capture.stop @click.stop="handleClick('play')">
       <svg v-once version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 287.386 287.386" space="preserve">
         <use xlink:href="#icon-testPlay" />
       </svg>
@@ -25,7 +25,7 @@
         <use xlink:href="#icon-pause" />
       </svg>
     </button>
-    <button v-if="fileBtn" type="button" :aria-label="$t('list__file')" data-tip @contextmenu.capture.stop @click.stop="handleClick('file')">
+    <button v-if="fileBtn" type="button" :aria-label="$t('list__file')" @contextmenu.capture.stop @click.stop="handleClick('file')">
       <svg v-once version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="-61 0 512 512" space="preserve">
         <use xlink:href="#icon-musicFile" />
       </svg>
