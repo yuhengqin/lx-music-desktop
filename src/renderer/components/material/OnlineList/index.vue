@@ -2,7 +2,12 @@
   <div :class="$style.songList">
     <!-- <transition enter-active-class="animated-fast fadeIn" leave-active-class="animated-fast fadeOut"> -->
     <div :class="$style.list">
-      <div class="thead">
+      <div v-if="sourceGroups" class="thead" :class="$style.searchHeader">
+        <span>#</span><span>{{ $t('music_name') }}</span><span>{{ $t('music_singer') }}</span>
+        <span>{{ $t('music_album') }}</span><span>{{ $t('music_time') }}</span>
+        <span>{{ $t('search__sources') }}</span><span>{{ $t('action') }}</span>
+      </div>
+      <div v-else class="thead">
         <table>
           <thead>
             <tr v-if="actionButtonsVisible">
@@ -25,26 +30,32 @@
       </div>
       <div :class="$style.content">
         <div v-show="!noItem" ref="dom_listContent" :class="$style.content">
-          <base-virtualized-list ref="listRef" :list="list" :key-name="rowKey" :item-height="listItemHeight" container-class="scroll" content-class="list" @contextmenu.capture="handleListRightClick">
+          <base-virtualized-list
+            ref="listRef" :list="list" :key-name="rowKey" :item-height="listItemHeight" :expansion="expansion"
+            container-class="scroll" content-class="list" @contextmenu.capture="handleListRightClick"
+            @keydown.esc="collapse" @mousedown.capture="dismissMenu"
+          >
             <template #default="{ item, index }">
+              <search-song-row
+                v-if="sourceGroups?.has(item.id)" :group="sourceGroups.get(item.id)" :index="index" :height="listItemHeight"
+                :expanded="expansion.index === index" :selected="rightClickSelectedIndex === index" :active="selectedList.includes(item)"
+                @toggle="$emit('update:expandedIndex', expandedIndex === index ? -1 : index)"
+                @choose="$emit('select-source', rowKey(item), $event)"
+                @row-click="handleListItemClick($event, index)" @menu="handleListItemRightClick($event, index)"
+                @play="handlePlayMusic(index, true, $event)" @download="handleShowDownloadModal(index, true, $event)"
+                @add="handleShowMusicAddModal(index, true)"
+              />
               <div
-                class="list-item" :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
+                v-else class="list-item" :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
                 @click="handleListItemClick($event, index)" @contextmenu="handleListItemRightClick($event, index)"
               >
                 <div class="list-item-cell no-select num" style="flex: 0 0 5%;" @click.stop>{{ index + 1 }}</div>
                 <div class="list-item-cell auto name">
-                  <common-netease-like-btn :music="sourceGroups?.get(item.id)?.netease ?? item" compact />
+                  <common-netease-like-btn :music="item" compact />
                   <span class="select name" :aria-label="item.name">{{ item.name }}</span>
-                  <source-select
-                    v-if="sourceGroups?.has(item.id)" :group="sourceGroups.get(item.id)"
-                    @change="$emit('select-source', sourceGroups.get(item.id).id, $event)"
-                  />
-                  <template v-else>
-                    <span v-if="item.meta._qualitys.flac24bit" class="no-select badge badge-theme-primary">{{ $t('tag__lossless_24bit') }}</span>
-                    <span v-else-if="item.meta._qualitys.ape || item.meta._qualitys.flac || item.meta._qualitys.wav" class="no-select badge badge-theme-primary">{{ $t('tag__lossless') }}</span>
-                    <span v-else-if="item.meta._qualitys['320k']" class="no-select badge badge-theme-secondary">{{ $t('tag__high_quality') }}</span>
-                    <span v-if="sourceTag" class="no-select badge badge-theme-tertiary">{{ item.source }}</span>
-                  </template>
+                  <span v-if="item.meta._qualitys.flac24bit" class="no-select badge badge-theme-primary">{{ $t('tag__lossless_24bit') }}</span>
+                  <span v-else-if="item.meta._qualitys.ape || item.meta._qualitys.flac || item.meta._qualitys.wav" class="no-select badge badge-theme-primary">{{ $t('tag__lossless') }}</span>
+                  <span v-else-if="item.meta._qualitys['320k']" class="no-select badge badge-theme-secondary">{{ $t('tag__high_quality') }}</span>
                 </div>
                 <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 22%' : '0 0 24%' }"><span class="select" :aria-label="item.singer">{{ item.singer }}</span></div>
                 <div class="list-item-cell" :style="{ flex: actionButtonsVisible ? '0 0 22%' : '0 0 27%' }"><span class="select" :aria-label="item.meta.albumName">{{ item.meta.albumName }}</span></div>
@@ -76,15 +87,15 @@
     <common-list-add-multiple-modal v-model:show="isShowListAddMultiple" :music-list="selectedList" teleport="#view" @confirm="removeAllSelect" />
     <common-download-modal v-model:show="isShowDownload" :music-info="selectedDownloadMusicInfo" teleport="#view" />
     <common-download-multiple-modal v-model:show="isShowDownloadMultiple" :list="selectedList" teleport="#view" @confirm="removeAllSelect" />
-    <base-menu v-model="isShowItemMenu" :menus="menus" :xy="menuLocation" item-name="name" @menu-click="handleMenuClick" />
+    <base-menu v-model="isShowItemMenu" :keyboard="!!sourceGroups" :menus="menus" :xy="menuLocation" item-name="name" @menu-click="handleMenuClick" />
   </div>
 </template>
 
 <script>
 import { clipboardWriteText } from '@common/utils/electron'
 import { assertApiSupport } from '@renderer/store/utils'
-import { ref } from '@common/utils/vueTools'
-import SourceSelect from './SourceSelect.vue'
+import { computed, ref } from '@common/utils/vueTools'
+import SearchSongRow from './SearchSongRow.vue'
 import useList from './useList'
 import useMenu from './useMenu'
 import usePlay from './usePlay'
@@ -94,7 +105,7 @@ import useMusicActions from './useMusicActions'
 import { appSetting } from '@renderer/store/setting'
 export default {
   name: 'MaterialOnlineList',
-  components: { SourceSelect },
+  components: { SearchSongRow },
   props: {
     list: {
       type: Array,
@@ -115,10 +126,7 @@ export default {
       required: true,
     },
     sourceGroups: Map,
-    sourceTag: {
-      type: Boolean,
-      default: false,
-    },
+    expandedIndex: { type: Number, default: -1 },
     noItem: {
       type: String,
       default: '',
@@ -128,13 +136,10 @@ export default {
       default: false,
     },
   },
-  emits: ['select-source', 'show-menu', 'play-list', 'togglePage'],
+  emits: ['update:expandedIndex', 'select-source', 'show-menu', 'play-list', 'togglePage'],
   setup(props, { emit }) {
     const rowKey = item => props.sourceGroups?.get(item.id)?.id ?? item.id
-    const canPlay = item => {
-      const group = props.sourceGroups?.get(item.id)
-      return group ? !!group.selected.quality : assertApiSupport(item.source)
-    }
+    const canPlay = item => assertApiSupport(item.source)
     const actionButtonsVisible = appSetting['list.actionButtonsVisible']
     const rightClickSelectedIndex = ref(-1)
     const dom_listContent = ref(null)
@@ -194,9 +199,38 @@ export default {
       handleDislikeMusic,
     })
 
+    const expansion = computed(() => {
+      if (!props.sourceGroups) return
+      const index = props.expandedIndex
+      const group = props.sourceGroups.get(props.list[index]?.id)
+      if (!group || group.choices.length < 2) return { index: -1, height: 0 }
+      const lines = group.releases.reduce((sum, release) => sum + release.lines, 1)
+      return { index, height: lines * listItemHeight.value }
+    })
+    const collapse = async event => {
+      if (!expansion.value?.height || isShowItemMenu.value) return
+      event.stopPropagation()
+      event.preventDefault()
+      const index = props.expandedIndex
+      emit('update:expandedIndex', -1)
+      // 等列表完成折叠后的滚动补偿，再定位已滚出视口的按钮。
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const list = listRef.value
+      if (!list) return
+      const trigger = () => list.$el.querySelector('[data-source-index="' + index + '"]')
+      if (!trigger()) {
+        list.scrollToIndex(index)
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      }
+      trigger()?.focus()
+    }
+    const dismissMenu = event => {
+      if (props.sourceGroups && isShowItemMenu.value && event.target.closest('button')) handleMenuClick()
+    }
     const handleListItemClick = (event, index) => {
       if (rightClickSelectedIndex.value > -1) return
-      handleSelectData(index)
+      handleSelectData(index, props.sourceGroups ? event : undefined)
+      if (props.sourceGroups && (event.shiftKey || event.ctrlKey || event.metaKey)) return
       doubleClickPlay(index)
     }
     const handleListItemRightClick = (event, index) => {
@@ -210,6 +244,7 @@ export default {
     }
     const handleListRightClick = (event) => {
       if (!event.target.classList.contains('select')) return
+      if (props.sourceGroups && window.getSelection()?.isCollapsed) return
       event.stopImmediatePropagation()
       let classList = dom_listContent.value.classList
       classList.add('copying')
@@ -242,6 +277,12 @@ export default {
     }
 
     return {
+      expansion,
+      collapse,
+      dismissMenu,
+      handlePlayMusic,
+      handleShowDownloadModal,
+      handleShowMusicAddModal,
       listItemHeight,
       handleListItemClick,
       selectedList,
@@ -270,7 +311,7 @@ export default {
       selectedDownloadMusicInfo,
 
       scrollToTop,
-      getScrollTop: () => listRef.value.getScrollTop(),
+      getScrollTop: () => listRef.value.getCollapsedScrollTop(),
       scrollTo: top => listRef.value.scrollTo(top),
       actionButtonsVisible,
     }
@@ -282,6 +323,7 @@ export default {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 .songList {
+  --song-columns: 2.5rem minmax(0, 1.5fr) minmax(0, 1fr) clamp(4rem, calc(45% - 15rem), 22%) 3.75rem 6.75rem 7rem;
   overflow: hidden;
   height: 100%;
   display: flex;
@@ -307,6 +349,15 @@ export default {
   height: 100%;
 }
 
+.searchHeader {
+  display: grid;
+  grid-template-columns: var(--song-columns);
+  align-items: center;
+  height: 38px;
+  font-size: 12px;
+  span { padding: 0 6px; .mixin-ellipsis-1(); }
+  span:first-child { text-align: center; color: var(--color-font-label); }
+}
 .pagination {
   text-align: center;
   padding: 15px 0;

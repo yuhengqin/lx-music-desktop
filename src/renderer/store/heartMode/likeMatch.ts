@@ -85,12 +85,12 @@ export const likeLookup = (song: LX.Music.MusicInfo): Song | Lookup | undefined 
   return saved ? choose(query, saved) ?? undefined : { query }
 }
 
-const requests = new Map<string, Promise<Recording[]>>()
+const requests = new Map<string, Promise<Recording[] | undefined>>()
 
 // 复用心动模式的定向检索，保留全部候选，避免模糊匹配的第一首遮住同专辑版本。
 const search = async(song: Song, key: string) => {
   const [result] = await musicSdk.searchMusic({ name: song.name, singer: song.singer, source: song.source, targetSource: 'wy' })
-  if (!Array.isArray(result?.list)) return []
+  if (!Array.isArray(result?.list)) return
   const list: Recording[] = []
   for (const raw of result.list) {
     if (raw?.source !== 'wy' || !heartId(raw.songmid) || !raw._types) continue
@@ -121,6 +121,6 @@ export const findLikeMatch = async({ query }: Lookup, signal: AbortSignal) => {
       requests.set(key, task)
     }
     const list = await task
-    if (!signal.aborted) return choose(query, list)
+    if (!signal.aborted) return list ? choose(query, list) : 'failed' as const
   }
 }

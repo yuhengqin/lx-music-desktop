@@ -181,6 +181,13 @@ test('只并行两次查询，跳过离开的行，失败不当作无匹配缓�
   gate.resolve()
   await Promise.all(jobs)
   assert.deepEqual(calls, ['甲', '乙', '丁'])
-  await run('甲')
+  assert.equal(await run('甲'), 'failed')
   assert.deepEqual(calls, ['甲', '乙', '丁', '甲'])
+})
+
+test('有效空结果表示未匹配，区别于请求失败并可复用缓存', async() => {
+  const origin = song('kw', 81, { name: '没有对应版本' })
+  sdk.searchMusic = async() => [{ list: [] }]
+  assert.equal(await findLikeMatch(likeLookup(origin), new AbortController().signal), undefined)
+  assert.equal(likeLookup(origin), undefined)
 })

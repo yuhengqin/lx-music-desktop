@@ -39,7 +39,7 @@ export const getMusicUrl = async({
     return getLocalMusicUrl({ musicInfo, isRefresh, onToggleSource, allowToggleSource })
   } else {
     const sources = quality == null && getPlaybackSources(musicInfo)
-    if (sources) {
+    if (sources && !sources[0].allowSearchFallback) {
       // 仅在已确认同一录音的来源间切换，避免再次模糊搜索到其他版本。
       return tryPlaybackSources(allowToggleSource === false ? sources.slice(0, 1) : sources, async({ song, quality }) =>
         getOnlineMusicUrl({ musicInfo: song, quality, isRefresh, allowToggleSource: false }), onToggleSource)

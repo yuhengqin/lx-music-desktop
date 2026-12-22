@@ -1,13 +1,9 @@
-import { LIST_IDS } from '@common/constants'
 import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, watch } from '@common/utils/vueTools'
-import { playList } from '@renderer/core/player/action'
-import { getListMusics, addListMusics } from '@renderer/store/list/action'
 import { searchWithOutcome, listInfos, type ListInfo } from '@renderer/store/search/music'
 import { searchRefreshNotice } from '@renderer/store/search/state'
 import { qualityList } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 import { resolveGroup, type SourceGroup } from '@renderer/store/search/music/groups'
-import { assertApiSupport } from '@renderer/store/utils'
 import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
 
 export type SearchSource = LX.OnlineSource | 'all'
@@ -32,20 +28,25 @@ export default () => {
   })
 
   const choices = shallowReactive(new Map<string, string>())
-  watch(() => listInfo.value.list, () => choices.clear(), { flush: 'sync' })
+  const expandedIndex = ref(-1)
+  watch(() => listInfo.value.list, () => {
+    choices.clear()
+    expandedIndex.value = -1
+    listRef.value?.removeAllSelect()
+    if (listRef.value?.isShowItemMenu) listRef.value.handleMenuClick()
+  }, { flush: 'sync' })
   const selectSource = (id: string, choice: string) => {
     if (choice) choices.set(id, choice)
     else choices.delete(id)
   }
   const results = computed(() => {
     const { list, groups } = listInfo.value
-    if (!groups?.size) return { list, sourceGroups: undefined }
     const sourceGroups = new Map<string, SourceGroup>()
     const display = list.map(song => {
-      const members = groups.get(song.id)
-      if (!members) return song
+      if (song.source === 'local') return song
+      const members = groups?.get(song.id) ?? [song]
       const group = resolveGroup(members, qualityList.value, appSetting['player.playQuality'], choices.get(song.id))
-      // 虚拟列表在下一帧才更新行内容，切换期间旧、新 ID 都要能定位同一个菜单。
+      // 手选切换发行后，旧、新歌曲 ID 仍然指向同一个结果。
       for (const member of members) sourceGroups.set(member.id, group)
       return group.selected.song
     })
@@ -91,27 +92,15 @@ export default () => {
     if (current !== loadId) return
     refreshing.value = false
     if (outcome.status === 'stale') return
-    if (outcome.status === 'failed') searchRefreshNotice.value = 'refresh-failed'
-    else if (outcome.status === 'partial') searchRefreshNotice.value = 'refresh-partial'
+    if (outcome.status === 'failed') {
+      searchRefreshNotice.value = 'refresh-failed'
+      return
+    }
+    if (outcome.status === 'partial') searchRefreshNotice.value = 'refresh-partial'
     await nextTick()
     if (current !== loadId) return
     // 内容缩短时由滚动容器自动限制到新的有效范围。
     listRef.value?.scrollTo(top)
-  }
-
-  const handlePlayList = async(index: number) => {
-    const targetSong = results.value.list[index]
-    const group = results.value.sourceGroups?.get(targetSong.id)
-    if (group && !group.selected.quality) return
-
-    if (!assertApiSupport(targetSong.source)) return
-
-    const defaultListMusics = await getListMusics(LIST_IDS.DEFAULT)
-
-    await addListMusics(LIST_IDS.DEFAULT, [targetSong])
-
-    let targetIndex = defaultListMusics.findIndex(s => s.id === targetSong.id)
-    if (targetIndex > -1) playList(LIST_IDS.DEFAULT, targetIndex, undefined, group?.playback)
   }
 
   onBeforeUnmount(() => {
@@ -129,6 +118,6 @@ export default () => {
     selectSource,
     search,
     refresh,
-    handlePlayList,
+    expandedIndex,
   }
 }

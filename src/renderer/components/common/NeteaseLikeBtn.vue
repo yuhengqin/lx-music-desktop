@@ -1,17 +1,20 @@
 <template>
   <button
-    v-if="id" type="button" :class="[$style.like, { [$style.compact]: compact }]"
-    data-netease-like :aria-pressed="liked" :aria-label="label" data-tip :aria-description="unwrapMusicInfo(music).name"
+    v-if="id || (searchResult && canShow)" ref="probe" type="button"
+    :class="[$style.like, { [$style.compact]: compact, [$style.search]: searchResult, [$style.unavailable]: !id && !busy }]"
+    data-netease-like :aria-pressed="liked" :aria-label="label" :data-tip="reason ? undefined : ''" :ignore-tip="reason ? '' : undefined" :aria-description="unwrapMusicInfo(music).name"
     :aria-busy="busy" :aria-disabled="disabled"
+    @mouseenter="dismissed = false" @focus="dismissed = false" @keydown.esc="dismiss"
     @click.stop="toggle" @dblclick.stop @keydown.enter.stop.prevent="toggle" @keydown.space.stop.prevent="toggle" @keyup.space.stop
   >
     <svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
       <path
-        v-if="liked != null && savingLike !== id" :fill="liked ? 'currentColor' : 'none'"
+        v-if="(liked != null && savingLike !== id) || (!id && !busy)" :fill="liked ? 'currentColor' : 'none'"
         d="M12 20.5C9 18 2.3 13.7 2.3 8.1A5.35 5.35 0 0 1 12 5a5.35 5.35 0 0 1 9.7 3.1C21.7 13.7 15 18 12 20.5Z"
       />
       <path v-else fill="none" stroke-linecap="round" d="M20 11a8 8 0 1 0-2 6.3M16 10l4 1 1-4" />
     </svg>
+    <span v-if="reason && !dismissed" role="tooltip" :class="$style.reason">{{ reason }}</span>
   </button>
   <span v-else-if="lookup?.query" ref="probe" aria-hidden="true" :class="$style.probe" />
 </template>
@@ -19,28 +22,34 @@
 <script setup>
 import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { findLikeMatch, likeLookup } from '@renderer/store/heartMode/likeMatch'
-import { account } from '@renderer/store/heartMode/account'
+import { account, accountBusy, accountError, checkAccount } from '@renderer/store/heartMode/account'
 import { cachedLikes, likedIds, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
 import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
 
-const props = defineProps({ music: { type: Object, default: null }, compact: Boolean })
+const props = defineProps({ music: { type: Object, default: null }, compact: Boolean, searchResult: Boolean })
 const t = useI18n()
-const canShow = computed(() => account.value.ready || cachedLikes.value)
+const canShow = computed(() => account.value.ready || cachedLikes.value || (props.searchResult && account.value.nickname != null))
 const lookup = computed(() => {
   if (props.music && canShow.value) return likeLookup(unwrapMusicInfo(props.music))
 })
 const probe = ref(null)
 const matched = shallowRef()
+const matchState = ref('pending')
+const retry = ref(0)
+const dismissed = ref(false)
 const target = computed(() => lookup.value?.query ? matched.value : lookup.value)
 const id = computed(() => seedId(target.value))
 
 // 虚拟列表会预渲染屏幕外的歌曲。只为停留在视口内的行补查，换行、离线或退出时取消等待。
-watch(lookup, () => { matched.value = undefined }, { flush: 'sync' })
+watch(lookup, () => {
+  matched.value = undefined
+  matchState.value = 'pending'
+}, { flush: 'sync' })
 const canSearch = computed(() => account.value.ready && !offline.value)
-watch([lookup, probe, canSearch], ([item, element, online], _, cleanup) => {
-  if (!element || !item?.query || !online) return
+watch([lookup, probe, canSearch, retry], ([item, element, online], _, cleanup) => {
+  if (!element || !item?.query || !online || id.value) return
   let disposed = false
   let timer
   let controller
@@ -51,11 +60,14 @@ watch([lookup, probe, canSearch], ([item, element, online], _, cleanup) => {
   const observer = new IntersectionObserver(entries => {
     stop()
     if (disposed || !entries.at(-1).isIntersecting) return
+    matchState.value = 'pending'
     timer = setTimeout(async() => {
       controller = new AbortController()
       const { signal } = controller
       const result = await findLikeMatch(item, signal)
-      if (!signal.aborted && item === lookup.value) matched.value = result
+      if (signal.aborted || item !== lookup.value) return
+      matchState.value = result === 'failed' ? 'failed' : 'complete'
+      if (result !== 'failed') matched.value = result
     }, 250)
   })
   observer.observe(element)
@@ -65,20 +77,53 @@ watch([lookup, probe, canSearch], ([item, element, online], _, cleanup) => {
     stop()
   })
 })
-const liked = computed(() => likedIds.value?.has(id.value))
-const busy = computed(() => loadingLikes.value || savingLike.value === id.value)
-const disabled = computed(() => offline.value || !account.value.ready || loadingLikes.value || !!savingLike.value)
+const liked = computed(() => id.value ? likedIds.value?.has(id.value) : undefined)
+const matching = computed(() => !id.value && lookup.value?.query && canSearch.value && matchState.value === 'pending')
+const busy = computed(() => !!matching.value || (id.value ? loadingLikes.value || savingLike.value === id.value : false))
+const retryMatch = computed(() => !id.value && matchState.value === 'failed' && canSearch.value)
+const retryAccount = computed(() => props.searchResult && !account.value.ready && account.value.nickname != null && !accountBusy.value)
+const disabled = computed(() => offline.value || (!account.value.ready && !retryAccount.value) ||
+  (account.value.ready && !id.value && !retryMatch.value) || loadingLikes.value || !!savingLike.value)
+const reason = computed(() => {
+  if (!props.searchResult) return
+  if (offline.value) return t(id.value && cachedLikes.value ? 'likes_cached' : 'likes_offline')
+  if (!account.value.ready) {
+    if (accountBusy.value) return t('likes_syncing')
+    if (retryAccount.value) return t(accountError.value === 'network' ? 'likes_network_retry' : 'likes_account_retry')
+    return t('likes_cached')
+  }
+  if (matching.value) return t('likes_matching')
+  if (retryMatch.value) return t('likes_match_failed')
+  if (!id.value) return t('likes_unmatched')
+  if (busy.value) return t('likes_syncing')
+  if (likesError.value) return t(likesError.value === 'network' ? 'likes_network_retry' : 'likes_sync_retry')
+  if (liked.value == null || cachedLikes.value) return t('likes_refresh')
+})
+const dismiss = event => {
+  if (reason.value && !dismissed.value) {
+    dismissed.value = true
+    event.stopPropagation()
+  }
+}
 const label = computed(() => {
+  if (reason.value) return reason.value
   if (offline.value || !account.value.ready) return t(cachedLikes.value ? 'likes_cached' : 'likes_offline')
   if (busy.value) return t('likes_syncing')
   if (liked.value == null || cachedLikes.value) return t('likes_refresh')
   return t(liked.value ? 'likes_remove' : 'likes_add')
 })
 const toggle = async event => {
-  if (event.repeat || event.detail > 1 || disabled.value || !id.value) return
+  dismissed.value = false
+  if (event.repeat || event.detail > 1 || disabled.value) return
+  if (retryAccount.value) return checkAccount(true)
+  if (retryMatch.value) {
+    retry.value++
+    return
+  }
+  if (!id.value) return
   if (!likedIds.value || cachedLikes.value) {
     await loadLikes()
-    if (likesError.value) void dialog(t('heart_' + likesError.value))
+    if (!props.searchResult && likesError.value) void dialog(t('heart_' + likesError.value))
     return
   }
   const error = await toggleLike(target.value)
@@ -117,5 +162,30 @@ button.like[data-netease-like] {
   &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
   &[aria-disabled=true] { cursor: default; }
   &[aria-busy=true] { cursor: progress; opacity: .5; }
+  &.search {
+    position: relative;
+    margin: 0;
+    opacity: 1;
+    color: var(--secondary);
+    &[aria-pressed=true] { color: #e44458; }
+    &.unavailable { color: var(--color-font-label); }
+    &.unavailable svg { opacity: .55; }
+    &:hover, &:focus { .reason { display: block; } }
+  }
+}
+.reason {
+  position: absolute;
+  display: none;
+  right: 100%;
+  z-index: 2;
+  width: max-content;
+  max-width: 60vw;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-font);
+  background: var(--color-content-background);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .2);
 }
 </style>

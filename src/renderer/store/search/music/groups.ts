@@ -302,22 +302,23 @@ export const groupSongs = (songs: LX.Music.MusicInfo[], versions: ReadonlyMap<st
   return { groups, list: songs.filter(song => song.source === 'local' || !folded.has(song)) }
 }
 
-export const resolveGroup = (songs: Song[], supported: LX.QualityList, preferred: LX.Quality, choice?: string) => {
-  const platforms = Map.groupBy(songs, song => song.source)
-  const options = songs.map(song => {
-    const qualities = QUALITYS.filter(q => song.meta._qualitys[q] && supported[song.source]?.includes(q))
-    const quality = qualities.find(q => QUALITYS.indexOf(q) >= QUALITYS.indexOf(preferred)) ?? qualities.at(-1)
-    const album = platforms.get(song.source)!.length > 1 ? song.meta.albumName : undefined
-    return { song, qualities, quality, album }
-  })
-  const rank = (item: typeof options[number]) => item.qualities.length ? QUALITYS.indexOf(item.qualities[0]) : QUALITYS.length
-  options.sort((a, b) => rank(a) - rank(b) || Number(b.song.source === 'wy') - Number(a.song.source === 'wy'))
-  const choices = options.flatMap(({ song, qualities, album }) =>
-    (qualities.length ? qualities : [undefined]).map(quality => ({
-      song, quality, album, key: song.source + ':' + (quality ?? '') + (album ? ':' + song.id : ''),
-    })))
-  const manual = choices.find(option => option.key === choice)
-  const selected = manual ?? options[0]
+// 同一档可能有多个格式，保留每个可选文件，表格只合并列名。
+export const qualityTier = (quality: LX.Quality) => {
+  switch (quality) {
+    case '128k':
+    case '192k': return 'standard'
+    case '320k': return 'high'
+    case 'flac24bit': return 'hires'
+    default: return 'lossless'
+  }
+}
+
+interface SourceOption {
+  song: Song
+  quality?: LX.Quality
+}
+
+const playbackPlan = (options: SourceOption[], selected: SourceOption) => {
   // 保留全部专辑的手选入口。回退每个平台只尝试一次，优先选对应发行，红心跟随所选网易云 ID。
   const release = (song: Song) => releaseName(normalizeAlbum(song.meta.albumName))
   const selectedRelease = release(selected.song)
@@ -334,19 +335,52 @@ export const resolveGroup = (songs: Song[], supported: LX.QualityList, preferred
     }
     playback.push(fallback)
   }
+  // 未聚合的歌曲继续允许播放器按原有规则搜索其他来源。
+  if (options.length === 1) playback[0].allowSearchFallback = true
+  return { netease, playback }
+}
+
+export const resolveGroup = (songs: Song[], supported: LX.QualityList, preferred: LX.Quality, choice?: string) => {
+  const platforms = Map.groupBy(songs, song => song.source)
+  const options = songs.map(song => {
+    const qualities = QUALITYS.filter(q => song.meta._qualitys[q] && supported[song.source]?.includes(q))
+    const quality = qualities.find(q => QUALITYS.indexOf(q) >= QUALITYS.indexOf(preferred)) ?? qualities.at(-1)
+    const album = platforms.get(song.source)!.length > 1 ? song.meta.albumName : undefined
+    return { song, qualities, quality, album }
+  })
+  const rank = (item: typeof options[number]) => item.qualities.length ? QUALITYS.indexOf(item.qualities[0]) : QUALITYS.length
+  options.sort((a, b) => rank(a) - rank(b) || Number(b.song.source === 'wy') - Number(a.song.source === 'wy'))
+  const choices = options.flatMap(({ song, qualities, album }) =>
+    (qualities.length ? qualities : [undefined]).map(quality => ({
+      song, quality, album, key: song.source + ':' + (quality ?? '') + (album ? ':' + song.id : ''),
+    })))
+  const manual = choices.find(option => option.key === choice)
+  const selected = manual ?? options[0]
+  const releases = options.map(option => {
+    const cells = Map.groupBy(choices.filter(c => c.song === option.song && c.quality), c => qualityTier(c.quality!))
+    return { ...option, cells, lines: Math.max(1, ...Array.from(cells.values(), cell => cell.length)) }
+  })
   return {
     id: songs[0].id,
-    netease,
     count: platforms.size,
     choices,
+    releases,
+    highest: options[0].qualities[0],
     automatic: options[0],
     choice: manual?.key ?? '',
     selected,
-    playback,
+    ...playbackPlan(options, selected),
   }
 }
 
 export type SourceGroup = ReturnType<typeof resolveGroup>
+
+// 点某个发行的播放不改主行。已手选该发行时沿用手选音质，否则按全局偏好。
+export const playbackForRelease = (group: SourceGroup, song: Song) => {
+  if (group.selected.song === song) return group.playback
+  const release = group.releases.find(item => item.song === song)
+  if (release?.quality) return playbackPlan(group.releases, release).playback
+}
 
 // 组外红心关联单独判断时长，仍须核对同一张专辑、完整署名和版本。
 export const getReleaseIdentity = (song: Song, info?: VersionInfo) => {

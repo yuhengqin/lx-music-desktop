@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { groupSongs, resolveGroup } = require('@renderer/store/search/music/groups')
+const { groupSongs, resolveGroup, playbackForRelease } = require('@renderer/store/search/music/groups')
 const { withPlaybackSources, getPlaybackSources, tryPlaybackSources } = require('@renderer/core/music/playbackSources')
 const { requestMsg } = require('@renderer/utils/message')
 
@@ -11,6 +11,42 @@ const song = (source, id, options = {}) => {
     meta: { songId: id, albumName: album, _qualitys: Object.fromEntries(qualities.map(q => [q, { size: null }])) },
   }
 }
+
+test('单曲按接口能力过滤最高档，手选不影响自动偏好和普通换源', () => {
+  const kw = song('kw', 1, { qualities: ['128k', '192k', '320k', 'flac', 'wav', 'flac24bit'] })
+  const supported = { kw: ['128k', '192k', '320k', 'flac', 'wav'] }
+  const manual = resolveGroup([kw], supported, '128k', 'kw:320k')
+  assert.equal(manual.highest, 'flac')
+  assert.equal(manual.automatic.quality, '128k')
+  assert.equal(manual.selected.quality, '320k')
+  assert.equal(manual.playback[0].allowSearchFallback, true)
+  assert.equal(manual.releases[0].lines, 2)
+  assert.deepEqual(manual.releases[0].cells.get('lossless').map(c => c.quality), ['flac', 'wav'])
+  assert.equal(resolveGroup([kw], supported, '128k').selected.quality, '128k')
+  const unavailable = resolveGroup([kw], {}, 'flac')
+  assert.equal(unavailable.highest, undefined)
+  assert.equal(unavailable.releases[0].cells.size, 0)
+})
+
+test('指定发行播放独立解析首源和同专辑回退，保留主行手选和红心目标', () => {
+  const kw = song('kw', 1, { album: '甲' })
+  const other = song('kw', 2, { album: '乙' })
+  const wy = song('wy', 3, { album: '甲' })
+  const alternate = song('wy', 4, { album: '乙' })
+  const browse = song('tx', 5)
+  const group = resolveGroup([kw, other, wy, alternate, browse], { kw: ['128k', '320k'], wy: ['128k'] }, '128k', 'kw:320k:kw_1')
+  assert.equal(playbackForRelease(group, kw), group.playback)
+  const playback = playbackForRelease(group, other)
+  assert.deepEqual(playback.map(item => [item.song.id, item.quality]), [['kw_2', '128k'], ['wy_4', '128k'], ['tx_5', undefined]])
+  assert.equal(playbackForRelease(group, browse), undefined)
+  assert.equal(group.netease, wy)
+  assert.equal(group.selected.quality, '320k')
+  assert.equal(group.selected.song, kw)
+  const sameSource = resolveGroup([kw, other], { kw: ['128k'] }, '128k')
+  assert.equal(sameSource.count, 1)
+  assert.equal(sameSource.releases.length, 2)
+  assert.equal(sameSource.playback[0].allowSearchFallback, undefined)
+})
 
 test('聚合搜索按第一条结果折叠，保留原始 ID、专辑、歌手和全部平台', () => {
   const songs = [

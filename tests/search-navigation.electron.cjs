@@ -7,7 +7,8 @@ const { setTimeout: delay } = require('node:timers/promises')
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-search-'))
   try {
-    for (const pass of ['first', 'browse', 'restart', 'results', 'interactions', 'popover', 'playlist-restart']) {
+    const passes = ['first', 'browse', 'restart', 'results', 'interactions', 'popover', 'playlist-restart', 'songs']
+    for (const pass of process.argv[2] === 'songs' ? ['songs'] : passes) {
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 30000, killSignal: 'SIGKILL', env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_SEARCH_DIR: dir }, stdio: 'inherit' })
@@ -66,6 +67,7 @@ if (!process.versions.electron) {
             filesize: 1024, '320filesize': 0, sqfilesize: 0, filesize_high: 0,
           })) } }
         }
+        if (window.songResponse) data = window.songResponse(url) ?? data
         if (!data) return req.destroy(new Error('offline'))
         const res = Readable.from([Buffer.from(JSON.stringify(data))])
         callback(Object.assign(res, { statusCode: 200, headers: { 'content-type': 'application/json' } }))
@@ -74,8 +76,13 @@ if (!process.versions.electron) {
     }
   }
 
+  const songsTest = pass === 'songs' && require('./search-results.cjs').setup(dir)
   const handle = ipcMain.handle.bind(ipcMain)
   ipcMain.handle = (name, fn) => handle(name, async(event, data) => {
+    if (songsTest) {
+      const response = songsTest.handle(name, data, event.sender)
+      if (response !== undefined) return response
+    }
     if (pass === 'browse' && name === 'winMain_download_list_get') {
       return Array.from({ length: 40 }, (_, i) => ({
         id: 'download_' + i, status: 'pause', statusText: '已暂停', progress: 15,
@@ -108,6 +115,10 @@ if (!process.versions.electron) {
         'search.isShowHistorySearch': ['first', 'browse', 'popover'].includes(pass),
         'search.isShowHotSearch': ['first', 'browse', 'popover'].includes(pass),
       })
+      if (songsTest) {
+        await event.sender.executeJavaScript('window.songResponse = ' + songsTest.response.toString() + '; true')
+        Object.assign(result, songsTest.settings)
+      }
     }
     return result
   })
@@ -141,12 +152,15 @@ if (!process.versions.electron) {
   async function capture(wc, name) {
     if (!process.env.LX_SEARCH_SHOTS) return
     await delay(300)
-    fs.writeFileSync(path.join(process.env.LX_SEARCH_SHOTS, name + '.png'), (await wc.capturePage()).resize({ width: 1080 }).toPNG())
+    const image = await wc.capturePage()
+    fs.writeFileSync(path.join(process.env.LX_SEARCH_SHOTS, name + '.png'), image.resize({ width: songsTest ? wc.getOwnerBrowserWindow().getContentSize()[0] : 1080 }).toPNG())
   }
   async function run(wc) {
     wc.debugger.attach()
     await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
-    const js = code => wc.executeJavaScript(code, true)
+    const js = code => wc.executeJavaScript(code, true).catch(error => {
+      throw new Error('Renderer script: ' + code, { cause: error })
+    })
     const wait = async code => {
       for (let i = 0; i < 100; i++) {
         if (await js('!!(' + code + ')')) return
@@ -212,6 +226,7 @@ if (!process.versions.electron) {
       true
     `)
     assert.equal(await js('!!nav("/search")'), false)
+    if (songsTest) return songsTest.run({ win: BrowserWindow.fromWebContents(wc), wc, js, wait, click, key, hover, capture })
     if (pass === 'first') {
       await wait('document.body.innerText.includes("许可协议") && query().get("boardId") === "kw__16"')
       assert.equal(await js('document.activeElement === input || requests.includes("hotword.kuwo.cn")'), false)

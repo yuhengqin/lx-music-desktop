@@ -5,11 +5,11 @@ export default ({ selectedList, props }) => {
   const isShowDownloadMultiple = ref(false)
   const musicInfo = ref(null)
 
-  const handleShowDownloadModal = (index, single) => {
+  const handleShowDownloadModal = (index, single, release) => {
     if (selectedList.value.length && !single) {
       isShowDownloadMultiple.value = true
     } else {
-      musicInfo.value = props.list[index]
+      musicInfo.value = release ?? props.list[index]
       nextTick(() => {
         isShowDownload.value = true
       })

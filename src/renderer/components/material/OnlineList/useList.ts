@@ -1,4 +1,5 @@
 import { computed, watch, ref, onBeforeUnmount, type Ref } from '@common/utils/vueTools'
+import { isMac } from '@common/utils'
 import { isFullscreen } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 import { getFontSizeWithScreen } from '@renderer/utils'
@@ -71,8 +72,8 @@ export default ({ props, listRef }: {
   }
   const keyEvent = useKeyEvent({ handleSelectAllData, listRef })
 
-  const handleSelectData = (clickIndex: number) => {
-    if (keyEvent.isShiftDown) {
+  const handleSelectData = (clickIndex: number, event?: MouseEvent) => {
+    if (event ? event.shiftKey : keyEvent.isShiftDown) {
       if (selectedList.value.length) {
         removeAllSelect()
         if (lastSelectIndex != clickIndex) {
@@ -91,7 +92,7 @@ export default ({ props, listRef }: {
         selectedList.value.push(props.list[clickIndex])
         lastSelectIndex = clickIndex
       }
-    } else if (keyEvent.isModDown) {
+    } else if (event ? (isMac ? event.metaKey : event.ctrlKey) : keyEvent.isModDown) {
       lastSelectIndex = clickIndex
       let item = props.list[clickIndex]
       let index = selectedList.value.indexOf(item)

@@ -2,17 +2,16 @@
   <div :class="$style.container">
     <material-online-list
       ref="listRef"
+      v-model:expanded-index="expandedIndex"
       :page="listInfo.page"
       :limit="listInfo.limit"
       :total="listInfo.total"
       :list="results.list"
       :source-groups="results.sourceGroups"
       :no-item="listInfo.noItemLabel"
-      :source-tag="sourceId == 'all'"
       check-api-source
       @select-source="selectSource"
       @toggle-page="handleTogglePage"
-      @play-list="handlePlayList"
     />
   </div>
 </template>
@@ -42,7 +41,7 @@ const {
   selectSource,
   search,
   refresh,
-  handlePlayList,
+  expandedIndex,
 } = useList()
 
 useRefreshHandler({

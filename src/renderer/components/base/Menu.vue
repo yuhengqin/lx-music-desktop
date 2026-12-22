@@ -1,12 +1,13 @@
 <template>
   <teleport to="#root">
-    <ul ref="dom_menu" :class="$style.list" :style="menuStyles" role="toolbar" :aria-hidden="!modelValue" :inert="modelValue ? undefined : ''">
+    <ul ref="dom_menu" :class="[$style.list, { [$style.keyboard]: keyboard }]" :style="menuStyles" role="toolbar" :aria-hidden="!modelValue" :inert="modelValue ? undefined : ''" @keydown="navigate">
       <li
         v-for="item in menus"
         v-show="!item.hide && (item.action == 'download' ? appSetting['download.enable'] : true)"
         :key="item.action"
         :class="$style.listItem"
-        role="tab"
+        :role="keyboard ? 'button' : 'tab'"
+        :aria-disabled="keyboard && item.disabled ? true : undefined"
         tabindex="0"
         :aria-label="item[itemName]"
         :disabled="item.disabled ? true : null"
@@ -19,7 +20,7 @@
 </template>
 
 <script>
-import { computed } from '@common/utils/vueTools'
+import { computed, watch } from '@common/utils/vueTools'
 import useMenuLocation from '@renderer/utils/compositions/useMenuLocation'
 
 import { appSetting } from '@renderer/store/setting'
@@ -28,6 +29,7 @@ import { appSetting } from '@renderer/store/setting'
 export default {
   name: 'MenuToolBar',
   props: {
+    keyboard: Boolean,
     modelValue: {
       type: Boolean,
       required: true,
@@ -63,6 +65,41 @@ export default {
       onHide,
     })
 
+    let trigger
+    const controls = () => [...dom_menu.value.children].filter(el => !el.hasAttribute('disabled') && el.offsetHeight)
+    watch(visible, show => {
+      if (!props.keyboard) return
+      if (show) {
+        trigger = document.activeElement
+        controls()[0]?.focus()
+      } else if (dom_menu.value.contains(document.activeElement) || document.activeElement === document.body) {
+        trigger?.focus()
+      }
+    }, { flush: 'post' })
+    const navigate = event => {
+      if (!props.keyboard) return
+      event.stopPropagation()
+      const items = controls()
+      const index = items.indexOf(event.target)
+      switch (event.key) {
+        case 'Escape':
+        case 'Tab':
+          onHide()
+          break
+        case 'Enter':
+        case ' ':
+          if (!event.repeat) event.target.click()
+          break
+        case 'ArrowDown':
+        case 'ArrowUp':
+          items[(index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus()
+          break
+        default:
+          return
+      }
+      event.preventDefault()
+    }
+
     const menuClick = (item) => {
       if (item?.disabled) return
       emit('menu-click', item)
@@ -72,6 +109,7 @@ export default {
       dom_menu,
       menuStyles,
       menuClick,
+      navigate,
       appSetting,
     }
   },
@@ -96,6 +134,11 @@ export default {
   z-index: 10;
   overflow: hidden;
   // will-change: transform;
+}
+.keyboard .listItem:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+  background-color: var(--color-primary-background-hover);
 }
 .listItem {
   cursor: pointer;

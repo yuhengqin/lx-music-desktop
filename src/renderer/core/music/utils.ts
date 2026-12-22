@@ -25,7 +25,7 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
   // }
   // 封面、歌词优先使用同组候选。指定平台的心动模式仍沿用下方的定向匹配。
   const sources = !('progress' in musicInfo) && musicInfo.source !== 'local' ? getPlaybackSources(musicInfo) : undefined
-  const cached = sources ? sources.slice(1).map(item => item.song) : otherSourceCache.get(musicInfo)
+  const cached = sources && !sources[0].allowSearchFallback ? sources.slice(1).map(item => item.song) : otherSourceCache.get(musicInfo)
   if (cached) {
     if (!targetSource) return cached
     const matches = cached.filter(song => song.source === targetSource)
@@ -233,6 +233,9 @@ export const getOnlineOtherSourcePicByLocal = async(musicInfo: LX.Music.MusicInf
 export const TRY_QUALITYS_LIST = ['flac24bit', 'flac', '320k'] as const
 type TryQualityType = typeof TRY_QUALITYS_LIST[number]
 export const getPlayQuality = (highQuality: LX.Quality, musicInfo: LX.Music.MusicInfoOnline): LX.Quality => {
+  // 单曲手选只约束首源，换源时仍按备用歌曲可用的档位重新计算。
+  const first = getPlaybackSources(musicInfo)?.[0]
+  if (first?.allowSearchFallback && first.quality) return first.quality
   let type: LX.Quality = '128k'
   if (TRY_QUALITYS_LIST.includes(highQuality as TryQualityType)) {
     let list = qualityList.value[musicInfo.source]

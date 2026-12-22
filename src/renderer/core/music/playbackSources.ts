@@ -4,6 +4,7 @@ import { requestMsg } from '@renderer/utils/message'
 export interface PlaybackSource {
   song: LX.Music.MusicInfoOnline
   quality?: LX.Quality
+  allowSearchFallback?: boolean
   // 同专辑的网易云曲目仅供浏览时，换源可用另一发行，红心仍对应原专辑。
   likeTarget?: LX.Music.MusicInfoOnline
 }

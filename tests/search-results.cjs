@@ -1,0 +1,386 @@
+// 随 search-navigation.electron.cjs 在隔离的 Electron 进程中运行。
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+const { pathToFileURL } = require('node:url')
+
+// 按平台原生响应进入各自的搜索解析、去重和分组路径。
+function response(url) {
+  if (window.failRefresh) return false
+  const host = url.hostname
+  const name = '白日梦醒'
+  const album = '白日梦醒'
+  const singer = '善宇'
+  if (host === 'search.kuwo.cn') {
+    const track = (id, title, artist, release, levels, duration = 211) => ({
+      MUSICRID: 'MUSIC_' + id, SONGNAME: title, ARTIST: artist, ALBUM: release, DURATION: duration,
+      N_MINFO: levels.map(n => 'level:normal,bitrate:' + n + ',format:' + (n > 320 ? 'flac' : 'mp3') + ',size:4M').join(';'),
+    })
+    const list = [
+      track(1, name, singer, album, [128, 320, 2000, 4000]),
+      track(2, name, '尼奥', album, [128], 129),
+      track(3, name, '周大初', '风吹过的夏天', [128, 320], 197),
+      track(4, name + ' (Acoustic Session 2025 · 海边的夏夜与清晨)', '余韵、夏天和他的朋友们', '来自北方的风与一场漫长的夏日旅行', [128, 320, 2000], 245),
+      track(5, name + ' (伴奏)', singer, album, [128, 320]),
+      ...Array.from({ length: 24 }, (_, i) => track(6 + i, ['日落之前', '梦醒时分', '白日梦', '凌晨三点', '明天见', '海岸线'][i % 6] + (i > 5 ? ' ' + i : ''), ['小满', '周大初', '远山乐队', '林一', '沐风', '南音'][i % 6], ['遥远的星', '遇见', '好天气'][i % 3], i % 3 ? [128, 320] : [128, 320, 2000], 150 + i * 7)),
+    ]
+    return { TOTAL: '60', abslist: list }
+  }
+  if (host === 'songsearch.kugou.com') {
+    const track = (id, title, artist, release, tag) => ({
+      Audioid: id, OriSongName: title, Singers: [{ name: artist }], AlbumName: release, Grp: [], Duration: 211,
+      FileHash: tag.repeat(32), FileSize: 3600000, HQFileSize: window.standardOnly ? 0 : 9000000, SQFileSize: 0, ResFileSize: 0,
+    })
+    return { error_code: 0, data: { total: 60, lists: [
+      track(31, name, singer, album, '1'), track(32, name, '远山乐队', '北风', '2'), track(33, name, '远山乐队', '北风 (实体CD版)', '2'),
+    ] } }
+  }
+  if (host === 'jadeite.migu.cn') return { code: '000000' }
+  if (host === 'u.y.qq.com') {
+    const track = { mid: 'tx1', title: name, singer: [{ name: singer }], album: { name: album }, interval: 211,
+      file: { media_mid: 'test', size_128mp3: 1, size_320mp3: 0, size_flac: 0, size_hires: 0 } }
+    return { code: 0, req: { code: 0, data: { body: { song: { list: [track] } }, meta: { sum: 60 } } } }
+  }
+  if (host.endsWith('163.com')) {
+    if (window.failLookup) return { code: 500 }
+    const track = (id, artist, release, duration, hires) => ({
+      id, name, dt: duration * 1000, ar: [{ name: artist }], al: { name: release },
+      privilege: window.standardOnly ? { id, maxbr: 128000 } : { id, maxbr: 999000, maxBrLevel: hires ? 'hires' : 'lossless' },
+    })
+    const songs = [track(101, singer, album, 211, true), track(102, '周大初', '风吹过的夏天', 197)]
+    return { code: 200, data: { totalCount: 60, resources: songs.map(simpleSongData => ({ baseInfo: { simpleSongData } })) } }
+  }
+}
+
+exports.setup = dir => {
+  const heard = []
+  const downloads = []
+  const writes = []
+  let likes = ['101']
+  let failSync
+  let failPlay
+  const account = { ready: true, nickname: '试听账号', revision: 1, persistent: false }
+  const file = path.join(dir, 'preview.wav')
+  const wav = Buffer.alloc(44 + 8000 * 2 * 60)
+  wav.write('RIFF')
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(8000, 24)
+  wav.writeUInt32LE(16000, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(wav.length - 44, 40)
+  fs.writeFileSync(file, wav)
+  const settings = {
+    'common.sourceNameType': 'real', 'common.apiSource': 'user_api_fixture',
+    'player.playQuality': 'flac', 'download.enable': true, 'download.maxDownloadNum': 0,
+    'download.savePath': dir, 'list.actionButtonsVisible': false, 'list.addMusicLocationType': 'bottom',
+  }
+  function handle(name, data, wc) {
+    if (name === 'winMain_get_data' && data === 'viewPrevState') return { url: '/search', query: { text: '白日梦醒', type: 'music', source: 'all', page: '1' } }
+    if (name === 'winMain_set_user_api') {
+      const api = (...qualitys) => ({ type: 'music', actions: ['musicUrl'], qualitys })
+      const sources = { kw: api('128k', '320k', 'flac'), wy: api('128k', '320k', 'flac', 'flac24bit'), kg: api('128k', '320k') }
+      wc.send('winMain_user_api_status', { status: true, apiInfo: { id: data, sources } })
+      return null
+    }
+    if (name === 'winMain_netease') {
+      if (data.op === 'likes') return failSync ? { account, error: failSync } : { account, likedIds: likes }
+      if (data.op === 'setLike') {
+        writes.push([data.id, data.like])
+        likes = data.like ? [...likes, data.id] : likes.filter(id => id !== data.id)
+      }
+      return { account }
+    }
+    if (name === 'winMain_get_music_url') {
+      heard.push(data)
+      const url = pathToFileURL(file)
+      url.searchParams.set('track', data)
+      return data === failPlay ? '' : url.href
+    }
+    if (name === 'winMain_request_user_api') throw new Error('offline fixture')
+    if (name === 'winMain_get_palyer_lyric') return { lyric: '[00:00.00]试听', tlyric: '', rlyric: '', lxlyric: '' }
+    if (name === 'winMain_download_list_add') downloads.push(...data.list.map(item => [item.metadata.musicInfo.id, item.metadata.quality]))
+  }
+  async function run({ win, wc, js, wait, click, hover, key, capture }) {
+    await wait('text().includes("善宇") && document.querySelector("[data-source-index]")')
+    await js(`
+      window.rows = () => [...document.querySelectorAll('#view .list-item')]
+      window.songAt = index => rows().find(row => Number(row.querySelector(".num").textContent.trim()) === index + 1)
+      window.byArtist = artist => rows().find(row => row.children[2].textContent === artist)
+      window.mainRow = () => byArtist('善宇')
+      window.trigger = (row = mainRow()) => row?.querySelector('[data-source-index]')
+      window.heart = (row = mainRow()) => row?.querySelector('[data-netease-like]')
+      window.panel = () => document.querySelector('#view section[id^="search-releases-"]')
+      window.sourceRow = name => [...panel().querySelectorAll('tr')].find(tr => tr.querySelector('th').textContent.includes(name))
+      window.button = (el, label) => [...el.querySelectorAll('button')].find(btn => btn.innerText.trim() === label)
+      window.hq = () => sourceRow('酷我').querySelectorAll('td')[1].querySelector('button')
+      window.blurRow = () => { document.activeElement.blur() }
+      true
+    `)
+    assert.equal(await js('trigger().textContent.trim()'), '4 源')
+    assert.equal(await js('trigger(byArtist("尼奥"))'), null)
+    assert.equal(await js('trigger(rows()[4]).textContent.trim()'), '音质')
+    assert.equal(await js('trigger(rows()[3]).textContent.trim()'), '发行版本')
+    assert.equal(await js('mainRow().children[1].innerText.includes("Hi-Res")'), true)
+    win.setResizable(true)
+    await wait('heart()?.ariaPressed === "true"')
+    for (const [size, width, height] of [['default', 1114, 718], ['minimum', 828, 540]]) {
+      win.setContentSize(width, height)
+      await wait('innerWidth === ' + width)
+      await js('blurRow()')
+      await hover('queryHeading()')
+      const positions = 'Array.from([mainRow().querySelector(".name > .name"), heart(), trigger()], el => el.getBoundingClientRect().x)'
+      const idle = await js(positions)
+      await wait('getComputedStyle(mainRow().querySelector("[aria-label=加入歌单]").parentElement).opacity === "0"')
+      await capture(wc, size + '-default')
+      await hover('mainRow().children[1]')
+      await wait('mainRow().querySelector(".num svg").getBoundingClientRect().width > 0')
+      await capture(wc, size + '-hover')
+      assert.deepEqual(await js(positions), idle)
+      await click('trigger()')
+      await wait('panel()')
+      await capture(wc, size + '-expanded')
+      assert.ok(await js('panel().innerText.includes("当前优先使用网易音乐 · 无损")'))
+      assert.equal(await js('sourceRow("企鹅").querySelectorAll("button").length'), 0)
+      assert.equal(await js('sourceRow("酷我").querySelectorAll("td")[3].childElementCount'), 0)
+      assert.ok(await js('Math.abs(rows()[1].getBoundingClientRect().top - panel().getBoundingClientRect().bottom) < 1'))
+      assert.equal(await js('panel().scrollWidth <= panel().clientWidth'), true)
+      await click('hq()')
+      await wait('hq().ariaPressed === "true"')
+      await click('trigger()')
+      await wait('!panel()')
+      await hover('queryHeading()')
+      await js('blurRow()')
+      await capture(wc, size + '-selected')
+      assert.equal(await js('trigger().textContent.trim()'), '酷我 · 高品')
+      assert.ok(await js('mainRow().innerText.includes("最高Hi-Res")'))
+      assert.equal(await js('lxData.appSetting["player.playQuality"]'), 'flac')
+      await click('trigger()')
+      await wait('panel()')
+      await click('panel().querySelector("button")')
+      await wait('panel().querySelector("button").ariaPressed === "true"')
+      await click('trigger()')
+      await wait('!panel()')
+    }
+
+    assert.deepEqual(heard, [])
+    await js('trigger().focus()')
+    key('Space')
+    await wait('panel()')
+    await js('hq().focus()')
+    await wait('hq().querySelector("[role=tooltip]").offsetWidth > 0')
+    assert.equal(await js('hq().querySelector("[role=tooltip]").textContent'), 'MP3 · 320 kbps')
+    key('Enter')
+    await wait('hq().ariaPressed === "true"')
+    key('Escape')
+    await wait('!panel() && document.activeElement === trigger()')
+    assert.deepEqual(heard, [])
+    key('Tab')
+    await wait('document.activeElement === heart()')
+    await js('mainRow().querySelector("[aria-label=歌曲操作]").focus()')
+    key('Enter')
+    await wait('document.activeElement.ariaLabel === "播放" && document.activeElement.tagName === "LI"')
+    key('Down')
+    await wait('document.activeElement.ariaLabel?.includes("心动模式")')
+    key('Escape')
+    await wait('document.activeElement.ariaLabel === "歌曲操作"')
+    console.log('PASS keyboard, menu and focus')
+
+    await click('mainRow().querySelector("[aria-label=加入歌单]")')
+    await wait('document.querySelector("[data-lx-modal] h2")?.textContent.includes("白日梦醒")')
+    await click('document.querySelector("[data-lx-modal] header button")')
+    await wait('!document.querySelector("[data-lx-modal]")')
+    assert.deepEqual(writes, [])
+    await click('heart()')
+    await wait('heart().ariaPressed === "false"')
+    await click('heart()')
+    await wait('heart().ariaPressed === "true"')
+    await hover('heart(rows()[1])')
+    await wait('heart(rows()[1]).querySelector("[role=tooltip]")?.offsetWidth > 0 && heart(rows()[1]).ariaLabel.includes("未找到")')
+    await click('heart(rows()[1])')
+    assert.equal(await js('heart(rows()[1]).ariaDisabled'), 'true')
+    await capture(wc, 'unmatched')
+    assert.deepEqual(writes, [['101', false], ['101', true]])
+    await hover('queryHeading()')
+    await js('window.dispatchEvent(new Event("offline")); heart().focus()')
+    await wait('heart().ariaDisabled === "true" && heart().ariaLabel.includes("上次同步") && heart().ariaPressed === "true"')
+    await capture(wc, 'offline')
+    for (const error of ['network', 'business']) {
+      failSync = error
+      await js('window.dispatchEvent(new Event("online"))')
+      await wait('heart().ariaLabel.includes("' + (error === 'network' ? '网络异常' : '同步失败') + '")')
+      assert.equal(await js('heart().ariaPressed'), 'true')
+      failSync = null
+      await click('heart()')
+      await wait('heart().ariaLabel.includes("取消网易云红心")')
+    }
+    assert.equal(writes.length, 2)
+    console.log('PASS likes, cache and sync retries')
+
+    const playing = id => wait('lxData.playMusicInfo.musicInfo?.id === "' + id + '" && navigator.mediaSession.playbackState === "playing"').catch(async error => {
+      console.error('Playback', heard, await js('[lxData.playMusicInfo.musicInfo?.id, navigator.mediaSession.playbackState]'))
+      throw error
+    })
+    await click('mainRow().querySelector(".num button")')
+    await playing('kw_1')
+    assert.equal(heard.at(-1), 'kw_1_320k')
+    await click('trigger()')
+    await wait('panel()')
+    await click('button(sourceRow("网易"), "播放")')
+    await playing('wy_101')
+    assert.equal(heard.at(-1), 'wy_101_flac')
+    assert.equal(await js('hq().ariaPressed'), 'true')
+    const download = async (source, quality) => {
+      await click('button(sourceRow("' + source + '"), "下载")')
+      await wait('document.querySelector("[data-lx-modal] main button")')
+      await click('[...document.querySelectorAll("[data-lx-modal] main button")].find(btn => btn.textContent.includes("' + quality + '"))')
+      await wait('!document.querySelector("[data-lx-modal]")')
+    }
+    await download('网易', '128K')
+    assert.deepEqual(downloads, [['wy_101', '128k']])
+    await click('trigger()')
+    await wait('!panel()')
+    failPlay = 'kw_1_320k'
+    const before = heard.length
+    await click('mainRow().children[1]')
+    await click('mainRow().children[1]')
+    await playing('kw_1')
+    assert.deepEqual(heard.slice(before), ['kw_1_320k', 'wy_101_flac'])
+    failPlay = null
+    console.log('PASS manual play, source play, download task and fallback')
+
+    await click('trigger(rows()[3])')
+    await wait('panel()?.innerText.includes("实体CD版")')
+    await click('button(sourceRow("实体CD版"), "播放")')
+    const second = '33_' + '2'.repeat(32)
+    await playing(second)
+    assert.equal(heard.at(-1), second + '_320k')
+    await download('实体CD版', '320K')
+    assert.deepEqual(downloads.at(-1), [second, '320k'])
+    await click('sourceRow("实体CD版").querySelector("button")')
+    await wait('rows()[3].children[3].innerText.includes("实体CD版")')
+    assert.ok(await js('rows()[3].children[3].innerText.includes("实体CD版")'))
+    await click('trigger(rows()[4])')
+    await wait('panel()?.id === "search-releases-4"')
+    assert.equal(await js('document.querySelectorAll("#view section[id^=search-releases-]").length'), 1)
+    assert.ok(await js('trigger(rows()[4]).getBoundingClientRect().top >= songs().getBoundingClientRect().top'))
+    console.log('PASS multiple releases and switching rows')
+
+    // 展开第 5 首后，范围选择和批量“稍后播放”仍只包含第 4 至第 6 首。
+    await js('songs().scrollTop = 74')
+    await delay(250)
+    await wait('songAt(5) && getComputedStyle(songAt(5)).pointerEvents !== "none"')
+    const modifierClick = async index => {
+      const point = await hover('songAt(' + index + ').children[1]')
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Shift', modifiers: ['shift'] })
+      for (const type of ['mouseDown', 'mouseUp']) {
+        wc.sendInputEvent({ type, ...point, button: 'left', clickCount: 1, modifiers: ['shift'] })
+      }
+      await wait('songAt(' + index + ').classList.contains("active")')
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Shift' })
+    }
+    await modifierClick(3)
+    await modifierClick(5)
+    await wait('rows().filter(row => row.classList.contains("active")).length === 3')
+    assert.deepEqual(await js('rows().filter(row => row.classList.contains("active")).map(row => row.querySelector(".num").textContent.trim())'), ['4', '5', '6'])
+    await click('panel().querySelector("td button")')
+    assert.equal(await js('rows().filter(row => row.classList.contains("active")).length'), 3)
+    await hover('songAt(4).children[1]')
+    await click('songAt(4).querySelector("[aria-label=歌曲操作]")')
+    await wait('document.querySelector("[role=toolbar][aria-hidden=false] li[aria-label=稍后播放]")')
+    await click('document.querySelector("[role=toolbar][aria-hidden=false] li[aria-label=稍后播放]")')
+    await wait('!rows().some(row => row.classList.contains("active"))')
+    await js('songs().scrollTop = 400')
+    await wait('!panel() && songAt(10)')
+    await js('songs().scrollTop = 200')
+    await wait('panel() && songAt(9)')
+    await hover('songAt(9).querySelector(".name > .name")')
+    await wait('visibleTip().includes("海边的夏夜与清晨")')
+    await capture(wc, 'long-title')
+    await js('songs().scrollTop = songs().scrollHeight')
+    await wait('songAt(29) && !panel()')
+    await click('trigger(songAt(29))')
+    await wait('panel()?.id === "search-releases-29"')
+    await wait('panel().getBoundingClientRect().bottom <= songs().getBoundingClientRect().bottom + 1')
+    await capture(wc, 'last-row')
+    await js('trigger(songAt(29)).focus()')
+    await js('songs().scrollTop = 0')
+    await wait('!panel() && mainRow()')
+    assert.equal(await js('trigger().textContent.trim()'), '酷我 · 高品')
+    await wait('document.activeElement === songs()')
+    key('Escape')
+    await wait('songAt(29) && !panel() && document.activeElement === trigger(songAt(29))')
+    await click('trigger(songAt(29))')
+    await wait('panel()?.id === "search-releases-29"')
+    await js('songs().scrollTop = songs().scrollHeight')
+    await modifierClick(29)
+    await click('songs().querySelector("[aria-label=下一页]")')
+    await wait('query().get("page") === "2" && !panel() && songs().scrollTop === 0 && mainRow()')
+    assert.equal(await js('trigger().textContent.trim()'), '4 源')
+    await js('songs().scrollTop = songs().scrollHeight')
+    await wait('songAt(29)')
+    assert.equal(await js('songAt(29).classList.contains("active")'), false)
+    await js('songs().scrollTop = 0')
+    await wait('mainRow()')
+    await click('trigger()')
+    await wait('panel()')
+    await js('songs().scrollTop = 555')
+    await wait('!mainRow()')
+    await js('window.failRefresh = true')
+    await click('refreshButton()')
+    await wait('text().includes("刷新失败")')
+    assert.equal(await js('songs().scrollTop'), 555)
+    await js('window.failRefresh = false')
+    await click('nav("/setting")')
+    await wait('location.hash.startsWith("#/setting")')
+    await click('backButton()')
+    await wait('query().get("page") === "2" && songs()?.scrollTop === 370 && !panel()')
+    console.log('PASS range selection, recycling, last row, pagination and return')
+
+    await js('window.failLookup = true; pickSource("kw")')
+    await wait('query().get("source") === "kw" && trigger()?.textContent.trim() === "音质"')
+    await wait('heart()?.ariaBusy === "true" && heart().ariaLabel.includes("正在匹配")')
+    await wait('heart()?.ariaLabel.includes("点击重试")')
+    await js('window.failLookup = false')
+    await click('heart()')
+    await wait('heart()?.ariaPressed === "true"')
+    assert.equal(writes.length, 2)
+    await js('lxData.appSetting["list.actionButtonsVisible"] = true; lxData.appSetting["download.enable"] = false')
+    await hover('queryHeading()')
+    await wait('getComputedStyle(rows()[1].querySelector("[aria-label=加入歌单]").parentElement).opacity === "1"')
+    await click('trigger()')
+    await wait('panel()')
+    assert.equal(await js('panel().querySelectorAll("tr").length'), 1)
+    assert.equal(await js('panel().innerText.includes("下载") || !!mainRow().querySelector("[aria-label=下载]")'), false)
+    assert.equal(await js('mainRow().children[1].innerText.includes("Hi-Res")'), false)
+    await js('window.standardOnly = true')
+    const autoAttempt = heard.length
+    failPlay = 'kw_1_flac'
+    await click('mainRow().querySelector(".num button")')
+    await playing('kw_1')
+    assert.deepEqual(heard.slice(autoAttempt), ['kw_1_flac', '31_' + '1'.repeat(32) + '_128k'])
+    failPlay = null
+    await js('window.standardOnly = false')
+    await click('hq()')
+    await wait('hq().ariaPressed === "true"')
+    assert.equal(heard.length, autoAttempt + 2)
+    await click('mainRow().querySelector(".num button")')
+    await delay(150)
+    await playing('kw_1')
+    assert.equal(heard.at(-1), 'kw_1_320k')
+    await js('lxData.appSetting["common.sourceNameType"] = "alias"')
+    await wait('panel().innerText.includes("小蜗音乐")')
+    const theme = require('../src/common/theme/index.json').find(t => t.id === 'black').config
+    await js('setTheme(' + JSON.stringify({ ...theme.themeColors, ...theme.extInfo }) + '); i18n.setLanguage("en-us"); true')
+    await wait('panel()?.innerText.includes("Automatic")')
+    await capture(wc, 'single-dark')
+    console.log('PASS single source, matching retry, aliases, always-visible controls and download switch')
+  }
+  return { handle, response, settings, run }
+}

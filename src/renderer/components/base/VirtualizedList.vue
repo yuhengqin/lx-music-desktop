@@ -112,6 +112,8 @@ export default {
       type: String,
       default: 'virtualized-list-content',
     },
+    // 可选的单行展开区。list、插槽 index 和对外的索引仍只计主行。
+    expansion: { type: Object, default: null },
     itemHeight: {
       type: Number,
       required: true,
@@ -139,16 +141,27 @@ export default {
     let isAutoScrolling = false
     let scrollToValue = 0
 
+    const itemTop = index => index * props.itemHeight +
+      (props.expansion && index > props.expansion.index ? props.expansion.height : 0)
+    const collapsedOffset = (offset, expansion = props.expansion) => {
+      if (!expansion?.height) return offset
+      const bottom = (expansion.index + 1) * props.itemHeight
+      if (offset < bottom) return offset
+      if (offset < bottom + expansion.height) return bottom - props.itemHeight
+      return offset - expansion.height
+    }
+
     const createList = (startIndex, endIndex) => {
       const cache = cachedList.slice(startIndex, endIndex)
       const list = props.list.slice(startIndex, endIndex).map((item, i) => {
         if (cache[i]) return cache[i]
-        const top = (startIndex + i) * props.itemHeight
         const index = startIndex + i
+        const top = itemTop(index)
+        const height = props.itemHeight + (index === props.expansion?.index ? props.expansion.height : 0)
         return cachedList[index] = {
           item,
           top,
-          style: { position: 'absolute', left: 0, right: 0, top: top + 'px', height: props.itemHeight + 'px' },
+          style: { position: 'absolute', left: 0, right: 0, top: top + 'px', height: height + 'px' },
           index,
           key: typeof props.keyName === 'function' ? props.keyName(item) : item[props.keyName],
         }
@@ -159,39 +172,17 @@ export default {
     const updateView = (currentScrollTop = dom_scrollContainer.value?.scrollTop) => {
       if (!dom_scrollContainer.value) return
       const itemHeight = props.itemHeight
-      const currentStartIndex = Math.floor(currentScrollTop / itemHeight)
-      const scrollContainerHeight = dom_scrollContainer.value.clientHeight
-      const currentEndIndex = currentStartIndex + Math.ceil(scrollContainerHeight / itemHeight)
-      const continuous = currentStartIndex <= endIndex && currentEndIndex >= startIndex
-      const currentStartRenderIndex = Math.max(currentStartIndex, 0)
-      const currentEndRenderIndex = currentEndIndex + 1
-      // console.log(continuous)
-      // debugger
-      if (continuous) {
-        // if (Math.abs(currentScrollTop - this.scrollTop) < this.itemHeight * 0.6) return
-        // console.log('update')
-        // if (currentScrollTop > scrollTop) { // scroll down
-        //   // console.log('scroll down')
-        //   views.value = createList(currentStartRenderIndex, currentEndRenderIndex)
-        //   // views.value.push(...list.slice(list.indexOf(views.value[views.value.length - 1]) + 1))
-        //   // // if (this.views.length > 100) {
-        //   // nextTick(() => {
-        //   //   views.value.splice(0, views.value.indexOf(list[0]))
-        //   // })
-        //   // }
-        // } else if (currentScrollTop < scrollTop) { // scroll up
-        //   // console.log('scroll up')
-        //   views.value = createList(currentStartRenderIndex, currentEndRenderIndex)
-        // } else return
-        if (currentScrollTop == scrollTop && endIndex >= currentEndIndex) return
-        requestAnimationFrame(() => {
-          views.value = createList(currentStartRenderIndex, currentEndRenderIndex)
-        })
-      } else {
-        requestAnimationFrame(() => {
-          views.value = createList(currentStartRenderIndex, currentEndRenderIndex)
-        })
-      }
+      const currentStartIndex = Math.floor(collapsedOffset(currentScrollTop) / itemHeight)
+      const bottom = currentScrollTop + dom_scrollContainer.value.clientHeight
+      const currentEndIndex = props.expansion
+        ? Math.floor(collapsedOffset(bottom) / itemHeight) + 1
+        : currentStartIndex + Math.ceil(dom_scrollContainer.value.clientHeight / itemHeight)
+      if (currentScrollTop === scrollTop && startIndex >= 0 && endIndex >= currentEndIndex) return
+      // 搜索行的控件可以按 Tab 连续访问，视口两端各保留一行。
+      const start = Math.max(0, currentStartIndex - (props.expansion ? 1 : 0))
+      const end = currentEndIndex + 1
+      if (props.expansion) views.value = createList(start, end)
+      else requestAnimationFrame(() => { views.value = createList(start, end) })
       startIndex = currentStartIndex
       endIndex = currentEndIndex
       scrollTop = currentScrollTop
@@ -207,7 +198,14 @@ export default {
 
       const currentScrollTop = dom_scrollContainer.value.scrollTop
       if (Math.abs(currentScrollTop - scrollTop) > props.itemHeight * 0.6) {
+        const focused = props.expansion && document.activeElement
         updateView(currentScrollTop)
+        // 回收焦点所在的行后，列表仍须能接收 Esc，且不能抢走外部焦点。
+        if (focused && dom_scrollContainer.value.contains(focused)) {
+          void nextTick(() => {
+            if (!focused.isConnected && document.activeElement === document.body) dom_scrollContainer.value?.focus({ preventScroll: true })
+          })
+        }
       }
       emit('scroll', event)
     }
@@ -246,7 +244,7 @@ export default {
     }
 
     const scrollToIndex = (index, offset = 0, animate = false, onScrollEnd) => {
-      scrollTo(Math.max(index * props.itemHeight + offset, 0), animate, onScrollEnd)
+      scrollTo(Math.max(itemTop(index) + offset, 0), animate, onScrollEnd)
     }
 
     const getScrollTop = () => {
@@ -258,9 +256,9 @@ export default {
     const contentStyle = computed(() => {
       const style = {
         display: 'block',
-        height: props.list.length * props.itemHeight + 'px',
+        height: itemTop(props.list.length) + 'px',
       }
-      if (isListScrollingRef.value) style['pointer-events'] = 'none'
+      if (!props.expansion && isListScrollingRef.value) style['pointer-events'] = 'none'
       return style
     })
 
@@ -268,7 +266,8 @@ export default {
       cachedList = Array(list.length)
       startIndex = -1
       endIndex = -1
-      if (cachedList.length) {
+      if (props.expansion) updateView()
+      else if (cachedList.length) {
         void nextTick(() => {
           requestAnimationFrame(() => {
             updateView()
@@ -278,6 +277,21 @@ export default {
         views.value = []
       }
     }
+    watch(() => props.expansion, (next, previous) => {
+      const container = dom_scrollContainer.value
+      if (!container || !next || (next.index === previous?.index && next.height === previous.height)) return
+      // 折叠前一个展开区后再定位新行，尽量同时露出详情，过高时保留主行。
+      let top = collapsedOffset(container.scrollTop, previous)
+      if (next.height) {
+        const row = next.index * props.itemHeight
+        const min = row + props.itemHeight + next.height - container.clientHeight
+        top = Math.min(row, Math.max(top, min))
+      }
+      cachedList = Array(props.list.length)
+      startIndex = -1
+      updateView(top)
+      void nextTick(() => { if (dom_scrollContainer.value) scrollTo(top) })
+    })
     watch(() => props.itemHeight, () => {
       handleReset(props.list)
     })
@@ -317,6 +331,7 @@ export default {
       scrollTo,
       scrollToIndex,
       getScrollTop,
+      getCollapsedScrollTop: () => collapsedOffset(getScrollTop()),
     }
   },
 }
