@@ -39,8 +39,14 @@ export default () => {
   mainHandle<LX.List.ListActionMusicUpdatePosition>(PLAYER_EVENT_NAME.list_music_update_position, async({ params: { listId, position, ids } }) => {
     await global.lx.event_list.list_music_update_position(listId, position, ids, false)
   })
-  mainHandle<LX.List.ListActionMusicOverwrite>(PLAYER_EVENT_NAME.list_music_overwrite, async({ params: { listId, musicInfos } }) => {
-    await global.lx.event_list.list_music_overwrite(listId, musicInfos, false)
+  mainHandle<LX.List.ListActionMusicOverwrite>(PLAYER_EVENT_NAME.list_music_overwrite, async({ params: { listId, musicInfos, sourceSyncState } }) => {
+    await global.lx.event_list.list_music_overwrite(listId, musicInfos, false, sourceSyncState)
+  })
+  mainHandle<LX.List.SourceListUpdate, number>(PLAYER_EVENT_NAME.list_source_update, async({ params }) => {
+    return global.lx.event_list.list_source_update(params)
+  })
+  mainHandle<string, { musicInfos: LX.Music.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState }>(PLAYER_EVENT_NAME.list_source_data_get, async({ params: listId }) => {
+    return global.lx.worker.dbService.getSourceListData(listId)
   })
   mainHandle<LX.List.ListActionMusicClear>(PLAYER_EVENT_NAME.list_music_clear, async({ params: listId }) => {
     await global.lx.event_list.list_music_clear(listId, false)

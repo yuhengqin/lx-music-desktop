@@ -1,8 +1,12 @@
 import { setListUpdateTime } from '@renderer/utils/data'
-import { setFetchingListStatus, overwriteListMusics, setUpdateTime } from './action'
+import { setFetchingListStatus, updateSourceListMusics, setUpdateTime } from './action'
+import { userLists } from './state'
+import { dialog } from '@renderer/plugins/Dialog'
 import { getListDetailAll } from '@renderer/store/songList/action'
 import { getListDetailAll as getBoardListAll } from '@renderer/store/leaderboard/action'
 import { dateFormat } from '@common/utils/common'
+
+const updatingLists = new Map<string, LX.List.UserListInfo>()
 
 const fetchList = async(source: LX.OnlineSource, sourceListId: string) => {
   if (/^board__/.test(sourceListId)) {
@@ -13,17 +17,51 @@ const fetchList = async(source: LX.OnlineSource, sourceListId: string) => {
   return getListDetailAll(sourceListId, source, true)
 }
 
-export default async(targetListInfo: LX.List.UserListInfo) => {
+const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.SourceListUpdateMode | 'prompt', initialList?: LX.Music.MusicInfoOnline[], duplicate = false) => {
   const { id, source, sourceListId } = targetListInfo
-  if (!source || !sourceListId) return
+  if (!source || !sourceListId || !userLists.includes(targetListInfo) || updatingLists.get(id) === targetListInfo) return
+  updatingLists.set(id, targetListInfo)
+  const isCurrent = () => updatingLists.get(id) === targetListInfo && userLists.includes(targetListInfo) &&
+    targetListInfo.source === source && targetListInfo.sourceListId === sourceListId
   setFetchingListStatus(id, true)
   try {
-    const list = await fetchList(source, sourceListId)
-    await overwriteListMusics({ listId: id, musicInfos: list })
-    const now = Date.now()
+    if (mode === 'prompt') {
+      const t = window.i18n.t.bind(window.i18n)
+      const tip = duplicate ? 'duplicate_list_tip' : 'lists__sync_confirm_tip'
+      const choice = await dialog.choose({
+        message: `${t(tip, { name: targetListInfo.name })}\n\n${t('lists__sync_modes_tip')}`,
+        dialogLabel: t('lists__sync'),
+        cancelButtonText: t('lists__sync_cancel'),
+        alternateButtonText: t('lists__sync_overwrite'),
+        confirmButtonText: t('lists__sync_merge'),
+      })
+      if (choice !== true && choice !== 'alternate') return
+      mode = choice === 'alternate' ? 'overwrite' : 'merge'
+    }
+    if (!isCurrent()) return
+    const musicInfos = initialList ?? await fetchList(source, sourceListId)
+    if (!isCurrent()) return
+    const now = await updateSourceListMusics({ listId: id, source, sourceListId, musicInfos, mode })
+    if (!isCurrent()) return
     await setListUpdateTime(id, now)
     setUpdateTime(id, dateFormat(now))
   } finally {
-    setFetchingListStatus(id, false)
+    if (updatingLists.get(id) === targetListInfo) {
+      updatingLists.delete(id)
+      setFetchingListStatus(id, false)
+    }
+  }
+}
+
+export default async(targetListInfo: LX.List.UserListInfo, initialList?: LX.Music.MusicInfoOnline[]) => {
+  await runUpdate(targetListInfo, 'merge', initialList)
+}
+
+export const promptSyncSourceList = async(targetListInfo: LX.List.UserListInfo, duplicate = false) => {
+  try {
+    await runUpdate(targetListInfo, 'prompt', undefined, duplicate)
+  } catch (error) {
+    console.warn('来源列表更新失败', error)
+    await dialog(window.i18n.t('refresh__failed'))
   }
 }

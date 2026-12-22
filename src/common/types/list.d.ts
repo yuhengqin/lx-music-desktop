@@ -51,6 +51,22 @@ declare namespace LX {
       isAutoUpdate: boolean
     }>
 
+    type SourceListUpdateMode = 'merge' | 'overwrite'
+
+    interface SourceListSnapshot {
+      remoteIds: string[]
+      appliedIds: string[]
+      localAddedIds: string[]
+      localRemovedIds: string[]
+      preserveLocalOrder: boolean
+    }
+
+    interface SourceListSyncState extends SourceListSnapshot {
+      source: LX.OnlineSource
+      sourceListId: string
+      updatedAt: number
+    }
+
     type ListSaveType = 'myList' | 'downloadList'
     type ListSaveInfo = {
       type: 'myList'
@@ -116,6 +132,15 @@ declare namespace LX {
     interface ListActionMusicOverwrite {
       listId: string
       musicInfos: LX.Music.MusicInfo[]
+      sourceSyncState?: SourceListSyncState
+    }
+
+    interface SourceListUpdate {
+      listId: string
+      source: LX.OnlineSource
+      sourceListId: string
+      musicInfos: LX.Music.MusicInfoOnline[]
+      mode: SourceListUpdateMode
     }
 
     type ListActionMusicClear = string[]
@@ -128,6 +153,7 @@ declare namespace LX {
     }
     interface UserListInfoFull extends UserListInfo {
       list: LX.Music.MusicInfo[]
+      sourceSyncState?: SourceListSyncState
     }
     interface MyTempListInfoFull extends MyTempListInfo {
       list: LX.Music.MusicInfo[]

@@ -1,8 +1,8 @@
 import { reactive } from '@common/utils/vueTools'
 import { dialog } from '@renderer/plugins/Dialog'
-import { createUserList } from './action'
+import { createUserList, getUserLists } from './action'
 import { userLists } from './state'
-import syncSourceList from './syncSourceList'
+import syncSourceList, { promptSyncSourceList } from './syncSourceList'
 
 const collectingLists = reactive(new Set<string>())
 
@@ -23,7 +23,6 @@ export const collectSourceList = async({ id, name, source, sourceListId }: {
   collectingLists.add(key)
 
   const findExistingList = () => userLists.find(list => list.source === source && list.sourceListId === sourceListId)
-  let errorMessage: 'list__collect_failed' | 'refresh__failed' = 'list__collect_failed'
   try {
     let existingList = findExistingList()
     if (!existingList) {
@@ -31,23 +30,18 @@ export const collectSourceList = async({ id, name, source, sourceListId }: {
       // 加载歌曲期间，其他同步操作可能已收藏了同一歌单。
       existingList = findExistingList()
       if (!existingList) {
-        await createUserList({ id, name, source, sourceListId, list })
+        await createUserList({ id, name, source, sourceListId })
+        const isCreatedList = (item: LX.List.UserListInfo) => item.id === id && item.source === source && item.sourceListId === sourceListId
+        const createdList = userLists.find(isCreatedList) ?? (await getUserLists()).find(isCreatedList)
+        if (createdList) await syncSourceList(createdList, list)
         return
       }
     }
 
-    const confirm = await dialog.confirm({
-      message: window.i18n.t('duplicate_list_tip', { name: existingList.name }),
-      cancelButtonText: window.i18n.t('lists__import_part_button_cancel'),
-      confirmButtonText: window.i18n.t('confirm_button_text'),
-    })
-    if (confirm) {
-      errorMessage = 'refresh__failed'
-      await syncSourceList(existingList)
-    }
+    await promptSyncSourceList(existingList, true)
   } catch (error) {
     console.warn('收藏来源列表失败', error)
-    await dialog(window.i18n.t(errorMessage))
+    await dialog(window.i18n.t('list__collect_failed'))
   } finally {
     collectingLists.delete(key)
   }

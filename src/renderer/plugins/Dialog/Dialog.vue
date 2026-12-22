@@ -1,9 +1,14 @@
 <template>
-  <Modal :show="visible" :close-btn="false" :teleport="teleport" @close="handleCancel" @after-leave="afterLeave">
+  <Modal
+    :show="visible" :close-btn="false" :teleport="teleport"
+    :role="alternateButtonText ? 'dialog' : undefined" :aria-modal="alternateButtonText ? 'true' : undefined" :aria-label="dialogLabel || undefined"
+    @close="handleCancel" @after-enter="focusChoice" @after-leave="afterLeave" @keydown="handleChoiceKeydown"
+  >
     <main class="scroll" :class="[$style.main, { 'select': selection }]">{{ message }}</main>
-    <footer :class="$style.footer">
-      <Btn v-if="showCancel" :class="$style.btn" @click="handleCancel">{{ cancelBtnText }}</Btn>
-      <Btn :class="$style.btn" @click="handleComfirm">{{ confirmBtnText }}</Btn>
+    <footer :class="[$style.footer, { [$style.choiceFooter]: alternateButtonText }]">
+      <Btn v-if="showCancel" ref="cancel" :class="$style.btn" @click="handleCancel">{{ cancelBtnText }}</Btn>
+      <Btn v-if="alternateButtonText" ref="alternate" :class="$style.btn" @click="handleAlternate">{{ alternateButtonText }}</Btn>
+      <Btn ref="confirm" :class="$style.btn" :primary="!!alternateButtonText" @click="handleComfirm">{{ confirmBtnText }}</Btn>
     </footer>
   </Modal>
 </template>
@@ -45,6 +50,8 @@ export default {
       showCancel: false,
       cancelButtonText: '',
       confirmButtonText: '',
+      alternateButtonText: '',
+      dialogLabel: '',
       teleport: '#root',
       selection: false,
     }
@@ -65,6 +72,29 @@ export default {
     handleCancel() {
     },
     handleComfirm() {
+    },
+    handleAlternate() {
+    },
+    focusChoice() {
+      if (this.visible && this.alternateButtonText) this.$refs.confirm?.$el.focus()
+    },
+    handleChoiceKeydown(event) {
+      if (!this.alternateButtonText) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        this.handleCancel()
+      } else if (event.key === 'Tab') {
+        const first = this.$refs.cancel?.$el
+        const last = this.$refs.confirm?.$el
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last?.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first?.focus()
+        }
+      }
     },
   },
 }
@@ -90,5 +120,8 @@ export default {
   flex-flow: row nowrap;
   justify-content: flex-end;
   gap: 15px;
+}
+.choiceFooter {
+  flex-wrap: wrap;
 }
 </style>

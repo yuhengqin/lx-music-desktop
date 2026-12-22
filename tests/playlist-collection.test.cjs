@@ -1,34 +1,49 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const { createHash } = require('node:crypto')
+const { mergeSourceList } = require('@common/utils/listSync')
 
 const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
 const toMD5 = value => createHash('md5').update(value).digest('hex')
 const userLists = []
 const songsByList = new Map()
+const snapshots = new Map()
 const confirms = []
 const alerts = []
 const fetches = []
 const updateTimes = []
+const modes = []
 let confirmUpdate
 let loadSongs
 let saveSongs
 
 const dialog = async message => { alerts.push(message) }
-dialog.confirm = async ({ message }) => {
-  confirms.push(message)
+dialog.choose = async ({ message, alternateButtonText, confirmButtonText }) => {
+  assert.equal(alternateButtonText, 'lists__sync_overwrite')
+  assert.equal(confirmButtonText, 'lists__sync_merge')
+  confirms.push(message.split('\n\n')[0])
   return confirmUpdate
 }
 global.window = { i18n: { t: (key, params) => params ? `${key}:${params.name}` : key } }
 stub('@renderer/plugins/Dialog', { dialog })
 stub('@renderer/store/list/state', { userLists, tempListMeta: {} })
 stub('@renderer/store/list/action', {
-  async createUserList({ list, ...info }) {
+  async createUserList({ list = [], ...info }) {
     if (userLists.some(item => item.id === info.id)) throw new Error('UNIQUE constraint failed: my_list.id')
     userLists.push(info)
     songsByList.set(info.id, list)
   },
-  async overwriteListMusics({ listId, musicInfos }) { await saveSongs(listId, musicInfos) },
+  async updateSourceListMusics({ listId, musicInfos, mode }) {
+    modes.push(mode)
+    const result = mergeSourceList(
+      (songsByList.get(listId) ?? []).map(id => ({ id })),
+      musicInfos.map(id => ({ id })),
+      snapshots.get(listId), mode, 'bottom',
+    )
+    await saveSongs(listId, result.musicInfos.map(song => song.id))
+    snapshots.set(listId, result.snapshot)
+    return Date.now()
+  },
   setFetchingListStatus() {},
   setUpdateTime() {},
 })
@@ -52,10 +67,12 @@ stub('@renderer/utils', { toMD5 })
 
 const collect = require('@renderer/views/songList/Detail/action').addSongListDetail
 const collectBoard = require('@renderer/views/Leaderboard/action').addSongListDetail
+const { default: syncSourceList, promptSyncSourceList } = require('@renderer/store/list/syncSourceList')
 
 test.beforeEach(() => {
-  userLists.length = confirms.length = alerts.length = fetches.length = updateTimes.length = 0
+  userLists.length = confirms.length = alerts.length = fetches.length = updateTimes.length = modes.length = 0
   songsByList.clear()
+  snapshots.clear()
   confirmUpdate = false
   loadSongs = async (_, __, refresh) => [refresh ? 'updated-song' : 'original-song']
   saveSongs = async (id, list) => { songsByList.set(id, list) }
@@ -77,7 +94,7 @@ test('重复收藏已有歌单时确认更新，取消保留原列表和歌曲',
   assert.equal(userLists[0].name, '收藏歌单')
   assert.deepEqual(fetches.at(-1), ['songlist', 'kw', '42', true])
   assert.deepEqual(songsByList.get(id), ['updated-song'])
-  assert.deepEqual(updateTimes, [id])
+  assert.deepEqual(updateTimes, [id, id])
 })
 
 test('按来源和原始歌单 ID 匹配，兼容旧版本的本地 ID', async () => {
@@ -146,11 +163,53 @@ test('收藏或更新请求失败时显示错误并允许重试', async t => {
   await collect('42', 'kw', '歌单')
   assert.deepEqual(alerts, ['list__collect_failed', 'refresh__failed'])
   assert.deepEqual(songsByList.get(id), ['song'])
-  assert.deepEqual(updateTimes, [])
+  assert.deepEqual(updateTimes, [id])
 
   saveSongs = async (id, list) => { songsByList.set(id, list) }
   loadSongs = async () => ['updated-song']
   await collect('42', 'kw', '歌单')
   assert.deepEqual(songsByList.get(id), ['updated-song'])
-  assert.deepEqual(updateTimes, [id])
+  assert.deepEqual(updateTimes, [id, id])
+})
+
+test('重复收藏与手动更新均可选择合并或覆盖，自动更新使用合并', async () => {
+  loadSongs = async () => ['a', 'b']
+  await collect('42', 'kw', '歌单')
+  const list = userLists[0]
+  songsByList.set(list.id, ['a', 'local'])
+  loadSongs = async () => ['a', 'b', 'c']
+  confirmUpdate = true
+  await collect('42', 'kw', '歌单')
+  assert.deepEqual(songsByList.get(list.id), ['a', 'c', 'local'])
+  assert.deepEqual(modes, ['merge', 'merge'])
+
+  loadSongs = async () => ['b', 'new']
+  await syncSourceList(list)
+  assert.deepEqual(songsByList.get(list.id), ['new', 'local'])
+  assert.equal(confirms.length, 1, '自动更新无需弹窗确认')
+  assert.equal(modes.at(-1), 'merge')
+
+  confirmUpdate = 'alternate'
+  await promptSyncSourceList(list)
+  assert.deepEqual(songsByList.get(list.id), ['b', 'new'])
+  assert.equal(modes.at(-1), 'overwrite')
+  assert.deepEqual(snapshots.get(list.id).localRemovedIds, [])
+})
+
+test('来源请求期间删除并重新收藏同一歌单时，旧请求不能覆盖新列表', async () => {
+  await collect('42', 'kw', '原歌单')
+  const original = userLists[0]
+  let release
+  loadSongs = async () => new Promise(resolve => { release = resolve })
+  const pending = syncSourceList(original)
+  userLists.splice(0, 1)
+  songsByList.delete(original.id)
+  snapshots.delete(original.id)
+
+  loadSongs = async () => ['new-song']
+  await collect('42', 'kw', '重新收藏')
+  release(['stale-song'])
+  await pending
+  assert.equal(userLists[0].name, '重新收藏')
+  assert.deepEqual(songsByList.get(original.id), ['new-song'])
 })

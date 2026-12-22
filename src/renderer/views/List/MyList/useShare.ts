@@ -2,7 +2,8 @@ import { toRaw } from '@common/utils/vueTools'
 import { openSaveDir, showSelectDialog } from '@renderer/utils/ipc'
 import { useI18n } from '@renderer/plugins/i18n'
 import { filterFileName, toNewMusicInfo, fixNewMusicInfoQuality, filterMusicList } from '@renderer/utils'
-import { getListMusics, updateUserList, addListMusics, overwriteListMusics, createUserList } from '@renderer/store/list/action'
+import { getSourceListData, updateUserList, addListMusics, overwriteListMusics, createUserList } from '@renderer/store/list/action'
+import { isSourceListSyncState } from '@common/utils/listSync'
 import { defaultList, loveList, userLists } from '@renderer/store/list/state'
 import useImportTip from '@renderer/utils/compositions/useImportTip'
 import { dialog } from '@renderer/plugins/Dialog'
@@ -19,9 +20,10 @@ export default () => {
       defaultPath: `lx_list_part_${filterFileName(listInfo.name)}.lxmc`,
     }).then(async result => {
       if (result.canceled || !result.filePath) return
+      const { musicInfos, sourceSyncState } = await getSourceListData(listInfo.id)
       void window.lx.worker.main.saveLxConfigFile(result.filePath, {
         type: 'playListPart_v2',
-        data: { ...toRaw(listInfo), list: toRaw(await getListMusics(listInfo.id)) },
+        data: { ...toRaw(listInfo), list: musicInfos, sourceSyncState },
       })
     })
   }
@@ -43,6 +45,7 @@ export default () => {
       } catch (error) {
         return
       }
+
       let listData: LX.ConfigFile.MyListInfoPart['data']
       switch (configData.type) {
         case 'playListPart':
@@ -58,6 +61,10 @@ export default () => {
           return
       }
 
+      const { source, sourceListId, sourceSyncState } = listData as LX.List.UserListInfoFull
+      const sourceState = listData.id !== defaultList.id && listData.id !== loveList.id && isSourceListSyncState(sourceSyncState, source, sourceListId)
+        ? sourceSyncState
+        : undefined
       const targetList = [defaultList, loveList, ...userLists].find(l => l.id == listData.id)
       if (targetList) {
         const confirm = await dialog.confirm({
@@ -72,33 +79,36 @@ export default () => {
             case loveList.id:
               break
             default:
-              void updateUserList([
+              await updateUserList([
                 {
                   name: listData.name,
                   id: listData.id,
-                  source: (listData as LX.List.UserListInfo).source,
-                  sourceListId: (listData as LX.List.UserListInfo).sourceListId,
+                  source,
+                  sourceListId,
                   locationUpdateTime: (targetList as LX.List.UserListInfo).locationUpdateTime,
                 },
               ])
               break
           }
-          void overwriteListMusics({
+          await overwriteListMusics({
             listId: listData.id,
             musicInfos: listData.list.map(m => fixNewMusicInfoQuality(m)),
+            sourceSyncState: sourceState,
           })
           return
         }
         listData.id += `__${Date.now()}`
       }
-      void createUserList({
+      await createUserList({
         position: index,
         name: listData.name,
         id: listData.id,
-        source: (listData as LX.List.UserListInfo).source,
-        sourceListId: (listData as LX.List.UserListInfo).sourceListId,
+        source,
+        sourceListId,
       })
-      void addListMusics(listData.id, listData.list.map(m => fixNewMusicInfoQuality(m)))
+      const musicInfos = listData.list.map(m => fixNewMusicInfoQuality(m))
+      if (sourceState) await overwriteListMusics({ listId: listData.id, musicInfos, sourceSyncState: sourceState })
+      else await addListMusics(listData.id, musicInfos)
     })
   }
 

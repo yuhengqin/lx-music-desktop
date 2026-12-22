@@ -51,7 +51,7 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
 
   async list_sync_get_list_data(socket) {
     logInfo('list:sync:list_sync_get_list_data')
-    return getLocalListData()
+    return getLocalListData(true)
   },
 
   async list_sync_set_list_data(socket, data) {

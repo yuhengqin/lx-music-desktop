@@ -8,10 +8,12 @@ const { setTimeout: delay } = require('node:timers/promises')
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-toolbar-'))
   try {
-    const run = require('node:child_process').spawnSync(require('electron'), [
-      '--user-data-dir=' + dir, '--mute-audio', __filename,
-    ], { timeout: 120000, env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_TOOLBAR_DIR: dir }, stdio: 'inherit' })
-    assert.equal(run.status, 0, String(run.error?.message ?? run.status))
+    for (const pass of ['navigation', 'source-sync-restart']) {
+      const run = require('node:child_process').spawnSync(require('electron'), [
+        '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
+      ], { timeout: 120000, env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_TOOLBAR_DIR: dir }, stdio: 'inherit' })
+      assert.equal(run.status, 0, String(run.error?.message ?? run.status))
+    }
   } finally {
     fs.rmSync(dir, { force: true, recursive: true })
   }
@@ -287,6 +289,23 @@ if (!process.versions.electron) {
     }
 
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
+    if (process.argv.at(-1) === 'source-sync-restart') {
+      await wait('lxData.userLists?.some(list => list.name === "测试详情 v3")')
+      const savedLists = await global.lx.worker.dbService.getAllUserList()
+      const playlist = savedLists.find(list => list.name === '测试详情 v3')
+      const expected = ['本地追加歌曲', '详情歌曲 v1 1', '详情歌曲 v1 2']
+      let names = []
+      for (let i = 0; i < 200; i++) {
+        names = (await global.lx.worker.dbService.getListMusics(playlist.id)).map(song => song.name)
+        if (JSON.stringify(names) === JSON.stringify(expected)) break
+        await delay(50)
+      }
+      assert.deepEqual(names, expected, '启动自动合并应保留本地歌曲')
+      assert.deepEqual((await global.lx.worker.dbService.getSourceListSyncState(playlist.id)).localAddedIds, ['kw_manual'])
+      assert.equal(await js('!!document.querySelector(\'[role="dialog"][aria-modal="true"]\')'), false)
+      console.log('PASS automatic source list merge after restart')
+      return
+    }
     await js(`
       window.input = document.querySelector('#toolbar input')
       window.nav = path => [...document.querySelectorAll('#left a')].find(a => { const h = a.getAttribute('href'); return h === '#' + path || h?.startsWith('#' + path + '?') })
@@ -570,25 +589,40 @@ if (!process.versions.electron) {
     const collectButton = 'findButton("收藏")'
     const collectedLists = 'lxData.userLists.filter(list => list.source === "kw" && list.sourceListId === query().get("id"))'
     const duplicatePrompt = 'document.body.innerText.includes("你之前已收藏过列表「测试详情 v3」")'
-    const dialogButton = name => `[...document.querySelectorAll('button')].find(button => button.innerText.trim() === ${JSON.stringify(name)})`
+    const updateDialog = 'document.querySelector(\'[role="dialog"][aria-modal="true"]\')'
+    const dialogButton = name => `[...${updateDialog}.querySelectorAll('button')].find(button => button.innerText.trim() === ${JSON.stringify(name)})`
     await js(`${collectButton}.click(); ${collectButton}.click(); true`)
     await wait(`${collectedLists}.length === 1 && !${collectButton}.disabled`)
     const [collectedList] = await js(`${collectedLists}.map(({ id, sourceListId }) => ({ id, sourceListId }))`)
     const savedSongs = () => global.lx.worker.dbService.getListMusics(collectedList.id)
-    assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v3 1', '详情歌曲 v3 2'])
+    const originalSongs = await savedSongs()
+    assert.deepEqual(originalSongs.map(song => song.name), ['详情歌曲 v3 1', '详情歌曲 v3 2'])
+    assert.deepEqual((await global.lx.worker.dbService.getSourceListSyncState(collectedList.id)).remoteIds, originalSongs.map(song => song.id))
+
+    const manualSong = { ...originalSongs[0], id: 'kw_manual', name: '本地追加歌曲', meta: { ...originalSongs[0].meta, songId: 'manual' } }
+    await global.lx.event_list.list_music_add(collectedList.id, [manualSong], 'top')
+    await global.lx.event_list.list_music_remove(collectedList.id, [originalSongs[1].id])
 
     await click(collectButton)
     await wait(`${duplicatePrompt} && ${collectButton}.getAttribute('aria-busy') === 'true'`)
-    await click(dialogButton('不要啊'))
+    await wait(`document.activeElement === ${dialogButton('合并更新')}`)
+    assert.equal(await js(`${updateDialog}.querySelectorAll('button').length`), 3)
+    if (process.env.LX_SOURCE_SYNC_SHOT) fs.writeFileSync(process.env.LX_SOURCE_SYNC_SHOT, (await wc.capturePage()).toPNG())
+    key('Tab')
+    await wait(`document.activeElement === ${dialogButton('取消')}`)
+    await click(dialogButton('取消'))
     await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
-    assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v3 1', '详情歌曲 v3 2'])
+    assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v3 1'])
 
     await js('window.__state.detailVersion = 4')
     await click(collectButton)
-    await wait(duplicatePrompt)
-    await click(dialogButton('是的'))
+    await wait(`${duplicatePrompt} && document.activeElement === ${dialogButton('合并更新')}`)
+    await click(dialogButton('合并更新'))
     await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
-    assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v4 1', '详情歌曲 v4 2'])
+    assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v4 1', '详情歌曲 v4 2'])
+    const mergedSnapshot = await global.lx.worker.dbService.getSourceListSyncState(collectedList.id)
+    assert.deepEqual(mergedSnapshot.localAddedIds, [manualSong.id])
+    assert.deepEqual(mergedSnapshot.localRemovedIds, [originalSongs[1].id])
     const savedLists = await global.lx.worker.dbService.getAllUserList()
     assert.deepEqual(savedLists.filter(list => list.source === 'kw' && list.sourceListId === collectedList.sourceListId).map(list => list.id), [collectedList.id])
     console.log('PASS song list collection')
@@ -606,6 +640,38 @@ if (!process.versions.electron) {
     await wait('location.hash.startsWith("#/list") && document.querySelector("#my-list")')
     assert.equal(await js('refreshButton().disabled'), true)
     assert.equal(await js('refreshButton().getAttribute("aria-label")'), '当前页面无法刷新')
+
+    // 我的列表右键和列表更新管理使用相同的选择弹窗，覆盖更新重置本地调整。
+    const localListItem = 'document.querySelector(\'#my-list .user-list[aria-label="测试详情 v3"]\')'
+    const listPoint = await hover(localListItem)
+    wc.sendInputEvent({ type: 'mouseDown', ...listPoint, button: 'right', clickCount: 1 })
+    wc.sendInputEvent({ type: 'mouseUp', ...listPoint, button: 'right', clickCount: 1 })
+    await click('document.querySelector(\'[role="toolbar"][aria-hidden="false"] [aria-label="更新"]\')')
+    await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并更新')}`)
+    key('Escape')
+    await wait(`!${updateDialog}`)
+    assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v4 1', '详情歌曲 v4 2'])
+
+    await click('document.querySelector(\'button[aria-label="列表更新管理"]\')')
+    const updateButton = 'document.querySelector(\'button[aria-label="立即更新"]\')'
+    await wait(`!!${updateButton} && !${updateButton}.disabled && !${updateButton}.closest('[data-lx-modal]').querySelector('.animated')`)
+    await js('window.__state.detailVersion = 5')
+    await click(updateButton)
+    await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并更新')}`)
+    await click(dialogButton('覆盖更新'))
+    await wait(`!${updateDialog} && !${updateButton}.disabled`)
+    assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v5 1', '详情歌曲 v5 2'])
+    const overwrittenSnapshot = await global.lx.worker.dbService.getSourceListSyncState(collectedList.id)
+    assert.deepEqual(overwrittenSnapshot.localAddedIds, [])
+    assert.deepEqual(overwrittenSnapshot.localRemovedIds, [])
+    await global.lx.event_list.list_music_add(collectedList.id, [manualSong], 'top')
+    const autoUpdateCheckbox = 'document.querySelector(\'[role="checkbox"][aria-label="自动更新"]\')'
+    await click(autoUpdateCheckbox)
+    await wait(`${autoUpdateCheckbox}.getAttribute('aria-checked') === 'true'`)
+    await click('document.querySelector(\'[data-lx-modal] button[aria-label="关闭"]\')')
+    await wait('!document.querySelector(\'button[aria-label="立即更新"]\')')
+    console.log('PASS all manual source list update entries')
+
     await click('nav("/setting")')
     await wait('location.hash.startsWith("#/setting") && document.querySelector("#view")')
     assert.equal(await js('refreshButton().disabled'), true)

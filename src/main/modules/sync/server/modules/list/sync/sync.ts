@@ -3,6 +3,7 @@ import { removeSelectModeListener, sendCloseSelectMode, sendSelectMode } from '@
 import { getUserSpace, getUserConfig } from '../../../user'
 import { buildUserListInfoFull, getLocalListData, setLocalListData } from '@main/modules/sync/listEvent'
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
+import { isSourceListSyncState, mergeMusicLists } from '@common/utils/listSync'
 // import { LIST_IDS } from '@common/constants'
 
 // type ListInfoType = LX.List.UserListInfoFull | LX.List.MyDefaultListInfoFull | LX.List.MyLoveListInfoFull
@@ -94,45 +95,14 @@ const createUserListDataObj = (listData: LX.Sync.List.ListData): UserDataObj => 
   return userListDataObj
 }
 
-const handleMergeList = (
-  sourceList: LX.Music.MusicInfo[],
-  targetList: LX.Music.MusicInfo[],
-  addMusicLocationType: LX.AddMusicLocationType,
-): LX.Music.MusicInfo[] => {
-  let newList
-  switch (addMusicLocationType) {
-    case 'top':
-      newList = [...targetList, ...sourceList]
-      break
-    case 'bottom':
-    default:
-      newList = [...sourceList, ...targetList]
-      break
-  }
-  const map = new Map<string | number, LX.Music.MusicInfo>()
-  const ids: Array<string | number> = []
-  switch (addMusicLocationType) {
-    case 'top':
-      newList = [...targetList, ...sourceList]
-      for (let i = newList.length - 1; i > -1; i--) {
-        const item = newList[i]
-        if (map.has(item.id)) continue
-        ids.unshift(item.id)
-        map.set(item.id, item)
-      }
-      break
-    case 'bottom':
-    default:
-      newList = [...sourceList, ...targetList]
-      for (const item of newList) {
-        if (map.has(item.id)) continue
-        ids.push(item.id)
-        map.set(item.id, item)
-      }
-      break
-  }
-  return ids.map(id => map.get(id)) as LX.Music.MusicInfo[]
+const selectSourceSyncState = (first: LX.List.UserListInfoFull, second: LX.List.UserListInfoFull, source: LX.OnlineSource | undefined, sourceListId: string | undefined) => {
+  const firstState = isSourceListSyncState(first.sourceSyncState, source, sourceListId) ? first.sourceSyncState : undefined
+  const secondState = isSourceListSyncState(second.sourceSyncState, source, sourceListId) ? second.sourceSyncState : undefined
+  if (!firstState) return secondState
+  if (!secondState) return firstState
+  return firstState.updatedAt >= secondState.updatedAt ? firstState : secondState
 }
+
 const mergeList = (socket: LX.Sync.Server.Socket, sourceListData: LX.Sync.List.ListData, targetListData: LX.Sync.List.ListData): LX.Sync.List.ListData => {
   const addMusicLocationType = getUserConfig(socket.userInfo.name)['list.addMusicLocationType']
   const newListData: LX.Sync.List.ListData = {
@@ -140,8 +110,8 @@ const mergeList = (socket: LX.Sync.Server.Socket, sourceListData: LX.Sync.List.L
     loveList: [],
     userList: [],
   }
-  newListData.defaultList = handleMergeList(sourceListData.defaultList, targetListData.defaultList, addMusicLocationType)
-  newListData.loveList = handleMergeList(sourceListData.loveList, targetListData.loveList, addMusicLocationType)
+  newListData.defaultList = mergeMusicLists(sourceListData.defaultList, targetListData.defaultList, undefined, addMusicLocationType)
+  newListData.loveList = mergeMusicLists(sourceListData.loveList, targetListData.loveList, undefined, addMusicLocationType)
 
   const userListDataObj = createUserListDataObj(sourceListData)
   newListData.userList = [...sourceListData.userList]
@@ -150,7 +120,8 @@ const mergeList = (socket: LX.Sync.Server.Socket, sourceListData: LX.Sync.List.L
     const targetUpdateTime = list?.locationUpdateTime ?? 0
     const sourceList = userListDataObj.get(list.id)
     if (sourceList) {
-      sourceList.list = handleMergeList(sourceList.list, list.list, addMusicLocationType)
+      sourceList.list = mergeMusicLists(sourceList.list, list.list, undefined, addMusicLocationType)
+      sourceList.sourceSyncState = selectSourceSyncState(sourceList, list, sourceList.source, sourceList.sourceListId)
 
       const sourceUpdateTime = sourceList?.locationUpdateTime ?? 0
       if (targetUpdateTime >= sourceUpdateTime) return
@@ -197,7 +168,7 @@ const handleMergeListData = async(socket: LX.Sync.Server.Socket): Promise<[LX.Sy
   const mode: LX.Sync.List.SyncMode = await getSyncMode(socket)
 
   if (mode == 'cancel') throw new Error('cancel')
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData()])
+  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData(true)])
   console.log('handleMergeListData', 'remoteListData, localListData')
   let listData: LX.Sync.List.ListData
   let requiredUpdateLocalListData = true
@@ -231,7 +202,7 @@ const handleMergeListData = async(socket: LX.Sync.Server.Socket): Promise<[LX.Sy
 }
 
 const handleSyncList = async(socket: LX.Sync.Server.Socket) => {
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData()])
+  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData(true)])
   console.log('handleSyncList', 'remoteListData, localListData')
   console.log('localListData', localListData.defaultList.length || localListData.loveList.length || localListData.userList.length)
   console.log('remoteListData', remoteListData.defaultList.length || remoteListData.loveList.length || remoteListData.userList.length)
@@ -265,48 +236,6 @@ const handleSyncList = async(socket: LX.Sync.Server.Socket) => {
   }
 }
 
-const mergeListDataFromSnapshot = (
-  sourceList: LX.Music.MusicInfo[],
-  targetList: LX.Music.MusicInfo[],
-  snapshotList: LX.Music.MusicInfo[],
-  addMusicLocationType: LX.AddMusicLocationType,
-): LX.Music.MusicInfo[] => {
-  const removedListIds = new Set<string | number>()
-  const sourceListItemIds = new Set<string | number>()
-  const targetListItemIds = new Set<string | number>()
-  for (const m of sourceList) sourceListItemIds.add(m.id)
-  for (const m of targetList) targetListItemIds.add(m.id)
-  if (snapshotList) {
-    for (const m of snapshotList) {
-      if (!sourceListItemIds.has(m.id) || !targetListItemIds.has(m.id)) removedListIds.add(m.id)
-    }
-  }
-
-  let newList
-  const map = new Map<string | number, LX.Music.MusicInfo>()
-  const ids = []
-  switch (addMusicLocationType) {
-    case 'top':
-      newList = [...targetList, ...sourceList]
-      for (let i = newList.length - 1; i > -1; i--) {
-        const item = newList[i]
-        if (map.has(item.id) || removedListIds.has(item.id)) continue
-        ids.unshift(item.id)
-        map.set(item.id, item)
-      }
-      break
-    case 'bottom':
-    default:
-      newList = [...sourceList, ...targetList]
-      for (const item of newList) {
-        if (map.has(item.id) || removedListIds.has(item.id)) continue
-        ids.push(item.id)
-        map.set(item.id, item)
-      }
-      break
-  }
-  return ids.map(id => map.get(id)) as LX.Music.MusicInfo[]
-}
 const checkListLatest = async(socket: LX.Sync.Server.Socket) => {
   const remoteListMD5 = await getRemoteListMD5(socket)
   const userSpace = getUserSpace(socket.userInfo.name)
@@ -326,14 +255,14 @@ const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, sna
   if (await checkListLatest(socket)) return
 
   const addMusicLocationType = getUserConfig(socket.userInfo.name)['list.addMusicLocationType']
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData()])
+  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData(true)])
   const newListData: LX.Sync.List.ListData = {
     defaultList: [],
     loveList: [],
     userList: [],
   }
-  newListData.defaultList = mergeListDataFromSnapshot(localListData.defaultList, remoteListData.defaultList, snapshot.defaultList, addMusicLocationType)
-  newListData.loveList = mergeListDataFromSnapshot(localListData.loveList, remoteListData.loveList, snapshot.loveList, addMusicLocationType)
+  newListData.defaultList = mergeMusicLists(localListData.defaultList, remoteListData.defaultList, snapshot.defaultList?.map(music => music.id), addMusicLocationType)
+  newListData.loveList = mergeMusicLists(localListData.loveList, remoteListData.loveList, snapshot.loveList?.map(music => music.id), addMusicLocationType)
   const localUserListData = createUserListDataObj(localListData)
   const remoteUserListData = createUserListDataObj(remoteListData)
   const snapshotUserListData = createUserListDataObj(snapshot)
@@ -355,13 +284,16 @@ const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, sna
     let newList: LX.List.UserListInfoFull
     if (remoteList) {
       const snapshotList = snapshotUserListData.get(list.id) ?? { name: null, source: null, sourceListId: null, list: [] }
+      const source = selectData(snapshotList.source, list.source, remoteList.source)
+      const sourceListId = selectData(snapshotList.sourceListId, list.sourceListId, remoteList.sourceListId)
       newList = buildUserListInfoFull({
         id: list.id,
         name: selectData(snapshotList.name, list.name, remoteList.name),
-        source: selectData(snapshotList.source, list.source, remoteList.source),
-        sourceListId: selectData(snapshotList.sourceListId, list.sourceListId, remoteList.sourceListId),
+        source,
+        sourceListId,
         locationUpdateTime: list.locationUpdateTime,
-        list: mergeListDataFromSnapshot(list.list, remoteList.list, snapshotList.list, addMusicLocationType),
+        list: mergeMusicLists(list.list, remoteList.list, snapshotList.list?.map(music => music.id), addMusicLocationType),
+        sourceSyncState: selectSourceSyncState(list, remoteList, source, sourceListId),
       })
     } else {
       newList = { ...list }

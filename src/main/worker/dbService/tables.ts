@@ -103,6 +103,7 @@
 
 type Tables = 'db_info'
 | 'my_list'
+| 'my_list_source_sync'
 | 'my_list_music_info'
 | 'index_my_list_music_info'
 | 'my_list_music_info_order'
@@ -134,6 +135,15 @@ tables.set('my_list', `
     "position" INTEGER NOT NULL,
     "locationUpdateTime" INTEGER,
     PRIMARY KEY("id")
+  );
+`)
+tables.set('my_list_source_sync', `
+  CREATE TABLE "my_list_source_sync" (
+    "listId" TEXT NOT NULL,
+    "source" TEXT NOT NULL,
+    "sourceListId" TEXT NOT NULL,
+    "state" TEXT NOT NULL,
+    PRIMARY KEY("listId")
   );
 `)
 tables.set('my_list_music_info', `
@@ -228,4 +238,4 @@ tables.set('dislike_list', `
 
 export default tables
 
-export const DB_VERSION = '2'
+export const DB_VERSION = '3'

@@ -38,7 +38,8 @@ import {
 import { dialog } from '@renderer/plugins/Dialog'
 import useImportTip from '@renderer/utils/compositions/useImportTip'
 import { useI18n } from '@renderer/plugins/i18n'
-import { getListMusics, overwriteListFull, overwriteListMusics } from '@renderer/store/list/action'
+import { getListMusics, getSourceListData, overwriteListFull, overwriteListMusics } from '@renderer/store/list/action'
+import { isSourceListSyncState } from '@common/utils/listSync'
 import { LIST_IDS } from '@common/constants'
 import { defaultList, loveList, userLists } from '@renderer/store/list/state'
 import { appSetting, updateSetting } from '@renderer/store/setting'
@@ -61,7 +62,8 @@ export default {
       lists.push(await getListMusics(loveList.id).then(musics => ({ ...loveList, list: toRaw(musics) })))
 
       for await (const list of userLists) {
-        lists.push(await getListMusics(list.id).then(musics => ({ ...toRaw(list), list: toRaw(musics) })))
+        const { musicInfos, sourceSyncState } = await getSourceListData(list.id)
+        lists.push({ ...toRaw(list), list: musicInfos, sourceSyncState })
       }
 
       return lists
@@ -99,6 +101,7 @@ export default {
           const targetList = allLists.find(l => l.id == list.id)
           if (targetList) {
             targetList.list = filterMusicList(list.list).map(m => fixNewMusicInfoQuality(m))
+            if (isSourceListSyncState(list.sourceSyncState, targetList.source, targetList.sourceListId)) targetList.sourceSyncState = list.sourceSyncState
           } else {
             allLists.push({
               name: list.name,
@@ -107,6 +110,7 @@ export default {
               source: list.source,
               sourceListId: list.sourceListId,
               locationUpdateTime: list.locationUpdateTime ?? null,
+              sourceSyncState: list.sourceSyncState,
             })
           }
         } catch (err) {

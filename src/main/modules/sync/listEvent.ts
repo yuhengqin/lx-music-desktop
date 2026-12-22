@@ -1,7 +1,7 @@
 import { LIST_IDS } from '@common/constants'
 
 // 构建列表信息对象，用于统一字段位置顺序
-export const buildUserListInfoFull = ({ id, name, source, sourceListId, list, locationUpdateTime }: LX.List.UserListInfoFull) => {
+export const buildUserListInfoFull = ({ id, name, source, sourceListId, list, locationUpdateTime, sourceSyncState }: LX.List.UserListInfoFull) => {
   return {
     id,
     name,
@@ -9,10 +9,12 @@ export const buildUserListInfoFull = ({ id, name, source, sourceListId, list, lo
     sourceListId,
     locationUpdateTime,
     list,
+    ...sourceSyncState && { sourceSyncState },
   }
 }
 
-export const getLocalListData = async(): Promise<LX.Sync.List.ListData> => {
+// 设备同步的内容哈希保持旧格式，交换完整列表数据时可同时携带来源更新快照。
+export const getLocalListData = async(includeSourceSyncState = false): Promise<LX.Sync.List.ListData> => {
   const lists: LX.Sync.List.ListData = {
     defaultList: await global.lx.worker.dbService.getListMusics(LIST_IDS.DEFAULT),
     loveList: await global.lx.worker.dbService.getListMusics(LIST_IDS.LOVE),
@@ -21,8 +23,13 @@ export const getLocalListData = async(): Promise<LX.Sync.List.ListData> => {
 
   const userListInfos = await global.lx.worker.dbService.getAllUserList()
   for await (const list of userListInfos) {
-    lists.userList.push(await global.lx.worker.dbService.getListMusics(list.id)
-      .then(musics => buildUserListInfoFull({ ...list, list: musics })))
+    if (includeSourceSyncState && list.source && list.sourceListId) {
+      const { musicInfos, sourceSyncState } = await global.lx.worker.dbService.getSourceListData(list.id)
+      lists.userList.push(buildUserListInfoFull({ ...list, list: musicInfos, sourceSyncState }))
+    } else {
+      lists.userList.push(await global.lx.worker.dbService.getListMusics(list.id)
+        .then(musics => buildUserListInfoFull({ ...list, list: musics })))
+    }
   }
 
   return lists
@@ -54,9 +61,9 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
     if (isRemote) return
     await sendListAction({ action: 'list_update_position', data: { position, ids } })
   }
-  const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false) => {
+  const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState) => {
     if (isRemote || listId == LIST_IDS.TEMP) return
-    await sendListAction({ action: 'list_music_overwrite', data: { listId, musicInfos } })
+    await sendListAction({ action: 'list_music_overwrite', data: { listId, musicInfos, sourceSyncState } })
   }
   const list_music_add = async(id: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false) => {
     if (isRemote) return
@@ -146,7 +153,7 @@ export const handleRemoteListAction = async({ action, data }: LX.Sync.List.Actio
       await global.lx.event_list.list_music_update_position(data.listId, data.position, data.ids, true)
       break
     case 'list_music_overwrite':
-      await global.lx.event_list.list_music_overwrite(data.listId, data.musicInfos, true)
+      await global.lx.event_list.list_music_overwrite(data.listId, data.musicInfos, true, data.sourceSyncState)
       break
     case 'list_music_clear':
       await global.lx.event_list.list_music_clear(data, true)

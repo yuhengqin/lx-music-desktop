@@ -8,17 +8,21 @@ const defaultOptions = {
   showCancel: false,
   cancelButtonText: '',
   confirmButtonText: '',
+  alternateButtonText: '',
+  dialogLabel: '',
   selection: false,
 }
 
 export const dialog = function(options) {
-  const { message, showCancel, cancelButtonText, confirmButtonText, teleport, selection } =
+  const { message, showCancel, cancelButtonText, confirmButtonText, alternateButtonText, dialogLabel, teleport, selection } =
     Object.assign({}, defaultOptions, typeof options == 'string' ? { message: options } : options || {})
   return new Promise((resolve, reject) => {
+    const previousFocus = alternateButtonText ? document.activeElement : null
     let app = createApp(Dialog, {
       afterLeave() {
         app?.unmount()
         app = null
+        if (previousFocus instanceof window.HTMLElement && previousFocus.isConnected && !previousFocus.matches(':disabled')) previousFocus.focus()
       },
     })
 
@@ -30,6 +34,8 @@ export const dialog = function(options) {
     instance.showCancel = showCancel
     instance.cancelButtonText = cancelButtonText
     instance.confirmButtonText = confirmButtonText
+    instance.alternateButtonText = alternateButtonText
+    instance.dialogLabel = dialogLabel
     instance.teleport = teleport
     instance.selection = selection
 
@@ -45,6 +51,10 @@ export const dialog = function(options) {
       instance.visible = false
       resolve(true)
     }
+    instance.handleAlternate = () => {
+      instance.visible = false
+      resolve('alternate')
+    }
   })
 }
 
@@ -53,6 +63,8 @@ dialog.confirm = options => dialog(
     ? { message: options, showCancel: true }
     : { ...options, showCancel: true },
 )
+
+dialog.choose = options => dialog({ ...options, showCancel: true })
 
 const dialogPlugin = {
   install(Vue, options) {

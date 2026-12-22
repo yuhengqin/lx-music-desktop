@@ -96,10 +96,17 @@ export class Event extends EventEmitter {
    * @param musicInfos 音乐信息
    * @param isRemote 是否属于远程操作
    */
-  async list_music_overwrite(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false) {
-    await global.lx.worker.dbService.musicOverwrite(listId, musicInfos)
-    this.emit('list_music_overwrite', listId, musicInfos, isRemote)
+  async list_music_overwrite(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState) {
+    await global.lx.worker.dbService.musicOverwrite(listId, musicInfos, sourceSyncState)
+    this.emit('list_music_overwrite', listId, musicInfos, isRemote, sourceSyncState)
     this.list_changed()
+  }
+
+  async list_source_update(data: LX.List.SourceListUpdate) {
+    const { listId, musicInfos, sourceSyncState } = await global.lx.worker.dbService.updateSourceList(data, global.lx.appSetting['list.addMusicLocationType'])
+    this.emit('list_music_overwrite', listId, musicInfos, false, sourceSyncState)
+    this.list_changed()
+    return sourceSyncState.updatedAt
   }
 
   /**

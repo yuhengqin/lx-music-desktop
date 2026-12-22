@@ -110,6 +110,7 @@ export const listDataOverwrite = ({ defaultList, loveList, userList, tempList }:
   const updatedListIds: string[] = []
   const newUserIds: string[] = []
   const newUserListInfos = userList.map(({ list, ...listInfo }) => {
+    delete listInfo.sourceSyncState
     newUserIds.push(listInfo.id)
     if (allMusicList.has(listInfo.id)) {
       overwriteMusicList(listInfo.id, list)

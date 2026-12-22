@@ -1,5 +1,6 @@
 import { LIST_IDS } from '@common/constants'
 import { arrPush, arrPushByPosition, arrUnshift } from '@common/utils/common'
+import { isSourceListSyncState, mergeSourceList } from '@common/utils/listSync'
 import {
   deleteUserLists,
   insertUserLists,
@@ -10,6 +11,7 @@ import {
   overwriteListData,
   overwriteMusicInfo,
   queryAllUserList,
+  querySourceListSyncState,
   queryMusicInfoByListId,
   queryMusicInfoByListIdAndMusicInfoId,
   queryMusicInfoByMusicInfoId,
@@ -108,7 +110,10 @@ export const createUserLists = (position: number, lists: LX.List.UserListInfo[])
 export const removeUserLists = (ids: string[]) => {
   deleteUserLists(ids)
   userLists &&= queryAllUserList()
-  for (const id of ids) rawPoss.delete(id)
+  for (const id of ids) {
+    rawPoss.delete(id)
+    musicLists.delete(id)
+  }
 }
 
 /**
@@ -192,13 +197,43 @@ export const getListMusics = (listId: string): LX.Music.MusicInfo[] => {
  * @param listId 列表id
  * @param musicInfos 歌曲列表
  */
-export const musicOverwrite = (listId: string, musicInfos: LX.Music.MusicInfo[]) => {
+export const musicOverwrite = (listId: string, musicInfos: LX.Music.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState) => {
+  if (sourceSyncState) {
+    userLists ??= queryAllUserList()
+    const list = userLists.find(item => item.id === listId)
+    if (!isSourceListSyncState(sourceSyncState, list?.source, list?.sourceListId)) throw new Error('source list changed: ' + listId)
+  }
   let targetList = getListMusics(listId)
-  overwriteMusicInfo(listId, toDBMusicInfo(musicInfos, listId))
+  overwriteMusicInfo(listId, toDBMusicInfo(musicInfos, listId), sourceSyncState)
   if (targetList) {
     targetList.splice(0, targetList.length)
     arrPush(targetList, musicInfos)
   }
+}
+
+export const getSourceListSyncState = (listId: string): LX.List.SourceListSyncState | undefined => {
+  userLists ??= queryAllUserList()
+  const list = userLists.find(item => item.id === listId)
+  const state = querySourceListSyncState(listId)
+  if (isSourceListSyncState(state, list?.source, list?.sourceListId)) return state
+}
+
+export const getSourceListData = (listId: string) => ({
+  musicInfos: getListMusics(listId),
+  sourceSyncState: getSourceListSyncState(listId),
+})
+
+/** 在数据库进程读取最新本地内容并完成合并，歌曲与来源快照一起提交。 */
+export const updateSourceList = ({ listId, source, sourceListId, musicInfos, mode }: LX.List.SourceListUpdate, location: LX.AddMusicLocationType) => {
+  userLists ??= queryAllUserList()
+  const list = userLists.find(item => item.id === listId)
+  if (!list || list.source !== source || list.sourceListId !== sourceListId) throw new Error('source list changed: ' + listId)
+  if (mode !== 'merge' && mode !== 'overwrite') throw new Error('invalid source list update mode')
+
+  const result = mergeSourceList(getListMusics(listId), musicInfos, getSourceListSyncState(listId), mode, location)
+  const sourceSyncState: LX.List.SourceListSyncState = { ...result.snapshot, source, sourceListId, updatedAt: Date.now() }
+  musicOverwrite(listId, result.musicInfos, sourceSyncState)
+  return { listId, musicInfos: result.musicInfos, sourceSyncState }
 }
 
 /**
@@ -366,6 +401,7 @@ export const musicsPositionUpdate = (listId: string, position: number, ids: stri
  */
 export const listDataOverwrite = (myListData: MakeOptional<LX.List.ListDataFull, 'tempList'>) => {
   const dbLists: LX.DBService.UserListInfo[] = []
+  const sourceSyncStates = new Map<string, LX.List.SourceListSyncState>()
   const listData: LX.List.ListDataFull = {
     ...myListData,
     tempList: myListData.tempList ?? getListMusics(LIST_IDS.TEMP),
@@ -376,11 +412,12 @@ export const listDataOverwrite = (myListData: MakeOptional<LX.List.ListDataFull,
     ...toDBMusicInfo(listData.loveList, LIST_IDS.LOVE),
     ...toDBMusicInfo(listData.tempList, LIST_IDS.TEMP),
   ]
-  listData.userList.forEach(({ list, ...listInfo }, index) => {
+  listData.userList.forEach(({ list, sourceSyncState, ...listInfo }, index) => {
     dbLists.push({ ...listInfo, position: index })
     arrPush(dbMusicInfos, toDBMusicInfo(list, listInfo.id))
+    if (isSourceListSyncState(sourceSyncState, listInfo.source, listInfo.sourceListId)) sourceSyncStates.set(listInfo.id, sourceSyncState)
   })
-  overwriteListData(dbLists, dbMusicInfos)
+  overwriteListData(dbLists, dbMusicInfos, sourceSyncStates)
 
   if (userLists) userLists.splice(0, userLists.length, ...dbLists)
   else userLists = dbLists

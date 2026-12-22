@@ -121,6 +121,14 @@ export const overwriteListMusics = async(data: LX.List.ListActionMusicOverwrite)
   await rendererInvoke<LX.List.ListActionMusicOverwrite>(PLAYER_EVENT_NAME.list_music_overwrite, data)
 }
 
+export const updateSourceListMusics = async(data: LX.List.SourceListUpdate) => {
+  return rendererInvoke<LX.List.SourceListUpdate, number>(PLAYER_EVENT_NAME.list_source_update, data)
+}
+
+export const getSourceListData = async(listId: string) => {
+  return rendererInvoke<string, { musicInfos: LX.Music.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState }>(PLAYER_EVENT_NAME.list_source_data_get, listId)
+}
+
 /**
  * 清空列表内的歌曲
  * @param ids

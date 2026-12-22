@@ -32,6 +32,8 @@ const modules = {
     list_music_update: 'list_music_update',
     list_music_update_position: 'list_music_update_position',
     list_music_overwrite: 'list_music_overwrite',
+    list_source_update: 'list_source_update',
+    list_source_data_get: 'list_source_data_get',
     list_music_clear: 'list_music_clear',
     list_music_check_exist: 'list_music_check_exist',
     list_music_get_list_ids: 'list_music_get_list_ids',

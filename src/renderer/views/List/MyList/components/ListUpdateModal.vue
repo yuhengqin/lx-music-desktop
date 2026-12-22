@@ -38,7 +38,7 @@
 <script>
 import { computed, ref } from '@common/utils/vueTools'
 import { userLists, fetchingListStatus, listUpdateTimes } from '@renderer/store/list/state'
-import handleSyncSourceList from '@renderer/store/list/syncSourceList'
+import { promptSyncSourceList } from '@renderer/store/list/syncSourceList'
 import musicSdk from '@renderer/utils/musicSdk'
 // import { dateFormat } from '@common/utils/renderer'
 import { getListUpdateInfo, setListAutoUpdate } from '@renderer/utils/data'
@@ -52,7 +52,7 @@ export default {
   },
   emits: ['update:visible'],
   setup() {
-    const lists = computed(() => userLists.filter(l => !!l.source && !!musicSdk[l.source]?.songList))
+    const lists = computed(() => userLists.filter(l => !!l.source && !!l.sourceListId && !!musicSdk[l.source]?.songList))
     const updateInfo = ref({})
     // const updateTimes = ref({})
 
@@ -72,12 +72,13 @@ export default {
     })
 
     const handleUpdate = (targetListInfo) => {
-      void handleSyncSourceList(targetListInfo)
+      void promptSyncSourceList(targetListInfo)
       // console.log(targetListInfo.list.length, list.length)
     }
 
-    const handleChangeAutoUpdate = (list, enable) => {
-      void setListAutoUpdate(list.id, enable)
+    const handleChangeAutoUpdate = async(list, enable) => {
+      await setListAutoUpdate(list.id, enable)
+      updateInfo.value = { ...await getListUpdateInfo() }
     }
 
     return {

@@ -8,7 +8,9 @@ const handleSyncSourceList = async(waitUpdateLists: LX.List.UserListInfo[]) => {
   // console.log(targetListInfo)
   try {
     await syncSourceList(targetListInfo)
-  } catch {}
+  } catch (error) {
+    console.warn('自动更新来源列表失败', error)
+  }
   void handleSyncSourceList(waitUpdateLists)
 }
 
