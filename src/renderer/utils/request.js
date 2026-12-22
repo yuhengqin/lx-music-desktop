@@ -1,4 +1,4 @@
-import needle from 'needle'
+import { needleRequest } from '@common/utils/needleRequest'
 // import progress from 'request-progress'
 import { debugRequest } from './env'
 import { requestMsg } from './message'
@@ -45,7 +45,7 @@ const request = (url, options, callback) => {
   }
   options.response_timeout = options.timeout
 
-  return needle.request(options.method || 'get', url, data, options, (err, resp, body) => {
+  return needleRequest(options.method || 'get', url, data, options, (err, resp, body) => {
     if (!err) {
       body = resp.body = resp.raw.toString()
       try {
@@ -54,7 +54,7 @@ const request = (url, options, callback) => {
       body = resp.body
     }
     callback(err, resp, body)
-  }).request
+  })
 }
 
 

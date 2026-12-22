@@ -1,5 +1,6 @@
 const path = require('path')
 const ESLintPlugin = require('eslint-webpack-plugin')
+const { needleUrlPlugin } = require('../utils')
 
 module.exports = {
   target: 'electron-renderer',
@@ -44,6 +45,7 @@ module.exports = {
     ],
   },
   plugins: [
+    needleUrlPlugin,
     new ESLintPlugin({
       extensions: ['js'],
       formatter: require('eslint-formatter-friendly'),

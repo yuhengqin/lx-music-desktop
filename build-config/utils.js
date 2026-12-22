@@ -1,6 +1,17 @@
+const path = require('node:path')
+const { NormalModuleReplacementPlugin } = require('webpack')
 const MiniCssExtractPlugin = require('mini-css-extract-plugin')
 const cssLoaderConfig = require('./css-loader.config')
 const chalk = require('chalk')
+
+// 只替换 Needle 内部的 require('url')，其他模块继续使用 Node 内置模块。
+const needleLib = path.dirname(require.resolve('needle'))
+exports.needleUrlPlugin = new NormalModuleReplacementPlugin(/^url$/, resource => {
+  if (resource.context !== needleLib) return
+  resource.request = require.resolve('../src/common/utils/needleUrl')
+  // electron-renderer 的内置模块外置规则直接读取依赖上的原请求。
+  resource.dependencies[0].request = resource.request
+})
 
 // merge css-loader
 exports.mergeCSSLoader = beforeLoader => {

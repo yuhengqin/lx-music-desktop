@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
-import needle from 'needle'
+import { needleRequest } from '@common/utils/needleRequest'
 import zlib from 'zlib'
 import { createCipheriv, publicEncrypt, constants, randomBytes, createHash } from 'crypto'
 import USER_API_RENDERER_EVENT_NAME from '../rendererEvent/name'
@@ -210,7 +210,7 @@ const initEnv = (userApi) => {
       }
       options.response_timeout = typeof timeout == 'number' && timeout > 0 ? Math.min(timeout, 60_000) : 60_000
 
-      let request = needle.request(method, url, data, options, (err, resp, body) => {
+      let request = needleRequest(method, url, data, options, (err, resp, body) => {
         // console.log(err, resp, body)
         try {
           if (err) {
@@ -233,10 +233,10 @@ const initEnv = (userApi) => {
         } catch (err) {
           onError(err.message)
         }
-      }).request
+      })
 
       return () => {
-        if (!request.aborted) request.abort()
+        if (request && !request.aborted) request.abort()
         request = null
       }
     },

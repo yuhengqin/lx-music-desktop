@@ -5,7 +5,7 @@ const MiniCssExtractPlugin = require('mini-css-extract-plugin')
 const ESLintPlugin = require('eslint-webpack-plugin')
 
 const vueLoaderConfig = require('../vue-loader.config')
-const { mergeCSSLoader } = require('../utils')
+const { mergeCSSLoader, needleUrlPlugin } = require('../utils')
 
 const isDev = process.env.NODE_ENV === 'development'
 
@@ -131,6 +131,7 @@ module.exports = {
     ],
   },
   plugins: [
+    needleUrlPlugin,
     new HTMLPlugin({
       filename: 'index.html',
       template: path.join(__dirname, '../../src/renderer/index.html'),
