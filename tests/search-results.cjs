@@ -161,6 +161,16 @@ exports.setup = dir => {
       await capture(wc, size + '-default')
       await hover('mainRow().children[1]')
       await wait('mainRow().querySelector(".num svg").getBoundingClientRect().width > 0')
+      if (size === 'default') {
+        for (const name of ['取消网易云红心', '加入歌单', '下载', '歌曲操作']) {
+          const action = 'mainRow().querySelector("[aria-label=' + name + ']")'
+          await hover(action)
+          await wait(action + '.matches(":hover")')
+          await delay(550)
+          assert.equal(await js('visibleTip()'), '', name)
+          assert.equal(await js(action + '.closest("[title]")'), null, name)
+        }
+      }
       await capture(wc, size + '-hover')
       assert.deepEqual(await js(positions), idle)
       await click('trigger()')

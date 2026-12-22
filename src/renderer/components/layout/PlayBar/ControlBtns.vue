@@ -1,7 +1,7 @@
 <template>
   <div :class="$style.controlBtn">
     <common-netease-like-btn :music="playMusicInfo.musicInfo" />
-    <button :class="$style.titleBtn" :aria-label="$t('list__collect')" data-tip @click="addMusicTo">
+    <button :class="$style.titleBtn" :aria-label="$t('list__collect')" @click="addMusicTo">
       <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="90%" viewBox="0 0 24 24" aria-hidden="true" space="preserve">
         <use xlink:href="#icon-collect" />
       </svg>

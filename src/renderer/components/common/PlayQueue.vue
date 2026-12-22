@@ -61,8 +61,8 @@
               </button>
               <small :class="$style.duration">{{ item.song.interval || '–' }}</small>
               <div :class="$style.actions">
-                <common-netease-like-btn :music="item.song" compact data-queue-tip />
-                <button data-queue-tip :aria-label="$t('list__collect')" @click="addSong(item)">
+                <common-netease-like-btn :music="item.song" compact />
+                <button :aria-label="$t('list__collect')" @click="addSong(item)">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-collect" /></svg>
                 </button>
                 <button v-if="!item.current" :aria-label="$t('queue_remove')" @click="remove(item)">
@@ -264,14 +264,14 @@ const hideTip = () => {
 }
 const hoverTip = event => {
   if (tip.value?.anchor.contains(event.target)) return
-  const target = event.target.closest('[data-queue-tip]')
+  const target = event.target.closest('[data-queue-tip], [data-tip]')
   if (target === tipTarget) return
   hideTip()
   if (!target || event.buttons || menu.value || dragging.value) return
   tipTarget = target
   tipTimer = setTimeout(() => {
     if (!target.isConnected || !target.matches(':hover')) return
-    if (!target.ariaLabel && target.scrollWidth <= target.clientWidth) return
+    if (!target.dataset.tip && target.scrollWidth <= target.clientWidth) return
     // 两行文本共用歌曲按钮的边界，展开长歌手名时不遮住歌名和行内操作。
     const anchor = target.closest('button') ?? target
     const bounds = panel.value.getBoundingClientRect()
@@ -282,7 +282,7 @@ const hoverTip = event => {
     const inset = Math.min(left, right)
     tip.value = {
       anchor,
-      text: anchor === target ? target.ariaLabel || target.textContent : [...anchor.querySelectorAll('[data-queue-tip]')]
+      text: anchor === target ? target.dataset.tip || target.textContent : [...anchor.querySelectorAll('[data-queue-tip]')]
         .filter(el => el.scrollWidth > el.clientWidth).map(el => el.textContent).join('\n'),
       position: {
         [above ? 'bottom' : 'top']: (above ? bounds.bottom - rect.top : rect.bottom - bounds.top) + 'px',

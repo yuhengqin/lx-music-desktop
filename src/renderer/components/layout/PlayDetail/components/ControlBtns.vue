@@ -11,7 +11,7 @@ div(:class="$style.footerLeftControlBtns")
   button(:class="[$style.footerLeftControlBtn, { [$style.active]: isShowLrcSelectContent }]" :aria-label="$t('lyric__select')" data-tip="" @click="toggleVisibleLrc")
     svg(version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="95%" viewBox="0 0 24 24" space="preserve")
       use(xlink:href="#icon-text")
-  button(:class="[$style.footerLeftControlBtn, {[$style.active]: isShowPlayComment}]" :aria-label="$t('comment__show')" data-tip="" @click="toggleVisibleComment")
+  button(:class="[$style.footerLeftControlBtn, {[$style.active]: isShowPlayComment}]" :aria-label="$t('comment__show')" @click="toggleVisibleComment")
     svg(version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="95%" viewBox="0 0 24 24" space="preserve")
       use(xlink:href="#icon-comment")
   common-sound-effect-btn
@@ -20,7 +20,7 @@ div(:class="$style.footerLeftControlBtns")
   common-toggle-play-mode-btn
   common-play-queue-btn
   common-netease-like-btn(:music="playMusicInfo.musicInfo")
-  button(:class="$style.footerLeftControlBtn" :aria-label="$t('list__collect')" data-tip="" @click="isShowAddMusicTo = true")
+  button(:class="$style.footerLeftControlBtn" :aria-label="$t('list__collect')" @click="isShowAddMusicTo = true")
     svg(version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" aria-hidden="true" space="preserve")
       use(xlink:href="#icon-collect")
   common-list-add-modal(v-model:show="isShowAddMusicTo" :music-info="playMusicInfo.musicInfo")

@@ -2,7 +2,7 @@
   <button
     v-if="id || (searchResult && canShow)" ref="probe" type="button"
     :class="[$style.like, { [$style.compact]: compact, [$style.search]: searchResult, [$style.unavailable]: !id && !busy }]"
-    data-netease-like :aria-pressed="liked" :aria-label="label" :data-tip="reason ? undefined : ''" :ignore-tip="reason ? '' : undefined" :aria-description="unwrapMusicInfo(music).name"
+    data-netease-like :aria-pressed="liked" :aria-label="label" :data-tip="statusTip" :ignore-tip="reason ? '' : undefined" :aria-description="unwrapMusicInfo(music).name"
     :aria-busy="busy" :aria-disabled="disabled"
     @mouseenter="dismissed = false" @focus="dismissed = false" @keydown.esc="dismiss"
     @click.stop="toggle" @dblclick.stop @keydown.enter.stop.prevent="toggle" @keydown.space.stop.prevent="toggle" @keyup.space.stop
@@ -105,13 +105,13 @@ const dismiss = event => {
     event.stopPropagation()
   }
 }
-const label = computed(() => {
-  if (reason.value) return reason.value
+const statusTip = computed(() => {
+  if (props.searchResult) return
   if (offline.value || !account.value.ready) return t(cachedLikes.value ? 'likes_cached' : 'likes_offline')
   if (busy.value) return t('likes_syncing')
   if (liked.value == null || cachedLikes.value) return t('likes_refresh')
-  return t(liked.value ? 'likes_remove' : 'likes_add')
 })
+const label = computed(() => reason.value ?? statusTip.value ?? t(liked.value ? 'likes_remove' : 'likes_add'))
 const toggle = async event => {
   dismissed.value = false
   if (event.repeat || event.detail > 1 || disabled.value) return

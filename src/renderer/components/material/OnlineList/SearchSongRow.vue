@@ -31,13 +31,13 @@
       <div :class="$style.actions" @click.stop>
         <div :class="$style.heart"><common-netease-like-btn :music="group.netease ?? song" compact search-result /></div>
         <div :class="[$style.shortcuts, { [$style.always]: appSetting['list.actionButtonsVisible'] }]">
-          <button type="button" :aria-label="$t('search__add_to_list')" data-tip @click="$emit('add')">
+          <button type="button" :aria-label="$t('search__add_to_list')" @click="$emit('add')">
             <svg aria-hidden="true" viewBox="0 0 24 24"><use xlink:href="#icon-collect" /></svg>
           </button>
-          <button v-if="group.selected.quality && appSetting['download.enable']" type="button" :aria-label="$t('list__download')" data-tip @click="$emit('download')">
+          <button v-if="group.selected.quality && appSetting['download.enable']" type="button" :aria-label="$t('list__download')" @click="$emit('download')">
             <svg aria-hidden="true" viewBox="0 0 475.078 475.077"><use xlink:href="#icon-download" /></svg>
           </button>
-          <button type="button" :aria-label="$t('heart_more')" data-tip :aria-expanded="selected" @click="more">•••</button>
+          <button type="button" :aria-label="$t('heart_more')" :aria-expanded="selected" @click="more">•••</button>
         </div>
       </div>
     </div>
