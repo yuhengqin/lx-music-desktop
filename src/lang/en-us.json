@@ -178,6 +178,7 @@
   "list__like": "Like",
   "list__batch_action": "{name} ({count})",
   "list__collect": "Collect",
+  "list__collect_failed": "Couldn't collect the playlist. Please try again later.",
   "list__copy_name": "Copy Name",
   "list__dislike": "Dislike",
   "list__download": "Download",

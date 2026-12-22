@@ -1,8 +1,7 @@
-import { tempListMeta, userLists } from '@renderer/store/list/state'
-import { dialog } from '@renderer/plugins/Dialog'
-import syncSourceList from '@renderer/store/list/syncSourceList'
+import { tempListMeta } from '@renderer/store/list/state'
+import { collectSourceList } from '@renderer/store/list/collectSourceList'
 import { getListDetail, getListDetailAll } from '@renderer/store/leaderboard/action'
-import { createUserList, setTempList } from '@renderer/store/list/action'
+import { setTempList } from '@renderer/store/list/action'
 import { playList } from '@renderer/core/player/action'
 import { LIST_IDS } from '@common/constants'
 import { toMD5 } from '@renderer/utils'
@@ -10,29 +9,13 @@ import { toMD5 } from '@renderer/utils'
 const getListId = (id: string) => `board__${id}`
 
 export const addSongListDetail = async(id: string, name: string, source: LX.OnlineSource) => {
-  // console.log(this.listDetail.info)
-  // if (!this.listDetail.info.name) return
   const listId = getListId(id)
-  const targetList = userLists.find(l => l.sourceListId == listId)
-  if (targetList) {
-    const confirm = await dialog.confirm({
-      message: window.i18n.t('duplicate_list_tip', { name: targetList.name }),
-      cancelButtonText: window.i18n.t('lists__import_part_button_cancel'),
-      confirmButtonText: window.i18n.t('confirm_button_text'),
-    })
-    if (!confirm) return
-    void syncSourceList(targetList)
-    return
-  }
-
-  const list = await getListDetailAll(id)
-  await createUserList({
+  await collectSourceList({
     name,
     id: `${source}_${toMD5(listId)}`,
-    list,
     source,
     sourceListId: listId,
-  })
+  }, async() => getListDetailAll(id))
 }
 
 export const playSongListDetail = async(id: string, list?: LX.Music.MusicInfoOnline[], index: number = 0) => {

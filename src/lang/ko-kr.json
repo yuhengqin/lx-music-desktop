@@ -178,6 +178,7 @@
   "list__like": "좋아요",
   "list__batch_action": "{name} ({count}곡)",
   "list__collect": "담기",
+  "list__collect_failed": "목록 담기에 실패했습니다. 나중에 다시 시도해 주세요.",
   "list__copy_name": "이름 복사",
   "list__dislike": "싫어요",
   "list__download": "다운로드",

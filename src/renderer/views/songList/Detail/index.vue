@@ -25,7 +25,8 @@
         </base-btn>
         <base-btn
           :class="$style.headerRightBtn"
-          :disabled="!!listDetailInfo.noItemLabel"
+          :disabled="!!listDetailInfo.noItemLabel || collecting"
+          :aria-busy="collecting ? 'true' : undefined"
           @click="addSongListDetail(listDetailInfo.id, listDetailInfo.source, listDetailInfo.info.name)"
         >
           {{ $t('list__collect') }}
@@ -55,6 +56,7 @@ import { computed, watch } from '@common/utils/vueTools'
 import { useRefreshHandler, runRefresh } from '@renderer/utils/refreshView'
 import RefreshNotice from '@renderer/components/common/RefreshNotice.vue'
 import { sources as songListSources } from '@renderer/store/songList/state'
+import { isCollectingSourceList } from '@renderer/store/list/collectSourceList'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 import { addSongListDetail, playSongListDetail } from './action'
 import useList from './useList'
@@ -98,6 +100,7 @@ export default {
     const notice = computed(() => feedback.value
       ? { text: window.i18n.t('refresh__failed'), kind: feedback.value.kind, retry: feedback.value.retry }
       : null)
+    const collecting = computed(() => isCollectingSourceList(listDetailInfo.source, listDetailInfo.id))
     const handleRetry = () => { runRefresh().catch(error => { console.warn('刷新失败', error) }) }
     useRefreshHandler({
       can: () => !!(route.query.source && route.query.id),
@@ -142,6 +145,7 @@ export default {
       listDetailInfo,
       listRef,
       notice,
+      collecting,
       handleRetry,
       togglePage,
       startHeart,

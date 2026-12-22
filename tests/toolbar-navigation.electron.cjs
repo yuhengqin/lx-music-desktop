@@ -566,6 +566,33 @@ if (!process.versions.electron) {
     await wait('text().includes("测试详情 v3") && text().includes("详情歌曲 v3 1") && !findButton("重试")')
     await cap(wc, 'songlist-detail-refreshed')
 
+    // 收藏、连续点击、取消与确认更新均使用真实列表 IPC 和数据库。
+    const collectButton = 'findButton("收藏")'
+    const collectedLists = 'lxData.userLists.filter(list => list.source === "kw" && list.sourceListId === query().get("id"))'
+    const duplicatePrompt = 'document.body.innerText.includes("你之前已收藏过列表「测试详情 v3」")'
+    const dialogButton = name => `[...document.querySelectorAll('button')].find(button => button.innerText.trim() === ${JSON.stringify(name)})`
+    await js(`${collectButton}.click(); ${collectButton}.click(); true`)
+    await wait(`${collectedLists}.length === 1 && !${collectButton}.disabled`)
+    const [collectedList] = await js(`${collectedLists}.map(({ id, sourceListId }) => ({ id, sourceListId }))`)
+    const savedSongs = () => global.lx.worker.dbService.getListMusics(collectedList.id)
+    assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v3 1', '详情歌曲 v3 2'])
+
+    await click(collectButton)
+    await wait(`${duplicatePrompt} && ${collectButton}.getAttribute('aria-busy') === 'true'`)
+    await click(dialogButton('不要啊'))
+    await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
+    assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v3 1', '详情歌曲 v3 2'])
+
+    await js('window.__state.detailVersion = 4')
+    await click(collectButton)
+    await wait(duplicatePrompt)
+    await click(dialogButton('是的'))
+    await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
+    assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v4 1', '详情歌曲 v4 2'])
+    const savedLists = await global.lx.worker.dbService.getAllUserList()
+    assert.deepEqual(savedLists.filter(list => list.source === 'kw' && list.sourceListId === collectedList.sourceListId).map(list => list.id), [collectedList.id])
+    console.log('PASS song list collection')
+
     await click('backButton()')
     await wait('location.hash.startsWith("#/songList/list") && query().get("page") === "2" && text().includes("测试歌单 v3 p2")')
     await wait('listScroll().scrollTop === 220')

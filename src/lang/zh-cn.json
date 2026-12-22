@@ -178,6 +178,7 @@
   "list__like": "喜欢",
   "list__batch_action": "{name}（{count} 首）",
   "list__collect": "收藏",
+  "list__collect_failed": "收藏失败，请稍后重试",
   "list__copy_name": "复制歌曲名",
   "list__dislike": "不喜欢",
   "list__download": "下载",
