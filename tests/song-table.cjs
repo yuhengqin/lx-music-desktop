@@ -1,0 +1,45 @@
+const assert = require('node:assert/strict')
+
+// 五个页面通过同一组断言检查真实表头、焦点、按钮和菜单，不依赖组件内部状态。
+module.exports = async function checkSongTable({ js, wait, key, capture, wc }, page) {
+  await wait('document.querySelector("#view .list-item [aria-label=歌曲操作]")')
+  await js(`
+    window.tableRow = () => document.querySelector('#view .list-item')
+    window.rowMore = () => tableRow().querySelector('[aria-label=歌曲操作]')
+    window.rowMenu = () => document.querySelector('[role=toolbar][aria-hidden=false]')
+    window.menuLabels = () => [...rowMenu().querySelectorAll('li')].filter(el => el.offsetWidth).map(el => el.ariaLabel)
+    window.cells = () => [...document.querySelectorAll('#view .thead > span')]
+    true
+  `)
+  const columns = page === 'search' ? 7 : 6
+  assert.equal(await js('cells().length'), columns, page)
+  assert.equal(await js('tableRow().children.length'), columns, page)
+  assert.ok(await js('cells().every((el, i) => Math.abs(el.getBoundingClientRect().left - tableRow().children[i].getBoundingClientRect().left) < 1)'), page)
+  assert.ok(await js('tableRow().scrollWidth <= tableRow().clientWidth && !!tableRow().querySelector(".num button")'), page)
+  const left = await js('tableRow().querySelector(".name > .name").getBoundingClientRect().left')
+  await js('rowMore().focus()')
+  await wait('getComputedStyle(rowMore().parentElement).opacity === "1"')
+  assert.equal(await js('tableRow().querySelector(".name > .name").getBoundingClientRect().left'), left, page)
+  key('Enter')
+  await wait('rowMenu()?.contains(document.activeElement) && rowMore().ariaExpanded === "true" && getComputedStyle(rowMenu()).opacity === "1"')
+  const more = await js('menuLabels()')
+  assert.ok(await js('rowMenu().getBoundingClientRect().right <= innerWidth && rowMenu().getBoundingClientRect().bottom <= innerHeight'), page)
+  assert.ok(more.includes('稍后播放') && more.includes('复制歌曲名') && more.includes('搜索'), page)
+  for (const name of ['播放', '加入歌单', '点亮网易云红心', '取消网易云红心']) assert.ok(!more.includes(name), page + name)
+  for (const name of ['移动到...', '调整位置', '歌曲换源', '移除']) assert.equal(more.includes(name), page === 'personal', page + name)
+  if (await js('!!tableRow().querySelector("[aria-label=下载]")')) assert.ok(!more.includes('下载'))
+  await capture(wc, page + '-more')
+  key('Escape')
+  await wait('!rowMenu() && document.activeElement === rowMore()')
+  await js('tableRow().querySelector(".name > .name").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 240, clientY: 155 }))')
+  await wait('rowMenu()?.contains(document.activeElement) && getComputedStyle(rowMenu()).opacity === "1"')
+  const full = await js('menuLabels()')
+  assert.ok(full.includes('播放') && full.includes('加入歌单') && more.every(name => full.includes(name)), page)
+  if (page === 'likes' || page === 'search') assert.ok(full.includes('取消网易云红心'), page)
+  assert.equal(await js('rowMore().ariaExpanded'), 'false')
+  await capture(wc, page + '-context')
+  key('Escape')
+  await wait('!rowMenu()')
+  await js('document.activeElement.blur()')
+  console.log('PASS song table', page)
+}

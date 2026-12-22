@@ -9,7 +9,6 @@
       :list="results.list"
       :source-groups="results.sourceGroups"
       :no-item="listInfo.noItemLabel"
-      check-api-source
       @select-source="selectSource"
       @toggle-page="handleTogglePage"
     />

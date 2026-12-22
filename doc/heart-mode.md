@@ -379,7 +379,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [播放模式按钮](../src/renderer/components/common/TogglePlayModeBtn.vue)、[模式切换](../src/renderer/utils/compositions/useNextTogglePlay.ts)、[图标](../src/renderer/components/layout/Icons.vue) | 展示心动状态与空播入口，注意隔离 [PlayDetail 控制栏](../src/renderer/components/layout/PlayDetail/components/ControlBtns.vue) 的后代按钮样式，切换普通模式时先结束心动会话 |
 | [在线歌单详情页](../src/renderer/views/songList/Detail/index.vue)、[歌单详情操作](../src/renderer/views/songList/Detail/action.ts)、[歌单数据操作](../src/renderer/store/songList/action.ts) | 对 `source === 'wy'` 且非空的歌单头部增加「心动播放」按钮；随机抽种复用定义在 `store/songList/action.ts` 的 `getListDetailAll(id, 'wy')` 覆盖完整歌单 |
 | [我的列表菜单](../src/renderer/views/List/MyList/useMenu.js) | 保留列表级右键「心动播放」入口；点击后通过异步 `getListMusics(listId)` 读取完整列表再选种校验 |
-| [在线歌曲菜单](../src/renderer/components/material/OnlineList/useMenu.js)、[本地歌曲菜单](../src/renderer/views/List/MusicList/useMenu.js)、[下载列表菜单](../src/renderer/views/Download/useMenu.js) | 提供有效网易云单曲入口（含 `LX.Download.ListItem` 解包），保存右键目标的稳定身份 |
+| [歌曲列表菜单](../src/renderer/components/material/SongTable/useSongMenu.ts)、[下载列表菜单](../src/renderer/views/Download/useMenu.js) | 对有效网易云单曲提供心动模式入口。歌曲行右键菜单沿用当前行的红心匹配和同步状态，下载项先解包 `LX.Download.ListItem` |
 | [Modal.vue](../src/renderer/components/material/Modal.vue)、[Popup.vue](../src/renderer/components/base/Popup.vue)、[PopupBtn.vue](../src/renderer/components/material/PopupBtn.vue)、[Menu.vue](../src/renderer/components/base/Menu.vue) | 标记弹窗层级，处理键盘打开、隐藏内容焦点与动态定位 |
 | [主窗口顶栏](../src/renderer/components/layout/Toolbar/index.vue)、[应用入口](../src/renderer/App.vue) | 接入账号管理，统一挂载弹窗，避免不同播放栏重复创建轮询 |
 | [语言文件](../src/lang/) | 简体中文、繁体中文、英语、韩语使用一致的心动模式文案键 |

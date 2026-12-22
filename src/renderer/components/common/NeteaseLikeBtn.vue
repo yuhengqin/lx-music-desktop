@@ -1,6 +1,6 @@
 <template>
   <button
-    v-if="id || (searchResult && canShow)" ref="probe" type="button"
+    v-if="visible" ref="probe" type="button"
     :class="[$style.like, { [$style.compact]: compact, [$style.search]: searchResult, [$style.unavailable]: !id && !busy }]"
     data-netease-like :aria-pressed="liked" :aria-label="label" :data-tip="statusTip" :ignore-tip="reason ? '' : undefined" :aria-description="unwrapMusicInfo(music).name"
     :aria-busy="busy" :aria-disabled="disabled"
@@ -23,14 +23,14 @@
 import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { findLikeMatch, likeLookup } from '@renderer/store/heartMode/likeMatch'
 import { account, accountBusy, accountError, checkAccount } from '@renderer/store/heartMode/account'
-import { cachedLikes, likedIds, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
+import { cachedLikes, canShowLikes, likedIds, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
 import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
 
 const props = defineProps({ music: { type: Object, default: null }, compact: Boolean, searchResult: Boolean })
 const t = useI18n()
-const canShow = computed(() => account.value.ready || cachedLikes.value || (props.searchResult && account.value.nickname != null))
+const canShow = computed(() => canShowLikes(props.searchResult))
 const lookup = computed(() => {
   if (props.music && canShow.value) return likeLookup(unwrapMusicInfo(props.music))
 })
@@ -41,6 +41,8 @@ const retry = ref(0)
 const dismissed = ref(false)
 const target = computed(() => lookup.value?.query ? matched.value : lookup.value)
 const id = computed(() => seedId(target.value))
+
+const visible = computed(() => !!id.value || (props.searchResult && canShow.value))
 
 // 虚拟列表会预渲染屏幕外的歌曲。只为停留在视口内的行补查，换行、离线或退出时取消等待。
 watch(lookup, () => {
@@ -114,7 +116,7 @@ const statusTip = computed(() => {
 const label = computed(() => reason.value ?? statusTip.value ?? t(liked.value ? 'likes_remove' : 'likes_add'))
 const toggle = async event => {
   dismissed.value = false
-  if (event.repeat || event.detail > 1 || disabled.value) return
+  if (event?.repeat || event?.detail > 1 || disabled.value || !visible.value) return
   if (retryAccount.value) return checkAccount(true)
   if (retryMatch.value) {
     retry.value++
@@ -129,6 +131,8 @@ const toggle = async event => {
   const error = await toggleLike(target.value)
   if (error && error !== 'cancel') void dialog(t(error === 'unconfirmed' ? 'likes_unconfirmed' : 'heart_' + error))
 }
+// 右键菜单沿用该行已经匹配的目标、禁用状态和重试逻辑。
+defineExpose({ visible, label, disabled, activate: () => { void toggle() } })
 </script>
 
 <style lang="less" module>

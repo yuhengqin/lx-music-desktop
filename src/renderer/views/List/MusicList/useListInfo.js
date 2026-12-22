@@ -3,21 +3,16 @@ import { playMusicInfo, playInfo } from '@renderer/store/player/state'
 import { getListMusics } from '@renderer/store/list/action'
 import { appSetting } from '@renderer/store/setting'
 
-
 export default ({ props, onLoadedList }) => {
-  const rightClickSelectedIndex = ref(-1)
   const selectedIndex = ref(-1)
-  const dom_listContent = ref(null)
-  const listRef = ref(null)
-
-  const excludeListIds = computed(() => ([props.listId]))
-
 
   const list = ref([])
   watch(() => props.listId, id => {
+    selectedIndex.value = -1
+    list.value = []
     getListMusics(id).then(l => {
-      list.value = [...l]
       if (id != props.listId) return
+      list.value = [...l]
       onLoadedList()
     })
   }, {
@@ -37,8 +32,9 @@ export default ({ props, onLoadedList }) => {
 
   const handleMyListUpdate = (ids) => {
     if (!ids.includes(props.listId)) return
-    getListMusics(props.listId).then(l => {
-      list.value = [...l]
+    const id = props.listId
+    getListMusics(id).then(l => {
+      if (id === props.listId) list.value = [...l]
     })
   }
 
@@ -49,14 +45,10 @@ export default ({ props, onLoadedList }) => {
   })
 
   return {
-    rightClickSelectedIndex,
     selectedIndex,
-    dom_listContent,
-    listRef,
     list,
     playerInfo,
     setSelectedIndex,
     isShowSource,
-    excludeListIds,
   }
 }

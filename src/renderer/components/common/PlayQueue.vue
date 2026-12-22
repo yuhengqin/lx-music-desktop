@@ -136,7 +136,7 @@ import { allowed, exitHeart, replenish } from '@renderer/core/player/heartMode'
 import { remaining } from '@renderer/core/player/heartQueue'
 import { queueOpen, queuePlan, moveQueueRow, removeQueueRow } from '@renderer/core/player/playQueue'
 import { clearPlayQueue, jumpQueue } from '@renderer/core/player'
-import useMusicActions from '@renderer/components/material/OnlineList/useMusicActions'
+import useMusicActions from '@renderer/components/material/SongTable/useMusicActions'
 
 const t = useI18n()
 const router = useRouter()

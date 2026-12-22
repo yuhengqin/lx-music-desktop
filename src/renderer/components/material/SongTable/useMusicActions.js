@@ -1,7 +1,8 @@
 import { useRouter } from '@common/utils/vueRouter'
 import musicSdk from '@renderer/utils/musicSdk'
-import { openUrl } from '@common/utils/electron'
-import { toOldMusicInfo } from '@renderer/utils'
+import { clipboardWriteText, openUrl } from '@common/utils/electron'
+import { appSetting } from '@renderer/store/setting'
+import { formatMusicName, toOldMusicInfo } from '@renderer/utils'
 import { addDislikeInfo, hasDislike } from '@renderer/core/dislikeList'
 import { playNext } from '@renderer/core/player'
 import { playMusicInfo } from '@renderer/store/player/state'
@@ -17,6 +18,11 @@ export default ({ props }) => {
   const handleSearch = index => {
     const info = props.list[index]
     submitSearchText(router, `${info.name} ${info.singer}`).catch(error => { console.warn('搜索导航失败', error) })
+  }
+
+  const handleCopyName = index => {
+    const song = props.list[index]
+    clipboardWriteText(formatMusicName(appSetting['download.fileName'], song.name, song.singer))
   }
 
   const handleOpenMusicDetail = index => {
@@ -43,6 +49,7 @@ export default ({ props }) => {
 
   return {
     handleSearch,
+    handleCopyName,
     handleOpenMusicDetail,
     handleDislikeMusic,
   }

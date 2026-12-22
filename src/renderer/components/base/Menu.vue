@@ -5,7 +5,7 @@
         v-for="item in menus"
         v-show="!item.hide && (item.action == 'download' ? appSetting['download.enable'] : true)"
         :key="item.action"
-        :class="$style.listItem"
+        :class="[$style.listItem, { [$style.divider]: item.divider }]"
         :role="keyboard ? 'button' : 'tab'"
         :aria-disabled="keyboard && item.disabled ? true : undefined"
         tabindex="0"
@@ -135,6 +135,11 @@ export default {
   max-height: calc(100% - 12px);
   overflow-y: auto;
   // will-change: transform;
+}
+.keyboard .listItem {
+  text-align: left;
+  padding: 0 16px;
+  &.divider { border-top: 1px solid var(--color-primary-alpha-700); }
 }
 .keyboard .listItem:focus-visible {
   outline: 2px solid var(--color-primary);

@@ -33,7 +33,7 @@ export default () => {
     choices.clear()
     expandedIndex.value = -1
     listRef.value?.removeAllSelect()
-    if (listRef.value?.isShowItemMenu) listRef.value.handleMenuClick()
+    listRef.value?.handleMenuClick()
   }, { flush: 'sync' })
   const selectSource = (id: string, choice: string) => {
     if (choice) choices.set(id, choice)

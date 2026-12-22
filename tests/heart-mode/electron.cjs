@@ -351,6 +351,7 @@ if (!process.versions.electron) {
       await wait('cloudRows().length === 1 && !document.querySelector("[role=dialog]")', 11000)
       assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").disabled'), false)
       assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").getAttribute("aria-label")'), await js('i18n.t("refresh")'))
+      await require('../song-table.cjs')({ js, wait, key: keyboard, capture, wc }, 'likes')
       await js('findText("心动播放").click()')
       await wait('likesBtn()?.ariaPressed === "true" && songId() === "wy_1" && out.length')
       await hover('mode()')
@@ -361,7 +362,7 @@ if (!process.versions.electron) {
       assert.equal(await js('visibleTip()'), '')
       for (const [name, selector] of [
         ['player', 'document.querySelector("#player button[aria-label=收藏]")'],
-        ['song', 'cloudRows()[0].querySelector("button[aria-label=收藏]")'],
+        ['song', 'cloudRows()[0].querySelector("button[aria-label=加入歌单]")'],
       ]) {
         assert.equal(await js(selector + '.querySelector("use").getAttribute("xlink:href")'), '#icon-collect')
         await hover(selector)
@@ -430,6 +431,14 @@ if (!process.versions.electron) {
       await js('cloudRows()[1].querySelector(".num button").focus()')
       keyboard('Space')
       await wait('songId() === "wy_4" && cloudRows()[1].ariaCurrent === "true"')
+      assert.equal(await js('lxData.playMusicInfo.listId'), 'default')
+      await js('lxData.appSetting["list.isClickPlayList"] = true; rightClick(cloudRows()[2])')
+      await wait('rowMenu()?.querySelector("[aria-label=播放]")')
+      await js('rowMenu().querySelector("[aria-label=播放]").click()')
+      await wait('songId() === "wy_5" && lxData.playMusicInfo.listId === "temp"')
+      await js('cloudRows()[1].click(); cloudRows()[1].click()')
+      await wait('songId() === "wy_4" && lxData.playMusicInfo.listId === "temp"')
+      assert.deepEqual(await js('defaultSongs()'), ['wy_4'])
       await js('i18n.setLanguage("en-us")')
       await wait('findText("Play all")')
       assert.ok(await js(`[...document.querySelectorAll('#my-list button[aria-current=page], #my-list section header button')]
@@ -976,6 +985,24 @@ if (!process.versions.electron) {
       await wait('queue()?.innerText.includes("初夏 · 演示") && rowSong(0)?.innerText.includes("无匹配曲目") && rowSong(1)?.innerText.includes("测试歌曲 200")')
       await js('queueClose().click(); clickKey("player__next")')
       await wait('songId() === "wy_200" && navigator.mediaSession.playbackState === "playing"')
+      // 两张歌单即使曲目和顺序完全相同，也不能沿用另一张歌单的选区。
+      await js(`(async () => {
+        const ipc = require('electron').ipcRenderer
+        const musicInfos = await ipc.invoke('player_list_music_get', 'default')
+        await ipc.invoke('player_list_music_add', { id: 'love', addMusicLocationType: 'bottom', musicInfos })
+        const first = document.querySelector('#my-list .list-item')
+        const mac = process.platform === 'darwin'
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: mac, ctrlKey: !mac, bubbles: true }))
+      })()`)
+      await wait('document.querySelectorAll("#my-list .list-item.active").length === 2')
+      await js('findText("我的收藏").click()')
+      await wait('findText("我的收藏").ariaSelected === "true" && document.querySelectorAll("#my-list .list-item").length === 2')
+      assert.equal(await js('document.querySelectorAll("#my-list .list-item.active").length'), 0)
+      await js('rightClick(document.querySelector("#my-list .list-item"))')
+      await wait('findText("移除")')
+      await js('findText("移除").click()')
+      await wait('document.querySelectorAll("#my-list .list-item").length === 1 && document.querySelector("#my-list .list-item").innerText.includes("无匹配曲目")')
+      assert.deepEqual(await js('defaultSongs()'), ['kw_8', 'kw_9'])
     } finally {
       server.close()
     }
@@ -1016,21 +1043,28 @@ if (!process.versions.electron) {
     `)
     await wait('document.querySelectorAll("#my-list .list-item").length > 5')
     const snapshot = await js('songs()')
+    await require('../song-table.cjs')({ js, wait, key: keyboard, capture, wc }, 'personal')
     await js(`
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, bubbles: true }))
-      document.querySelectorAll('#my-list .list-item')[0].click()
-      document.querySelectorAll('#my-list .list-item')[1].click()
-      document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }))
+      for (const row of [...document.querySelectorAll('#my-list .list-item')].slice(0, 2)) {
+        row.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }))
+      }
       true
     `)
     await wait('document.querySelectorAll("#my-list .list-item.active").length === 2')
+    await js('rightClick(document.querySelectorAll("#my-list .list-item")[2])')
+    await wait('rowMenu() && menuLabels().includes("移除")')
+    assert.ok(await js('menuLabels().includes("加入歌单") && !menuLabels().some(label => label.includes("2 首"))'))
+    await js('tableRow().querySelector("[aria-label=加入歌单]").click()')
+    await wait('!rowMenu() && document.querySelector("[data-lx-modal] h2")?.textContent.includes("Song 1")')
+    await js('document.querySelector("[data-lx-modal] header button").click()')
+    await wait('!document.querySelector("[data-lx-modal]")')
     for (const [action, title, target] of [
-      ['收藏', '收藏已选的 2 首歌曲到...', '把这些歌曲收藏到「我的收藏」'],
-      ['移动到...', '移动已选的 2 首歌曲到...', '把这些歌曲移动到「我的收藏」'],
+      ['加入歌单（2 首）', '收藏已选的 2 首歌曲到...', '把这些歌曲收藏到「我的收藏」'],
+      ['移动到...（2 首）', '移动已选的 2 首歌曲到...', '把这些歌曲移动到「我的收藏」'],
     ]) {
       await command(0, action)
       await wait(`document.querySelector('[data-lx-modal] h2')?.textContent.trim() === ${JSON.stringify(title)} && document.querySelector('[data-lx-modal] button[aria-label="${target}"]') && !document.querySelector('[data-lx-modal] .animated')`)
-      await capture(wc, action === '收藏' ? 'multiple-collect' : 'multiple-move')
+      await capture(wc, action.startsWith('加入歌单') ? 'multiple-collect' : 'multiple-move')
       await js('document.querySelector("[data-lx-modal] header button").click()')
       await wait('!document.querySelector("[data-lx-modal]")')
     }

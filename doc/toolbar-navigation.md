@@ -214,7 +214,7 @@
 
 实施时同时核对以下关联入口，按实际依赖调整。
 
-- 导航与位置恢复涉及 `components/layout/Aside/NavBar.vue`、`components/layout/PlayBar/*Progress.vue`、`components/common/PlayQueue.vue`、`components/material/OnlineList/useMusicActions.js`、`views/{List,Download,Setting}/`、`core/globalData.ts` 和 `types/app.d.ts`。
+- 导航与位置恢复涉及 `components/layout/Aside/NavBar.vue`、`components/layout/PlayBar/*Progress.vue`、`components/common/PlayQueue.vue`、`components/material/SongTable/useMusicActions.js`、`views/{List,Download,Setting}/`、`core/globalData.ts` 和 `types/app.d.ts`。
 - 键盘与焦点涉及 `event/keyEvent.ts`、`utils/keyBind.ts`、`core/useApp/useEventListener.ts` 与 `views/songList/Detail/useKeyBack.ts`。刷新红心同时核对 `store/heartMode/likes.ts` 的账号与请求状态。
 - 各阶段随功能同步仓库根目录的 `src/lang/*.json`、[README 的启动与搜索说明](../README.md#启动与搜索个人定制版)及 `tests/`。保留现有用户配置和启动数据格式。
 

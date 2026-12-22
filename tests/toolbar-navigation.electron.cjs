@@ -230,6 +230,7 @@ if (!process.versions.electron) {
         console.log('PASS toolbar navigation and refresh')
         app.exit(0)
       }).catch(async error => {
+        await cap(wc, 'toolbar-failure')
         console.error(error, uncaught, await wc.executeJavaScript('[location.hash, document.body.innerText.slice(0, 400), window.__state, window.requests.slice(-20)]'))
         app.exit(1)
       })
@@ -281,6 +282,7 @@ if (!process.versions.electron) {
     }
     const key = keyCode => {
       wc.sendInputEvent({ type: 'keyDown', keyCode })
+      if (keyCode === 'Enter') wc.sendInputEvent({ type: 'char', keyCode: '\r' })
       wc.sendInputEvent({ type: 'keyUp', keyCode })
     }
 
@@ -317,6 +319,7 @@ if (!process.versions.electron) {
 
     // ——— 首次启动边界与排行榜刷新 ———
     await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v1 p1")')
+    await require('./song-table.cjs')({ js, wait, key, capture: cap, wc }, 'rank')
     assert.equal(await js('document.activeElement === input'), false, '默认启动时不聚焦搜索框')
     assert.equal(await js('backButton().disabled'), true)
     assert.equal(await js('forwardButton().disabled'), true)
@@ -536,12 +539,18 @@ if (!process.versions.electron) {
 
     // 歌单列表第 2 页 → 详情 → 后退回到原页
     await js('[...document.querySelectorAll("#view button")].find(b => b.innerText === "2").click()')
-    await wait('query().get("page") === "2" && text().includes("测试歌单 v3 p2")')
+    await wait('query().get("page") === "2" && text().includes("测试歌单 v3 p2") && !refreshButton().disabled')
     await js('listScroll().scrollTop = 220')
-    await click('[...document.querySelectorAll("#view h4")].find(el => { const r = el.getBoundingClientRect(); return r.top >= 40 && r.bottom <= innerHeight - 90 })')
+    await cap(wc, 'songlist-p2')
+    await click(`[...listScroll().querySelectorAll("h4")].find(el => {
+      const bounds = listScroll().getBoundingClientRect()
+      const rect = el.getBoundingClientRect()
+      return rect.top >= bounds.top && rect.bottom <= bounds.bottom
+    })`)
     await wait('location.hash.startsWith("#/songList/detail") && query().get("page") === "1" && text().includes("测试详情 v1")')
     assert.equal(await js('refreshButton().disabled'), false)
     await wait('text().includes("详情歌曲 v1 1")')
+    await require('./song-table.cjs')({ js, wait, key, capture: cap, wc }, 'playlist')
     let detailCalls = await js('countReq("nplserver.kuwo.cn")')
     await js('window.__state.detailVersion = 2')
     await click('refreshButton()')

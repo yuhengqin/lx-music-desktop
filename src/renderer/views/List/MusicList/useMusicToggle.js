@@ -12,8 +12,8 @@ export default (props, list) => {
   const musicInfo = ref(null)
   const t = useI18n()
 
-  const handleShowMusicToggleModal = (index) => {
-    musicInfo.value = list.value[index]
+  const handleShowMusicToggleModal = (song) => {
+    musicInfo.value = song
     nextTick(() => {
       isShowMusicToggleModal.value = true
     })

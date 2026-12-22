@@ -471,7 +471,7 @@ declare global {
       'desktopLyric.style.isFontWeightExtended': boolean
 
       /**
-       * 是否启用双击列表里的歌曲时自动切换到当前列表播放（仅对歌单、排行榜有效）
+       * 播放在线歌单、排行榜或网易云红心中的歌曲时是否切换到当前列表
        */
       'list.isClickPlayList': boolean
 
@@ -491,7 +491,7 @@ declare global {
       'list.addMusicLocationType': LX.AddMusicLocationType
 
       /**
-       * 是否显示列表操作按钮列
+       * 是否始终显示歌曲列表快捷操作
        */
       'list.actionButtonsVisible': boolean
 
