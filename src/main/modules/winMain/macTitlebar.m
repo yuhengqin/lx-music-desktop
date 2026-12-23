@@ -39,26 +39,8 @@ static napi_value measure(napi_env env, napi_callback_info info) {
   return result;
 }
 
-static napi_value setTitleVisible(napi_env env, napi_callback_info info) {
-  size_t argc = 2;
-  napi_value args[2];
-  bool visible;
-  napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-  NSWindow *window = getWindow(env, args[0]);
-  if (!window) return NULL;
-  if (napi_get_value_bool(env, args[1], &visible) != napi_ok) {
-    napi_throw_type_error(env, NULL, "Expected a boolean for title visibility");
-    return NULL;
-  }
-  window.titleVisibility = visible ? NSWindowTitleVisible : NSWindowTitleHidden;
-  return NULL;
-}
-
 NAPI_MODULE_INIT() {
-  napi_property_descriptor methods[] = {
-    { .utf8name = "measure", .method = measure },
-    { .utf8name = "setTitleVisible", .method = setTitleVisible },
-  };
-  napi_define_properties(env, exports, 2, methods);
+  napi_property_descriptor method = { .utf8name = "measure", .method = measure };
+  napi_define_properties(env, exports, 1, &method);
   return exports;
 }

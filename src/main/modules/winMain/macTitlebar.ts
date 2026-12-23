@@ -4,7 +4,6 @@ declare const __non_webpack_require__: NodeRequire
 
 interface MacTitlebar {
   measure: (windowNumber: number) => number
-  setTitleVisible: (windowNumber: number, visible: boolean) => void
 }
 
 const getTitlebar = (): MacTitlebar => __non_webpack_require__('./mac-titlebar.node')
@@ -16,11 +15,9 @@ export const getMacTitlebarInset = (win: Electron.BrowserWindow, id = windowNumb
   getTitlebar().measure(id) / win.webContents.getZoomFactor()
 
 export const watchMacTitlebar = (win: Electron.BrowserWindow, onChange: (topInset: number) => void) => {
-  // 保留无边框窗口。使用 hidden 样式时 Electron 在切歌改标题后会把原生按钮移出全屏标题栏。
-  const titlebar = getTitlebar()
+  // 沿用无边框窗口的隐藏标题样式，只显示原生按钮。窗口标题仍随切歌更新。
   const id = windowNumber(win)
   win.setWindowButtonVisibility(true)
-  titlebar.setTitleVisible(id, true)
   let lastInset: number | undefined
   const update = () => {
     const inset = getMacTitlebarInset(win, id)
@@ -48,10 +45,7 @@ export const watchMacTitlebar = (win: Electron.BrowserWindow, onChange: (topInse
     win.off('closed', stop)
     clearImmediate(pending)
     for (const subscription of subscriptions) systemPreferences.unsubscribeLocalNotification(subscription)
-    if (!win.isDestroyed()) {
-      titlebar.setTitleVisible(id, false)
-      win.setWindowButtonVisibility(false)
-    }
+    if (!win.isDestroyed()) win.setWindowButtonVisibility(false)
   }
   win.once('leave-full-screen', stop)
   win.once('closed', stop)
