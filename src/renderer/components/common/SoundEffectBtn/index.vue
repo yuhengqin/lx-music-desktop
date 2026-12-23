@@ -1,7 +1,8 @@
 <template>
-  <button type="button" v-bind="$attrs" @click="visible = true">
+  <button type="button" aria-haspopup="dialog" v-bind="$attrs" @click="visible = true">
     <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-tune-variant" /></svg>
     {{ $t('player__sound_effect') }}
+    <slot />
   </button>
   <material-modal :show="visible" bg-close="bg-close" :teleport="teleport" @close="visible = false">
     <div :class="$style.content">

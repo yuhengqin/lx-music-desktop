@@ -161,6 +161,10 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
     const detail = footer + '.querySelector("[data-seek-bar]")'
     const button = key => footer + '.querySelector(\'button[aria-label="\' + i18n.t("' + key + '") + \'"]\')'
     const more = button('player__more')
+    const tools = 'document.getElementById("detail-tools")'
+    const rate = 'document.getElementById("detail-rate")'
+    const presets = tools + '.querySelector("[aria-labelledby=detail-rate-label]")'
+    const ticks = presets + '.querySelectorAll("button")'
     await wait(footer + '?.dataset.progress === "full"')
     await wait('getComputedStyle(' + footer + ').opacity === "1"')
     for (const [width, height, font, themeId] of [[740, 510, 19, 'black'], [1280, 754, 16, 'green']]) {
@@ -182,6 +186,20 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
           b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
       })`))
       await capture(wc, 'detail-' + themeId)
+      if (width === 740) {
+        await js('i18n.setLanguage("en-us")')
+        await js(more + '.click()')
+        await wait(tools + '.contains(document.activeElement)')
+        await delay(220)
+        assert.ok(await js(`[...${ticks}].every(b => {
+          const r = b.getBoundingClientRect()
+          return r.width >= 24 && r.height >= 24 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
+        })`))
+        await capture(wc, 'detail-more-dark')
+        keyboard('Escape')
+        await wait(more + '.ariaExpanded === "false"')
+        await js('i18n.setLanguage("zh-cn")')
+      }
     }
     const r = await rect(detail)
     const x = r.left + r.width / 2
@@ -220,7 +238,6 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
     await wait(volume + '.ariaExpanded === "false" && document.activeElement === ' + volume)
     await js(more + '.focus()')
     keyboard('Enter')
-    const tools = 'document.getElementById("detail-tools")'
     await wait(more + '.ariaExpanded === "true" && ' + tools + '.contains(document.activeElement)')
     await delay(220)
     await capture(wc, 'detail-more')
@@ -230,7 +247,44 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
     win.setContentSize(1280, 754)
     await wait(`innerWidth === 1280 && ${tools}.getBoundingClientRect().right > 1200`)
     assert.equal(await js('document.getElementById("player__playback_preserves_pitch").offsetWidth'), 0)
-    await js('document.getElementById("detail-rate").focus()')
+    const labels = ['0.5', '0.75', '1.0', '1.25', '1.5', '1.75', '2.0']
+    assert.deepEqual(await js(`[...${ticks}].map(b => b.textContent.trim())`), labels)
+    const slider = await rect(rate)
+    const activeRate = presets + '.querySelector("button[aria-pressed=true]")'
+    // 16px 根字号下滑块直径为 12px，刻度应与实际行程对齐。
+    const rateX = value => slider.left + 6 + (slider.width - 12) * (value - 0.5) / 1.5
+    for (const [index, label] of labels.entries()) {
+      const tick = await rect(`${ticks}[${index}]`)
+      const x = tick.x + tick.width / 2
+      const y = tick.y + tick.height / 2
+      assert.ok(Math.abs(x - rateX(Number(label))) < 1)
+      await move(x, y)
+      await mouse('mousePressed', x, y, 1)
+      await mouse('mouseReleased', x, y)
+      await wait(`${rate}.valueAsNumber === ${Number(label) * 100} && ${activeRate} === ${ticks}[${index}]`)
+      if (label === '1.25') {
+        await delay(550)
+        assert.equal(await js('visibleTip()'), '')
+        await away()
+        await capture(wc, 'detail-rate-clicked')
+      }
+    }
+    await away()
+    await js(ticks + '[3].focus()')
+    keyboard('Enter')
+    await wait(footer + '.innerText.includes("1.25×") && lxData.appSetting["player.playbackRate"] === 1.25')
+    await capture(wc, 'detail-rate-preset')
+    // 从预设拖到非刻度位置，不能自动吸附或保留原选中状态。
+    const trackY = slider.top + slider.height / 2
+    await mouse('mousePressed', rateX(1.25), trackY, 1)
+    await move(rateX(1.23), trackY, true)
+    await mouse('mouseReleased', rateX(1.23), trackY)
+    await wait(`${rate}.value === "123" && !${activeRate} && ${footer}.innerText.includes("1.23×")`)
+    await js(rate + '.focus()')
+    keyboard('Left')
+    await wait(rate + '.value === "122"')
+    await js('findText(i18n.t("player__playback_rate_reset_btn")).click()')
+    await wait(activeRate + ' === ' + ticks + '[2]')
     keyboard('Right')
     await wait(footer + '.innerText.includes("1.01×")')
     await js('findText(i18n.t("player__playback_rate_reset_btn")).click()')
@@ -252,7 +306,14 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
     await wait('!document.querySelector(".lyricSelectContent")')
     await js(more + '.click()')
     await wait(tools + '.contains(document.activeElement)')
-    await js('findText(i18n.t("player__sound_effect")).click()')
+    const spectrum = `[...${tools}.querySelectorAll('button[aria-pressed]')].find(b => b.textContent.includes(i18n.t('audio_visualization')))`
+    await js(spectrum + '.click()')
+    await wait(more + '.ariaExpanded === "false" && lxData.appSetting["player.audioVisualization"]')
+    await js(more + '.click()')
+    await wait(tools + '.contains(document.activeElement) && ' + spectrum + '.ariaPressed === "true"')
+    await delay(220)
+    await capture(wc, 'detail-spectrum')
+    await js(tools + '.querySelector("button[aria-haspopup=dialog]").click()')
     await wait('document.querySelector("[data-lx-modal] .player__sound_effect_title") && ' + more + '.ariaExpanded === "false"')
     await js('document.querySelector("[data-lx-modal] header button").click()')
     await wait('!document.querySelector("[data-lx-modal]")')
