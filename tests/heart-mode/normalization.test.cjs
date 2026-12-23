@@ -95,3 +95,26 @@ test('网易云云搜索业务失败或缺少分页数据时不会静默返回�
     assert.equal(bodies.length, 0)
   }
 })
+
+test('红心独立使用云搜索，识别 HTTP 及业务限流，不向第二个接口重发', async t => {
+  const search = require('@renderer/utils/musicSdk/wy/musicSearch').default
+  const song = { id: 41, name: '雨幕', ar: [{ name: '许嵩' }], alia: ['新天龙八部端游主题曲'], privilege: { id: 41 }, dt: 10000 }
+  const lookup = () => search.searchForLike('雨幕 许嵩')
+  bodies.push({ code: 200, result: { songs: [song] } }, { code: 405, message: '操作频繁，请稍候再试' },
+    { code: 429 }, { code: 500 }, { code: 200, result: { songCount: 0 } })
+  assert.equal((await lookup()).list[0].songmid, 41)
+  assert.equal((await lookup()).retryAfterMs, 60000)
+  assert.equal((await lookup()).retryAfterMs, 60000)
+  assert.equal(await lookup(), null)
+  assert.deepEqual((await lookup()).list, [])
+  assert.equal(bodies.length, 0)
+  const response = { statusCode: 429, headers: { 'retry-after': '120' }, body: 'Busy' }
+  t.mock.method(require('@renderer/utils/request'), 'httpFetch', () => ({ promise: Promise.resolve(response) }))
+  assert.equal((await lookup()).retryAfterMs, 120000)
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  response.statusCode = 503
+  response.headers['retry-after'] = new Date(190000).toUTCString()
+  assert.equal((await lookup()).retryAfterMs, 90000)
+  delete response.headers['retry-after']
+  assert.equal(await lookup(), null)
+})

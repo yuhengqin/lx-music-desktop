@@ -19,7 +19,7 @@ function response(url) {
     })
     const list = [
       track(1, name, singer, album, [128, 320, 2000, 4000]),
-      track(2, name, '尼奥', album, [128], 129),
+      track(2, window.pauseLookup ? '限流测试曲' : name, '尼奥', album, [128], 129),
       track(3, name, '周大初', '风吹过的夏天', [128, 320], 197),
       track(4, name + ' (Acoustic Session 2025 · 海边的夏夜与清晨)', '余韵、夏天和他的朋友们', '来自北方的风与一场漫长的夏日旅行', [128, 320, 2000], 245),
       track(5, name + ' (伴奏)', singer, album, [128, 320]),
@@ -43,6 +43,7 @@ function response(url) {
     return { code: 0, req: { code: 0, data: { body: { song: { list: [track] } }, meta: { sum: 60 } } } }
   }
   if (host.endsWith('163.com')) {
+    if (window.pauseLookup) return { code: 405, message: '操作频繁，请稍候再试' }
     if (window.failLookup) return { code: 500 }
     const track = (id, artist, release, duration, hires) => ({
       id, name, dt: duration * 1000, ar: [{ name: artist }], al: { name: release },
@@ -54,7 +55,7 @@ function response(url) {
         songs.push({ ...track(id, '远山乐队', title, 211), privilege: { id, maxbr: 0 } })
       }
     }
-    return { code: 200, data: { totalCount: 60, resources: songs.map(simpleSongData => ({ baseInfo: { simpleSongData } })) } }
+    return { code: 200, result: { songs }, data: { totalCount: 60, resources: songs.map(simpleSongData => ({ baseInfo: { simpleSongData } })) } }
   }
 }
 
@@ -612,6 +613,23 @@ exports.setup = dir => {
     await wait('panel()?.innerText.includes("Automatic")')
     await capture(wc, 'single-dark')
     console.log('PASS single source, matching retry, aliases, always-visible controls and download switch')
+
+    await js('window.pauseLookup = true')
+    await click('refreshButton()')
+    const paused = 'heart(byArtist("尼奥"))'
+    await wait(paused + '?.ariaLabel === i18n.t("likes_match_paused")')
+    assert.equal(await js(paused + '.ariaDisabled'), 'true')
+    await hover(paused)
+    await wait('heartTips().includes(byArtist("尼奥"))')
+    await hover('queryHeading()')
+    await js(paused + '.focus()')
+    await wait('heartTips().includes(byArtist("尼奥"))')
+    key('Enter')
+    key('Escape')
+    await wait('!heartTips().length && document.activeElement === ' + paused)
+    assert.equal(await js('heart().ariaPressed'), 'true')
+    assert.equal(writes.length, 4)
+    console.log('PASS paused lookup tooltip, keyboard dismissal and existing likes')
   }
   return { handle, response, settings, run }
 }

@@ -38,6 +38,7 @@
   "likes_remove": "Unlike on NetEase",
   "likes_matching": "Matching on NetEase…",
   "likes_unmatched": "No unique match on NetEase",
+  "likes_match_paused": "Too many NetEase requests. Matching paused. Try again later.",
   "likes_match_failed": "NetEase lookup failed. Click to retry.",
   "likes_network_retry": "Network error. Click to sync likes again.",
   "likes_sync_retry": "Likes failed to sync. Click to retry.",

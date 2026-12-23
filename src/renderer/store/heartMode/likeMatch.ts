@@ -1,6 +1,6 @@
 import { heartId } from '@common/utils/heartId'
 import { toNewMusicInfo } from '@common/utils/tools'
-import { markRaw, toRaw } from '@common/utils/vueTools'
+import { markRaw, ref, toRaw } from '@common/utils/vueTools'
 import { getPlaybackSources } from '@renderer/core/music/playbackSources'
 import { compatibleCredits, getReleaseIdentity, type VersionInfo } from '@renderer/store/search/music/groups'
 import musicSdk from '@renderer/utils/musicSdk'
@@ -8,7 +8,7 @@ import { matchToleranceSeconds } from '@renderer/utils/musicSdk/versionChars'
 import { loadMapping, mappingKey, saveMapping } from './likeMatchCache'
 
 type Song = LX.Music.MusicInfoOnline
-const maxConcurrent = 6
+const maxConcurrent = 4
 
 interface Recording {
   song: Song
@@ -16,6 +16,8 @@ interface Recording {
   credits: ReadonlyMap<string, string>
   seconds: number
   versionHints: string[]
+  theme?: string
+  subtitleInTitle: boolean
 }
 interface Lookup {
   query: Recording
@@ -64,7 +66,16 @@ export const indexLikedSongs = (details?: ReadonlyMap<Song, string[]>) => {
 
 // 精确时长优先。同一优先级有多个网易云 ID 时，不能凭搜索排序替用户决定写入哪一首。
 const choose = (query: Recording, candidates: Recording[]): Recording | null | undefined => {
-  const nearby = candidates.filter(item => item.key === query.key && Math.abs(query.seconds - item.seconds) <= matchToleranceSeconds)
+  const nearby = candidates.filter(item => {
+    if (item.key !== query.key) return false
+    const delta = Math.abs(query.seconds - item.seconds)
+    // 移动说明需要两端互证。同名歌曲则允许一方省略媒体类型，如「网剧」。
+    const a = query.theme
+    const b = item.theme
+    if (query.subtitleInTitle || item.subtitleInTitle) return a === b && delta <= 2
+    if (delta > matchToleranceSeconds) return false
+    return !a || !b || a === b || (a.startsWith('《') && b.endsWith(a)) || (b.startsWith('《') && a.endsWith(b))
+  })
   const matches = nearby.filter(item => compatibleCredits([query, item]))
   // 已知候选的署名全部冲突时，不再用缺少署名的缓存或换源记录重新关联。
   if (nearby.length && !matches.length) return null
@@ -89,7 +100,10 @@ export const indexLikeMatches = (songs: LX.Music.MusicInfo[], versions: Readonly
   }
 }
 
-const cacheKey = (item: Recording) => mappingKey(item.song, item.key, item.seconds, item.credits)
+const cacheKey = (item: Recording) => {
+  const release = item.theme != null || item.subtitleInTitle ? JSON.stringify([item.key, item.theme, item.subtitleInTitle]) : item.key
+  return mappingKey(item.song, release, item.seconds, item.credits)
+}
 
 const exactLiked = (query: Recording, liked?: Lookup['liked']) => {
   const exact = liked?.byKey.get(query.key)?.filter(item => item.seconds === query.seconds && compatibleCredits([query, item]))
@@ -143,10 +157,35 @@ export const likeLookup = (song: LX.Music.MusicInfo, liked?: Lookup['liked']): S
 
 const requests = new Map<string, Promise<Recording[] | undefined>>()
 
-// 复用心动模式的定向检索，保留全部候选，避免模糊匹配的第一首遮住同专辑版本。
+// 首屏可连续启动 12 次，持续滚动时每秒恢复一个名额。等待者醒来后重新检查离屏、缓存与合并。
+const burst = 12
+const interval = 1000
+let nextSlot = 0
+let refill: Promise<void> | undefined
+export const likeSearchPaused = ref(false)
+let resumeAt = 0
+
+const pauseSearch = (delay: number) => {
+  resumeAt = Math.max(resumeAt, Date.now() + delay)
+  if (likeSearchPaused.value) return
+  likeSearchPaused.value = true
+  const resume = () => {
+    const remaining = resumeAt - Date.now()
+    if (remaining > 0) setTimeout(resume, Math.min(remaining, 2_147_483_647))
+    else likeSearchPaused.value = false
+  }
+  resume()
+}
+
+// 保留全部候选，避免搜索排序靠前的异版遮住同专辑版本。
 const search = async(song: Song, key: string) => {
-  const [result] = await musicSdk.searchMusic({ name: song.name, singer: song.singer, source: song.source, targetSource: 'wy' })
-  if (!Array.isArray(result?.list)) return
+  const result = await musicSdk.wy.musicSearch.searchForLike((song.name.trim() + ' ' + song.singer).trim())
+  if (!result) return
+  if ('retryAfterMs' in result) {
+    pauseSearch(result.retryAfterMs)
+    return
+  }
+  if (!Array.isArray(result.list)) return
   const list: Recording[] = []
   for (const raw of result.list) {
     if (raw?.source !== 'wy' || !heartId(raw.songmid) || !raw._types) continue
@@ -168,11 +207,20 @@ export const findLikeMatch = async({ query, liked }: Lookup, signal: AbortSignal
     const saved = cachedResults(song)
     if (saved) return verifiedMatch(query, saved, liked)?.song
     let task = requests.get(key)
-    if (!task && requests.size >= maxConcurrent) {
-      await Promise.race(requests.values())
-      continue
-    }
     if (!task) {
+      if (likeSearchPaused.value) return 'failed' as const
+      if (requests.size >= maxConcurrent) {
+        await Promise.race(requests.values())
+        continue
+      }
+      const now = Date.now()
+      const wait = nextSlot - (burst - 1) * interval - now
+      if (wait > 0) {
+        refill ??= new Promise<void>(resolve => setTimeout(resolve, wait)).finally(() => { refill = undefined })
+        await refill
+        continue
+      }
+      nextSlot = Math.max(nextSlot, now) + interval
       task = search(song, key).finally(() => requests.delete(key))
       requests.set(key, task)
     }

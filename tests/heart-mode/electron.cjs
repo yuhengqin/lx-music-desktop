@@ -338,7 +338,7 @@ if (!process.versions.electron) {
               const req = new Writable({ write: (_, __, done) => done() })
               req.on('finish', () => {
                 matchRequests++
-                const data = { code: 200, data: { resources: [{ baseInfo: { simpleSongData: ${JSON.stringify(song(73))} } }] } }
+                const data = { code: 200, result: { songs: [${JSON.stringify(song(73))}] } }
                 callback(Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { statusCode: 200, headers: {} }))
               })
               return req
@@ -948,10 +948,9 @@ if (!process.versions.electron) {
     // 只替换搜索响应。经真实 SDK 匹配，跳过同名但时长不同的版本。
     const songs = [{ ...song(72), name: song(73).name, dt: 52000 }, { ...song(73), dt: 42000 }]
     likes = [1]
-    let searches = 0
     const server = require('node:http').createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify(++searches === 1 ? { code: 400, message: '搜索结果空，请稍后重试' } : {
+      res.end(JSON.stringify({
         code: 200, result: { songs }, data: { resources: songs.map(simpleSongData => ({ baseInfo: { simpleSongData } })) },
       }))
     })
@@ -976,7 +975,7 @@ if (!process.versions.electron) {
         })
       `)
       await wait('document.querySelectorAll("#my-list .list-item").length === 2')
-      await wait('listHeart(0)?.ariaPressed === "false" && searchHosts.length === 3')
+      await wait('listHeart(0)?.ariaPressed === "false" && searchHosts.length === 2')
       assert.equal(await js('!!listHeart(1)'), false)
       await js('listHeart(0).click()')
       await wait('listHeart(0).ariaPressed === "true"')
@@ -1012,7 +1011,7 @@ if (!process.versions.electron) {
       await open('心动模式')
       await wait('mode().ariaLabel.includes("剩余")')
       assert.deepEqual(recommendationSeeds, ['73', '1'])
-      assert.deepEqual(await js('searchHosts'), Array(5).fill('interface.music.163.com'))
+      assert.deepEqual(await js('searchHosts'), Array(4).fill('interface.music.163.com'))
       assert.ok(await js('songId() === "kw_9" && navigator.mediaSession.playbackState === "paused" && document.querySelector("#player").innerText.includes("00:17")'))
       await openQueue()
       await wait('queue()?.innerText.includes("初夏 · 演示") && rowSong(0)?.innerText.includes("无匹配曲目") && rowSong(1)?.innerText.includes("测试歌曲 200")')

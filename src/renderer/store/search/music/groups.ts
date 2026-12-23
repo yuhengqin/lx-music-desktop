@@ -383,18 +383,41 @@ export const playbackForRelease = (group: SourceGroup, song: Song) => {
   if (release?.quality) return playbackPlan(group.releases, release).playback
 }
 
+// 只识别明确标注作品的用途说明。手游、怀旧服、场次和具体版本不能混同。
+const themeCredit = (value: string) => {
+  if (version.test(value) || liveEvent.test(value) || namedEvent.test(value)) return
+  const credit = value.replace(/^([^《》()]+)端游(主题曲|片头曲|片尾曲|插曲)$/, '游戏《$1》$2')
+    .replace(/^([^《》()]+)手游(主题曲|片头曲|片尾曲|插曲)$/, '手游《$1》$2')
+  if (/^(?:游戏|手游|电影|电视剧|网剧)?《[^《》()]+》(主题曲|片头曲|片尾曲|插曲)$/.test(credit)) return credit
+}
+
 // 组外红心关联单独判断时长，仍须核对同一张专辑、完整署名和版本。
 export const getReleaseIdentity = (song: Song, info?: VersionInfo) => {
   const album = normalizeAlbum(song.meta.albumName)
   if (!album || unknown.test(album)) return
-  const recording = identity(song, info)
-  if (!recording) return
-  const title = normalize(song.name)
+  const full = normalize(song.name)
+  const suffix = /^(.+)\(([^()]+)\)$/.exec(full)
+  const theme = suffix ? themeCredit(suffix[2]) : undefined
+  const show = suffix && /^.+第\d+期$/.test(suffix[2]) && !version.test(suffix[2]) && !liveEvent.test(suffix[2])
+  const title = suffix && (theme != null || show) ? suffix[1] : full
   const hints = Array.isArray(info?.versionHints) ? info.versionHints : []
+  let credit = theme
+  for (const field of [...hints, info?.edition]) {
+    const next = themeCredit(normalize(field))
+    if (!next) continue
+    if (credit && credit !== next) return
+    credit = next
+  }
+  // 节目和期数仍作为完整的版本标签参与比较，只统一它在标题或别名中的位置。
+  const details = show ? { ...info, versionHints: [...hints.filter(field => normalize(field) !== full), suffix[2]] } : info
+  const recording = identity(title !== full ? { ...song, name: title } : song, details)
+  if (!recording) return
   if ([title, album, ...hints, info?.edition].some(field => liveEvent.test(normalize(field))) &&
     !namedEvent.test(album) && !namedEvent.test(title)) return
   return {
     key: JSON.stringify([title, album, recording.key, recording.film, recording.special]),
     credits: recording.credits,
+    theme: credit,
+    subtitleInTitle: title !== full,
   }
 }

@@ -14,6 +14,22 @@ const toList = (items) => {
   return list
 }
 
+const cloudRequest = (str, page, limit) => eapiRequest('/api/cloudsearch/pc', {
+  s: str, type: 1, limit, total: true, offset: (page - 1) * limit,
+}).promise
+
+const cloudResults = cloud => {
+  if (cloud?.code !== 200) return null
+  const { songs, songCount } = cloud.result ?? {}
+  if (Array.isArray(songs)) return { list: toList(songs), total: songCount }
+  return songs == null && songCount === 0 ? { list: [], total: 0 } : null
+}
+
+const retryDelay = header => {
+  const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
+  return Number.isFinite(delay) ? Math.max(60000, delay) : 60000
+}
+
 export default {
   limit: 30,
   total: 0,
@@ -32,10 +48,19 @@ export default {
     return searchRequest.promise.then(({ body }) => body)
   },
   async cloudSearch(str, page, limit) {
-    const { body } = await eapiRequest('/api/cloudsearch/pc', {
-      s: str, type: 1, limit, total: true, offset: (page - 1) * limit,
-    }).promise
-    return body
+    return (await cloudRequest(str, page, limit)).body
+  },
+  // 红心只查一次云搜索，保留 HTTP 状态供队列暂停，不改变普通搜索和播放换源。
+  async searchForLike(str) {
+    const response = await cloudRequest(str, 1, 25).catch(() => null)
+    if (!response) return null
+    const { statusCode, headers, body } = response
+    const retryAfter = headers?.['retry-after']
+    if (statusCode === 429 || (statusCode === 503 && retryAfter) || [405, 429].includes(Number(body?.code)) ||
+        /(?:操作|请求|访问)(?:过于|太)?频繁/.test(body?.message ?? body?.msg)) {
+      return { retryAfterMs: retryDelay(retryAfter) }
+    }
+    return statusCode === 200 ? cloudResults(body) : null
   },
   async loadPage(str, page, limit) {
     const result = await this.musicSearch(str, page, limit)
@@ -48,11 +73,7 @@ export default {
     const empty = result?.code === 200 && (Array.isArray(resources) || (resources == null && result.data?.totalCount === 0))
     const noResults = result?.code === 400 && typeof result.message === 'string' && result.message.includes('搜索结果空')
     if (!empty && !noResults) return null
-    const cloud = await this.cloudSearch(str, page, limit)
-    if (cloud?.code !== 200) return null
-    const { songs, songCount } = cloud.result ?? {}
-    if (Array.isArray(songs)) return { list: toList(songs), total: songCount }
-    return songs == null && songCount === 0 ? { list: [], total: 0 } : null
+    return cloudResults(await this.cloudSearch(str, page, limit))
   },
   async searchForMatch(str, limit) {
     const result = await this.loadPage(str, 1, limit)

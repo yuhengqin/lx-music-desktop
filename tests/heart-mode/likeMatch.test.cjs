@@ -3,7 +3,8 @@ const assert = require('node:assert/strict')
 const { toNewMusicInfo } = require('@common/utils/tools')
 const { withPlaybackSources, getPlaybackSources, tryPlaybackSources } = require('@renderer/core/music/playbackSources')
 const { groupSongs, resolveGroup } = require('@renderer/store/search/music/groups')
-const sdk = {}
+const sdk = { wy: { musicSearch: {} } }
+const search = sdk.wy.musicSearch
 require.cache[require.resolve('@renderer/utils/musicSdk')] = { exports: sdk, loaded: true }
 const { indexLikeMatches, indexLikedSongs, likeLookup, findLikeMatch } = require('@renderer/store/heartMode/likeMatch')
 
@@ -90,12 +91,12 @@ test('红心排除同一角色署名冲突的候选，再优先匹配时长，�
 test('定向检索和复用同名缓存都按当前曲目的署名筛选红心', async() => {
   const name = '同名歌曲'
   let calls = 0
-  sdk.searchMusic = async() => {
+  search.searchForLike = async() => {
     calls++
-    return [{ list: [
+    return { list: [
       hit('wy', 41, { name, interval: '03:53', versionHints: ['作词：甲'] }),
       hit('wy', 42, { name, versionHints: ['作词：乙'] }),
-    ] }]
+    ] }
   }
   const lookup = author => {
     const tx = song('tx', 1, { name })
@@ -143,14 +144,14 @@ test('不借用异版、其他专辑、合唱名单不全或信息不足的红�
 
 test('定向检索检查全部版本，合并并发，缓存候选时仍按专辑和时长分别核对', async() => {
   const calls = []
-  sdk.searchMusic = async options => {
+  search.searchForLike = async options => {
     calls.push(options)
-    return [{
+    return {
       list: [
         hit('wy', 11, { albumName: '其他专辑' }), hit('wy', 12, { versionHints: ['Live'] }),
         hit('wy', 13, { singer: '许嵩、乙' }), hit('wy', 14),
       ],
-    }]
+    }
   }
   const query = likeLookup(song('tx', 10))
   const controller = new AbortController()
@@ -161,21 +162,21 @@ test('定向检索检查全部版本，合并并发，缓存候选时仍按专�
   assert.equal((await b).id, 'wy_14')
   assert.equal(likeLookup(song('kg', 6, { albumName: '其他专辑' })).id, 'wy_11')
   assert.equal(likeLookup(song('kg', 7, { interval: '01:21' })), undefined)
-  assert.deepEqual(calls, [{ name: '降温', singer: '许嵩', source: 'tx', targetSource: 'wy' }])
+  assert.deepEqual(calls, ['降温 许嵩'])
 })
 
-test('最多同时查询六首，排队期间离开视口不发请求，失败可以重试', async() => {
+test('最多同时查询四首，排队期间离开视口不发请求，失败可以重试', async() => {
   const gate = Promise.withResolvers()
   const calls = []
-  sdk.searchMusic = async({ name }) => {
-    calls.push(name)
+  search.searchForLike = async query => {
+    calls.push(query.split(' ')[0])
     await gate.promise
-    return []
+    return null
   }
   const lookup = name => likeLookup(song('kw', name, { name }))
   const run = (name, controller = new AbortController()) => findLikeMatch(lookup(name), controller.signal)
   const cancel = new AbortController()
-  const first = ['甲', '乙', '丙', '丁', '戊', '己']
+  const first = ['甲', '乙', '丙', '丁']
   const jobs = [...first.map(name => run(name)), run('庚', cancel), run('辛')]
   const started = calls.slice()
   cancel.abort()
@@ -189,7 +190,7 @@ test('最多同时查询六首，排队期间离开视口不发请求，失败�
 
 test('有效空结果表示未匹配，区别于请求失败并可复用缓存', async() => {
   const origin = song('kw', 81, { name: '没有对应版本' })
-  sdk.searchMusic = async() => [{ list: [] }]
+  search.searchForLike = async() => ({ list: [] })
   assert.equal(await findLikeMatch(likeLookup(origin), new AbortController().signal), undefined)
   assert.equal(likeLookup(origin), undefined)
 })
@@ -247,10 +248,10 @@ test('重启后复核平台、歌曲、专辑、时长、隐藏版本和署名�
     return api.likeLookup(item)
   }
   const api = restart()
-  sdk.searchMusic = async() => [{ list: [
+  search.searchForLike = async() => ({ list: [
     hit('wy', 90, { name, versionHints: ['词：甲'] }),
     hit('wy', 91, { name, interval: original.interval, versionHints: ['伴奏'] }),
-  ] }]
+  ] })
   assert.equal((await api.findLikeMatch(lookup(api), new AbortController().signal)).id, 'wy_90')
   assert.equal(data.size, 1)
   const next = restart()
@@ -286,14 +287,14 @@ test('本地详情和公开映射冲突时重新查证，不让不唯一的查�
   const run = async(api, index) => api.findLikeMatch(api.likeLookup(original, index), new AbortController().signal)
   assert.equal(api.likeLookup(original, liked), other)
   assert.equal(data.size, 0)
-  sdk.searchMusic = async() => []
+  search.searchForLike = async() => null
   assert.equal(await run(api), 'failed')
   assert.equal(data.size, 0)
-  sdk.searchMusic = async() => [{ list: [hit('wy', 97, { name })] }]
+  search.searchForLike = async() => ({ list: [hit('wy', 97, { name })] })
   assert.equal((await run(api)).id, 'wy_97')
   const second = restart()
   assert.ok(second.likeLookup(original, liked).query)
-  sdk.searchMusic = async() => [{ list: [97, 99].map(id => hit('wy', id, { name, interval: original.interval })) }]
+  search.searchForLike = async() => ({ list: [97, 99].map(id => hit('wy', id, { name, interval: original.interval })) })
   assert.equal(await run(second, liked), undefined)
   assert.equal(second.likeLookup(original, liked), undefined)
   assert.ok(restart().likeLookup(original)?.query)
@@ -306,8 +307,125 @@ test('本机存储不可用时保留网络匹配结果和内存复用', async t 
   const name = '写入失败'
   const api = restart()
   const original = song('mg', 28, { name })
-  sdk.searchMusic = async() => [{ list: [hit('wy', 98, { name })] }]
+  search.searchForLike = async() => ({ list: [hit('wy', 98, { name })] })
   assert.equal((await api.findLikeMatch(api.likeLookup(original), new AbortController().signal)).id, 'wy_98')
   assert.equal(api.likeLookup(original).id, 'wy_98')
   assert.equal(warnings.mock.callCount(), 1)
+})
+
+test('主题曲说明必须与另一端副标题互证，保留现场、作品、用途、署名和时长限制', () => {
+  for (const [name, suffix, alias] of [
+    ['雨幕', '游戏《新天龙八部》主题曲', '新天龙八部端游主题曲'],
+    ['心有所向', '《经典咏流传·正青春》主题曲', '《经典咏流传·正青春》主题曲'],
+  ]) {
+    const mg = song('mg', 31, { name: name + ' （' + suffix + '）', albumName: name })
+    const wy = song('wy', 32, { name, albumName: name, interval: '03:52' })
+    const match = (versionHints, item = wy) => page([mg, item], new Map([
+      [mg.id, { versionHints: [undefined, mg.name, '作词：甲'] }], [item.id, { versionHints }],
+    ]))
+    assert.equal(match([alias]), wy)
+    assert.equal(likeLookup(mg), wy)
+    assert.equal(match([alias, '作词：乙']), undefined)
+    for (const other of [[], ['其他作品主题曲'], ['新天龙八部手游主题曲'], [alias.replace('主题曲', '片尾曲')],
+      [alias, '伴奏'], [alias, 'Live'], [alias, '《其他》主题曲'], [alias, '新天龙八部手游主题曲']]) {
+      assert.ok(match(other)?.query, JSON.stringify(other))
+    }
+    for (const variant of [{ interval: '03:50' }, { singer: '许嵩、乙' }, { name: name + '(纯音乐)' },
+      { meta: { ...wy.meta, albumName: '其他专辑' } }]) assert.ok(match([alias], { ...wy, ...variant })?.query)
+    assert.equal(groupSongs([mg, wy]).groups.size, 0)
+  }
+})
+
+test('同名歌的作品名和用途相同时允许省略媒体类型，不能忽略明确冲突', () => {
+  const mg = song('mg', 41, { name: '江湖', albumName: '江湖', interval: '04:28' })
+  const wy = song('wy', 42, { name: '江湖', albumName: '江湖', interval: '04:28' })
+  const match = (left, right) => page([mg, wy], new Map([
+    [mg.id, { versionHints: [left] }], [wy.id, { versionHints: [right] }],
+  ]))
+  const title = '《画江湖之不良人》主题曲'
+  assert.equal(match(title, '网剧' + title), wy)
+  assert.equal(match('网剧' + title, title), wy)
+  assert.ok(match('电影' + title, '网剧' + title)?.query)
+  assert.ok(match(title, '《另一部作品》主题曲')?.query)
+  assert.ok(match(title, title.replace('主题曲', '片尾曲'))?.query)
+})
+
+test('红心详情和重启缓存也要核对主题曲副标题，不能沿用另一部作品的映射', async t => {
+  storeMappings(t)
+  const api = restart()
+  const fields = { name: '雨幕', albumName: '雨幕', interval: '04:00' }
+  const mg = song('mg', 31, { ...fields, name: '雨幕 (游戏《新天龙八部》主题曲)' })
+  const wy = song('wy', 32, fields)
+  const hints = ['新天龙八部端游主题曲']
+  const details = alias => api.indexLikedSongs(new Map([[wy, alias]]))
+  assert.equal(api.likeLookup(mg, details(hints)), wy)
+  assert.ok(api.likeLookup(mg, details([]))?.query)
+  search.searchForLike = async() => ({ list: [hit('wy', 32, { ...fields, versionHints: hints })] })
+  assert.equal((await api.findLikeMatch(api.likeLookup(mg), new AbortController().signal)).id, wy.id)
+  const next = restart()
+  assert.equal(next.likeLookup(mg).id, wy.id)
+  assert.ok(next.likeLookup(mg, details(['新天龙八部手游主题曲']))?.query)
+  assert.ok(next.likeLookup({ ...mg, name: '雨幕 (游戏《其他作品》主题曲)' })?.query)
+})
+
+test('节目期数可在歌名与副标题间移动，不能忽略节目、期数或版本限定', () => {
+  const mg = song('mg', 19, { name: '纸上雪（诗画中国 第2期）', albumName: '纸上雪', interval: '04:21' })
+  const wy = song('wy', 20, { name: '纸上雪', albumName: '纸上雪', interval: '04:21' })
+  const episode = '诗画中国 第2期'
+  const match = versionHints => page([mg, wy], new Map([
+    [mg.id, { versionHints: [null, mg.name] }], [wy.id, { versionHints }],
+  ]))
+  assert.equal(match([episode]), wy)
+  for (const hints of [[], ['诗画中国 第3期'], ['音乐会 第2期'], [episode, '现场'], [episode, '伴奏']]) {
+    assert.ok(match(hints)?.query)
+  }
+})
+
+test('同一窗口首批 12 次，后续每秒补一个名额，离屏取消和已缓存命中不消耗名额', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const api = restart()
+  let calls = 0
+  search.searchForLike = async() => { calls++; return { list: [] } }
+  const run = (id, controller = new AbortController()) => api.findLikeMatch({
+    query: api.likeLookup(song('mg', id, { name: '速率' + id })).query,
+  }, controller.signal)
+  for (let n = 1; n <= 12; n++) await run(n)
+  const cancel = new AbortController()
+  const queued = [run(13, cancel), run(14), run(15)]
+  cancel.abort()
+  assert.equal(api.likeLookup(song('mg', 1, { name: '速率1' })), undefined)
+  t.mock.timers.tick(999)
+  assert.equal(calls, 12)
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls, 13)
+  t.mock.timers.tick(1000)
+  await Promise.all(queued)
+  assert.equal(calls, 14)
+})
+
+test('限流立即暂停队列，以最长冷却时间为准，不缓存失败也不自动重发', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const api = restart()
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers())
+  let calls = 0
+  search.searchForLike = () => gates[calls++].promise
+  const run = id => api.findLikeMatch(api.likeLookup(song('mg', id, { name: '限流' + id })), new AbortController().signal)
+  const pending = [1, 2, 3, 4, 5, 6].map(run)
+  gates[0].resolve({ retryAfterMs: 60000 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(api.likeSearchPaused.value, true)
+  assert.equal(await run(7), 'failed')
+  gates[1].resolve({ retryAfterMs: 120000 })
+  gates[2].resolve({ list: [] })
+  gates[3].resolve({ retryAfterMs: 60000 })
+  assert.deepEqual(await Promise.all(pending), ['failed', 'failed', undefined, 'failed', 'failed', 'failed'])
+  t.mock.timers.tick(119999)
+  assert.equal(api.likeSearchPaused.value, true)
+  t.mock.timers.tick(1)
+  assert.equal(api.likeSearchPaused.value, false)
+  assert.equal(calls, 4)
+  search.searchForLike = async() => { calls++; return { list: [] } }
+  assert.equal(await run(1), undefined)
+  assert.equal(calls, 5)
 })

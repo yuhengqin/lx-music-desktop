@@ -21,7 +21,7 @@
 
 <script>
 import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
-import { findLikeMatch, indexLikedSongs, likeLookup } from '@renderer/store/heartMode/likeMatch'
+import { findLikeMatch, indexLikedSongs, likeLookup, likeSearchPaused } from '@renderer/store/heartMode/likeMatch'
 import { account, accountBusy, accountError, checkAccount } from '@renderer/store/heartMode/account'
 import { cachedLikes, canShowLikes, likedIds, syncedLikeDetails, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
 import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
@@ -89,7 +89,8 @@ watch([lookup, probe, canSearch, retry], ([item, element, online], _, cleanup) =
 const liked = computed(() => id.value ? likedIds.value?.has(id.value) : undefined)
 const matching = computed(() => !id.value && lookup.value?.query && canSearch.value && matchState.value === 'pending')
 const busy = computed(() => !!matching.value || (id.value ? loadingLikes.value || savingLike.value === id.value : false))
-const retryMatch = computed(() => !id.value && matchState.value === 'failed' && canSearch.value)
+const matchFailed = computed(() => !id.value && matchState.value === 'failed' && canSearch.value)
+const retryMatch = computed(() => matchFailed.value && !likeSearchPaused.value)
 const retryAccount = computed(() => props.searchResult && !account.value.ready && account.value.nickname != null && !accountBusy.value)
 const disabled = computed(() => offline.value || (!account.value.ready && !retryAccount.value) ||
   (account.value.ready && !id.value && !retryMatch.value) || loadingLikes.value || !!savingLike.value)
@@ -102,7 +103,7 @@ const reason = computed(() => {
     return t('likes_cached')
   }
   if (matching.value) return t('likes_matching')
-  if (retryMatch.value) return t('likes_match_failed')
+  if (matchFailed.value) return t(likeSearchPaused.value ? 'likes_match_paused' : 'likes_match_failed')
   if (!id.value) return t('likes_unmatched')
   if (busy.value) return t('likes_syncing')
   if (likesError.value) return t(likesError.value === 'network' ? 'likes_network_retry' : 'likes_sync_retry')
