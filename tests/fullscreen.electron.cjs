@@ -75,6 +75,21 @@ if (!process.versions.electron) {
       }
       assert.deepEqual(actual, expected)
       assert.equal(win.isFullScreen(), fullscreen)
+      const layout = await wc.executeJavaScript(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect()
+        return {
+          top: rect('#container').top,
+          firstControl: Math.min(rect('#toolbar input').top, rect('#toolbar button').top, rect('#left a svg').top),
+          bottom: rect('#player').bottom,
+          height: innerHeight,
+          transparent: document.documentElement.classList.contains('transparent'),
+        }
+      })()`)
+      const shadow = layout.transparent ? 8 : 0
+      const inset = process.platform === 'darwin' && fullscreen ? 32 : shadow
+      assert.equal(layout.top, inset)
+      assert.ok(layout.firstControl >= inset, '导航、搜索框和侧栏图标须在系统标题栏下方')
+      assert.equal(layout.bottom, layout.height - shadow, '顶部避让不应挤出播放栏')
       if (!fullscreen) {
         assert.equal(win.isMovable(), true)
         assert.equal(win.isResizable(), false)
