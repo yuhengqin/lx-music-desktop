@@ -18,7 +18,7 @@
           <div :class="$style.result" @keydown.space.stop @keyup.space.stop @keydown.enter.stop @keyup.enter.stop>
             <SongRow
               :song="item" :state="rowState(item, index)" :index="index" :active="selected.has(index)"
-              :highlighted="highlighted === index" :menu-open="target?.index === index"
+              :highlighted="highlighted === index" :menu-index="target?.index"
               :more-open="target?.index === index && target?.origin === 'more'" :likes="likes" :search-result="searchResult" :inline-download="inlineDownload"
               @row-click="rowClick($event, index)" @menu="showMenu(index, $event)" @close="close"
               @play="actions.play(index)" @add="add([item])" @download="download([item])"
@@ -50,7 +50,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from '@common/utils/vueTools'
 import { clipboardWriteText } from '@common/utils/electron'
 import { appSetting } from '@renderer/store/setting'
-import { canShowLikes } from '@renderer/store/heartMode/likes'
+import { canShowLikes as likes } from '@renderer/store/heartMode/likes'
 import { useSongRowHeight } from '@renderer/utils/compositions/useSongRowHeight'
 import useSelection from './useSelection'
 import useSongMenu from './useSongMenu'
@@ -77,7 +77,6 @@ const expansion = computed(() => ({
   index: props.expandedLines ? props.expandedIndex ?? -1 : -1,
   height: (props.expandedLines ?? 0) * height.value,
 }))
-const likes = computed(() => canShowLikes(!!props.searchResult))
 const excludeListIds = computed(() => props.management ? [props.management.listId] : [])
 const narrow = ref(false)
 const inlineDownload = computed(() => appSetting['download.enable'] && !narrow.value)

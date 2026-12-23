@@ -18,7 +18,7 @@ export const offline = ref(!(globalThis.navigator?.onLine ?? true))
 const owner = computed(() => account.value.ready ? account.value.revision : undefined)
 const needsSync = ref(false)
 export const cachedLikes = computed(() => !!likedIds.value && (needsSync.value || offline.value || !owner.value))
-export const canShowLikes = (searchResult: boolean) => account.value.ready || cachedLikes.value || (searchResult && account.value.nickname != null)
+export const canShowLikes = computed(() => account.value.ready || cachedLikes.value || account.value.nickname != null)
 let snapshotOwner: string | undefined
 let generation = 0
 let reloadAfterSave = false

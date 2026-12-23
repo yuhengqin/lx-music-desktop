@@ -38,6 +38,7 @@
   "likes_remove": "넷이즈 좋아요 취소",
   "likes_matching": "넷이즈 곡을 찾는 중…",
   "likes_unmatched": "일치하는 넷이즈 곡을 하나로 확인할 수 없습니다",
+  "likes_local": "로컬 오디오 파일에는 넷이즈 좋아요를 사용할 수 없습니다",
   "likes_match_paused": "넷이즈 요청이 너무 많아 곡 찾기를 일시 중지했습니다. 잠시 후 다시 시도하세요.",
   "likes_match_failed": "넷이즈 곡 검색 실패. 클릭하여 다시 시도하세요.",
   "likes_network_retry": "네트워크 오류. 클릭하여 좋아요를 다시 동기화하세요.",

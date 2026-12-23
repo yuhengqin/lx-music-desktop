@@ -38,6 +38,7 @@
   "likes_remove": "取消網易雲喜歡",
   "likes_matching": "正在比對網易雲歌曲…",
   "likes_unmatched": "未找到唯一相符的網易雲歌曲",
+  "likes_local": "本機音訊不支援網易雲紅心",
   "likes_match_paused": "網易雲查詢過於頻繁，已暫停比對，請稍後重試",
   "likes_match_failed": "無法查詢網易雲歌曲，點擊重試",
   "likes_network_retry": "網路異常，點擊重新同步紅心",

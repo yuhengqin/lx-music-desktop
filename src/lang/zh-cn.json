@@ -38,6 +38,7 @@
   "likes_remove": "取消网易云红心",
   "likes_matching": "正在匹配网易云歌曲…",
   "likes_unmatched": "未找到唯一匹配的网易云歌曲",
+  "likes_local": "本地音频不支持网易云红心",
   "likes_match_paused": "网易云查询过于频繁，已暂停匹配，请稍后重试",
   "likes_match_failed": "无法查询网易云歌曲，点击重试",
   "likes_network_retry": "网络异常，点击重新同步红心",

@@ -61,7 +61,7 @@
               </button>
               <small :class="$style.duration">{{ item.song.interval || '–' }}</small>
               <div :class="$style.actions">
-                <common-netease-like-btn :music="item.song" compact />
+                <common-netease-like-btn :music="item.song" compact :menu-open="!!menu" />
                 <button :aria-label="$t('list__collect')" @click="addSong(item)">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-collect" /></svg>
                 </button>
@@ -264,14 +264,14 @@ const hideTip = () => {
 }
 const hoverTip = event => {
   if (tip.value?.anchor.contains(event.target)) return
-  const target = event.target.closest('[data-queue-tip], [data-tip]')
+  const target = event.target.closest('[data-queue-tip]')
   if (target === tipTarget) return
   hideTip()
   if (!target || event.buttons || menu.value || dragging.value) return
   tipTarget = target
   tipTimer = setTimeout(() => {
     if (!target.isConnected || !target.matches(':hover')) return
-    if (!target.dataset.tip && target.scrollWidth <= target.clientWidth) return
+    if (target.scrollWidth <= target.clientWidth) return
     // 两行文本共用歌曲按钮的边界，展开长歌手名时不遮住歌名和行内操作。
     const anchor = target.closest('button') ?? target
     const bounds = panel.value.getBoundingClientRect()
@@ -282,7 +282,7 @@ const hoverTip = event => {
     const inset = Math.min(left, right)
     tip.value = {
       anchor,
-      text: anchor === target ? target.dataset.tip || target.textContent : [...anchor.querySelectorAll('[data-queue-tip]')]
+      text: anchor === target ? target.textContent : [...anchor.querySelectorAll('[data-queue-tip]')]
         .filter(el => el.scrollWidth > el.clientWidth).map(el => el.textContent).join('\n'),
       position: {
         [above ? 'bottom' : 'top']: (above ? bounds.bottom - rect.top : rect.bottom - bounds.top) + 'px',
@@ -355,6 +355,8 @@ const escape = event => {
     return
   }
   if (document.querySelector('#root > [aria-hidden="false"]')) return
+  // 红心自行处理 Esc，先收起原因提示，再关闭队列。
+  if (panel.value?.querySelector('[data-netease-like] [role=tooltip]')) return
   event.preventDefault()
   event.stopImmediatePropagation()
   if (tip.value) hideTip()

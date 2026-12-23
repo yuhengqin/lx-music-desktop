@@ -311,7 +311,7 @@ if (!process.versions.electron) {
       return point
     }
     if (process.argv.includes('progress')) return require('../play-progress.cjs')({ wc, js, wait, keyboard, playDownload, hover, capture })
-    if (process.argv.includes('match')) return checkMatch({ wc, js, wait, open, openQueue })
+    if (process.argv.includes('match')) return checkMatch({ wc, js, wait, open, openQueue, hover, keyboard })
     if (process.argv.includes('likes') || cacheTest) {
       likes = [1]
       if (process.argv.includes('cache-offline')) {
@@ -353,7 +353,7 @@ if (!process.versions.electron) {
             })
           `)
           await js('location.hash = "#/list?id=default"')
-          await wait('!likedView() && document.querySelectorAll("#my-list .list-item [data-netease-like]").length === 2')
+          await wait('!likedView() && document.querySelectorAll("#my-list .list-item [data-netease-like][aria-pressed]").length === 2')
           assert.equal(await js('matchRequests'), 1)
           assert.equal(writes.length, 0)
           wc.session.flushStorageData()
@@ -364,7 +364,7 @@ if (!process.versions.electron) {
         keyboard('Space')
         assert.equal(await js('document.activeElement.ariaDisabled'), 'true')
         await hover('cloudRows()[0].querySelector("[data-netease-like]")')
-        await wait('visibleTip() === i18n.t("likes_cached")')
+        await wait('cloudRows()[0].querySelector("[role=tooltip]")?.textContent === i18n.t("likes_cached")')
         await capture(wc, 'offline-likes')
         fail = ''
         likes = [3, 5]
@@ -425,6 +425,8 @@ if (!process.versions.electron) {
       await js('window.dispatchEvent(new Event("offline"))')
       await hover(queueHeart)
       await wait('visibleTip() === i18n.t("likes_cached")')
+      keyboard('Escape')
+      await wait('queue() && !visibleTip()')
       await hover('rowSong(1)')
       await js('window.dispatchEvent(new Event("online"))')
       await wait(queueHeart + '.ariaLabel === i18n.t("likes_add")')
@@ -943,7 +945,7 @@ if (!process.versions.electron) {
     await wait('songId() === "wy_100" && navigator.mediaSession.playbackState === "playing"')
     await wait(async() => (await read('playInfo'))?.listId === 'default' && (await read('heartQueue'))?.history.length === 2)
   }
-  async function checkMatch({ wc, js, wait, open, openQueue }) {
+  async function checkMatch({ wc, js, wait, open, openQueue, hover, keyboard }) {
     await js('accountButton().click()')
     await wait('accountButton()?.textContent.trim() === "LX Test" && !document.querySelector("[data-lx-modal]")', 11000)
     // 只替换搜索响应。经真实 SDK 匹配，跳过同名但时长不同的版本。
@@ -977,7 +979,22 @@ if (!process.versions.electron) {
       `)
       await wait('document.querySelectorAll("#my-list .list-item").length === 2')
       await wait('listHeart(0)?.ariaPressed === "false" && searchHosts.length === 2')
-      assert.equal(await js('!!listHeart(1)'), false)
+      assert.ok(await js('!!listHeart(1)'), '未匹配的行仍保留红心')
+      await wait('listHeart(1).ariaLabel === i18n.t("likes_unmatched")')
+      assert.deepEqual(await js('[listHeart(1).ariaDisabled, listHeart(1).ariaPressed, listHeart(0).offsetWidth === listHeart(1).offsetWidth]'), ['true', null, true])
+      await hover('listHeart(1)')
+      await wait('listHeart(1).querySelector("[role=tooltip]")?.textContent === i18n.t("likes_unmatched")')
+      await capture(wc, 'unmatched-list')
+      await hover('accountButton()')
+      await js('listHeart(1).focus()')
+      await wait('listHeart(1).querySelector("[role=tooltip]")')
+      keyboard('Escape')
+      await wait('!listHeart(1).querySelector("[role=tooltip]") && document.activeElement === listHeart(1)')
+      keyboard('Space')
+      await wait('listHeart(1).querySelector("[role=tooltip]")')
+      await js('listHeart(1).click(); listHeart(1).click(); listHeart(1).blur()')
+      assert.equal(await js('!!songId() || !!document.querySelector("#my-list .list-item.active")'), false)
+      assert.deepEqual(writes, [])
       await js('listHeart(0).click()')
       await wait('listHeart(0).ariaPressed === "true"')
       assert.deepEqual(likes, [73, 1])
@@ -1009,6 +1026,19 @@ if (!process.versions.electron) {
       await wait('songId() === "kw_9" && navigator.mediaSession.playbackState === "playing"')
       await js('clickKey("player__pause"); app_event.setProgress(17)')
       await wait('navigator.mediaSession.playbackState === "paused"')
+      await wait('playHeart()?.ariaLabel === i18n.t("likes_unmatched")')
+      await hover('playHeart()')
+      await wait('playHeart().querySelector("[role=tooltip]")?.offsetWidth > 0')
+      await capture(wc, 'unmatched-player')
+      await js('playHeart().click(); clickKey("player__pic_tip")')
+      const detailHeart = 'document.querySelector("[data-detail-controls] [data-netease-like]")'
+      await wait(detailHeart + '?.ariaLabel === i18n.t("likes_unmatched")')
+      await delay(650)
+      await hover(detailHeart)
+      await wait(detailHeart + '.querySelector("[role=tooltip]")?.offsetWidth > 0')
+      await capture(wc, 'unmatched-detail')
+      await js('[...document.querySelectorAll("button")].find(b => b.ariaLabel===i18n.t("player__hide_detail_tip")).click()')
+      await wait('!detailMode()')
       await open('心动模式')
       await wait('mode().ariaLabel.includes("剩余")')
       assert.deepEqual(recommendationSeeds, ['73', '1'])
@@ -1016,6 +1046,12 @@ if (!process.versions.electron) {
       assert.ok(await js('songId() === "kw_9" && navigator.mediaSession.playbackState === "paused" && document.querySelector("#player").innerText.includes("00:17")'))
       await openQueue()
       await wait('queue()?.innerText.includes("初夏 · 演示") && rowSong(0)?.innerText.includes("无匹配曲目") && rowSong(1)?.innerText.includes("测试歌曲 200")')
+      await delay(220)
+      await hover('rowSong(0)')
+      await hover('row(0).querySelector("[data-netease-like]")')
+      await wait('visibleTip() === i18n.t("likes_unmatched")')
+      await capture(wc, 'unmatched-queue')
+      assert.equal(writes.length, 2)
       await js('queueClose().click(); clickKey("player__next")')
       await wait('songId() === "wy_200" && navigator.mediaSession.playbackState === "playing"')
       // 两张歌单即使曲目和顺序完全相同，也不能沿用另一张歌单的选区。
@@ -1036,6 +1072,25 @@ if (!process.versions.electron) {
       await js('findText("移除").click()')
       await wait('document.querySelectorAll("#my-list .list-item").length === 1 && document.querySelector("#my-list .list-item").innerText.includes("无匹配曲目")')
       assert.deepEqual(await js('defaultSongs()'), ['kw_8', 'kw_9'])
+      const requests = await js('searchHosts.length')
+      await js(`require('electron').ipcRenderer.invoke('player_list_music_add', {
+        id: 'love', addMusicLocationType: 'bottom',
+        musicInfos: [{ id: 'local_1', source: 'local', name: '本地歌曲', singer: 'LX Test', interval: '00:45',
+          meta: { filePath: ${JSON.stringify(file)}, albumName: 'Album' } }]
+      })`)
+      await wait('listHeart(1)?.ariaLabel === i18n.t("likes_local") && listHeart(1).ariaDisabled === "true"')
+      await js('listHeart(1).click()')
+      await delay(400)
+      assert.equal(await js('searchHosts.length'), requests)
+      await js('location.hash = "#/download"')
+      const downloadHeart = 'document.querySelector("#view .list-item [data-netease-like]")'
+      await wait(downloadHeart + '?.ariaPressed === "false"')
+      await js('window.dispatchEvent(new Event("offline"))')
+      await hover(downloadHeart)
+      await wait(downloadHeart + '.querySelector("[role=tooltip]")?.textContent === i18n.t("likes_cached")')
+      await capture(wc, 'download-offline')
+      await js(downloadHeart + '.click()')
+      assert.equal(writes.length, 2)
     } finally {
       server.close()
     }

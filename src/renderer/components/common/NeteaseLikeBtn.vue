@@ -1,8 +1,8 @@
 <template>
   <button
-    v-if="visible" ref="probe" type="button"
-    :class="[$style.like, { [$style.compact]: compact, [$style.search]: searchResult, [$style.unavailable]: !id && !busy }]"
-    data-netease-like :aria-pressed="liked" :aria-label="label" :data-tip="statusTip" :ignore-tip="reason ? '' : undefined" :aria-description="unwrapMusicInfo(music).name"
+    v-if="visible" ref="button" type="button"
+    :class="[$style.like, { [$style.compact]: compact, [$style.songRow]: songRow, [$style.unavailable]: !id && !busy }]"
+    data-netease-like ignore-tip :aria-pressed="liked" :aria-label="label" :aria-description="song.name"
     :aria-busy="busy" :aria-disabled="disabled"
     @mouseenter="showHint" @focus="showHint" @mouseleave="leaveHint" @blur="leaveHint"
     @click.stop="toggle" @dblclick.stop @keydown.enter.stop.prevent="toggle" @keydown.space.stop.prevent="toggle" @keyup.space.stop
@@ -14,9 +14,8 @@
       />
       <path v-else fill="none" stroke-linecap="round" d="M20 11a8 8 0 1 0-2 6.3M16 10l4 1 1-4" />
     </svg>
-    <span v-if="hintVisible" role="tooltip" :class="$style.reason">{{ reason }}</span>
+    <span v-if="hintVisible" ref="hint" role="tooltip" popover="manual" :class="$style.reason">{{ reason }}</span>
   </button>
-  <span v-else-if="lookup?.query" ref="probe" aria-hidden="true" :class="$style.probe" />
 </template>
 
 <script>
@@ -28,28 +27,27 @@ import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
 
-// 只有最后操作的搜索红心显示提示，悬停不移动键盘焦点。
+// 只有最后操作的红心显示提示，悬停不移动键盘焦点。
 const hintOwner = shallowRef()
 const likedIndex = computed(() => indexLikedSongs(syncedLikeDetails.value))
 </script>
 
 <script setup>
-const props = defineProps({ music: { type: Object, default: null }, compact: Boolean, searchResult: Boolean })
+const props = defineProps({ music: { type: Object, default: null }, compact: Boolean, songRow: Boolean, menuOpen: Boolean })
 const t = useI18n()
-const canShow = computed(() => canShowLikes(props.searchResult))
+const song = computed(() => props.music && unwrapMusicInfo(props.music))
+const visible = computed(() => !!song.value && canShowLikes.value)
+const local = computed(() => song.value?.source === 'local')
 const lookup = computed(() => {
-  if (!props.music || !canShow.value) return
-  const song = unwrapMusicInfo(props.music)
-  return song.source === 'wy' ? song : likeLookup(song, likedIndex.value)
+  if (!visible.value || local.value) return
+  return song.value.source === 'wy' ? song.value : likeLookup(song.value, likedIndex.value)
 })
-const probe = ref(null)
+const button = ref(null)
 const matched = shallowRef()
 const matchState = ref('pending')
 const retry = ref(0)
 const target = computed(() => lookup.value?.query ? matched.value : lookup.value)
 const id = computed(() => seedId(target.value))
-
-const visible = computed(() => !!id.value || (props.searchResult && canShow.value))
 
 // 虚拟列表会预渲染屏幕外的歌曲。只为停留在视口内的行补查，换行、离线或退出时取消等待。
 watch(lookup, () => {
@@ -57,7 +55,7 @@ watch(lookup, () => {
   matchState.value = 'pending'
 }, { flush: 'sync' })
 const canSearch = computed(() => account.value.ready && !offline.value)
-watch([lookup, probe, canSearch, retry], ([item, element, online], _, cleanup) => {
+watch([lookup, button, canSearch, retry], ([item, element, online], _, cleanup) => {
   if (!element || !item?.query || !online || id.value) return
   let disposed = false
   let timer
@@ -91,11 +89,11 @@ const matching = computed(() => !id.value && lookup.value?.query && canSearch.va
 const busy = computed(() => !!matching.value || (id.value ? loadingLikes.value || savingLike.value === id.value : false))
 const matchFailed = computed(() => !id.value && matchState.value === 'failed' && canSearch.value)
 const retryMatch = computed(() => matchFailed.value && !likeSearchPaused.value)
-const retryAccount = computed(() => props.searchResult && !account.value.ready && account.value.nickname != null && !accountBusy.value)
-const disabled = computed(() => offline.value || (!account.value.ready && !retryAccount.value) ||
+const retryAccount = computed(() => !account.value.ready && account.value.nickname != null && !accountBusy.value)
+const disabled = computed(() => local.value || offline.value || (!account.value.ready && !retryAccount.value) ||
   (account.value.ready && !id.value && !retryMatch.value) || loadingLikes.value || !!savingLike.value)
 const reason = computed(() => {
-  if (!props.searchResult) return
+  if (local.value) return t('likes_local')
   if (offline.value) return t(id.value && cachedLikes.value ? 'likes_cached' : 'likes_offline')
   if (!account.value.ready) {
     if (accountBusy.value) return t('likes_syncing')
@@ -110,31 +108,32 @@ const reason = computed(() => {
   if (liked.value == null || cachedLikes.value) return t('likes_refresh')
 })
 const hintId = Symbol('like-hint')
-const hintVisible = computed(() => visible.value && !!reason.value && hintOwner.value === hintId)
+const hintVisible = computed(() => !props.menuOpen && hintOwner.value === hintId && !!reason.value)
 const showHint = () => {
-  if (props.searchResult) hintOwner.value = hintId
+  if (!props.menuOpen) hintOwner.value = hintId
 }
+const hideHint = () => { if (hintOwner.value === hintId) hintOwner.value = undefined }
 const leaveHint = event => {
-  if (hintOwner.value === hintId && !event.currentTarget.matches(':hover, :focus-visible')) hintOwner.value = undefined
+  if (!event.currentTarget.matches(':hover, :focus-visible')) hideHint()
 }
-// 悬停的红心可能并未获得焦点，Esc 只关闭当前可见的提示。
-watch(hintVisible, (visible, _, cleanup) => {
-  if (!visible) return
+// 提示跟随按钮定位，避免被播放栏和下载列表的边界裁切。
+const hint = ref(null)
+watch(hint, (element, _, cleanup) => {
+  if (!element) return
+  element.showPopover({ source: button.value })
   const dismiss = event => {
     if (event.key !== 'Escape') return
-    hintOwner.value = undefined
+    hideHint()
     event.stopPropagation()
   }
   document.addEventListener('keydown', dismiss, true)
-  cleanup(() => { document.removeEventListener('keydown', dismiss, true) })
-})
-const statusTip = computed(() => {
-  if (props.searchResult) return
-  if (offline.value || !account.value.ready) return t(cachedLikes.value ? 'likes_cached' : 'likes_offline')
-  if (busy.value) return t('likes_syncing')
-  if (liked.value == null || cachedLikes.value) return t('likes_refresh')
-})
-const label = computed(() => reason.value ?? statusTip.value ?? t(liked.value ? 'likes_remove' : 'likes_add'))
+  document.addEventListener('scroll', hideHint, true)
+  cleanup(() => {
+    document.removeEventListener('keydown', dismiss, true)
+    document.removeEventListener('scroll', hideHint, true)
+  })
+}, { flush: 'post' })
+const label = computed(() => reason.value ?? t(liked.value ? 'likes_remove' : 'likes_add'))
 const toggle = async event => {
   if (event) showHint()
   if (event?.repeat || event?.detail > 1 || disabled.value || !visible.value) return
@@ -144,11 +143,7 @@ const toggle = async event => {
     return
   }
   if (!id.value) return
-  if (!likedIds.value || cachedLikes.value) {
-    await loadLikes()
-    if (!props.searchResult && likesError.value) void dialog(t('heart_' + likesError.value))
-    return
-  }
+  if (!likedIds.value || cachedLikes.value) return loadLikes()
   const error = await toggleLike(target.value)
   if (error && error !== 'cancel') void dialog(t(error === 'unconfirmed' ? 'likes_unconfirmed' : 'heart_' + error))
 }
@@ -157,12 +152,6 @@ defineExpose({ visible, label, disabled, activate: () => { void toggle() } })
 </script>
 
 <style lang="less" module>
-.probe {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  pointer-events: none;
-}
 button.like[data-netease-like] {
   flex: none;
   width: var(--playback-control-size, 1.5rem);
@@ -187,25 +176,31 @@ button.like[data-netease-like] {
   &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
   &[aria-disabled=true] { cursor: default; }
   &[aria-busy=true] { cursor: progress; opacity: .5; }
-  &.search {
+  &.songRow {
     width: var(--song-action-size);
     height: 28px;
-    position: relative;
     margin: 0;
     opacity: 1;
     color: var(--secondary);
     &[aria-pressed=true] { color: #e44458; }
-    &.unavailable { color: var(--color-font-label); }
-    &.unavailable svg { opacity: .55; }
+    .reason {
+      position-area: left;
+      margin-right: var(--heart-hint-gap, 0px);
+    }
   }
+  &.unavailable { color: var(--color-font-label); opacity: 1; }
+  &.unavailable svg { opacity: .55; }
 }
 .reason {
-  position: absolute;
+  position: fixed;
+  inset: auto;
+  position-area: top;
+  margin: 0;
+  border: none;
   pointer-events: none;
-  right: calc(100% + var(--heart-hint-gap, 0px));
-  z-index: 2;
   width: max-content;
   max-width: 60vw;
+  white-space: normal;
   padding: 6px 10px;
   border-radius: 4px;
   font-size: 12px;

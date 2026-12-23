@@ -1,6 +1,6 @@
 <template>
   <div
-    class="list-item" :class="[$style.row, { selected: highlighted || menuOpen, active, disabled: state.muted }]"
+    class="list-item" :class="[$style.row, { selected: highlighted || menuIndex === index, active, [$style.muted]: state.muted }]"
     :aria-current="state.current || undefined" @click="$emit('row-click', $event)" @contextmenu="context"
   >
     <SongNumber :index="index" :name="song.name" :playable="state.playable" @play="$emit('play')" />
@@ -15,9 +15,9 @@
     <div v-if="searchResult" :class="$style.source" @click.stop><slot name="source" /></div>
     <div :class="$style.actions" @click.stop>
       <div v-if="likes" :class="$style.heart">
-        <common-netease-like-btn ref="like" :music="state.likeTarget ?? song" compact :search-result="searchResult" />
+        <common-netease-like-btn ref="like" :music="state.likeTarget ?? song" compact song-row :menu-open="menuIndex != null" />
       </div>
-      <div :class="[$style.shortcuts, { [$style.always]: menuOpen || appSetting['list.actionButtonsVisible'] }]">
+      <div :class="[$style.shortcuts, { [$style.always]: menuIndex === index || appSetting['list.actionButtonsVisible'] }]">
         <button type="button" :aria-label="$t('search__add_to_list')" @click="$emit('add')">
           <svg aria-hidden="true" viewBox="0 0 24 24"><use xlink:href="#icon-collect" /></svg>
         </button>
@@ -42,7 +42,7 @@ const props = defineProps<{
   index: number
   active: boolean
   highlighted: boolean
-  menuOpen: boolean
+  menuIndex?: number
   moreOpen: boolean
   searchResult?: boolean
   likes: boolean
@@ -79,6 +79,8 @@ const more = (event: MouseEvent) => {
   height: var(--line);
   > span, .title { padding: 0 6px; min-width: 0; }
   > span, .title > span:first-child { .mixin-ellipsis-1(); }
+  // 播放音源不可用时，红心仍按网易云匹配结果独立显示。
+  &.muted > :not(.actions), &.muted .shortcuts > button { opacity: .5; }
   &:focus-within:not(:global(.active)) { background: var(--color-primary-background-hover); }
   &:hover, &:focus-within {
     .shortcuts { opacity: 1; pointer-events: auto; }

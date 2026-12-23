@@ -165,6 +165,16 @@ if (!process.versions.electron) {
               },
             }
           }
+        } else if (url.hostname === 'interface.music.163.com' && url.pathname === '/eapi/batch') {
+          const track = {
+            id: 31,
+            name: '详情歌曲 v1 1',
+            dt: 200000,
+            ar: [{ name: '歌手' }],
+            al: { name: '专辑' },
+            privilege: { id: 31, maxbr: 128000 },
+          }
+          data = state.failMatch ? { code: 500 } : { code: 200, result: { songs: [track] } }
         } else if (url.hostname === 'tips.kuwo.cn') {
           const w = url.searchParams.get('w') || ''
           data = { WORDITEMS: [{ RELWORD: w + ' 候选' }, { RELWORD: w + ' 歌曲' }] }
@@ -191,7 +201,13 @@ if (!process.versions.electron) {
   }
 
   const handle = ipcMain.handle.bind(ipcMain)
+  const likeWrites = []
   ipcMain.handle = (name, fn) => handle(name, async(event, data) => {
+    if (name === 'winMain_netease') {
+      const account = { ready: true, nickname: '测试账号', revision: 1, persistent: false }
+      if (data.op === 'setLike') likeWrites.push(data.id)
+      return data.op === 'likes' ? { account, likedIds: ['31'] } : { account }
+    }
     if (name === 'winMain_get_data') {
       if (data === 'viewPrevState') return null
       if (data === 'leaderboardSetting') return { source: 'kg', boardId: 'kg__8888' }
@@ -324,6 +340,7 @@ if (!process.versions.electron) {
       window.refreshButton = () => document.querySelector('#toolbar [role=group] > button:nth-child(3)')
       window.visibleTip = () => document.querySelector('body > [role=presentation]')?.textContent.trim() || ''
       window.songTitle = () => document.querySelector('#view .list-item .name > .name')
+      window.rowHeart = index => document.querySelectorAll('#view .list-item')[index]?.querySelector('[data-netease-like]')
       window.findButton = t => [...document.querySelectorAll('#view button')].find(b => b.innerText.trim() === t)
       window.submit = text => {
         input.focus()
@@ -343,6 +360,8 @@ if (!process.versions.electron) {
 
     // ——— 首次启动边界与排行榜刷新 ———
     await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v1 p1")')
+    await wait('rowHeart(0)?.ariaLabel === i18n.t("likes_unmatched")')
+    assert.ok(await js('document.querySelector("#view .thead > span:last-child").textContent === i18n.t("list__like") && [...document.querySelectorAll("#view .list-item")].every((_, i) => !!rowHeart(i))'))
     await require('./song-table.cjs')({ js, wait, key, capture: cap, wc }, 'rank')
     assert.equal(await js('document.activeElement === input'), false, '默认启动时不聚焦搜索框')
     assert.equal(await js('backButton().disabled'), true)
@@ -423,6 +442,8 @@ if (!process.versions.electron) {
     await wait('location.hash.startsWith("#/leaderboard") && text().includes("榜单 v2 p1")')
 
     // ——— 嵌套搜索：换词、切类型、翻页、进详情后逐级后退/前进 ———
+    // 首次打开歌单时即模拟补查失败，避免重返同一歌单时已命中成功缓存。
+    await js('window.__state.failMatch = true')
     await js('submit("词A")')
     await wait('query().get("text") === "词A" && text().includes("词A的歌 v1")')
     await click('document.querySelector("#view [role=tab][aria-label=歌单]")')
@@ -581,6 +602,22 @@ if (!process.versions.electron) {
     await wait('location.hash.startsWith("#/songList/detail") && query().get("page") === "1" && text().includes("测试详情 v1")')
     assert.equal(await js('refreshButton().disabled'), false)
     await wait('text().includes("详情歌曲 v1 1")')
+    await wait('rowHeart(0)?.ariaLabel === i18n.t("likes_match_failed") && rowHeart(1)?.ariaLabel === i18n.t("likes_match_failed")')
+    await js('window.__state.failMatch = false')
+    await click('rowHeart(0)')
+    await wait('rowHeart(0).ariaPressed === "true"')
+    await click('rowHeart(1)')
+    await wait('rowHeart(1).ariaLabel === i18n.t("likes_unmatched")')
+    assert.ok(await js('rowHeart(1).ariaDisabled === "true" && rowHeart(0).getBoundingClientRect().left === rowHeart(1).getBoundingClientRect().left'))
+    await hover('input')
+    await wait('!document.querySelector("#view [role=tooltip]")')
+    await cap(wc, 'playlist-hearts')
+    await click('rowHeart(1)')
+    await wait('rowHeart(1).querySelector("[role=tooltip]")?.textContent === i18n.t("likes_unmatched")')
+    assert.deepEqual(likeWrites, [])
+    await cap(wc, 'playlist-unmatched')
+    key('Escape')
+    await wait('!document.querySelector("#view [role=tooltip]")')
     await require('./song-table.cjs')({ js, wait, key, capture: cap, wc }, 'playlist')
     let detailCalls = await js('countReq("nplserver.kuwo.cn")')
     await js('window.__state.detailVersion = 2')
