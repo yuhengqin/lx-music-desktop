@@ -475,6 +475,7 @@ export default {
               total: item.songnum,
               // time: item.publish_time,
               img: item.pic,
+              imgFallback: item.hts_pic,
               desc: decodeName(item.intro),
               source: 'kw',
             }

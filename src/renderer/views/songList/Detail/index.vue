@@ -1,9 +1,7 @@
 <template>
   <div :class="$style.container">
     <div :class="$style.songListHeader">
-      <div :class="$style.songListHeaderLeft" :style="{ backgroundImage: 'url('+(picUrl || listDetailInfo.info.img)+')' }">
-        <!-- <span v-if="listDetailInfo.info.play_count" :class="$style.playNum">{{ listDetailInfo.info.play_count }}</span> -->
-      </div>
+      <SongListCover :key="source + ':' + id" :src="picUrl" :fallback="detailCover" />
       <div :class="$style.songListHeaderMiddle">
         <h3>{{ listDetailInfo.info.name }}</h3>
         <p>{{ listDetailInfo.info.desc }}</p>
@@ -61,6 +59,7 @@ import { useRoute, useRouter } from '@common/utils/vueRouter'
 import { addSongListDetail, playSongListDetail } from './action'
 import useList from './useList'
 import useKeyBack from './useKeyBack'
+import SongListCover from '../SongListCover.vue'
 
 
 const verifyQueryParams = function(to: any, from: any, next: (route?: { path: string, query?: any }) => void) {
@@ -79,7 +78,7 @@ const verifyQueryParams = function(to: any, from: any, next: (route?: { path: st
 
 
 export default {
-  components: { RefreshNotice },
+  components: { RefreshNotice, SongListCover },
   beforeRouteEnter: verifyQueryParams,
   beforeRouteUpdate: verifyQueryParams,
   setup() {
@@ -115,6 +114,9 @@ export default {
       return Number.isFinite(value) && value > 0 ? value : 1
     })
     const picUrl = computed(() => typeof route.query.picUrl === 'string' ? route.query.picUrl : '')
+    const detailCover = computed(() => listDetailInfo.source === source.value && listDetailInfo.id === id.value
+      ? listDetailInfo.info.img
+      : undefined)
     const forceRefresh = computed(() => route.query.refresh === 'true')
 
     const togglePage = (page: number) => {
@@ -141,6 +143,7 @@ export default {
       id,
       page,
       picUrl,
+      detailCover,
       refresh,
       listDetailInfo,
       listRef,
@@ -178,30 +181,6 @@ export default {
   gap: 16px;
   padding: 0 var(--page-inset);
   margin-bottom: 16px;
-}
-.songListHeaderLeft {
-  flex: none;
-  width: var(--playlist-cover);
-  height: var(--playlist-cover);
-  position: relative;
-  overflow: hidden;
-  border-radius: 6px;
-  background-position: center;
-  background-size: cover;
-  opacity: .9;
-  box-shadow: 0 0 2px 0 rgba(0,0,0,.2);
-}
-.playNum {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  padding: 4px;
-  background-color: rgba(0, 0, 0, 0.4);
-  color: #fff;
-  font-size: 12px;
-  text-align: right;
-  .mixin-ellipsis-1();
 }
 
 .songListHeaderMiddle {

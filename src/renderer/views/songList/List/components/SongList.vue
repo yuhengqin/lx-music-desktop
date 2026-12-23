@@ -2,10 +2,8 @@
   <div :class="$style.container">
     <div v-show="!props.listInfo.noItemLabel" ref="dom_list_ref" :class="$style.listContent" class="scroll">
       <ul>
-        <li v-for="item in props.listInfo.list" :key="item.id" :class="$style.item" @click="toDetail(item)">
-          <div :class="$style.image">
-            <img :class="$style.img" loading="lazy" decoding="async" :src="item.img">
-          </div>
+        <li v-for="item in props.listInfo.list" :key="item.source + ':' + item.id" :class="$style.item" @click="toDetail(item)">
+          <SongListCover :src="item.img" :fallback="item.imgFallback" />
           <div :class="$style.desc">
             <h4>{{ item.name }}</h4>
             <div>
@@ -36,6 +34,8 @@
 import { ref } from '@common/utils/vueTools'
 import type { ListInfo, ListInfoItem } from '@renderer/store/songList/state'
 import { useRouter } from '@common/utils/vueRouter'
+import { songListCoverUrl } from '@renderer/utils/songListCover'
+import SongListCover from '../../SongListCover.vue'
 
 
 const props = withDefaults(defineProps<{
@@ -62,7 +62,7 @@ const toDetail = (info: ListInfoItem) => {
     query: {
       source: info.source,
       id: info.id,
-      picUrl: info.img,
+      picUrl: songListCoverUrl(info.img) ?? songListCoverUrl(info.imgFallback),
     },
   })
 }
@@ -122,25 +122,6 @@ defineExpose({
   &:hover {
     opacity: .7;
   }
-}
-.image {
-  flex: none;
-  width: var(--playlist-cover);
-  align-self: flex-start;
-  display: flex;
-  background-position: center;
-  background-size: cover;
-  border-radius: 6px;
-  overflow: hidden;
-  opacity: .9;
-  aspect-ratio: 1 / 1;
-
-  box-shadow: 0 0 2px 0 rgba(0,0,0,.2);
-}
-.img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .desc {

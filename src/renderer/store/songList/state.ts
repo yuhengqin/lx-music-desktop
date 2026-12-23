@@ -46,6 +46,7 @@ export interface ListInfoItem {
   name: string
   time?: string
   img: string
+  imgFallback?: string
   // grade: basic.favorcnt / 10,
   desc: string | null
   source: LX.OnlineSource

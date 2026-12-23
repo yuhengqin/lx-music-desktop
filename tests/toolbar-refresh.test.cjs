@@ -206,6 +206,15 @@ for (const [name, provider, load, state, result] of [
   })
 }
 
+test('歌单封面拒绝页面相对地址，补全协议和酷狗缩略图尺寸', () => {
+  const { songListCoverUrl } = require('@renderer/utils/songListCover')
+  for (const invalid of ['?n=1', '', null, undefined, 'file:///x', 'https://', '/image.jpg', 'javascript:void(0)']) {
+    assert.equal(songListCoverUrl(invalid), undefined)
+  }
+  assert.equal(songListCoverUrl(' //img1.kuwo.cn/pic.jpg?n=1 '), 'https://img1.kuwo.cn/pic.jpg?n=1')
+  assert.equal(songListCoverUrl('http://imge.kugou.com/soft/collection/{size}/1.jpg'), 'http://imge.kugou.com/soft/collection/240/1.jpg')
+})
+
 test('歌单保留用于排序的精确播放量，缺失或无效数据不计为零次播放', () => {
   const { playlistPlayCount } = require('@renderer/utils/musicSdk/utils')
   assert.equal(playlistPlayCount('593433').playCount, 593433)

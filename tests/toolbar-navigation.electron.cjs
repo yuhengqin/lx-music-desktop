@@ -72,7 +72,8 @@ if (!process.versions.electron) {
                   intro: '测试',
                   songnum: 2,
                   playcnt: 3,
-                  pic: '',
+                  pic: i === 0 ? '?n=1' : i === 1 ? 'https://cover.invalid/main.jpg' : '',
+                  hts_pic: i === 1 ? 'https://cover.invalid/backup.jpg' : '?n=1',
                 })),
               })
             }
@@ -131,7 +132,7 @@ if (!process.versions.electron) {
             data = {
               result: 'ok',
               title: `测试详情 v${state.detailVersion}`,
-              pic: '',
+              pic: '?n=1',
               info: state.detailVersion === 1 ? '歌单简介。'.repeat(200) : '简介',
               uname: '作者',
               musiclist: [detailSong(1), detailSong(2)],
@@ -217,8 +218,12 @@ if (!process.versions.electron) {
   })
   const on = ipcMain.on.bind(ipcMain)
   ipcMain.on = (name, fn) => name === 'winMain_update_check' ? ipcMain : on(name, fn)
+  const coverRequests = []
   app.on('web-contents-created', (_, wc) => {
-    wc.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, done) => done({ cancel: true }))
+    wc.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (request, done) => {
+      if (request.url.startsWith('https://cover.invalid/')) coverRequests.push(request.url)
+      done({ cancel: true })
+    })
     wc.on('did-finish-load', () => {
       if (!wc.getURL().includes('/index.html')) return
       wc.setBackgroundThrottling(false)
@@ -422,10 +427,17 @@ if (!process.versions.electron) {
     await wait('query().get("text") === "词A" && text().includes("词A的歌 v1")')
     await click('document.querySelector("#view [role=tab][aria-label=歌单]")')
     await wait('query().get("type") === "songlist" && text().includes("测试歌单 v1")')
+    // 无效地址直接占位。主图、备用图依次失败后也要移除破图，不循环请求。
+    await wait('listScroll().querySelectorAll("li > div:first-child > svg").length === 15')
+    assert.deepEqual(coverRequests, ['https://cover.invalid/main.jpg', 'https://cover.invalid/backup.jpg'])
+    assert.equal(await js('!!listScroll().querySelector("img")'), false)
     await js('[...document.querySelectorAll("#view button")].find(b => b.innerText === "2").click()')
     await wait('query().get("page") === "2" && text().includes("测试歌单 v1")')
     await click('document.querySelector("#view h4")')
     await wait('location.hash.startsWith("#/songList/detail") && text().includes("测试详情 v1")')
+    assert.equal(await js('query().has("picUrl")'), false)
+    assert.ok(await js('!!document.querySelector("#view h3").parentElement.previousElementSibling.querySelector("svg")'))
+    assert.equal(await js('performance.getEntriesByType("resource").some(e => e.initiatorType === "img" && e.name.endsWith("?n=1"))'), false)
     const description = 'document.querySelector("#view h3").nextElementSibling'
     await wait(description + '.scrollHeight > ' + description + '.clientHeight')
     await hover(description)
