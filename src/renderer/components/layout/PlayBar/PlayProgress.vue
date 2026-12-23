@@ -1,6 +1,6 @@
 <template>
   <div ref="transport" :class="$style.transport" @mouseenter="enter" @mouseleave="leave">
-    <slot />
+    <slot :close-mini="closeMini" />
     <div
       v-if="mode === 'mini'" :class="$style.content" role="button" tabindex="0" :aria-expanded="visible"
       @click.stop="schedule(!visible)" @mouseenter="schedule(true)"
@@ -25,15 +25,14 @@
       </base-popup>
     </div>
     <div v-else :class="[$style.timeContent, mode === 'full' ? $style.full : $style.middle]">
-      <span>{{ nowPlayTimeStr }}</span>
-      <span v-if="mode === 'full'">/</span>
+      <span v-if="mode === 'middle'">{{ nowPlayTimeStr }}</span>
       <div :class="$style.track">
         <common-progress-bar
           v-if="!isShowPlayerDetail" :preview-anchor="transport" :class-name="$style.bar" :progress="progress"
           :handle-transition-end="handleTransitionEnd" :is-active-transition="isActiveTransition"
         />
       </div>
-      <span>{{ maxPlayTimeStr }}</span>
+      <span v-if="mode === 'middle'">{{ maxPlayTimeStr }}</span>
     </div>
   </div>
 </template>
@@ -59,9 +58,14 @@ const schedule = (show) => {
   if (visible.value === show) return
   timeout = setTimeout(() => {
     timeout = null
+    // 键盘打开的模式菜单保留焦点，鼠标路过时间时不能盖住菜单。
+    if (show && document.activeElement?.closest('[data-play-mode-menu]')) return
     visible.value = show
     if (show) visibleProgress.value = true
   }, 100)
+}
+const closeMini = () => {
+  schedule(false)
 }
 let overPlayer = false
 let overPreview = false
@@ -104,13 +108,22 @@ onBeforeUnmount(cancelTimer)
   white-space: nowrap;
 }
 
-.full .track {
+.full {
   position: absolute;
   left: 0;
   top: 0;
   width: 100%;
-  padding-bottom: 6px;
-  .bar { height: 3px; border-radius: 0; }
+  // 矮窗口中，歌名旁的按钮比封面更靠上。热区与轨道的悬停动画各自独立。
+  height: 10px;
+  align-items: flex-start;
+  .track { width: 100%; }
+  .bar {
+    height: 3px;
+    border-radius: 0;
+    transform-origin: top;
+    @media (prefers-reduced-motion: no-preference) { transition: transform .12s ease; }
+  }
+  &:hover .bar, &:active .bar { transform: scaleY(2); }
 }
 .middle {
   width: 100%;

@@ -1,7 +1,7 @@
 <template>
   <material-popup-btn ref="btn_ref" :class="$style.btnContent">
     <button
-      ref="trigger" :class="[$style.btn, { [$style.heart]: session }]" :aria-label="label" :data-tip="session ? label : undefined" :aria-expanded="!!btn_ref?.visible"
+      ref="trigger" :class="[$style.btn, { [$style.heart]: session }]" :aria-label="label" :aria-expanded="!!btn_ref?.visible"
       @keydown.enter.stop.prevent="open" @keydown.space.stop.prevent="open" @keydown.down.stop.prevent="open" @keydown.esc="hide"
     >
       <svg v-if="session" viewBox="0 0 24 24" width="100%" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
@@ -46,7 +46,7 @@
       </svg>
     </button>
     <template #content>
-      <div ref="popup" :class="$style.popup" @keydown.esc.stop.prevent="hide" @focusout="leave">
+      <div ref="popup" data-play-mode-menu :class="$style.popup" @keydown.esc.stop.prevent="hide" @focusout="leave">
         <div :class="$style.setting">
           <button :class="$style.btn" :aria-label="$t('player__play_toggle_mode_list_loop')" data-tip @click="toggleMode('listLoop')">
             <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 24 24" space="preserve">
@@ -74,7 +74,10 @@
             </svg>
           </button>
         </div>
-        <button v-if="session" :class="$style.entry" @click="exit">{{ $t('heart_exit') }}</button>
+        <template v-if="session">
+          <div :class="$style.remaining">{{ label }}</div>
+          <button :class="$style.entry" @click="exit">{{ $t('heart_exit') }}</button>
+        </template>
         <button v-else-if="preparing" :class="$style.entry" @click="exit">{{ $t('heart_cancel') }}</button>
         <button v-else :class="$style.entry" :aria-description="$t('heart_preference')" @click="start">
           <svg viewBox="0 0 24 24" width="18" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
@@ -182,6 +185,11 @@ const toggleMode = (mode) => {
   text-align: center;
   font-size: 13px;
   button:focus-visible { outline: 2px solid var(--color-primary); }
+}
+.remaining {
+  padding: 4px 0;
+  color: var(--color-caption);
+  font-variant-numeric: tabular-nums;
 }
 .entry {
   display: flex;

@@ -249,7 +249,7 @@ if (!process.versions.electron) {
       window.rowSong = i => row(i)?.querySelector('button[aria-pressed]')
       window.rowPlay = i => row(i)?.querySelector('button[aria-label="' + i18n.t('player__play') + '"]')
       window.visibleTip = () => document.querySelector('#play-queue [role=tooltip], body > [role=presentation]')?.textContent.trim() || ''
-      window.mode = () => document.querySelector('#player button[aria-expanded]')
+      window.mode = () => document.querySelector('#player button[aria-expanded]:not([data-queue-trigger])')
       window.detailMode = () => document.querySelector('#container > :not(#right) button[aria-expanded]')
       window.accountButton = () => document.querySelector('#toolbar button[aria-expanded], #toolbar button[aria-haspopup=dialog]')
       window.accountPanel = () => document.querySelector('#netease-account')
@@ -391,7 +391,15 @@ if (!process.versions.electron) {
       await js('findText("心动播放").click()')
       await wait('likesBtn()?.ariaPressed === "true" && songId() === "wy_1" && out.length')
       await hover('mode()')
-      await wait('visibleTip().includes("剩余") && visibleTip() === mode().ariaLabel')
+      await wait('mode().ariaExpanded === "true" && findText("退出心动模式")')
+      await delay(550)
+      assert.equal(await js('visibleTip()'), '')
+      assert.ok(await js(`(() => {
+        const exit = findText("退出心动模式")
+        const r = exit.getBoundingClientRect()
+        return mode().ariaLabel.includes("剩余") && exit.parentElement.innerText.includes(mode().ariaLabel) &&
+          exit.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+      })()`))
       await hover('queueButton()')
       await delay(550)
       assert.equal(await js('queueButton().ariaLabel'), '心动列表')
