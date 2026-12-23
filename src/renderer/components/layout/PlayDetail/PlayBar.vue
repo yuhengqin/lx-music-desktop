@@ -29,6 +29,15 @@ import MoreTools from './components/MoreTools.vue'
   color: var(--color-caption);
   line-height: 1.4;
   overflow-wrap: anywhere;
-  .mixin-ellipsis-2();
+  @media (width >= 1000px) { .mixin-ellipsis-2(); }
+  @media (width < 1000px) {
+    position: absolute;
+    top: 100%;
+    inset-inline: 0;
+    display: block;
+    line-height: 1.2;
+    text-align: center;
+    .mixin-ellipsis-1();
+  }
 }
 </style>

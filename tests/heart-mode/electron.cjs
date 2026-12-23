@@ -1178,6 +1178,18 @@ if (!process.versions.electron) {
     await js('document.querySelectorAll("#my-list .list-item")[2].click()')
     await command(0, '播放')
     await playing(1)
+    // 浏览长列表时查看歌词，收起后保持滚动位置并继续播放。
+    const scroll = 'document.querySelector("#my-list .list-item").closest(".scroll")'
+    await js(scroll + '.scrollTop = 2100')
+    await wait(scroll + '.scrollTop === 2100')
+    await js('clickKey("player__pic_tip")')
+    await wait('document.querySelector("[data-detail-controls]")')
+    keyboard('Escape')
+    await wait('!document.querySelector("[data-detail-controls]") && document.activeElement.matches("[data-detail-trigger]")')
+    assert.equal(await js(scroll + '.scrollTop'), 2100)
+    await playing(1)
+    await js(scroll + '.scrollTop = 0')
+    await wait('document.querySelector("#my-list .list-item").innerText.includes("Song 1")')
     for (const index of [3, 3, 5]) await command(index, '稍后播放')
     await openQueue()
     await wait('trackName(1) === "Song 4" && trackName(2) === "Song 4" && trackName(3) === "Song 6"')

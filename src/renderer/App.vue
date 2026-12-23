@@ -1,7 +1,7 @@
 <template>
   <div id="container" class="view-container">
-    <layout-aside id="left" />
-    <div id="right">
+    <layout-aside id="left" :inert="isShowPlayerDetail" />
+    <div id="right" :inert="isShowPlayerDetail">
       <layout-toolbar id="toolbar" />
       <layout-view id="view" />
       <layout-play-bar id="player" />
@@ -26,6 +26,7 @@ import { onBeforeUnmount, onMounted } from '@common/utils/vueTools'
 // import BubbleCursor from '@common/utils/effects/cursor-effects/bubbleCursor'
 // import '@common/utils/effects/snow.min'
 import useApp from '@renderer/core/useApp'
+import { isShowPlayerDetail } from '@renderer/store/player/state'
 import { restoreLikes, watchLikes } from '@renderer/store/heartMode/likes'
 
 useApp()

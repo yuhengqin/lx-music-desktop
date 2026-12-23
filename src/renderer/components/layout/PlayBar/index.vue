@@ -1,11 +1,11 @@
 <template>
   <div
-    :class="[$style.player, { [$style.detail]: detail }]" :data-progress="progressStyle" :inert="!detail && isShowPlayerDetail ? '' : undefined"
+    :class="[$style.player, { [$style.detail]: detail }]" :data-progress="progressStyle"
     @keydown.space.stop @keyup.space.stop @keydown.enter.stop @keyup.enter.stop
   >
     <div :class="$style.track">
       <template v-if="!detail">
-        <button type="button" :class="$style.picContent" :disabled="!playMusicInfo.musicInfo" :aria-label="$t('player__pic_tip')" @contextmenu="handleToMusicLocation" @click="showPlayerDetail">
+        <button type="button" data-detail-trigger :class="$style.picContent" :disabled="!playMusicInfo.musicInfo" :aria-label="$t('player__pic_tip')" @contextmenu="handleToMusicLocation" @click="showPlayerDetail">
           <img v-if="musicInfo.pic" :src="musicInfo.pic" alt="" decoding="async" @error="setMusicInfo({ pic: null })">
           <span v-else :class="$style.emptyPic">L<span>X</span></span>
           <span v-if="playMusicInfo.musicInfo" :class="$style.expand" aria-hidden="true">
@@ -24,6 +24,14 @@
           </div>
         </div>
       </template>
+      <button
+        v-else type="button" :class="$style.collapse" :aria-label="$t('player__hide_detail_tip')"
+        aria-keyshortcuts="Escape" @click="setShowPlayerDetail(false)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 4v6h6m-6 0 6-6M4 14h6v6m0-6-6 6" />
+        </svg>
+      </button>
       <div :class="$style.actions">
         <common-netease-like-btn :music="playMusicInfo.musicInfo" />
         <button v-if="musicInfo.id" type="button" :class="$style.tool" :aria-label="$t('list__collect')" @click="isShowAddMusicTo = true">
@@ -72,7 +80,7 @@ import { computed, ref } from '@common/utils/vueTools'
 import { useRouter } from '@common/utils/vueRouter'
 import { clipboardWriteText } from '@common/utils/electron'
 import { LIST_IDS } from '@common/constants'
-import { statusText, musicInfo, isPlay, isShowPlayerDetail, playInfo, playMusicInfo } from '@renderer/store/player/state'
+import { statusText, musicInfo, isPlay, playInfo, playMusicInfo } from '@renderer/store/player/state'
 import { playProgress } from '@renderer/store/player/playProgress'
 import { setMusicInfo, setShowPlayerDetail } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'

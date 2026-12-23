@@ -16,7 +16,7 @@
     </main>
     <main v-else class="scroll" :class="[$style.main, { 'select': selection }]">{{ message }}</main>
     <footer :class="[$style.footer, { [$style.choiceFooter]: alternateButtonText }]">
-      <Btn v-if="showCancel" ref="cancel" :class="$style.btn" @click="handleCancel">{{ cancelBtnText }}</Btn>
+      <Btn v-if="showCancel" ref="cancel" data-lx-dismiss :class="$style.btn" @click="handleCancel">{{ cancelBtnText }}</Btn>
       <Btn v-if="alternateButtonText" ref="alternate" :class="$style.btn" @click="handleAlternate">{{ alternateButtonText }}</Btn>
       <Btn ref="confirm" :class="$style.btn" :primary="!!alternateButtonText" @click="handleComfirm">{{ confirmBtnText }}</Btn>
     </footer>

@@ -66,8 +66,8 @@
             <div :class="$style.groupTitle">
               <span>{{ $t('theme_edit_modal__control_btn') }}</span>
               <div :class="$style.controlBtn">
-                <button type="button" :class="$style.hide">
-                  <svg :class="$style.controlBtnIcon" version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" width="80%" viewBox="0 0 30.727 30.727" space="preserve">
+                <button type="button" :class="$style.hide" :aria-label="$t('player__hide_detail_tip')" disabled>
+                  <svg width="100%" viewBox="0 0 30.727 30.727" aria-hidden="true">
                     <use xlink:href="#icon-window-hide" />
                   </svg>
                 </button>
@@ -708,10 +708,7 @@ export default {
   align-items: center;
   padding: 0 @control-btn-width;
   flex-direction: row-reverse;
-  transition: opacity @transition-normal;
-  opacity: .5;
   &:hover {
-    opacity: .8;
     .controlBtnIcon {
       opacity: 1;
     }
@@ -737,9 +734,13 @@ export default {
     }
 
     &.hide {
-      background-color: var(--color-btn-hide);
+      width: 18px;
+      height: 18px;
+      margin-left: 6px;
+      color: color-mix(in srgb, var(--color-font) 80%, var(--color-btn-hide));
+      cursor: default;
     }
-    &.min, &.fullscreenExit {
+    &.min {
       background-color: var(--color-btn-min);
     }
     // &.max {

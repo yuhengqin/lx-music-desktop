@@ -9,6 +9,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from '@common/utils/vueTools'
+import { usePopupEscape } from '@renderer/utils/compositions/usePopupEscape'
 
 const visible = ref(false)
 let keyboardOpen = false
@@ -51,6 +52,12 @@ const handlMsLeave = () => {
   }, 100) as unknown as number
 }
 
+const hide = () => {
+  if (timeout) clearTimeout(timeout)
+  visible.value = false
+}
+usePopupEscape(visible, hide)
+
 defineExpose({
   visible,
   show() {
@@ -58,10 +65,7 @@ defineExpose({
     if (timeout) clearTimeout(timeout)
     visible.value = true
   },
-  hide() {
-    if (timeout) clearTimeout(timeout)
-    visible.value = false
-  },
+  hide,
 })
 
 </script>

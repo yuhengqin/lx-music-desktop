@@ -2,7 +2,7 @@
   <material-popup-btn ref="btn_ref" :class="$style.btnContent">
     <button
       ref="trigger" :class="[$style.btn, { [$style.heart]: session }]" :aria-label="label" :aria-expanded="!!btn_ref?.visible"
-      @keydown.enter.stop.prevent="open" @keydown.space.stop.prevent="open" @keydown.down.stop.prevent="open" @keydown.esc="hide"
+      @keydown.enter.stop.prevent="open" @keydown.space.stop.prevent="open" @keydown.down.stop.prevent="open" @keydown.esc="escape"
     >
       <svg v-if="session" viewBox="0 0 24 24" width="100%" aria-hidden="true"><use xlink:href="#icon-heart-mode" /></svg>
       <svg
@@ -113,6 +113,12 @@ const open = () => {
 const hide = () => {
   btn_ref.value.hide()
   trigger.value.focus()
+}
+const escape = event => {
+  if (!btn_ref.value.visible) return
+  event.stopPropagation()
+  event.preventDefault()
+  hide()
 }
 const leave = event => {
   if (event.relatedTarget && !popup.value.contains(event.relatedTarget)) btn_ref.value.hide()

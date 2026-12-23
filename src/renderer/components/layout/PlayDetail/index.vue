@@ -1,11 +1,10 @@
 <template lang="pug">
-transition(enter-active-class="animated slideInRight" leave-active-class="animated slideOutDown" @after-enter="handleAfterEnter" @after-leave="handleAfterLeave")
+transition(enter-active-class="animated-fast slideInUp" leave-active-class="animated-fast slideOutDown" @after-enter="handleAfterEnter" @after-leave="handleAfterLeave")
   div(v-if="isShowPlayerDetail" :class="[$style.container, { fullscreen: isFullscreen }]" @contextmenu="handleContextMenu")
     div(:class="$style.bg")
     //- div(:class="$style.bg" :style="bgStyle")
     //- div(:class="$style.bg2")
-    ControlBtnsLeftHeader(v-if="appSetting['common.controlBtnPosition'] == 'left'")
-    ControlBtnsRightHeader(v-else)
+    DetailHeader
     div(:class="[$style.main, {[$style.showComment]: isShowPlayComment}]")
       div.left(:class="$style.left")
         //- div(:class="$style.info")
@@ -43,17 +42,14 @@ import {
 import LyricPlayer from './LyricPlayer.vue'
 import PlayBar from './PlayBar.vue'
 import MusicComment from './components/MusicComment/index.vue'
-import ControlBtnsLeftHeader from './ControlBtnsLeftHeader.vue'
-import ControlBtnsRightHeader from './ControlBtnsRightHeader.vue'
+import DetailHeader from './DetailHeader.vue'
 import { registerAutoHideMounse, unregisterAutoHideMounse } from './autoHideMounse'
 import { appSetting } from '@renderer/store/setting'
-import { closeWindow, maxWindow, minWindow } from '@renderer/utils/ipc'
 
 export default {
   name: 'CorePlayDetail',
   components: {
-    ControlBtnsLeftHeader,
-    ControlBtnsRightHeader,
+    DetailHeader,
     LyricPlayer,
     PlayBar,
     MusicComment,
@@ -61,18 +57,15 @@ export default {
   setup() {
     const visibled = ref(false)
 
-    let clickTime = 0
+    let clickTime = -Infinity
 
-    const hide = () => {
-      setShowPlayerDetail(false)
-    }
     const handleContextMenu = () => {
       if (window.performance.now() - clickTime > 400) {
         clickTime = window.performance.now()
         return
       }
-      clickTime = 0
-      hide()
+      clickTime = -Infinity
+      setShowPlayerDetail(false)
     }
 
     const hideComment = () => {
@@ -86,11 +79,15 @@ export default {
     }
 
     const handleAfterLeave = () => {
+      clickTime = -Infinity
       setShowPlayLrcSelectContentLrc(false)
-      hideComment(false)
+      hideComment()
       visibled.value = false
 
       unregisterAutoHideMounse()
+      if (!isShowPlayerDetail.value && document.activeElement === document.body) {
+        document.querySelector('#player [data-detail-trigger]')?.focus({ preventScroll: true })
+      }
     }
 
     watch(isFullscreen, fullscreen => {
@@ -105,22 +102,12 @@ export default {
       isShowPlayerDetail,
       isShowPlayComment,
       musicInfo,
-      hide,
       handleContextMenu,
       hideComment,
       handleAfterEnter,
       handleAfterLeave,
       visibled,
       isFullscreen,
-      min() {
-        minWindow()
-      },
-      max() {
-        maxWindow()
-      },
-      close() {
-        closeWindow()
-      },
     }
   },
 }
@@ -140,13 +127,16 @@ export default {
   left: 0;
   background-color: var(--color-content-background);
   z-index: 10;
-  // -webkit-app-region: drag;
   overflow: hidden;
   border-radius: @radius-border;
   color: var(--color-font);
   // border-left: 12px solid var(--color-primary-alpha-900);
   -webkit-app-region: no-drag;
   contain: strict;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none !important;
+  }
 
   box-sizing: border-box;
 

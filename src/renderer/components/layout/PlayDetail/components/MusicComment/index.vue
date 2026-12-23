@@ -1,5 +1,5 @@
 <template lang="pug">
-div.comment(ref="dom_container" :class="$style.comment")
+div.comment(ref="dom_container" :class="$style.comment" :inert="!show")
   div(:class="$style.commentHeader")
     h3 {{ $t('comment__title', { name: currentMusicInfo.name }) }}
     div(:class="$style.commentHeaderBtns")

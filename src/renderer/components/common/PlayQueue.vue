@@ -2,7 +2,7 @@
   <transition :enter-from-class="$style.hidden" :leave-to-class="$style.hidden">
     <section
       v-if="queueOpen" id="play-queue" ref="panel" ignore-tip :aria-label="title" :class="[$style.panel, { [$style.detail]: isShowPlayerDetail }]"
-      @keydown.stop="hideTip" @keyup.stop @contextmenu.prevent="hideTip"
+      @keydown="handlePanelKeyDown" @keyup.stop @contextmenu.prevent="hideTip"
       @mousemove="hoverTip" @mouseleave="hideTip" @pointerdown.capture="hideTip" @click.capture="hideTip"
     >
       <header>
@@ -344,11 +344,17 @@ const outside = event => {
   if (panel.value?.contains(event.target) || event.target.closest('#player, [data-detail-controls], [data-lx-modal], #root > [aria-hidden="false"]')) return
   queueOpen.value = false
 }
+const handlePanelKeyDown = event => {
+  // 捕获阶段让给上层浮窗的 Esc 仍需冒泡到详情页，即使焦点留在队列。
+  if (event.key === 'Escape' && isShowPlayerDetail.value) return
+  event.stopPropagation()
+  hideTip()
+}
 const escape = event => {
   if (event.key !== 'Escape') return
   const top = [...document.querySelectorAll('#root > [data-lx-modal]')].at(-1)
   if (top) {
-    if (top.querySelector('[role=dialog]')) return
+    if (isShowPlayerDetail.value || top.querySelector('[role=dialog]')) return
     event.stopImmediatePropagation()
     if (add.value || download.value) top.querySelector('header button')?.click()
     else if (confirming.value) top.querySelector('footer button')?.click()

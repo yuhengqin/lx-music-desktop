@@ -1,6 +1,6 @@
 <template>
   <teleport to="#root">
-    <div ref="dom_menu" :class="$style.container" :style="menuStyles" :aria-hidden="!modelValue">
+    <div ref="dom_menu" :inert="!modelValue" :class="$style.container" :style="menuStyles" :aria-hidden="!modelValue">
       <!-- <div :class="$style.group">
       <div :class="$style.title">{{ $t('lyric_menu__align') }}</div>
       <div :class="$style.subGroup">
@@ -47,6 +47,7 @@
 <script>
 import { computed, ref, watch } from '@common/utils/vueTools'
 import useMenuLocation from '@renderer/utils/compositions/useMenuLocation'
+import { usePopupEscape } from '@renderer/utils/compositions/usePopupEscape'
 import { debounce } from '@common/utils/common'
 import { saveLyricEdited, removeLyricEdited } from '@renderer/utils/ipc'
 import { appSetting, setPlayDetailLyricFont, setPlayDetailLyricAlign } from '@renderer/store/setting'
@@ -100,6 +101,8 @@ export default {
     const onHide = () => {
       emit('update:modelValue', false)
     }
+
+    usePopupEscape(visible, onHide)
 
     const setFontAlign = val => {
       if (appSetting['playDetail.style.align'] == val) return

@@ -29,12 +29,28 @@ import { openUrl } from '@common/utils/electron'
 import { HOTKEY_COMMON } from '@common/hotKey'
 import { applyTheme, getThemes } from '@renderer/store/utils'
 import { clearDownKeys } from '@renderer/event'
+import { isShowPlayerDetail, isShowPlayComment } from '@renderer/store/player/state'
+import { setShowPlayerDetail, setShowPlayComment } from '@renderer/store/player/action'
+import { closeLastPopup } from '@renderer/utils/compositions/usePopupEscape'
 
 const handle_key_down = ({ event, type, key }: LX.KeyDownEevent) => {
   // console.log(key)
   if (key != 'escape' || !event || event.repeat || type == 'up' || event.isComposing || window.lx.isEditingHotKey || (event.target as HTMLElement)?.classList.contains('ignore-esc') || event.lx_handled) return
   if ((event.target as HTMLElement).tagName != 'INPUT') {
-    if (isFullscreen.value) {
+    if (isShowPlayerDetail.value) {
+      if (event.defaultPrevented) return
+      event.lx_handled = true
+      event.preventDefault()
+      const modal = [...document.querySelectorAll('#root > [data-lx-modal]')].at(-1)
+      if (modal) {
+        // 只触发弹窗自己的关闭操作，不替用户确认未完成的选择。
+        modal.querySelector<HTMLButtonElement>('[data-lx-dismiss]')?.click()
+        return
+      }
+      if (closeLastPopup()) return
+      if (isShowPlayComment.value) setShowPlayComment(false)
+      else setShowPlayerDetail(false)
+    } else if (isFullscreen.value) {
       event.lx_handled = true
       setFullScreen(false)
     }

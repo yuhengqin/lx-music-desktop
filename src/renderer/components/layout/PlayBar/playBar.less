@@ -30,9 +30,20 @@
     --playback-control-size: 32px;
     flex: none;
     height: var(--detail-player-height);
-    padding: 0 clamp(24px, var(--page-inset), 30px);
     &:before { display: none; }
     .actions { margin: 0; gap: 8px; flex: 0 1 auto; min-width: 0; }
+    // 详情页铺满窗口，给普通播放栏左侧的导航栏留出同样的宽度。
+    .track::before { content: ''; flex: 0 0 var(--rail-size); }
+    @media (width < 1000px) {
+      .track {
+        --playback-control-size: 28px;
+        position: relative;
+        padding-right: 0;
+        &::before { flex-shrink: 1; }
+      }
+      .actions { gap: 2px; flex: none; }
+      .collapse { height: 32px; }
+    }
   }
 }
 
@@ -43,12 +54,25 @@
   padding-right: 12px;
 }
 
-.picContent, .title, .playBtn, .tool {
+.picContent, .collapse, .title, .playBtn, .tool {
   border: none;
   padding: 0;
   background: transparent;
   cursor: pointer;
   &:disabled { cursor: default; }
+}
+
+.collapse {
+  flex: 0 0 var(--player-cover);
+  height: 40px;
+  max-height: calc(var(--detail-player-height) - 2 * var(--seek-height) - 4px);
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--color-control);
+  svg { width: 22px; height: 22px; }
+  &:hover { color: var(--color-accent-text); background: var(--color-primary-alpha-900); }
+  &:active { background: var(--color-primary-alpha-800); }
 }
 
 .picContent {
@@ -212,6 +236,5 @@
 }
 
 @media (width < 828px) {
-  .player.detail { padding: 0 var(--page-inset); }
   .playBtnContent { gap: 4px; }
 }

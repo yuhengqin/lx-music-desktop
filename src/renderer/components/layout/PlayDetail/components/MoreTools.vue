@@ -58,6 +58,7 @@
 <script setup>
 import { nextTick, ref } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
+import { usePopupEscape } from '@renderer/utils/compositions/usePopupEscape'
 import { dialog } from '@renderer/plugins/Dialog'
 import { setMediaDeviceId } from '@renderer/plugins/player'
 import { isShowLrcSelectContent } from '@renderer/store/player/state'
@@ -81,6 +82,7 @@ const close = () => {
   visible.value = false
   trigger.value.focus({ preventScroll: true })
 }
+usePopupEscape(visible, close)
 const escape = event => {
   if (!visible.value) return
   event.stopPropagation()
