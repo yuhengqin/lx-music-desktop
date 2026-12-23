@@ -33,14 +33,15 @@ const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.Sour
       const isLegacy = await isLegacySourceList(id)
       if (!isCurrent()) return
       const t = window.i18n.t.bind(window.i18n)
+      const prefix = sourceListId.startsWith('board__') ? 'leaderboard' : 'lists'
       const choice = await dialog.choose({
-        dialogLabel: t('lists__sync_confirm_tip', { name: targetListInfo.name }),
-        message: isLegacy ? t('lists__sync_first_merge_tip') : '',
+        dialogLabel: t(`${prefix}__sync_confirm_tip`, { name: targetListInfo.name }),
+        message: isLegacy ? t(`${prefix}__sync_first_merge_tip`) : '',
         cancelButtonText: t('lists__sync_cancel'),
         alternateButtonText: t('lists__sync_overwrite'),
-        alternateDescription: t('lists__sync_overwrite_tip'),
+        alternateDescription: t(`${prefix}__sync_overwrite_tip`),
         confirmButtonText: t('lists__sync_merge'),
-        confirmDescription: t('lists__sync_merge_tip'),
+        confirmDescription: t(`${prefix}__sync_merge_tip`),
       })
       if (choice !== true && choice !== 'alternate') return
       mode = choice === 'alternate' ? 'overwrite' : 'merge'

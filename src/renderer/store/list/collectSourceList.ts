@@ -1,4 +1,4 @@
-import { reactive } from '@common/utils/vueTools'
+import { computed, reactive } from '@common/utils/vueTools'
 import { dialog } from '@renderer/plugins/Dialog'
 import { createUserList, getUserLists } from './action'
 import { userLists } from './state'
@@ -6,14 +6,32 @@ import syncSourceList, { isCollectionIncomplete, promptSyncSourceList } from './
 
 const collectingLists = reactive(new Set<string>())
 
-const getSourceKey = (source: LX.OnlineSource, sourceListId: string) => `${source}__${sourceListId}`
+// 酷我浏览页的 digest-8 和搜索页的纯数字都指向普通歌单。专辑、榜单等保留各自的前缀。
+const getSourceKey = (source: LX.OnlineSource, sourceListId: string) => {
+  const id = source === 'kw' ? sourceListId.replace(/^digest-8__(?=\d+$)/, '') : sourceListId
+  return `${source}__${id}`
+}
 
 export const isCollectingSourceList = (source: LX.OnlineSource, sourceListId: string) => {
   return collectingLists.has(getSourceKey(source, sourceListId))
 }
 
+// 卡片和榜单目录共用索引。旧版可能分别收藏过两种格式，优先更新原始 ID 完全匹配的那份。
+const sourceLists = computed(() => {
+  const index = new Map<string, LX.List.UserListInfo>()
+  for (const list of userLists) {
+    if (!list.source || !list.sourceListId) continue
+    const key = `${list.source}__${list.sourceListId}`
+    if (!index.has(key)) index.set(key, list)
+  }
+  return index
+})
+
 const findSourceList = (source: LX.OnlineSource, sourceListId: string) => {
-  return userLists.find(list => list.source === source && list.sourceListId === sourceListId)
+  const exact = sourceLists.value.get(`${source}__${sourceListId}`)
+  if (exact || source !== 'kw') return exact
+  if (/^\d+$/.test(sourceListId)) return sourceLists.value.get(`kw__digest-8__${sourceListId}`)
+  return sourceLists.value.get(getSourceKey(source, sourceListId))
 }
 
 export const findCollectedSourceList = (source: LX.OnlineSource, sourceListId: string) => {

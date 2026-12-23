@@ -5,17 +5,17 @@
       <button type="button" @click="retryLoad">{{ $t('retry') }}</button>
     </li>
     <li
-      v-for="(item, index) in list"
-      :key="item.id" :class="[$style.listsItem, { [$style.active]: item.id == boardId }, { [$style.clicked]: rightClickItemIndex == index }]"
-      :aria-label="item.name" @click="handleToggleList(item.id)" @contextmenu="handleRigthClick($event, index)"
+      v-for="item in list"
+      :key="item.id" :class="[$style.listsItem, { [$style.active]: item.id == boardId }, { [$style.clicked]: menuBoard === item }]"
+      :aria-label="item.name" :aria-current="item.id === boardId ? 'page' : undefined"
+      @click="handleToggleList(item.id)" @contextmenu.prevent="showMenu($event, item)"
     >
-      <span :class="$style.listsLabel">
-        {{ item.name }}
-      </span>
+      <span :class="$style.listsLabel">{{ item.name }}</span>
+      <CollectionMark :source="source" :source-list-id="getBoardListId(item.id)" />
     </li>
   </ul>
   <base-menu
-    v-model="isShowMenu"
+    v-model="isShowMenu" keyboard
     :menus="menus"
     :xy="menuLocation"
     item-name="name"
@@ -25,9 +25,11 @@
 
 <script>
 import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
-import { nextTick, onBeforeUnmount, watch, shallowReactive, ref } from '@common/utils/vueTools'
+import { computed, nextTick, onBeforeUnmount, watch, ref } from '@common/utils/vueTools'
 import { clearListDetail, getBoardsList, setBoard } from '@renderer/store/leaderboard/action'
 import { boardListLoading, boards, listDetailInfo } from '@renderer/store/leaderboard/state'
+import CollectionMark from '@renderer/components/common/CollectionMark.vue'
+import { getBoardListId } from '../action'
 import useMenu from './useMenu'
 import { useRouter, useRoute } from '@common/utils/vueRouter'
 
@@ -46,15 +48,14 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['show-menu'])
+const emit = defineEmits(['show-menu', 'collect'])
 
 const router = useRouter()
 const route = useRoute()
 const dom_lists_list = ref(null)
 let pendingScroll = useSearchReturn(() => dom_lists_list.value?.scrollTop ?? 0)
 
-const list = shallowReactive([])
-const rightClickItemIndex = ref(-1)
+const list = computed(() => boards[props.source]?.list ?? [])
 const loadError = ref(false)
 const reloadToken = ref(0)
 let loadId = 0
@@ -72,25 +73,7 @@ const handleToggleList = (id) => {
   })
 }
 
-const {
-  menus,
-  menuLocation,
-  isShowMenu,
-  showMenu,
-  menuClick,
-} = useMenu({ emit, list })
-
-const handleRigthClick = (event, index) => {
-  rightClickItemIndex.value = index
-  showMenu(event, index)
-}
-const handleMenuClick = (action) => {
-  if (rightClickItemIndex.value < 0) return
-  let index = rightClickItemIndex.value
-  rightClickItemIndex.value = -1
-  menuClick(action, index, props.source)
-}
-
+const { menus, menuLocation, menuBoard, isShowMenu, showMenu, hideMenu, handleMenuClick } = useMenu({ emit, list, props })
 
 const retryLoad = () => { reloadToken.value++ }
 
@@ -111,7 +94,6 @@ watch([() => props.source, reloadToken], async([source]) => {
       if (current === loadId) {
         boardListLoading.value = false
         loadError.value = true
-        list.splice(0, list.length)
         // 榜单目录不可用时不能继续显示上一平台的榜目录或歌曲。
         if (!props.boardId) {
           clearListDetail()
@@ -124,7 +106,6 @@ watch([() => props.source, reloadToken], async([source]) => {
     setBoard(boardList, source)
   }
   boardListLoading.value = false
-  list.splice(0, list.length, ...boardList.list)
   const hasBoard = boardList.list.some(item => item.id === props.boardId)
   if (!hasBoard && boardList.list.length) {
     // 当前榜单缺失或失效时回到该来源的第一个榜单，保持页码的意义。
@@ -146,17 +127,12 @@ watch([() => props.source, reloadToken], async([source]) => {
   immediate: true,
 })
 
-watch(() => boards[props.source], boardList => {
-  if (!boardList) return
-  list.splice(0, list.length, ...boardList.list)
-})
-
 onBeforeUnmount(() => {
   loadId++
   boardListLoading.value = false
 })
 
-defineExpose({ hideMenu: handleMenuClick })
+defineExpose({ hideMenu })
 
 </script>
 
@@ -172,6 +148,10 @@ defineExpose({ hideMenu: handleMenuClick })
 }
 .listsItem {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
   transition: .3s ease;
   transition-property: color, background-color;
   background-color: transparent;
@@ -241,9 +221,8 @@ defineExpose({ hideMenu: handleMenuClick })
   }
 }
 .listsLabel {
-  display: block;
-  height: 100%;
-  padding: 0 12px;
+  flex: auto;
+  min-width: 0;
   font-size: 14px;
   line-height: 40px;
   .mixin-ellipsis-1();

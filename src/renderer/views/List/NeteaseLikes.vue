@@ -2,13 +2,7 @@
   <section :class="$style.likes" :aria-label="$t('likes_title')" :aria-busy="loadingLikes || !!savingLike">
     <header :class="$style.header" @keydown.space.stop @keyup.space.stop @keydown.enter.stop>
       <h2>{{ $t('likes_title') }}<span v-if="likedIds"> · {{ likedIds.size }}</span></h2>
-      <template v-if="account.ready">
-        <base-btn primary :disabled="!likedSongs?.length" @click="play(0)">
-          <svg aria-hidden="true" viewBox="0 0 1024 1024"><use xlink:href="#icon-play" /></svg>
-          {{ $t('list__play_all') }}
-        </base-btn>
-        <base-btn :disabled="!likedSongs?.length || preparing" @click="startHeart(null)">{{ $t('heart_play') }}</base-btn>
-      </template>
+      <ListActions v-if="account.ready" heart :disabled="!likedSongs?.length" @play="play(0)" @heart="startHeart(null)" />
       <base-btn v-else-if="cachedLikes || account.persistent || account.nickname != null || accountError === 'network'" :disabled="offline || accountBusy" @click="checkAccount(true)">
         {{ $t('heart_refresh') }}
       </base-btn>
@@ -28,7 +22,7 @@ import { LIST_IDS } from '@common/constants'
 import { useI18n } from '@renderer/plugins/i18n'
 import { account, accountBusy, accountError, checkAccount, openLogin } from '@renderer/store/heartMode/account'
 import { cachedLikes, likedIds, likedSongs, likesError, LIKES_VIEW, loadingLikes, loadLikes, offline, savingLike, viewingLikes } from '@renderer/store/heartMode/likes'
-import { preparing } from '@renderer/store/heartMode/state'
+import ListActions from '@renderer/components/common/ListActions.vue'
 import { startHeart } from '@renderer/core/player/heartMode'
 import { playList } from '@renderer/core/player/action'
 import { setTempList } from '@renderer/store/list/action'
@@ -95,13 +89,6 @@ const play = async index => {
     font-weight: 600;
     color: var(--color-song-title);
     span { font-size: @font-secondary; font-weight: 400; color: var(--color-caption); }
-  }
-  button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    svg { width: 14px; height: 14px; }
-    &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
   }
 }
 .status {

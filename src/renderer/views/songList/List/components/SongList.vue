@@ -13,6 +13,7 @@
                 <span v-if="item.total != null"><svg-icon name="music" />{{ item.total }}</span>
                 <span v-if="item.play_count != null"><svg-icon name="headphones" />{{ item.play_count }}</span>
                 <span v-if="visibleSource">{{ item.source }}</span>
+                <CollectionMark :source="item.source" :source-list-id="item.id" show-label />
               </div>
             </div>
           </div>
@@ -35,6 +36,7 @@ import { ref } from '@common/utils/vueTools'
 import type { ListInfo, ListInfoItem } from '@renderer/store/songList/state'
 import { useRouter } from '@common/utils/vueRouter'
 import { songListCoverUrl } from '@renderer/utils/songListCover'
+import CollectionMark from '@renderer/components/common/CollectionMark.vue'
 import SongListCover from '../../SongListCover.vue'
 
 
@@ -140,7 +142,8 @@ defineExpose({
 .songlist_info {
   display: flex;
   flex-flow: row wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 4px 8px;
   margin-top: 4px;
   font-size: 12px;
   text-align: justify;

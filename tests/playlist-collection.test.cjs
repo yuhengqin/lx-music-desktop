@@ -5,7 +5,7 @@ const { hasSourceListSnapshot, mergeSourceList } = require('@common/utils/listSy
 
 const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
 const toMD5 = value => createHash('md5').update(value).digest('hex')
-const userLists = []
+const userLists = require('vue').reactive([])
 const songsByList = new Map()
 const snapshots = new Map()
 const confirms = []
@@ -22,10 +22,11 @@ const dialog = async message => { alerts.push(message) }
 dialog.choose = async ({ dialogLabel, message, alternateButtonText, confirmButtonText, alternateDescription, confirmDescription }) => {
   assert.equal(alternateButtonText, 'lists__sync_overwrite')
   assert.equal(confirmButtonText, 'lists__sync_merge')
-  assert.equal(alternateDescription, 'lists__sync_overwrite_tip')
-  assert.equal(confirmDescription, 'lists__sync_merge_tip')
+  const prefix = dialogLabel.startsWith('leaderboard__') ? 'leaderboard' : 'lists'
+  assert.equal(alternateDescription, `${prefix}__sync_overwrite_tip`)
+  assert.equal(confirmDescription, `${prefix}__sync_merge_tip`)
   confirms.push(dialogLabel)
-  firstMergeTips.push(message.includes('lists__sync_first_merge_tip'))
+  firstMergeTips.push(message.includes(`${prefix}__sync_first_merge_tip`))
   return confirmUpdate
 }
 global.window = { i18n: { t: (key, params) => params ? `${key}:${params.name}` : key } }
@@ -160,6 +161,28 @@ test('按来源和原始歌单 ID 匹配，兼容旧版本的本地 ID', async (
   assert.equal(userLists.at(-1).source, 'wy')
 })
 
+test('酷我普通歌单的浏览和搜索编号共用收藏状态，专辑、其他列表和平台独立', async () => {
+  const first = collect('digest-8__42', 'kw', '浏览歌单')
+  assert.equal(isCollectingSourceList('kw', '42'), true)
+  const [created, duplicate] = await Promise.all([first, collect('42', 'kw', '搜索歌单')])
+  assert.equal(duplicate, undefined)
+  assert.equal(findCollectedSourceList('kw', '42'), created)
+  assert.equal(findCollectedSourceList('kw', 'digest-5__42'), undefined)
+  assert.equal(findCollectedSourceList('kw', 'digest-13__42'), undefined)
+  assert.equal(findCollectedSourceList('wy', '42'), undefined)
+  await collect('42', 'kw', '搜索歌单')
+  assert.deepEqual(confirms, ['lists__sync_confirm_tip:浏览歌单'])
+  assert.equal(fetches.length, 1)
+  assert.equal(userLists.length, 1)
+  userLists.push({ id: 'old', source: 'kw', sourceListId: '42', name: '旧收藏' })
+  assert.equal(findCollectedSourceList('kw', '42').name, '旧收藏')
+  assert.equal(findCollectedSourceList('kw', 'digest-8__42'), created)
+  userLists.shift()
+  assert.equal(findCollectedSourceList('kw', 'digest-8__42').name, '旧收藏')
+  userLists.pop()
+  assert.equal(findCollectedSourceList('kw', '42'), undefined)
+})
+
 test('请求未完成时连续收藏同一歌单只创建一次，其他平台仍可收藏', async () => {
   let resolveSongs
   const songs = new Promise(resolve => { resolveSongs = resolve })
@@ -189,11 +212,18 @@ test('加载歌曲期间已有同步收藏时使用现有列表', async () => {
 })
 
 test('排行榜连续收藏和重复收藏沿用榜单来源 ID', async () => {
-  await Promise.all([collectBoard('kw__42', '榜单', 'kw'), collectBoard('kw__42', '榜单', 'kw')])
+  const first = collectBoard('kw__42', '榜单', 'kw')
+  assert.equal(isCollectingSourceList('kw', 'board__kw__42'), true)
+  const result = await Promise.all([first, collectBoard('kw__42', '榜单', 'kw')])
   const id = `kw_${toMD5('board__kw__42')}`
   assert.deepEqual(userLists, [{ name: '榜单', id, source: 'kw', sourceListId: 'board__kw__42' }])
+  assert.deepEqual(result, [userLists[0], undefined])
+  assert.equal(findCollectedSourceList('kw', '42'), undefined)
+  assert.equal(findCollectedSourceList('kw', 'board__kw__42'), userLists[0])
+  userLists[0].name = '改名后的榜单'
   confirmUpdate = true
-  await collectBoard('kw__42', '榜单', 'kw')
+  assert.equal(await collectBoard('kw__42', '榜单', 'kw'), undefined)
+  assert.deepEqual(confirms, ['leaderboard__sync_confirm_tip:改名后的榜单'])
   assert.deepEqual(fetches, [['board', 'kw__42', false], ['board', 'kw__42', true]])
   assert.deepEqual(songsByList.get(id), ['updated-song'])
 })

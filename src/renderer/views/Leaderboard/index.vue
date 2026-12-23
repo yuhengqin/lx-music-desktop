@@ -4,21 +4,33 @@
       <div :class="$style.listsSelect">
         <base-selection :model-value="source" :class="$style.select" :list="sourceList" item-key="id" item-name="name" @update:model-value="handleToggleSource" />
       </div>
-      <BoardList ref="boardListRef" :board-id="boardId" :source="source" @show-menu="$refs.musicListRef?.hideMenu()" />
+      <BoardList ref="boardListRef" :board-id="boardId" :source="source" @collect="collect" @show-menu="$refs.musicListRef?.hideMenu()" />
     </div>
     <div :class="$style.list">
+      <header v-if="board" :class="$style.header">
+        <h2>{{ board.name }}</h2>
+        <ListActions
+          :target="{ source, sourceListId: getBoardListId(board.id) }"
+          :disabled="listDetailInfo.id !== board.id || !listDetailInfo.list.length"
+          @play="playSongListDetail(board.id)" @collect="collect(board)"
+        />
+      </header>
       <MusicList ref="musicListRef" :source="source" :board-id="boardId" :page="page" @show-menu="$refs.boardListRef?.hideMenu()" />
     </div>
+    <CollectionNotice :key="source + ':' + boardId" :list="justCollected" :message="$t('leaderboard__collect_success')" />
   </div>
 </template>
 
 <script>
-import { computed, ref, watch } from '@common/utils/vueTools'
+import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { DEFAULT_SETTING } from '@common/constants'
 import { getLeaderboardSetting, setLeaderboardSetting } from '@renderer/utils/data'
 import BoardList from './BoardList/index.vue'
 import MusicList from './MusicList/index.vue'
-import { sources } from '@renderer/store/leaderboard/state'
+import CollectionNotice from '@renderer/components/common/CollectionNotice.vue'
+import ListActions from '@renderer/components/common/ListActions.vue'
+import { addSongListDetail, getBoardListId, playSongListDetail } from './action'
+import { boards, listDetailInfo, sources } from '@renderer/store/leaderboard/state'
 import { sourceNames } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
@@ -59,6 +71,8 @@ export default {
   components: {
     BoardList,
     MusicList,
+    CollectionNotice,
+    ListActions,
   },
   beforeRouteEnter: verifyQueryParams,
   beforeRouteUpdate: verifyQueryParams,
@@ -69,6 +83,14 @@ export default {
     const boardListRef = ref(null)
     const source = computed(() => typeof route.query.source === 'string' ? route.query.source : DEFAULT_SETTING.leaderboard.source)
     const boardId = computed(() => typeof route.query.boardId === 'string' && route.query.boardId ? route.query.boardId : undefined)
+    const board = computed(() => boards[source.value]?.list.find(item => item.id === boardId.value))
+    const justCollected = shallowRef()
+    const collect = async(board) => {
+      // 右键可以收藏未选中的榜单，切换页面后不再提示旧操作。
+      const current = boardId.value
+      const created = await addSongListDetail(board.id, board.name, source.value)
+      if (created && created.source === source.value && current === boardId.value) justCollected.value = created
+    }
     const page = computed(() => {
       const value = Number.parseInt(String(route.query.page ?? ''))
       return Number.isFinite(value) && value > 0 ? value : 1
@@ -92,6 +114,12 @@ export default {
       appSetting,
       source,
       boardId,
+      board,
+      listDetailInfo,
+      getBoardListId,
+      playSongListDetail,
+      collect,
+      justCollected,
       page,
       sourceList,
       handleToggleSource,
@@ -112,10 +140,19 @@ export default {
 }
 .header {
   flex: none;
-  width: 100%;
   display: flex;
-  flex-flow: row nowrap;
-
+  gap: 12px;
+  align-items: center;
+  padding: 4px var(--page-inset) 8px;
+  h2 {
+    flex: auto;
+    min-width: 0;
+    .mixin-ellipsis-1();
+    color: var(--color-song-title);
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 600;
+  }
 }
 .tab {
   flex: auto;

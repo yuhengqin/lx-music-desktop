@@ -97,11 +97,8 @@ defineExpose({ hideMenu })
 
 <style lang="less" module>
 .container {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: 100%;
+  flex: auto;
+  min-height: 0;
   display: flex;
   flex-flow: column nowrap;
 }

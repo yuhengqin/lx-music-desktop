@@ -66,7 +66,7 @@ if (!process.versions.electron) {
               data = JSON.stringify({
                 TOTAL: text === '词B' ? '1' : '60',
                 abslist: Array.from({ length: text === '词B' ? 1 : 15 }, (_, i) => ({
-                  playlistid: 10000 + state.searchVersion * 100 + i,
+                  playlistid: text === '已收歌单' && !i ? state.savedPlaylistId : 10000 + state.searchVersion * 100 + i,
                   name: `测试歌单 v${state.searchVersion} ${text} ${i}`,
                   nickname: text,
                   intro: '测试',
@@ -152,8 +152,8 @@ if (!process.versions.electron) {
                 page,
                 info: Array.from({ length: 100 }, (_, i) => ({
                   songname: `榜单 v${state.rankVersion} p${page} ${i + 1}`,
-                  audio_id: i + 1,
-                  hash: 'song' + i,
+                  audio_id: (page - 1) * 100 + i + 1,
+                  hash: 'song' + ((page - 1) * 100 + i),
                   authors: [{ author_name: '歌手' }],
                   remark: '专辑',
                   duration: 200,
@@ -197,6 +197,11 @@ if (!process.versions.electron) {
         if (url.hostname === 'nplserver.kuwo.cn' && state.holdDetail) {
           state.holdDetail = false
           window.__replyDetail = reply
+          return
+        }
+        if (url.pathname.includes('/rank/song') && state.holdRank) {
+          state.holdRank = false
+          window.__replyRank = reply
           return
         }
         reply()
@@ -653,7 +658,7 @@ if (!process.versions.electron) {
     await assertNoTip(collectButton)
     await js('window.__state.failDetail = true')
     await click(collectButton)
-    await wait('document.body.innerText.includes("收藏失败，请稍后重试")')
+    await wait('document.body.innerText.includes("收藏失败，请稍后重试") && !document.querySelector("[data-lx-modal] .animated")')
     assert.ok(await js(`!${collectNotice} && !${detailUpdate} && !${collectedLists}.length`))
     await click('document.querySelector("[data-lx-modal] footer button")')
     await wait(`!document.querySelector("[data-lx-modal]") && !${collectButton}.disabled`)
@@ -721,6 +726,9 @@ if (!process.versions.electron) {
     await click('backButton()')
     await wait('location.hash.startsWith("#/songList/list") && query().get("page") === "2" && text().includes("测试歌单 v3 p2")')
     await wait('listScroll().scrollTop === 220')
+    const savedCards = 'listScroll().querySelectorAll(\'li svg[aria-label="已收藏"]\')'
+    assert.equal(await js(`${savedCards}.length`), 1)
+    await cap(wc, 'playlist-card-collected')
     await click('forwardButton()')
     await wait(`${detailUpdate} && !${detailUpdate}.disabled && ${collected}`)
     assert.equal(await js(collectNotice), false, '返回已收藏歌单时不重复提示')
@@ -742,7 +750,7 @@ if (!process.versions.electron) {
     const listPoint = await hover(localListItem)
     wc.sendInputEvent({ type: 'mouseDown', ...listPoint, button: 'right', clickCount: 1 })
     wc.sendInputEvent({ type: 'mouseUp', ...listPoint, button: 'right', clickCount: 1 })
-    await click('document.querySelector(\'[role="toolbar"][aria-hidden="false"] [aria-label="更新"]\')')
+    await click('document.querySelector(\'[role="toolbar"][aria-hidden="false"] [aria-label="更新…"]\')')
     await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并')}`)
     assert.equal(await js(hasFirstMergeTip), false, '首次合并成功后不再提示')
     key('Escape')
@@ -750,13 +758,14 @@ if (!process.versions.electron) {
     assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v4 1', '详情歌曲 v4 2'])
 
     await click('document.querySelector(\'button[aria-label="列表更新管理"]\')')
-    const updateButton = 'document.querySelector(\'button[aria-label="立即更新"]\')'
-    await wait(`!!${updateButton} && !${updateButton}.disabled && !${updateButton}.closest('[data-lx-modal]').querySelector('.animated')`)
+    const updateButton = 'document.querySelector(\'[data-lx-modal] button[aria-haspopup="dialog"]\')'
+    await wait(`${updateButton}?.innerText === "更新…" && !${updateButton}.ariaBusy && !${updateButton}.closest('[data-lx-modal]').querySelector('.animated')`)
+    await cap(wc, 'list-update-actions')
     await js('window.__state.detailVersion = 5')
     await click(updateButton)
     await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并')}`)
     await click(dialogButton('覆盖'))
-    await wait(`!${updateDialog} && !${updateButton}.disabled`)
+    await wait(`!${updateDialog} && !${updateButton}.ariaBusy`)
     assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v5 1', '详情歌曲 v5 2'])
     const overwrittenSnapshot = await global.lx.worker.dbService.getSourceListSyncState(collectedList.id)
     assert.deepEqual(overwrittenSnapshot.localAddedIds, [])
@@ -766,8 +775,84 @@ if (!process.versions.electron) {
     await click(autoUpdateCheckbox)
     await wait(`${autoUpdateCheckbox}.getAttribute('aria-checked') === 'true'`)
     await click('document.querySelector(\'[data-lx-modal] button[aria-label="关闭"]\')')
-    await wait('!document.querySelector(\'button[aria-label="立即更新"]\')')
+    await wait(`!${updateButton}`)
     console.log('PASS all manual source list update entries')
+
+    // 同一酷我歌单在搜索页只有数字 ID，浏览页带 digest-8 前缀。
+    await js(`window.__state.savedPlaylistId = ${Number(collectedList.sourceListId.split('__')[1])}; submit("已收歌单")`)
+    await wait('query().get("text") === "已收歌单" && query().get("type") === "music"')
+    await click('document.querySelector("#view [role=tab][aria-label=歌单]")')
+    await wait(`listScroll() && ${savedCards}.length === 1`)
+    await cap(wc, 'search-card-collected')
+    await click(`${savedCards}[0].closest("li").querySelector("h4")`)
+    await wait(`location.hash.startsWith("#/songList/detail") && ${detailUpdate} && !${detailUpdate}.disabled`)
+    assert.ok(await js(`${collected} && !${collectNotice} && !${collectButton}`))
+    await click(detailUpdate)
+    await wait(`${updatePrompt} && document.activeElement === ${dialogButton('合并')}`)
+    key('Escape')
+    await wait(`!${updateDialog}`)
+    await click('backButton()')
+    await wait(`listScroll() && ${savedCards}.length === 1`)
+    await click('document.querySelector("#view [role=tab][aria-label=歌曲]")')
+    await wait('query().get("type") === "music" && !refreshButton().disabled')
+    await click('document.querySelector("#toolbar button[aria-label=清空搜索框]")')
+    await wait('!query().get("text")')
+    console.log('PASS saved playlist cards and search alias')
+
+    // 排行榜页头和右键菜单必须指向各自的榜单，连续点击只写入一次完整榜单。
+    await click('nav("/leaderboard")')
+    await wait('text().includes("榜单 v2 p1") && findButton("收藏") && !findButton("收藏").disabled')
+    await js('document.querySelector("#view ul.scroll").scrollTop = 0')
+    const boardRow = name => `document.querySelector('#view li[aria-label="${name}"]')`
+    const boardMenu = name => `document.querySelector('[role=toolbar][aria-hidden=false] [aria-label="${name}"]')`
+    const openBoardMenu = async name => {
+      const point = await hover(boardRow(name))
+      wc.sendInputEvent({ type: 'mouseDown', ...point, button: 'right', clickCount: 1 })
+      wc.sendInputEvent({ type: 'mouseUp', ...point, button: 'right', clickCount: 1 })
+      await wait(`!!${boardMenu('播放全部')}`)
+    }
+    const boardNotice = 'text().includes("榜单已收藏")'
+    const savedBoard = id => `lxData.userLists.find(item => item.sourceListId === "board__kg__${id}")`
+    await assertNoTip('findButton("播放全部")')
+    await assertNoTip(collectButton)
+    const beforeCollect = await js('countReq("/rank/song")')
+    await js(`window.__state.holdRank = true; ${collectButton}.click(); ${collectButton}.click(); true`)
+    await wait('window.__replyRank && findButton("收藏中")?.disabled')
+    await openBoardMenu('TOP500')
+    await wait(`${boardMenu('收藏中')}?.ariaDisabled === 'true'`)
+    assert.ok(await js(`!${boardNotice} && !${savedBoard(8888)}`))
+    await js('window.__replyRank()')
+    await wait(`${boardNotice} && ${detailUpdate} && ${boardMenu('更新…')} && ${collected}`)
+    assert.equal(await js('countReq("/rank/song")'), beforeCollect + 2)
+    assert.ok(await js(`!${boardMenu('收藏')} && ${boardRow('TOP500')}.querySelector('svg[aria-label="已收藏"]') != null`))
+    const boardId = await js(`${savedBoard(8888)}.id`)
+    assert.equal((await global.lx.worker.dbService.getListMusics(boardId)).length, 200)
+    key('Escape')
+    await wait(`!${boardMenu('更新…')}`)
+    await cap(wc, 'board-collected')
+    await click(detailUpdate)
+    await wait(`${updateDialog}?.ariaLabel === '更新榜单「TOP500」' && document.activeElement === ${dialogButton('合并')}`)
+    assert.ok(await js(`!${boardNotice} && ${updateDialog}.innerText.includes("以在线榜单为准")`))
+    await cap(wc, 'board-update')
+    key('Escape')
+    await wait(`!${updateDialog} && document.activeElement === ${detailUpdate}`)
+    await openBoardMenu('飙升榜')
+    await click(boardMenu('收藏'))
+    await wait(`${boardNotice} && ${savedBoard(6666)} && ${boardRow('飙升榜')}.querySelector('svg[aria-label="已收藏"]')`)
+    assert.equal(await js('query().get("boardId")'), 'kg__8888')
+    await openBoardMenu('飙升榜')
+    await cap(wc, 'board-menu-collected')
+    await click(boardMenu('更新…'))
+    await wait(`${updateDialog}?.ariaLabel === '更新榜单「飙升榜」' && document.activeElement === ${dialogButton('合并')}`)
+    await click(dialogButton('合并'))
+    await wait(`!${updateDialog} && !${boardNotice}`)
+    await click(boardRow('飙升榜'))
+    await wait(`query().get("boardId") === "kg__6666" && ${detailUpdate} && !${detailUpdate}.ariaBusy && !${detailUpdate}.disabled`)
+    await global.lx.event_list.list_remove([await js(`${savedBoard(6666)}.id`)])
+    await wait(`${collectButton} && !${boardRow('飙升榜')}.querySelector('svg')`)
+    await click(boardRow('TOP500'))
+    await wait(`${detailUpdate} && !${detailUpdate}.disabled && !${boardNotice}`)
+    console.log('PASS chart collection, context menu and update')
 
     await click('nav("/setting")')
     await wait('location.hash.startsWith("#/setting") && document.querySelector("#view")')
@@ -927,6 +1012,16 @@ if (!process.versions.electron) {
     key('Escape')
     await wait('!document.querySelector("#search-options")')
     assert.equal(await js('input.value'), '周杰伦')
+
+    // 排行榜从非首页播放全部也要从第一首开始，并加载完整的两页。
+    await js('[...document.querySelectorAll("#view button")].find(button => button.ariaLabel === i18n.t("pagination__page", { num: 2 })).click()')
+    await wait('query().get("page") === "2" && text().includes("榜单 v2 p2") && !refreshButton().disabled')
+    await click('findButton("播放全部")')
+    await wait('lxData.playMusicInfo.listId === "temp" && lxData.playMusicInfo.musicInfo?.name === "榜单 v2 p1 1"')
+    const queue = await global.lx.worker.dbService.getListMusics('temp')
+    assert.equal(queue.length, 200)
+    assert.equal(queue.at(-1).name, '榜单 v2 p2 100')
+    console.log('PASS chart play all from second page')
 
     await delay(1200)
   }

@@ -383,6 +383,8 @@ if (!process.versions.electron) {
       await wait('likedView()?.innerText.includes("登录网易云音乐")')
       await js('likedView().querySelector("header button").click()')
       await wait('cloudRows().length === 1 && !document.querySelector("[role=dialog]")', 11000)
+      assert.deepEqual(await js('[...likedView().querySelectorAll("header button")].map(b => [b.innerText.trim(), b.querySelector("use")?.href.baseVal])'),
+        [['播放全部', '#icon-play'], ['心动播放', '#icon-heart-mode']])
       assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").disabled'), false)
       assert.equal(await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").getAttribute("aria-label")'), await js('i18n.t("refresh")'))
       await require('../song-table.cjs')({ js, wait, key: keyboard, capture, wc }, 'likes')

@@ -1,7 +1,7 @@
 import { startHeart } from '@renderer/core/player/heartMode'
 import { computed, ref, reactive, nextTick } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
-import { userLists, defaultList, loveList } from '@renderer/store/list/state'
+import { userLists, defaultList, loveList, fetchingListStatus } from '@renderer/store/list/state'
 import musicSdk from '@renderer/utils/musicSdk'
 import { addLocalFile } from './actions'
 
@@ -26,7 +26,7 @@ export default ({
     sourceDetail: true,
     import: true,
     export: true,
-    sync: false,
+    syncId: null,
     remove: true,
   })
   const t = useI18n()
@@ -57,9 +57,9 @@ export default ({
         disabled: !menuControl.local_file,
       },
       {
-        name: t('lists__sync'),
+        name: t('lists__sync_action'),
         action: 'sync',
-        disabled: !menuControl.sync,
+        disabled: !menuControl.syncId || !!fetchingListStatus[menuControl.syncId],
       },
       {
         name: t('lists__source_detail'),
@@ -107,13 +107,13 @@ export default ({
       case -2:
         menuControl.rename = false
         menuControl.remove = false
-        menuControl.sync = false
+        menuControl.syncId = null
         break
       default:
         menuControl.rename = true
         menuControl.remove = true
         source = userLists[index].source
-        menuControl.sync = !!source && !!userLists[index].sourceListId && !!musicSdk[source]?.songList
+        menuControl.syncId = source && userLists[index].sourceListId && musicSdk[source]?.songList ? userLists[index].id : null
         break
     }
     // menuControl.sort = !!getList(this.getTargetListInfo(index)?.id).length
@@ -181,7 +181,7 @@ export default ({
         handleExportList(listInfo)
         break
       case 'sync':
-        handleUpdateSourceList(listInfo)
+        if (listInfo?.id === menuControl.syncId && !fetchingListStatus[listInfo.id]) handleUpdateSourceList(listInfo)
         break
       case 'remove':
         handleRemove(listInfo)

@@ -5,9 +5,9 @@
     </div>
     <main class="scroll" :class="$style.main">
       <ul v-if="lists.length" ref="dom_list" :class="$style.list">
-        <li v-for="list in lists" :key="list.id" :class="[$style.listItem, {[$style.fetching]: fetchingListStatus[list.id]}]">
+        <li v-for="(list, index) in lists" :key="list.id" :class="[$style.listItem, {[$style.fetching]: fetchingListStatus[list.id]}]">
           <div :class="$style.listLeft">
-            <h3 :class="$style.text">{{ list.name }} <span :class="$style.label">{{ list.source }}</span></h3>
+            <h3 :id="`update-name-${index}`" :class="$style.text">{{ list.name }} <span :class="$style.label">{{ list.source }}</span></h3>
             <div>
               <base-checkbox
                 :id="`list_auto_update_${list.id}`" :model-value="updateInfo[list.id]?.isAutoUpdate == true"
@@ -16,13 +16,7 @@
               <span :class="$style.label" style="vertical-align: text-top;">{{ listUpdateTimes[list.id] }}</span>
             </div>
           </div>
-          <div :class="$style.btns">
-            <button :class="$style.btn" :disabled="fetchingListStatus[list.id]" outline="outline" :aria-label="$t('list_update_modal__update')" @click.stop="handleUpdate(list)">
-              <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" style="transform: rotate(45deg);" viewBox="0 0 24 24" space="preserve">
-                <use xlink:href="#icon-refresh" />
-              </svg>
-            </button>
-          </div>
+          <ListUpdateButton :list="list" :aria-describedby="`update-name-${index}`" />
         </li>
       </ul>
       <div v-else :class="$style.noItem">
@@ -38,12 +32,13 @@
 <script>
 import { computed, ref } from '@common/utils/vueTools'
 import { userLists, fetchingListStatus, listUpdateTimes } from '@renderer/store/list/state'
-import { promptSyncSourceList } from '@renderer/store/list/syncSourceList'
+import ListUpdateButton from '@renderer/components/common/ListUpdateButton.vue'
 import musicSdk from '@renderer/utils/musicSdk'
 // import { dateFormat } from '@common/utils/renderer'
 import { getListUpdateInfo, setListAutoUpdate } from '@renderer/utils/data'
 
 export default {
+  components: { ListUpdateButton },
   props: {
     visible: {
       type: Boolean,
@@ -71,11 +66,6 @@ export default {
       // listUpdateTimes._inited = true
     })
 
-    const handleUpdate = (targetListInfo) => {
-      void promptSyncSourceList(targetListInfo)
-      // console.log(targetListInfo.list.length, list.length)
-    }
-
     const handleChangeAutoUpdate = async(list, enable) => {
       await setListAutoUpdate(list.id, enable)
       updateInfo.value = { ...await getListUpdateInfo() }
@@ -85,7 +75,6 @@ export default {
       lists,
       updateInfo,
       fetchingListStatus,
-      handleUpdate,
       handleChangeAutoUpdate,
       listUpdateTimes,
     }
@@ -118,7 +107,8 @@ export default {
   position: relative;
   .listItem {
     position: relative;
-    padding: 15px 10px 15px 15px;
+    padding: 15px;
+    gap: 12px;
     transition: .3s ease;
     transition-property: background-color, opacity;
     line-height: 1.3;
@@ -170,41 +160,6 @@ export default {
   // transform: rotate(45deg);
   // background-color:
 }
-.btns {
-  flex: none;
-  font-size: 12px;
-  padding: 0 5px;
-  display: flex;
-  align-items: center;
-}
-.btn {
-  background-color: transparent;
-  border: none;
-  border-radius: @form-radius;
-  margin-right: 5px;
-  cursor: pointer;
-  padding: 4px 7px;
-  color: var(--color-button-font);
-  outline: none;
-  transition: background-color 0.2s ease;
-  line-height: 0;
-  &:last-child {
-    margin-right: 0;
-  }
-
-  svg {
-    height: 22px;
-    width: 22px;
-  }
-
-  &:hover {
-    background-color: var(--color-primary-background-hover);
-  }
-  &:active {
-    background-color: var(--color-primary-font-active);
-  }
-}
-
 .footer {
   width: @width;
 }

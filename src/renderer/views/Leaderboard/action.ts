@@ -6,11 +6,11 @@ import { playList } from '@renderer/core/player/action'
 import { LIST_IDS } from '@common/constants'
 import { toMD5 } from '@renderer/utils'
 
-const getListId = (id: string) => `board__${id}`
+export const getBoardListId = (id: string) => `board__${id}`
 
-export const addSongListDetail = async(id: string, name: string, source: LX.OnlineSource) => {
-  const listId = getListId(id)
-  await collectSourceList({
+export const addSongListDetail = async(id: string, name: string, source: LX.OnlineSource): Promise<LX.List.UserListInfo | undefined> => {
+  const listId = getBoardListId(id)
+  return collectSourceList({
     name,
     id: `${source}_${toMD5(listId)}`,
     source,
@@ -21,7 +21,7 @@ export const addSongListDetail = async(id: string, name: string, source: LX.Onli
 export const playSongListDetail = async(id: string, list?: LX.Music.MusicInfoOnline[], index: number = 0) => {
   let isPlayingList = false
   // console.log(list)
-  const listId = getListId(id)
+  const listId = getBoardListId(id)
   if (!list?.length) list = (await getListDetail(id, 1)).list
   if (list?.length) {
     await setTempList(listId, [...list])
