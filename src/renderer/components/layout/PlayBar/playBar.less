@@ -155,17 +155,15 @@
   &:hover { color: var(--color-accent-text); }
   &:active { opacity: .75; }
   &.toggle {
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    color: white;
-    background-color: var(--color-primary);
-    svg { width: 22px; height: 22px; }
-    &:hover { background-color: var(--color-primary-dark-100); }
-    @media (height < 640px) {
-      width: 40px;
-      height: 40px;
-    }
+    width: auto;
+    height: 48px;
+    aspect-ratio: 7 / 4;
+    border-radius: 24px;
+    color: var(--color-font);
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
+    &:hover { background-color: color-mix(in srgb, currentColor 14%, transparent); }
+    &:focus-visible { outline-offset: 1px; }
+    @media (height < 640px) { height: 40px; }
   }
 }
 
@@ -211,4 +209,9 @@
   .actions { gap: 2px; }
   .tools { gap: 4px; }
   .time { margin-right: 4px; }
+}
+
+@media (width < 828px) {
+  .player.detail { padding: 0 var(--page-inset); }
+  .playBtnContent { gap: 4px; }
 }

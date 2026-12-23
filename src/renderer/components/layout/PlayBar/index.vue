@@ -39,7 +39,10 @@
           <svg viewBox="0 0 1024 1024" aria-hidden="true"><use xlink:href="#icon-prevMusic" /></svg>
         </button>
         <button type="button" :class="[$style.playBtn, $style.toggle]" :aria-label="isPlay ? $t('player__pause') : $t('player__play')" @click="togglePlay">
-          <svg viewBox="0 0 1024 1024" aria-hidden="true"><use :xlink:href="isPlay ? '#icon-pause' : '#icon-play'" /></svg>
+          <svg v-if="isPlay" viewBox="0 0 1024 1024" aria-hidden="true"><use xlink:href="#icon-pause" /></svg>
+          <svg v-else viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M5.5 2v16l12-8Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round" />
+          </svg>
         </button>
         <button type="button" :class="$style.playBtn" :aria-label="$t('player__next')" @click="playNext()">
           <svg viewBox="0 0 1024 1024" aria-hidden="true"><use xlink:href="#icon-nextMusic" /></svg>

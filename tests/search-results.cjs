@@ -172,10 +172,11 @@ exports.setup = dir => {
         const rect = player.getBoundingClientRect()
         const controls = [...player.querySelectorAll('button')].filter(btn => btn.offsetWidth)
         const play = controls.find(btn => btn.ariaLabel === i18n.t('player__play') || btn.ariaLabel === i18n.t('player__pause'))
-        const circle = play.getBoundingClientRect()
-        return player.dataset.progress === '${mode}' && Math.abs(circle.width - ${height < 640 ? 40 : 44} * ${font} / 16) < 1 &&
-          circle.width === circle.height && getComputedStyle(play).borderRadius === '50%' &&
-          Math.abs(circle.left + circle.width / 2 - rect.left - rect.width / 2) < 1 &&
+        const toggle = play.getBoundingClientRect()
+        const radius = getComputedStyle(play).borderRadius
+        return player.dataset.progress === '${mode}' && Math.abs(toggle.height - ${height < 640 ? 40 : 48} * ${font} / 16) < 1 &&
+          Math.abs(toggle.width - toggle.height * 7 / 4) < 1 && radius.endsWith('px') && parseFloat(radius) >= toggle.height / 2 &&
+          Math.abs(toggle.left + toggle.width / 2 - rect.left - rect.width / 2) < 1 &&
           controls.every(btn => {
             const b = btn.getBoundingClientRect()
             return b.left >= rect.left && b.right <= rect.right && b.top >= rect.top && b.bottom <= rect.bottom

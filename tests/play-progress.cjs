@@ -27,7 +27,7 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
   const win = require('electron').BrowserWindow.fromWebContents(wc)
   win.setResizable(true)
   try {
-    // 全宽进度条的透明操作区曾覆盖播放圆上缘，点击后会跳到歌曲中点。
+    // 全宽进度条的透明操作区曾覆盖播放按钮上缘，点击后会跳到歌曲中点。
     for (const [width, height] of [[1280, 754], [828, 540]]) {
       win.setContentSize(width, height)
       await wait(`innerWidth === ${width} && innerHeight === ${height}`)
@@ -167,7 +167,7 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
     const ticks = presets + '.querySelectorAll("button")'
     await wait(footer + '?.dataset.progress === "full"')
     await wait('getComputedStyle(' + footer + ').opacity === "1"')
-    for (const [width, height, font, themeId] of [[740, 510, 19, 'black'], [1280, 754, 16, 'green']]) {
+    for (const [width, height, font, themeId] of [[740, 510, 19, 'black'], [740, 660, 19, 'black'], [1280, 754, 16, 'green']]) {
       win.setContentSize(width, height)
       const theme = require('../src/common/theme/index.json').find(t => t.id === themeId).config
       await js('setTheme(' + JSON.stringify({ ...theme.themeColors, ...theme.extInfo }) + '); lxData.appSetting["common.fontSize"] = ' + font)
@@ -176,6 +176,9 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
       const area = await rect(footer)
       const center = await rect(button('player__play'))
       const track = await rect(detail)
+      const queueButton = await rect(footer + '.querySelector("[data-queue-trigger]")')
+      const time = await rect(more + '.parentElement.firstElementChild')
+      assert.ok(queueButton.right <= time.left, '播放列表按钮不能覆盖播放时间')
       assert.ok(Math.abs(center.x + center.width / 2 - width / 2) < 1)
       assert.ok(Math.abs(center.y + center.height / 2 - area.y - area.height / 2) < 1)
       assert.equal(track.width, area.width)
@@ -185,8 +188,8 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
         return r.width >= 28 && r.height >= 28 && r.left >= 0 && r.right <= innerWidth &&
           b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
       })`))
-      await capture(wc, 'detail-' + themeId)
-      if (width === 740) {
+      await capture(wc, 'detail-' + themeId + '-' + height)
+      if (height === 510) {
         await js('i18n.setLanguage("en-us")')
         await js(more + '.click()')
         await wait(tools + '.contains(document.activeElement)')
