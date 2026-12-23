@@ -113,7 +113,7 @@ onBeforeUnmount(cancelTimer)
   left: 0;
   top: 0;
   width: 100%;
-  // 矮窗口中，歌名旁的按钮比封面更靠上。热区与轨道的悬停动画各自独立。
+  // 热区大小固定，悬停时只加粗轨道，避免覆盖下方的按钮。
   height: 10px;
   align-items: flex-start;
   .track { width: 100%; }

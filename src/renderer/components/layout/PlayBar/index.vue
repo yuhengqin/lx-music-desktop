@@ -11,19 +11,19 @@
         </span>
       </button>
       <div :class="$style.infoContent">
-        <div :class="$style.song">
-          <button type="button" :class="$style.title" :disabled="!title" :aria-label="title + $t('copy_tip')" @click="clipboardWriteText(title)">
-            {{ musicInfo.name }}
-          </button>
-          <common-netease-like-btn :music="playMusicInfo.musicInfo" />
-          <button v-if="musicInfo.id" type="button" :class="$style.tool" :aria-label="$t('list__collect')" @click="isShowAddMusicTo = true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-collect" /></svg>
-          </button>
-        </div>
+        <button type="button" :class="$style.title" :disabled="!title" :aria-label="title + $t('copy_tip')" @click="clipboardWriteText(title)">
+          {{ musicInfo.name }}
+        </button>
         <div :class="$style.status">
           <span v-if="musicInfo.singer">{{ musicInfo.singer }}</span>
-          <span v-if="statusText && statusText !== musicInfo.singer">{{ statusText }}</span>
+          <span v-if="statusText && statusText !== musicInfo.singer" :class="$style.statusText">{{ statusText }}</span>
         </div>
+      </div>
+      <div :class="$style.actions">
+        <common-netease-like-btn :music="playMusicInfo.musicInfo" />
+        <button v-if="musicInfo.id" type="button" :class="$style.tool" :aria-label="$t('list__collect')" @click="isShowAddMusicTo = true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use xlink:href="#icon-collect" /></svg>
+        </button>
       </div>
     </div>
     <PlayProgress :key="progressStyle" v-slot="{ closeMini }" :mode="progressStyle">

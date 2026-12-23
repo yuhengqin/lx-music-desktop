@@ -30,7 +30,6 @@
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 12px;
   padding-right: 12px;
 }
 
@@ -46,6 +45,7 @@
   position: relative;
   width: var(--player-cover);
   height: var(--player-cover);
+  margin-right: 12px;
   flex: none;
   border-radius: 6px;
 
@@ -83,19 +83,21 @@
 }
 
 .infoContent {
-  flex: 1;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
 }
-.song {
+.actions {
+  flex: none;
   display: flex;
   align-items: center;
+  margin-left: 12px;
   gap: 4px;
 }
 .title {
-  min-width: 0;
-  margin-right: 4px;
+  max-width: 100%;
   .mixin-ellipsis-1();
   font-size: @font-emphasis;
   font-weight: 500;
@@ -119,6 +121,12 @@
     padding-right: 8px;
     border-right: 1px solid var(--color-200);
   }
+}
+.statusText {
+  // 为歌词预留空间，避免歌词长短变化时按钮左右移动。
+  flex: auto;
+  contain: inline-size;
+  contain-intrinsic-inline-size: 6em;
 }
 
 .playBtnContent {
@@ -188,8 +196,9 @@
 }
 
 @media (width < 1000px) {
-  .track { gap: 8px; padding-right: 6px; }
-  .song { gap: 2px; }
+  .track { padding-right: 6px; }
+  .picContent { margin-right: 8px; }
+  .actions { gap: 2px; }
   .tools { gap: 4px; }
   .time { margin-right: 4px; }
 }

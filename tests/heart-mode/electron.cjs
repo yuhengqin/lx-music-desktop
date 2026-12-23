@@ -390,6 +390,15 @@ if (!process.versions.electron) {
       await require('../song-table.cjs')({ js, wait, key: keyboard, capture, wc }, 'likes')
       await js('findText("心动播放").click()')
       await wait('likesBtn()?.ariaPressed === "true" && songId() === "wy_1" && out.length')
+      assert.ok(await js(`(() => {
+        const centerY = el => {
+          const rect = el.getBoundingClientRect()
+          return rect.top + rect.height / 2
+        }
+        const cover = document.querySelector('#player button[aria-label="' + i18n.t('player__pic_tip') + '"]')
+        return [likesBtn(), document.querySelector('#player button[aria-label=收藏]')]
+          .every(button => Math.abs(centerY(button) - centerY(cover)) < 1)
+      })()`), '红心和收藏应与封面垂直居中')
       await hover('mode()')
       await wait('mode().ariaExpanded === "true" && findText("退出心动模式")')
       await delay(550)
