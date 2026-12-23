@@ -36,7 +36,7 @@ const makeSdk = () => {
   return sdk
 }
 stub('@renderer/utils/musicSdk', makeSdk())
-stub('@renderer/utils', { ...require('@common/utils/tools'), deduplicationList: list => list })
+stub('@renderer/utils', { ...require('@common/utils/tools'), deduplicationList: list => list, formatPlayCount: String })
 global.window = { i18n: { t: key => key } }
 
 const music = require('@renderer/store/search/music')
@@ -205,6 +205,41 @@ for (const [name, provider, load, state, result] of [
     assert.equal(state.list[0].name, result(2).list[0].name)
   })
 }
+
+test('歌单保留用于排序的精确播放量，缺失或无效数据不计为零次播放', () => {
+  const { playlistPlayCount } = require('@renderer/utils/musicSdk/utils')
+  assert.equal(playlistPlayCount('593433').playCount, 593433)
+  assert.equal(playlistPlayCount(0).play_count, '0')
+  for (const raw of [null, undefined, '', ' ', '4万', '123abc', -1, NaN, Infinity]) {
+    assert.deepEqual(playlistPlayCount(raw), {})
+  }
+})
+
+test('聚合歌单兼顾标题、热度与来源，单平台保留原顺序', async() => {
+  const hit = (id, source, name, playCount) => ({ ...listItem(id, source), name, playCount })
+  const kw = [hit(1, 'kw', '许嵩', 20), hit(2, 'kw', '许嵩', 593433), hit(3, 'kw', '许嵩', 550000)]
+  const kg = [hit(1, 'kg', '许嵩歌曲精选集', 4015000), hit(2, 'kg', '轻音乐', 100000000)]
+  ctrl.songlistSearch.kw = async() => songlistResult('kw', kw)
+  ctrl.songlistSearch.kg = async() => songlistResult('kg', kg)
+  const search = async source => (await songlistSearch.searchWithOutcome('许嵩', 1, source, { force: true })).list
+  const expected = [kw[1], kg[0], kw[2], kw[0], kg[1]]
+  assert.deepEqual(await search('all'), expected)
+  assert.deepEqual(await search('all'), expected)
+  assert.deepEqual(await search('kw'), kw)
+  assert.equal(kw[0].id, '1')
+})
+
+test('同分歌单按来源交错，缺少热度仍保留，相关性悬殊时不强行穿插', async() => {
+  const items = (source, name) => [1, 2, 3].map(id => ({ ...listItem(id, source), name }))
+  const kw = items('kw', 'Ｖａｅ 许嵩')
+  const kg = items('kg', 'vae许嵩')
+  ctrl.songlistSearch.kw = async() => songlistResult('kw', kw)
+  ctrl.songlistSearch.kg = async() => songlistResult('kg', kg)
+  const search = async() => (await songlistSearch.searchWithOutcome('VAE 许嵩', 1, 'all')).list
+  assert.deepEqual(await search(), [kw[0], kg[0], kw[1], kg[1], kw[2], kg[2]])
+  ctrl.songlistSearch.kg = async() => songlistResult('kg', [{ ...kg[0], name: '无关', playCount: 1e9 }])
+  assert.deepEqual((await search()).slice(0, 3), kw)
+})
 
 test('聚合歌单直接恢复第 2 页及跨关键词返回时，不沿用未知或其他搜索的页数', async() => {
   resetSonglistSearch('all')

@@ -8,7 +8,7 @@ import { httpFetch } from '../../request'
 import { formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import musicDetailApi from './musicDetail'
 import { eapiRequest } from './utils/index'
-import { formatSingerName } from '../utils'
+import { formatSingerName, playlistPlayCount } from '../utils'
 
 export default {
   _requestObj_tags: null,
@@ -220,7 +220,7 @@ export default {
   filterList(rawData) {
     // console.log(rawData)
     return rawData.map(item => ({
-      play_count: formatPlayCount(item.playCount),
+      ...playlistPlayCount(item.playCount),
       id: String(item.id),
       author: item.creator.nickname,
       name: item.name,

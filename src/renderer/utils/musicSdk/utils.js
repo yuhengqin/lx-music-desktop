@@ -1,8 +1,15 @@
 import crypto from 'crypto'
 import dns from 'dns'
-import { decodeName } from '@renderer/utils'
+import { decodeName, formatPlayCount } from '@renderer/utils'
 
 export const toMD5 = str => crypto.createHash('md5').update(str).digest('hex')
+
+// 排序使用原始次数，展示才换算成万、亿。未知播放量不显示为零。
+export const playlistPlayCount = raw => {
+  const playCount = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw
+  if (!Number.isSafeInteger(playCount) || playCount < 0) return {}
+  return { playCount, play_count: formatPlayCount(playCount) }
+}
 
 
 const ipMap = new Map()

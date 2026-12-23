@@ -1,6 +1,7 @@
 import { httpFetch } from '../../request'
 import { formatPlayTime, decodeName } from '../../index'
 import { formatSinger, objStr2JSON } from './util'
+import { playlistPlayCount } from '../utils'
 import album from './album'
 
 export default {
@@ -467,7 +468,7 @@ export default {
         return {
           list: body.abslist.map(item => {
             return {
-              play_count: this.formatPlayCount(item.playcnt),
+              ...playlistPlayCount(item.playcnt),
               id: String(item.playlistid),
               author: decodeName(item.nickname),
               name: decodeName(item.name),

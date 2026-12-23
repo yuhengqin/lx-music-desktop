@@ -1,7 +1,7 @@
 import { markRawList } from '@common/utils/vueTools'
 import music from '@renderer/utils/musicSdk'
 import { restoreCachedList } from '@renderer/store/listCache'
-import { sortInsert, similar } from '@common/utils/common'
+import { rankSongLists } from './ranking'
 
 import type { ListInfoItem } from './state'
 import { sources, listInfos } from './state'
@@ -26,47 +26,27 @@ export interface SearchRequestOptions {
 }
 
 
-/**
- * 按搜索关键词重新排序列表
- * @param list 歌曲列表
- * @param keyword 搜索关键词
- * @returns 排序后的列表
- */
-const handleSortList = (list: ListInfoItem[], keyword: string) => {
-  let arr: any[] = []
-  for (const item of list) {
-    sortInsert(arr, {
-      num: similar(keyword, item.name),
-      data: item,
-    })
-  }
-  return arr.map(item => item.data).reverse()
-}
-
-
 // 只保留当前聚合查询的分页上限。首次恢复到中间页或来源请求失败时，页数未知。
 let pagination: { text: string, limit: number, maxPages: Map<LX.OnlineSource, number> } | undefined
 
 const setLists = (results: SearchResult[], page: number, text: string, maxPages: Map<LX.OnlineSource, number>): ListInfoItem[] => {
   let totals = []
   let limit = 0
-  let list = []
   for (const source of results) {
-    list.push(...source.list)
     totals.push(source.total)
     if (source.limit > 0 && Number.isFinite(source.total) && source.total >= 0) {
       maxPages.set(source.source, Math.ceil(source.total / source.limit))
     }
     limit = Math.max(source.limit, limit)
   }
-  markRawList(list)
+  const list = markRawList(rankSongLists(results, text))
 
   let listInfo = listInfos.all
   const total = Math.max(0, ...totals)
   if (page == 1 || (total && list.length)) listInfo.total = total
   else listInfo.total = limit * page
   listInfo.page = page
-  listInfo.list = handleSortList(list, text)
+  listInfo.list = list
   pagination = { text, limit: listInfo.limit, maxPages }
   if (text && !list.length) listInfo.noItemLabel = window.i18n.t('no_item')
   else listInfo.noItemLabel = ''

@@ -39,7 +39,8 @@ export const tags = shallowReactive<Tags>({})
 
 
 export interface ListInfoItem {
-  play_count: string
+  play_count?: string
+  playCount?: number
   id: string
   author: string
   name: string

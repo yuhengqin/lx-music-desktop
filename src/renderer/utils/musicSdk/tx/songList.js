@@ -1,6 +1,6 @@
 import { httpFetch } from '../../request'
 import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
-import { formatSingerName } from '../utils'
+import { formatSingerName, playlistPlayCount } from '../utils'
 
 export default {
   _requestObj_tags: null,
@@ -410,10 +410,10 @@ export default {
         return {
           list: body.data.list.map(item => {
             return {
-              play_count: formatPlayCount(item.listennum),
+              ...playlistPlayCount(item.listennum),
               id: String(item.dissid),
               author: decodeName(item.creator.name),
-              name: decodeName(item.dissname),
+              name: decodeName(item.dissname).replace(/&#32;/g, ' '),
               time: dateFormat(item.createtime, 'Y-M-D'),
               img: item.imgurl,
               // grade: item.favorcnt / 10,

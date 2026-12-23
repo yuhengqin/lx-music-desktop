@@ -2,6 +2,7 @@ import { httpFetch } from '../../request'
 import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import infSign from '@renderer/utils/musicSdk/kg/vendors/infSign.min'
 import { signatureParams } from './util'
+import { playlistPlayCount } from '../utils'
 
 const handleSignature = (id, page, limit) => new Promise((resolve, reject) => {
   infSign({ appid: 1058, type: 0, module: 'playlist', page, pagesize: limit, specialid: id }, null, {
@@ -998,7 +999,7 @@ export default {
         return {
           list: body.data.info.map(item => {
             return {
-              play_count: formatPlayCount(item.playcount),
+              ...playlistPlayCount(item.playcount),
               id: 'id_' + item.specialid,
               author: item.nickname,
               name: item.specialname,
