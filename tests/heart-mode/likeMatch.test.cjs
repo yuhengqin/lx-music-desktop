@@ -381,7 +381,7 @@ test('节目期数可在歌名与副标题间移动，不能忽略节目、期�
   }
 })
 
-test('同一窗口首批 12 次，后续每秒补一个名额，离屏取消和已缓存命中不消耗名额', async t => {
+test('首批 12 次后每 250 毫秒补一个名额，18 次查询在 1.5 秒内发出，离屏取消和缓存命中不占额度', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
   const api = restart()
   let calls = 0
@@ -391,17 +391,19 @@ test('同一窗口首批 12 次，后续每秒补一个名额，离屏取消和�
   }, controller.signal)
   for (let n = 1; n <= 12; n++) await run(n)
   const cancel = new AbortController()
-  const queued = [run(13, cancel), run(14), run(15)]
+  const queued = [run(13, cancel), ...[14, 15, 16, 17, 18, 19].map(id => run(id))]
   cancel.abort()
   assert.equal(api.likeLookup(song('mg', 1, { name: '速率1' })), undefined)
-  t.mock.timers.tick(999)
-  assert.equal(calls, 12)
-  t.mock.timers.tick(1)
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(calls, 13)
-  t.mock.timers.tick(1000)
+  for (let sent = 12; sent < 18; sent++) {
+    t.mock.timers.tick(249)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls, sent)
+    t.mock.timers.tick(1)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls, sent + 1)
+  }
   await Promise.all(queued)
-  assert.equal(calls, 14)
+  assert.equal(calls, 18)
 })
 
 test('限流立即暂停队列，以最长冷却时间为准，不缓存失败也不自动重发', async t => {

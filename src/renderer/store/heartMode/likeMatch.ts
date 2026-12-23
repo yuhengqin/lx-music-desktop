@@ -157,9 +157,9 @@ export const likeLookup = (song: LX.Music.MusicInfo, liked?: Lookup['liked']): S
 
 const requests = new Map<string, Promise<Recording[] | undefined>>()
 
-// 首屏可连续启动 12 次，持续滚动时每秒恢复一个名额。等待者醒来后重新检查离屏、缓存与合并。
+// 首屏可连续启动 12 次，持续滚动时每 250 毫秒恢复一个名额。等待者醒来后重新检查离屏、缓存与合并。
 const burst = 12
-const interval = 1000
+const interval = 250
 let nextSlot = 0
 let refill: Promise<void> | undefined
 export const likeSearchPaused = ref(false)
