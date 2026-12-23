@@ -365,6 +365,7 @@
   "player__play_toggle_mode_off": "사용 안 함",
   "player__play_toggle_mode_random": "무작위 재생",
   "player__play_toggle_mode_single_loop": "한 곡 반복",
+  "player__more": "재생 옵션 더보기",
   "player__playback_preserves_pitch": "음정 보정",
   "player__playback_rate": "현재 재생 속도: ",
   "player__playback_rate_reset_btn": "초기화",

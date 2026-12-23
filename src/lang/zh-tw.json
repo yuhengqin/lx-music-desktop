@@ -365,6 +365,7 @@
   "player__play_toggle_mode_off": "停用歌曲切換",
   "player__play_toggle_mode_random": "隨機播放",
   "player__play_toggle_mode_single_loop": "重複播放",
+  "player__more": "更多播放選項",
   "player__playback_preserves_pitch": "音調補償",
   "player__playback_rate": "目前播放速率：",
   "player__playback_rate_reset_btn": "重設",

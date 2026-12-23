@@ -423,7 +423,7 @@ onBeforeUnmount(unbind)
   border-radius: 10px;
   font-size: 13px;
   transition: opacity .16s ease, transform .16s ease;
-  &.detail { bottom: 104px; }
+  &.detail { bottom: calc(var(--detail-player-height) + 8px); }
   &.hidden { opacity: 0; transform: translateX(10px); pointer-events: none; }
   header { padding: 12px 12px 8px 18px; border-bottom: 1px solid var(--color-primary-alpha-800); }
   h2 { font-size: 18px; font-weight: 600; }

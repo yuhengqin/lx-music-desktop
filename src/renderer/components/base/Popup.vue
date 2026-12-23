@@ -91,7 +91,13 @@ const position = () => {
 }
 
 const observer = new ResizeObserver(position)
-watch(() => props.visible, () => { void nextTick(position) })
+watch(() => props.visible, (visible, _, cleanup) => {
+  if (!visible) return
+  void nextTick(position)
+  // 窗口缩放会移动触发按钮，但不一定改变弹层自身尺寸。
+  window.addEventListener('resize', position)
+  cleanup(() => { window.removeEventListener('resize', position) })
+}, { immediate: true })
 
 const handleHide = (evt?: MouseEvent) => {
   // if (evt && (evt.target as HTMLElement)?.parentNode != dom_content.value && props.visible) return emit('update:visible', false)

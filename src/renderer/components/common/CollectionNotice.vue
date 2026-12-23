@@ -34,7 +34,10 @@ watchEffect(() => {
   position: absolute;
   bottom: calc(var(--player-height) + 16px);
   inset-inline: var(--rail-size) 0;
-  &.fullWidth { inset-inline-start: 0; }
+  &.fullWidth {
+    inset-inline-start: 0;
+    bottom: calc(var(--detail-player-height) + 16px);
+  }
   display: flex;
   justify-content: center;
   z-index: 11;

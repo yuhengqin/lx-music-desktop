@@ -28,7 +28,7 @@
       <span v-if="mode === 'middle'">{{ nowPlayTimeStr }}</span>
       <div :class="$style.track">
         <common-progress-bar
-          v-if="!isShowPlayerDetail" :preview-anchor="transport" :class-name="$style.bar" :progress="progress"
+          v-if="detail === isShowPlayerDetail" :preview-anchor="transport" :class-name="$style.bar" :progress="progress"
           :handle-transition-end="handleTransitionEnd" :is-active-transition="isActiveTransition"
         />
       </div>
@@ -38,11 +38,11 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref } from '@common/utils/vueTools'
+import { onBeforeUnmount, ref, watch } from '@common/utils/vueTools'
 import usePlayProgress from '@renderer/utils/compositions/usePlayProgress'
 import { isShowPlayerDetail } from '@renderer/store/player/state'
 
-defineProps({ mode: { type: String, required: true } })
+defineProps({ mode: { type: String, required: true }, detail: Boolean })
 const transport = ref(null)
 const visible = ref(false)
 const visibleProgress = ref(false)
@@ -67,6 +67,10 @@ const schedule = (show) => {
 const closeMini = () => {
   schedule(false)
 }
+watch(isShowPlayerDetail, () => {
+  cancelTimer()
+  visible.value = visibleProgress.value = false
+})
 let overPlayer = false
 let overPreview = false
 const enter = () => {
@@ -114,7 +118,7 @@ onBeforeUnmount(cancelTimer)
   top: 0;
   width: 100%;
   // 热区大小固定，悬停时只加粗轨道，避免覆盖下方的按钮。
-  height: 10px;
+  height: var(--seek-height, 10px);
   align-items: flex-start;
   .track { width: 100%; }
   .bar {

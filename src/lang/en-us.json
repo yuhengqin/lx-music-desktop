@@ -365,6 +365,7 @@
   "player__play_toggle_mode_off": "Disable",
   "player__play_toggle_mode_random": "Shuffle",
   "player__play_toggle_mode_single_loop": "Repeat",
+  "player__more": "More playback options",
   "player__playback_preserves_pitch": "Pitch compensation",
   "player__playback_rate": "Current playback rate: ",
   "player__playback_rate_reset_btn": "Reset",

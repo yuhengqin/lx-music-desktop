@@ -24,6 +24,16 @@
     opacity: .9;
     z-index: -1;
   }
+
+  &.detail {
+    --seek-height: 16px;
+    --playback-control-size: 32px;
+    flex: none;
+    height: var(--detail-player-height);
+    padding: 0 clamp(24px, var(--page-inset), 30px);
+    &:before { display: none; }
+    .actions { margin: 0; gap: 8px; flex: 0 1 auto; min-width: 0; }
+  }
 }
 
 .track {

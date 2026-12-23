@@ -110,7 +110,7 @@
 
 - [HeartDialog.vue](../src/renderer/components/common/HeartDialog.vue) 复用 [Modal.vue](../src/renderer/components/material/Modal.vue)，为扫码和清空确认弹窗处理初始焦点、Tab 循环、Esc 关闭和焦点恢复。播放列表允许焦点移至播放栏，Esc 优先关闭歌曲菜单或子弹窗。
 - [Popup.vue](../src/renderer/components/base/Popup.vue) 和 [Menu.vue](../src/renderer/components/base/Menu.vue) 通过 `inert` 让隐藏内容退出焦点顺序。弹层在 `nextTick` 后定位，并通过 `ResizeObserver` 跟踪尺寸变化。[PopupBtn.vue](../src/renderer/components/material/PopupBtn.vue) 区分键盘打开和鼠标移出。
-- [播放模式按钮](../src/renderer/components/common/TogglePlayModeBtn.vue) 单独设置菜单宽度、焦点样式和心动激活色，避免[播放详情控制栏](../src/renderer/components/layout/PlayDetail/components/ControlBtns.vue)的后代按钮样式覆盖。
+- 普通播放栏和[播放详情控制栏](../src/renderer/components/layout/PlayDetail/PlayBar.vue)共用[播放模式按钮](../src/renderer/components/common/TogglePlayModeBtn.vue)，菜单宽度、焦点样式和心动激活色由按钮组件管理。
 
 ## 账号与接口
 
@@ -386,7 +386,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [进度保存](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts)、[列表监听](../src/renderer/core/useApp/usePlayer/useWatchList.ts) | 保护原播放进度，避免收藏误切歌，校验缓冲超时回调 |
 | [音频设备](../src/renderer/core/useApp/usePlayer/useMediaDevice.ts)、[系统媒体信息](../src/renderer/core/useApp/usePlayer/useMediaSessionInfo.ts) | 避免过期设备选择覆盖新选择，清空播放时同步清理系统媒体信息 |
 | [下载歌曲](../src/renderer/core/music/download.ts)、[本地歌曲](../src/renderer/core/music/local.ts)、[封面读取](../src/renderer/worker/main/music.ts) | 音频和外置 JPG、PNG 使用文件 URL。内嵌图片超过 400,000 字节时按图片内容的 SHA-256 摘要与格式命名临时文件，返回文件 URL。其余内嵌图片使用数据 URL |
-| [播放模式按钮](../src/renderer/components/common/TogglePlayModeBtn.vue)、[模式切换](../src/renderer/utils/compositions/useNextTogglePlay.ts)、[图标](../src/renderer/components/layout/Icons.vue) | 展示心动状态与空播入口，注意隔离 [PlayDetail 控制栏](../src/renderer/components/layout/PlayDetail/components/ControlBtns.vue) 的后代按钮样式，切换普通模式时先结束心动会话 |
+| [播放模式按钮](../src/renderer/components/common/TogglePlayModeBtn.vue)、[模式切换](../src/renderer/utils/compositions/useNextTogglePlay.ts)、[图标](../src/renderer/components/layout/Icons.vue) | 展示心动状态与空播入口，在[共用播放栏](../src/renderer/components/layout/PlayBar/index.vue)中保持一致，切换普通模式时先结束心动会话 |
 | [在线歌单详情页](../src/renderer/views/songList/Detail/index.vue)、[歌单详情操作](../src/renderer/views/songList/Detail/action.ts)、[歌单数据操作](../src/renderer/store/songList/action.ts) | 对 `source === 'wy'` 且非空的歌单头部增加「心动播放」按钮；随机抽种复用定义在 `store/songList/action.ts` 的 `getListDetailAll(id, 'wy')` 覆盖完整歌单 |
 | [我的列表菜单](../src/renderer/views/List/MyList/useMenu.js) | 保留列表级右键「心动播放」入口；点击后通过异步 `getListMusics(listId)` 读取完整列表再选种校验 |
 | [歌曲列表菜单](../src/renderer/components/material/SongTable/useSongMenu.ts)、[下载列表菜单](../src/renderer/views/Download/useMenu.js) | 对有效网易云单曲提供心动模式入口。歌曲行右键菜单沿用当前行的红心匹配和同步状态，下载项先解包 `LX.Download.ListItem` |
