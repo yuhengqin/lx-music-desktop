@@ -9,6 +9,8 @@ export const LIKES_VIEW = 'netease-likes'
 export const viewingLikes = ref(false)
 export const likedIds = shallowRef<ReadonlySet<string>>()
 export const likedSongs = shallowRef<LX.Music.MusicInfoOnline[]>()
+// 匹配只使用最近同步过版本信息的详情。点亮或取消仅改变喜欢状态，避免同一行立即换目标。
+export const syncedLikeDetails = shallowRef<ReadonlyMap<LX.Music.MusicInfoOnline, string[]>>()
 export const likesError = ref<HeartError>()
 export const loadingLikes = ref(false)
 export const savingLike = ref<string>()
@@ -21,13 +23,31 @@ let snapshotOwner: string | undefined
 let generation = 0
 let reloadAfterSave = false
 
-const applyLikes = (ids: string[], tracks?: Reply['tracks']) => {
-  likedIds.value = new Set(ids)
+const applyLikes = (ids: string[], tracks?: Reply['tracks'], restored = false) => {
+  const syncedIds = new Set(ids)
+  likedIds.value = syncedIds
   // 不喜欢规则只过滤推荐，不能隐藏用户在网易云点过红心的歌曲。
-  if (tracks) likedSongs.value = convertTracks(tracks).map(track => track.musicInfo)
-  else if (likedSongs.value) {
+  if (tracks) {
+    const versions = new Map<LX.Music.MusicInfoOnline, string[]>()
+    const details = new Map(tracks.map(track => [track.id, track.songInfo]))
+    likedSongs.value = convertTracks(tracks).map(({ musicInfo }) => {
+      const info = details.get(String(musicInfo.meta.songId))
+      // 旧快照丢失了副标题，云盘元数据由用户填写。这两类歌曲仅用于展示。
+      const hints = info?.alia ?? (restored ? undefined : [])
+      if (info && !info.pc && Array.isArray(hints) && hints.every(value => typeof value === 'string')) {
+        versions.set(musicInfo, hints)
+      }
+      return musicInfo
+    })
+    syncedLikeDetails.value = versions
+  } else if (likedSongs.value) {
     const songs = new Map(likedSongs.value.map(song => [seedId(song), song]))
     likedSongs.value = ids.flatMap(id => songs.get(id) ?? [])
+    const versions = syncedLikeDetails.value
+    if (versions) {
+      const retained = new Map([...versions].filter(([song]) => syncedIds.has(String(song.meta.songId))))
+      if (retained.size !== versions.size) syncedLikeDetails.value = retained
+    }
   }
 }
 
@@ -43,7 +63,7 @@ export const restoreLikes = async() => {
   if (!account.value.persistent && (account.value !== initial || account.value.revision || accountError.value)) return
   snapshotOwner = saved.owner
   needsSync.value = true
-  applyLikes(saved.likedIds, saved.tracks)
+  applyLikes(saved.likedIds, saved.tracks, true)
 }
 
 // 红心请求独立于心动模式的取消序号。只有登录态或歌单失效时才回传账号变化。
@@ -101,6 +121,7 @@ export const watchLikes = () => {
       snapshotOwner = undefined
       likedIds.value = undefined
       likedSongs.value = undefined
+      syncedLikeDetails.value = undefined
     }
     needsSync.value = !!likedIds.value
     likesError.value = undefined

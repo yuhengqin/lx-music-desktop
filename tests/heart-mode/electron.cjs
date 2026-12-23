@@ -313,6 +313,12 @@ if (!process.versions.electron) {
     if (process.argv.includes('match')) return checkMatch({ wc, js, wait, open, openQueue })
     if (process.argv.includes('likes') || cacheTest) {
       likes = [1]
+      if (process.argv.includes('cache-offline')) {
+        // 一个目标只来自红心详情，另一个只来自上次公开搜索。重启后均可离线只读展示。
+        await wait('document.querySelectorAll("#my-list .list-item [data-netease-like]").length === 2')
+        assert.deepEqual(await js(`[...document.querySelectorAll('#my-list .list-item [data-netease-like]')]
+          .map(el => [el.ariaPressed, el.ariaDisabled])`), [['true', 'true'], ['false', 'true']])
+      }
       await js(`
         window.likedView = () => document.querySelector('#my-list section[aria-label="网易云红心"]')
         window.likesBtn = () => document.querySelector('#player [data-netease-like]')
@@ -324,7 +330,34 @@ if (!process.versions.electron) {
       if (cacheTest) {
         await wait('cloudRows().length === 1 && cloudRows()[0].querySelector("[data-netease-like]")?.ariaPressed === "true"')
         assert.ok(fs.existsSync(credentialPath + '.likes'))
-        if (process.argv.includes('cache-start')) return
+        if (process.argv.includes('cache-start')) {
+          await js(`
+            const { Writable, Readable } = require('node:stream')
+            window.matchRequests = 0
+            require('node:http').request = (opts, callback) => {
+              const req = new Writable({ write: (_, __, done) => done() })
+              req.on('finish', () => {
+                matchRequests++
+                const data = { code: 200, data: { resources: [{ baseInfo: { simpleSongData: ${JSON.stringify(song(73))} } }] } }
+                callback(Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { statusCode: 200, headers: {} }))
+              })
+              return req
+            }
+            require('electron').ipcRenderer.invoke('player_list_music_add', {
+              id: 'default', addMusicLocationType: 'bottom',
+              musicInfos: ['初夏 · 演示', '测试歌曲 73'].map((name, index) => ({
+                id: 'kw_' + (index + 8), source: 'kw', name, singer: 'LX Test', interval: '00:45',
+                meta: { songId: index + 8, albumName: 'Album', qualitys: [], _qualitys: {} }
+              }))
+            })
+          `)
+          await js('location.hash = "#/list?id=default"')
+          await wait('!likedView() && document.querySelectorAll("#my-list .list-item [data-netease-like]").length === 2')
+          assert.equal(await js('matchRequests'), 1)
+          assert.equal(writes.length, 0)
+          wc.session.flushStorageData()
+          return
+        }
         await wait('likedView().innerText.includes(i18n.t("likes_cached"))')
         await js('window.dispatchEvent(new Event("offline")); cloudRows()[0].querySelector("[data-netease-like]").focus()')
         keyboard('Space')

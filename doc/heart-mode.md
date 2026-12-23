@@ -72,7 +72,11 @@
 
 聚合搜索中，折叠行有网易云版本时，红心和右键「以此歌曲开启心动模式」使用组内网易云歌曲的 ID，即使当前播放来源是其他平台。同组有多个网易云版本时，优先使用所选专辑对应的版本。播放其他来源的歌曲时，如果同专辑的网易云版本仅供浏览，换源可以回退到另一张专辑，播放栏仍沿用点播时搜索行的红心目标。直接选中「仅浏览」发行时可切换专辑和红心目标，该行不能播放、下载或开启心动模式。收藏和播放列表仍保留所选平台的原始歌曲。
 
-其他平台的歌曲也能关联红心。优先查找同页的网易云候选，没有对应版本时复用心动模式的定向检索，只向网易云发送歌名和歌手。仅对已登录时停留在可视区域的歌曲补查，相同查询合并，最多两条并发。候选在内存中缓存 5 分钟，不保存到本地歌单。本地音频文件不自动查询。
+其他平台的歌曲也能关联红心。优先使用组内或同页已确认的网易云版本。需要补查时，先核对已有换源记录、搜索缓存和当前账号已同步的红心详情。仅对已登录、在线且进入可视区域 250 毫秒的歌曲向网易云搜索歌名和歌手。相同查询合并，最多同时查询 6 首，排队期间离开可视区域的歌曲跳过。本地音频文件不自动查询。
+
+- 已同步的红心详情只覆盖部分曲库，仅在同一发行版本、时长精确到秒且唯一时直接关联。保留副标题中的版本和署名信息。云盘歌曲和缺少副标题字段的旧快照仍可展示，不用于直接关联。不会为了匹配额外下载红心歌单。点亮或取消后保持当前目标，下一次同步时更新详情索引，换号或退出时清空。
+- 定向检索的候选在内存中保留 5 分钟。只有公开检索确认的唯一对应关系会写入独立的本机缓存，最多 1,024 条，有效期 7 天。按来源、曲目和发行标识、版本、时长及署名区分，读取时重新检查网易云候选。与红心详情冲突时重新查询，仍有歧义时不关联。请求失败或没有唯一匹配时不新增持久记录。
+- 跨平台映射只保存来源指纹和公开候选信息，不记录账号或喜欢状态，不修改本地歌单。重启或切换账号后，红心状态仍以当前账号的网易云歌曲 ID 集合为准。
 
 组外关联要求歌名、完整歌手名单、专辑和版本相符。同页匹配、定向检索和缓存匹配都会先排除原唱、词曲作者等已知署名冲突的候选。只有一方提供某项署名时，该项不算冲突。其余候选优先选择时长一致的版本，否则接受相差不超过 5 秒的版本。信息不足或同一优先级有多个网易云 ID 时视为未匹配。红心匹配不采用推荐的模糊匹配或随机选种，也不改变搜索分组、播放来源或右键菜单。
 
@@ -360,7 +364,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | [player/heartMode.ts](../src/renderer/core/player/heartMode.ts) | 选择种子、协调登录与启动、检查可播性、补充推荐和退出 |
 | [HeartDialog.vue](../src/renderer/components/common/HeartDialog.vue)、[NeteaseLoginModal.vue](../src/renderer/components/common/NeteaseLoginModal.vue)、[PlayQueue.vue](../src/renderer/components/common/PlayQueue.vue) | 弹窗焦点和键盘处理、扫码、待播列表、单曲操作及换批 |
 | [NeteaseAccount.vue](../src/renderer/components/layout/Toolbar/NeteaseAccount.vue) | 展示账号、可用状态和登录管理入口 |
-| [likeMatch.ts](../src/renderer/store/heartMode/likeMatch.ts) | 按版本和时长为其他平台歌曲查找唯一的网易云红心目标 |
+| [likeMatch.ts](../src/renderer/store/heartMode/likeMatch.ts)、[likeMatchCache.ts](../src/renderer/store/heartMode/likeMatchCache.ts) | 按版本和时长核对红心详情、检索候选和跨重启的歌曲映射 |
 | [likes.ts](../src/renderer/store/heartMode/likes.ts)、[NeteaseLikes.vue](../src/renderer/views/List/NeteaseLikes.vue)、[NeteaseLikeBtn.vue](../src/renderer/components/common/NeteaseLikeBtn.vue) | 按账号同步红心状态、展示歌单和处理单曲红心操作 |
 
 ### 现有接入点
@@ -438,7 +442,7 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 | --- | --- |
 | [auth.test.cjs](../tests/heart-mode/auth.test.cjs) | 头像地址校验、二维码、响应 Cookie、轮询取消与迟到、歌单归属、凭据保存与重加密、退出失败和重试 |
 | [recommendation.test.cjs](../tests/heart-mode/recommendation.test.cjs) | 取种游标、请求参数、补全乱序与部分失败、歌单外种子、失效重试、红心读写及账号隔离 |
-| [likeMatch.test.cjs](../tests/heart-mode/likeMatch.test.cjs) | 同页跨平台红心、版本差异与歧义、定向检索、请求合并和取消 |
+| [likeMatch.test.cjs](../tests/heart-mode/likeMatch.test.cjs) | 同页跨平台红心、版本差异与歧义、红心详情匹配、映射复核和过期、六路并发、请求合并和取消 |
 | [likes.test.cjs](../tests/heart-mode/likes.test.cjs) | 按需加载红心、离线恢复、退避重试、下载项解包、超时回读、重复提交、迟到响应及换号清理 |
 | [normalization.test.cjs](../tests/heart-mode/normalization.test.cjs) | 下载项解包、云盘、权限缺项、重复与不喜欢过滤、网易云定向匹配和云搜索补查，原搜索、歌单和歌词 SDK |
 | [queue.test.cjs](../tests/heart-mode/queue.test.cjs) | 两类种子、历史游标、待提交歌曲、重复事件、跳过和预览 |

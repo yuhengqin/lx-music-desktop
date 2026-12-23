@@ -5,7 +5,7 @@ const { withPlaybackSources, getPlaybackSources, tryPlaybackSources } = require(
 const { groupSongs, resolveGroup } = require('@renderer/store/search/music/groups')
 const sdk = {}
 require.cache[require.resolve('@renderer/utils/musicSdk')] = { exports: sdk, loaded: true }
-const { indexLikeMatches, likeLookup, findLikeMatch } = require('@renderer/store/heartMode/likeMatch')
+const { indexLikeMatches, indexLikedSongs, likeLookup, findLikeMatch } = require('@renderer/store/heartMode/likeMatch')
 
 const hit = (source, songmid, fields) => ({
   name: '降温',
@@ -164,7 +164,7 @@ test('定向检索检查全部版本，合并并发，缓存候选时仍按专�
   assert.deepEqual(calls, [{ name: '降温', singer: '许嵩', source: 'tx', targetSource: 'wy' }])
 })
 
-test('只并行两次查询，跳过离开的行，失败不当作无匹配缓存', async() => {
+test('最多同时查询六首，排队期间离开视口不发请求，失败可以重试', async() => {
   const gate = Promise.withResolvers()
   const calls = []
   sdk.searchMusic = async({ name }) => {
@@ -175,14 +175,16 @@ test('只并行两次查询，跳过离开的行，失败不当作无匹配缓�
   const lookup = name => likeLookup(song('kw', name, { name }))
   const run = (name, controller = new AbortController()) => findLikeMatch(lookup(name), controller.signal)
   const cancel = new AbortController()
-  const jobs = [run('甲'), run('乙'), run('丙', cancel), run('丁')]
-  assert.deepEqual(calls, ['甲', '乙'])
+  const first = ['甲', '乙', '丙', '丁', '戊', '己']
+  const jobs = [...first.map(name => run(name)), run('庚', cancel), run('辛')]
+  const started = calls.slice()
   cancel.abort()
   gate.resolve()
   await Promise.all(jobs)
-  assert.deepEqual(calls, ['甲', '乙', '丁'])
+  assert.deepEqual(started, first)
+  assert.deepEqual(calls, [...first, '辛'])
   assert.equal(await run('甲'), 'failed')
-  assert.deepEqual(calls, ['甲', '乙', '丁', '甲'])
+  assert.deepEqual(calls, [...first, '辛', '甲'])
 })
 
 test('有效空结果表示未匹配，区别于请求失败并可复用缓存', async() => {
@@ -190,4 +192,122 @@ test('有效空结果表示未匹配，区别于请求失败并可复用缓存',
   sdk.searchMusic = async() => [{ list: [] }]
   assert.equal(await findLikeMatch(likeLookup(origin), new AbortController().signal), undefined)
   assert.equal(likeLookup(origin), undefined)
+})
+
+test('已同步的红心只直配同一发行、唯一且时长精确的版本，保留隐藏版本和署名', () => {
+  const name = '红心本地匹配'
+  const mg = song('mg', 'A', { name })
+  const wy = song('wy', 80, { name, interval: mg.interval })
+  const versions = new Map([[wy, []]])
+  const lookup = () => likeLookup(mg, indexLikedSongs(versions))
+  assert.equal(lookup(), wy)
+  const other = song('wy', 81, { name, interval: mg.interval })
+  versions.set(other, [])
+  assert.equal(lookup(), undefined)
+  versions.clear()
+  for (const fields of [{}, { interval: mg.interval, albumName: '其他专辑' }, { interval: mg.interval, singer: '许嵩、甲' }]) {
+    const item = song('wy', 82, { name, ...fields })
+    versions.set(item, [])
+    assert.ok(lookup()?.query)
+    versions.clear()
+  }
+  assert.ok(lookup()?.query)
+  versions.set(wy, ['伴奏'])
+  assert.ok(lookup()?.query)
+  versions.set(wy, ['作词：乙'])
+  indexLikeMatches([mg], new Map([[mg.id, { edition: '词：甲' }]]))
+  assert.ok(lookup()?.query)
+  indexLikeMatches([mg, wy, other], new Map())
+  assert.equal(lookup(), undefined)
+  indexLikeMatches([mg, other], new Map())
+  assert.equal(lookup(), other)
+})
+
+const storeMappings = t => {
+  const data = new Map()
+  global.window = { localStorage: {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+  } }
+  t.after(() => { delete global.window })
+  return data
+}
+const restart = () => {
+  delete require.cache[require.resolve('@renderer/store/heartMode/likeMatch')]
+  return require('@renderer/store/heartMode/likeMatch')
+}
+
+test('重启后复核平台、歌曲、专辑、时长、隐藏版本和署名，七天后重新查询', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const data = storeMappings(t)
+  const name = '重启后复用'
+  const original = song('mg', 24, { name })
+  const lookup = (api, item = original, hints = ['词：甲']) => {
+    api.indexLikeMatches([item], new Map([[item.id, { versionHints: [undefined, ...hints, null] }]]))
+    return api.likeLookup(item)
+  }
+  const api = restart()
+  sdk.searchMusic = async() => [{ list: [
+    hit('wy', 90, { name, versionHints: ['词：甲'] }),
+    hit('wy', 91, { name, interval: original.interval, versionHints: ['伴奏'] }),
+  ] }]
+  assert.equal((await api.findLikeMatch(lookup(api), new AbortController().signal)).id, 'wy_90')
+  assert.equal(data.size, 1)
+  const next = restart()
+  assert.equal(lookup(next).id, 'wy_90')
+  for (const item of [song('tx', 24, { name }), song('mg', 25, { name }),
+    song('mg', 24, { name, copyrightId: 'other' }), song('mg', 24, { name, albumName: '其他专辑' }),
+    song('mg', 24, { name, interval: '03:52' })]) {
+    assert.ok(lookup(next, item)?.query)
+  }
+  for (const hints of [['词：乙'], ['伴奏'], []]) assert.ok(lookup(next, original, hints)?.query)
+  const [[key, value]] = data
+  const [saved] = JSON.parse(value)
+  for (const invalid of [
+    { ...saved, versionHints: ['词：乙'] }, { ...saved, versionHints: ['Live'] },
+    { ...saved, song: { ...saved.song, id: 'wy_800' } }, { ...saved, expires: 'bad' },
+    { ...saved, song: { ...saved.song, interval: '01:00' } }, null,
+  ]) {
+    data.set(key, JSON.stringify([invalid]))
+    assert.ok(lookup(next)?.query)
+  }
+  data.set(key, value)
+  t.mock.timers.tick(7 * 24 * 60 * 60_000)
+  assert.ok(lookup(next)?.query)
+})
+
+test('本地详情和公开映射冲突时重新查证，不让不唯一的查询、失败或红心状态写入持久缓存', async t => {
+  const data = storeMappings(t)
+  const name = '曲库冲突'
+  const original = song('mg', 27, { name })
+  const other = song('wy', 99, { name, interval: original.interval })
+  const liked = indexLikedSongs(new Map([[other, []]]))
+  const api = restart()
+  const run = async(api, index) => api.findLikeMatch(api.likeLookup(original, index), new AbortController().signal)
+  assert.equal(api.likeLookup(original, liked), other)
+  assert.equal(data.size, 0)
+  sdk.searchMusic = async() => []
+  assert.equal(await run(api), 'failed')
+  assert.equal(data.size, 0)
+  sdk.searchMusic = async() => [{ list: [hit('wy', 97, { name })] }]
+  assert.equal((await run(api)).id, 'wy_97')
+  const second = restart()
+  assert.ok(second.likeLookup(original, liked).query)
+  sdk.searchMusic = async() => [{ list: [97, 99].map(id => hit('wy', id, { name, interval: original.interval })) }]
+  assert.equal(await run(second, liked), undefined)
+  assert.equal(second.likeLookup(original, liked), undefined)
+  assert.ok(restart().likeLookup(original)?.query)
+})
+
+test('本机存储不可用时保留网络匹配结果和内存复用', async t => {
+  storeMappings(t)
+  const warnings = t.mock.method(console, 'warn', () => {})
+  window.localStorage.setItem = () => { throw new Error('quota') }
+  const name = '写入失败'
+  const api = restart()
+  const original = song('mg', 28, { name })
+  sdk.searchMusic = async() => [{ list: [hit('wy', 98, { name })] }]
+  assert.equal((await api.findLikeMatch(api.likeLookup(original), new AbortController().signal)).id, 'wy_98')
+  assert.equal(api.likeLookup(original).id, 'wy_98')
+  assert.equal(warnings.mock.callCount(), 1)
 })

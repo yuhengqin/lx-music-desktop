@@ -14,6 +14,7 @@ const compactTrack = ({ id, songInfo: song }: RawTrack): RawTrack => {
     songInfo: {
       id: song.id,
       name,
+      alia: song.alia ?? [],
       dt,
       ar: Array.isArray(ar) ? ar.map(artist => ({ name: artist?.name })) : undefined,
       al: al && { id: al.id, name: al.name, picUrl: al.picUrl },

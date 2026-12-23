@@ -21,7 +21,7 @@ stub('@renderer/utils/ipc', {
   },
 })
 const { account, accountError, checkAccount } = require('@renderer/store/heartMode/account')
-const { cachedLikes, likedIds, likedSongs, viewingLikes, loadLikes, loadingLikes, offline, restoreLikes, savingLike, toggleLike, watchLikes } = require('@renderer/store/heartMode/likes')
+const { cachedLikes, likedIds, likedSongs, syncedLikeDetails, viewingLikes, loadLikes, loadingLikes, offline, restoreLikes, savingLike, toggleLike, watchLikes } = require('@renderer/store/heartMode/likes')
 const song = { id: 'wy_5', source: 'wy', meta: { songId: 5 } }
 test.beforeEach(t => {
   calls.length = 0
@@ -120,6 +120,7 @@ test('首次同步失败按间隔重试，成功后停止，业务拒绝不自�
 test('没有联网通知时自动恢复已保存账号，离线重启先展示缓存，再同步同账号的新列表', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const cached = { owner: 'A', ...tracks(5, 7) }
+  cached.tracks[0].songInfo.alia = ['伴奏']
   const pending = Promise.withResolvers()
   const saved = { ready: false, revision: 0, persistent: true, nickname: null }
   const verified = { ...user(1), resumeKey: 'A' }
@@ -142,6 +143,7 @@ test('没有联网通知时自动恢复已保存账号，离线重启先展示�
   assert.equal(calls.at(-1).details, true)
   assert.equal(cachedLikes.value, true)
   assert.deepEqual(likedSongs.value.map(m => m.id), ['wy_5', 'wy_7'])
+  assert.deepEqual([...syncedLikeDetails.value.values()], [['伴奏']])
   pending.resolve(tracks(7, 8))
   await flush()
   assert.deepEqual([...likedIds.value], ['7', '8'])
@@ -241,4 +243,27 @@ test('HTTP 异常最多自动重试三次，网络恢复后立即再同步', asy
   window.dispatchEvent(new Event('online'))
   await flush()
   assert.deepEqual([...likedIds.value], ['7'])
+})
+
+test('副标题仅取自当前账号已同步的非云盘详情，取消喜欢保留行目标，重新同步或换号后清除', async() => {
+  const data = tracks(5, 6)
+  data.tracks[0].songInfo.alia = ['原唱：乙']
+  data.tracks[1].songInfo.pc = { sn: '云盘', ar: '乙', alb: '专辑' }
+  respond = cmd => cmd.op === 'likes' ? data : {}
+  account.value = { ...user(1), resumeKey: 'A' }
+  await flush()
+  const original = likedSongs.value[0]
+  assert.deepEqual([...syncedLikeDetails.value], [[original, ['原唱：乙']]])
+  await toggleLike(original)
+  assert.equal(likedIds.value.has('5'), false)
+  assert.ok(syncedLikeDetails.value.has(original))
+  respond = () => ({ likedIds: ['6'] })
+  await loadLikes()
+  assert.equal(syncedLikeDetails.value.size, 0)
+  respond = () => data
+  await loadLikes()
+  assert.equal(syncedLikeDetails.value.size, 1)
+  account.value = { ...user(2), resumeKey: 'B' }
+  assert.equal(syncedLikeDetails.value, undefined)
+  await flush()
 })

@@ -11,6 +11,7 @@ export interface Account {
 export interface Song {
   id: number | string
   name?: string
+  alia?: string[]
   ar?: Array<{ name: string }>
   al?: { id: number, name: string, picUrl: string }
   dt: number

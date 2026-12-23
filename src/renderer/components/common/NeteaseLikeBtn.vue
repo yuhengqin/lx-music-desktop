@@ -21,15 +21,16 @@
 
 <script>
 import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
-import { findLikeMatch, likeLookup } from '@renderer/store/heartMode/likeMatch'
+import { findLikeMatch, indexLikedSongs, likeLookup } from '@renderer/store/heartMode/likeMatch'
 import { account, accountBusy, accountError, checkAccount } from '@renderer/store/heartMode/account'
-import { cachedLikes, canShowLikes, likedIds, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
+import { cachedLikes, canShowLikes, likedIds, syncedLikeDetails, likesError, loadingLikes, loadLikes, offline, savingLike, toggleLike } from '@renderer/store/heartMode/likes'
 import { seedId, unwrapMusicInfo } from '@renderer/utils/musicSdk/wy/heartMode'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
 
 // 只有最后操作的搜索红心显示提示，悬停不移动键盘焦点。
 const hintOwner = shallowRef()
+const likedIndex = computed(() => indexLikedSongs(syncedLikeDetails.value))
 </script>
 
 <script setup>
@@ -37,7 +38,9 @@ const props = defineProps({ music: { type: Object, default: null }, compact: Boo
 const t = useI18n()
 const canShow = computed(() => canShowLikes(props.searchResult))
 const lookup = computed(() => {
-  if (props.music && canShow.value) return likeLookup(unwrapMusicInfo(props.music))
+  if (!props.music || !canShow.value) return
+  const song = unwrapMusicInfo(props.music)
+  return song.source === 'wy' ? song : likeLookup(song, likedIndex.value)
 })
 const probe = ref(null)
 const matched = shallowRef()

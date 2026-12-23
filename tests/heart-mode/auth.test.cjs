@@ -259,7 +259,7 @@ test('红心缓存只接受当前持久登录，保留按序详情与已确认�
       : url.endsWith('/playlist') ? { playlist: [{ id: 8, creator: { userId: owner }, specialType: 5 }] }
         : url.endsWith('playlist/detail') ? { playlist: {
           id: 8, creator: { userId: owner }, specialType: 5, trackIds: ids.map(id => ({ id })),
-          tracks: ids.map(id => ({ id, name: 'Song ' + id, dt: 3000, privilege: { id, maxbr: 0 } })),
+          tracks: ids.map(id => ({ id, name: 'Song ' + id, alia: id === 5 ? ['伴奏'] : undefined, dt: 3000, privilege: { id, maxbr: 0 } })),
         } } : {}
     return { statusCode: 200, headers: {}, raw: Buffer.from(JSON.stringify({ code: 200, ...body })) }
   })
@@ -274,6 +274,7 @@ test('红心缓存只接受当前持久登录，保留按序详情与已确认�
   assert.equal(first.owner, account.resumeKey)
   assert.deepEqual(first.likedIds, ['5', '4'])
   assert.equal(first.tracks[0].songInfo.name, 'Song 5')
+  assert.deepEqual(first.tracks.map(track => track.songInfo.alia), [['伴奏'], []])
   ids = [4, 5, 6]
   await read(false)
   assert.deepEqual((await restore()).tracks.map(t => t.id), ['4', '5'])
