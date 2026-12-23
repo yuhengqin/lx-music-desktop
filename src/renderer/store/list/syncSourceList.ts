@@ -1,6 +1,6 @@
 import { setListUpdateTime } from '@renderer/utils/data'
-import { isLegacySourceList, setFetchingListStatus, updateSourceListMusics, setUpdateTime } from './action'
-import { userLists } from './state'
+import { getSourceListData, isLegacySourceList, setFetchingListStatus, uncollectSourceList, updateSourceListMusics, setUpdateTime } from './action'
+import { collectionNotice, userLists } from './state'
 import { dialog } from '@renderer/plugins/Dialog'
 import { getListDetailAll } from '@renderer/store/songList/action'
 import { getListDetailAll as getBoardListAll } from '@renderer/store/leaderboard/action'
@@ -21,7 +21,9 @@ const fetchList = async(source: LX.OnlineSource, sourceListId: string) => {
   return getListDetailAll(sourceListId, source, true, true)
 }
 
-const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.SourceListUpdateMode | 'prompt', initialList?: LX.Music.MusicInfoOnline[]) => {
+const withSourceList = async<T>(targetListInfo: LX.List.UserListInfo, action: (
+  source: LX.OnlineSource, sourceListId: string, isCurrent: () => boolean,
+) => Promise<T>) => {
   const { id, source, sourceListId } = targetListInfo
   if (!source || !sourceListId || !userLists.includes(targetListInfo) || updatingLists.get(id) === targetListInfo) return
   updatingLists.set(id, targetListInfo)
@@ -29,6 +31,19 @@ const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.Sour
     targetListInfo.source === source && targetListInfo.sourceListId === sourceListId
   setFetchingListStatus(id, true)
   try {
+    return await action(source, sourceListId, isCurrent)
+  } finally {
+    if (updatingLists.get(id) === targetListInfo) {
+      updatingLists.delete(id)
+      setFetchingListStatus(id, false)
+    }
+  }
+}
+
+const runUpdate = async(targetListInfo: LX.List.UserListInfo, requestedMode: LX.List.SourceListUpdateMode | 'prompt', initialList?: LX.Music.MusicInfoOnline[]) => {
+  const { id } = targetListInfo
+  return withSourceList(targetListInfo, async(source, sourceListId, isCurrent) => {
+    let mode = requestedMode
     if (mode === 'prompt') {
       const isLegacy = await isLegacySourceList(id)
       if (!isCurrent()) return
@@ -57,12 +72,7 @@ const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.Sour
     if (!isCurrent()) return
     setUpdateTime(id, dateFormat(now))
     return targetListInfo
-  } finally {
-    if (updatingLists.get(id) === targetListInfo) {
-      updatingLists.delete(id)
-      setFetchingListStatus(id, false)
-    }
-  }
+  })
 }
 
 export default async(targetListInfo: LX.List.UserListInfo, initialList?: LX.Music.MusicInfoOnline[]) => {
@@ -75,5 +85,39 @@ export const promptSyncSourceList = async(targetListInfo: LX.List.UserListInfo) 
   } catch (error) {
     console.warn('来源列表更新失败', error)
     await dialog(window.i18n.t('refresh__failed'))
+  }
+}
+
+export const promptUncollectSourceList = async(list: LX.List.UserListInfo) => {
+  const t = window.i18n.t.bind(window.i18n)
+  try {
+    await withSourceList(list, async(source, sourceListId, isCurrent) => {
+      const { id: listId, name } = list
+      const { musicInfos } = await getSourceListData(listId)
+      if (!isCurrent() || name !== list.name) return
+      const prefix = sourceListId.startsWith('board__') ? 'leaderboard' : 'lists'
+      const choice = await dialog.choose({
+        dialogLabel: t(`${prefix}__uncollect_confirm`, { name }),
+        message: t('lists__uncollect_sync_tip'),
+        cancelButtonText: t('back'),
+        alternateButtonText: t('lists__uncollect_remove'),
+        alternateDescription: t('lists__uncollect_remove_tip'),
+        confirmButtonText: t('lists__uncollect_keep'),
+        confirmDescription: t('lists__uncollect_keep_tip', { count: musicInfos.length }),
+      })
+      if (choice !== true && choice !== 'alternate') return
+      const target = { listId, source, sourceListId, name }
+      const saved = isCurrent() && name === list.name && await uncollectSourceList(choice === true
+        ? { ...target, mode: 'keep' }
+        : { ...target, mode: 'remove', expectedMusicIds: musicInfos.map(song => song.id) })
+      if (!saved) {
+        await dialog(t('lists__uncollect_changed'))
+        return
+      }
+      collectionNotice.value = { message: choice === true ? 'lists__uncollect_kept' : 'lists__uncollect_removed' }
+    })
+  } catch (error) {
+    console.warn('取消收藏失败', error)
+    await dialog(t('lists__uncollect_failed'))
   }
 }

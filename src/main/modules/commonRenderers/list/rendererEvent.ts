@@ -45,6 +45,9 @@ export default () => {
   mainHandle<LX.List.SourceListUpdate, number>(PLAYER_EVENT_NAME.list_source_update, async({ params }) => {
     return global.lx.event_list.list_source_update(params)
   })
+  mainHandle<LX.List.SourceListUncollect, boolean>(PLAYER_EVENT_NAME.list_source_uncollect, async({ params }) => {
+    return global.lx.event_list.list_source_uncollect(params)
+  })
   mainHandle<string, { musicInfos: LX.Music.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState }>(PLAYER_EVENT_NAME.list_source_data_get, async({ params: listId }) => {
     return global.lx.worker.dbService.getSourceListData(listId)
   })

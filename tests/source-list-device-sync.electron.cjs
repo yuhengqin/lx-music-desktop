@@ -126,6 +126,9 @@ async function runInstance() {
     async add(songIds) { await events.list_music_add(listInfo.id, tracks(songIds), 'bottom') },
     async remove(songIds) { await events.list_music_remove(listInfo.id, songIds) },
     async update(songIds, mode) { await sourceUpdate(songIds, mode) },
+    async detach() {
+      return events.list_source_uncollect({ listId: listInfo.id, name: listInfo.name, source: listInfo.source, sourceListId: listInfo.sourceListId, mode: 'keep' })
+    },
     async clear() { await events.list_music_clear([listInfo.id]) },
     async reorder(songIds, position) { await events.list_music_update_position(listInfo.id, position, songIds) },
     async editDuringNextSyncWrite(song) { beforeSyncWrite = song },
@@ -396,6 +399,15 @@ async function run() {
     await converged('服务端重启后凭旧授权和共同快照同步', server, client, ['a', 'b', 'server-cut', 'client-cut', 'during-sync-write', 'during-reorder', 'during-server-restart', 'server-restart-add'])
     assert.equal((await server.call('status')).selectModeCount, 0)
     assert.ok(link.bytes > 0)
+    const beforeKeep = ids(await client.call('state'))
+    assert.equal(await client.call('detach'), true)
+    await converged('取消收藏并保留本地歌单，双方均解除来源关联', server, client, beforeKeep)
+    for (const peer of [server, client]) {
+      const state = await peer.call('state')
+      assert.equal(state.sourceSyncState, undefined)
+      assert.ok(state.lists.some(list => list.id === listInfo.id && !list.source && !list.sourceListId))
+      assert.deepEqual(ids(state), beforeKeep)
+    }
     await disconnected(server, client)
     await server.call('stopServer')
     await client.exit()

@@ -100,6 +100,7 @@ export {
   updateListMusicsPosition,
   overwriteListMusics,
   updateSourceListMusics,
+  uncollectSourceList,
   getSourceListData,
   isLegacySourceList,
   clearListMusics,

@@ -33,6 +33,7 @@ const modules = {
     list_music_update_position: 'list_music_update_position',
     list_music_overwrite: 'list_music_overwrite',
     list_source_update: 'list_source_update',
+    list_source_uncollect: 'list_source_uncollect',
     list_source_data_get: 'list_source_data_get',
     list_source_is_legacy: 'list_source_is_legacy',
     list_music_clear: 'list_music_clear',

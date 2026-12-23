@@ -5,6 +5,7 @@ import {
   loveList,
   tempList,
   userLists,
+  userListsReady,
 } from './state'
 import { overwriteListPosition, overwriteListUpdateInfo, removeListPosition, removeListUpdateInfo } from '@renderer/utils/data'
 import { LIST_IDS } from '@common/constants'
@@ -12,6 +13,7 @@ import { arrPush, arrUnshift } from '@common/utils/common'
 
 export const setUserLists = (lists: LX.List.UserListInfo[]) => {
   userLists.splice(0, userLists.length, ...lists)
+  userListsReady.value = true
   return userLists
 }
 
@@ -81,6 +83,7 @@ const updateList = ({
     default:
       targetList = userLists.find(l => l.id == id)
       if (!targetList) return
+      if (targetList.sourceListId && !sourceListId) void removeListUpdateInfo(id)
       targetList.name = name
       targetList.source = source
       targetList.sourceListId = sourceListId
@@ -140,7 +143,7 @@ export const listDataOverwrite = ({ defaultList, loveList, userList, tempList }:
   const newIds = [LIST_IDS.DEFAULT, LIST_IDS.LOVE, ...userList.map(l => l.id)]
   if (tempList) newIds.push(LIST_IDS.TEMP)
   void overwriteListPosition(newIds)
-  void overwriteListUpdateInfo(newIds)
+  void overwriteListUpdateInfo(userList.filter(list => list.source && list.sourceListId).map(list => list.id))
   return updatedListIds
 }
 

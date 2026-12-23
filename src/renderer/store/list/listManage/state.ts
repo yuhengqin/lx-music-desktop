@@ -1,5 +1,5 @@
 import { LIST_IDS } from '@common/constants'
-import { markRaw, reactive } from '@common/utils/vueTools'
+import { markRaw, reactive, ref } from '@common/utils/vueTools'
 
 export const allMusicList: Map<string, LX.Music.MusicInfo[]> = markRaw(new Map())
 
@@ -21,3 +21,4 @@ export const tempList = markRaw<LX.List.MyTempListInfo>({
 })
 
 export const userLists: LX.List.UserListInfo[] = reactive([])
+export const userListsReady = ref(false)

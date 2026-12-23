@@ -56,6 +56,45 @@ test('数据库 v2 迁移保留旧歌单并在首次更新时建立快照', () =
   assert.deepEqual(trackIds(updateLegacy(tracks('b', 'c')).musicInfos), ['legacy', 'b', 'c'])
 })
 
+test('保留本地歌单只解除关联，重启后名称、顺序、加删与位置均不变', () => {
+  lists.createUserLists(0, [{ ...info }])
+  update(tracks('a', 'b', 'c'))
+  lists.musicsRemove(info.id, ['b'])
+  lists.musicsAdd(info.id, tracks('local'), 'bottom')
+  lists.musicsPositionUpdate(info.id, 0, ['c'])
+  const target = { ...info, name: '我的歌单' }
+  lists.updateUserLists([target])
+  const keep = { listId: info.id, source: info.source, sourceListId: info.sourceListId, name: target.name, mode: 'keep' }
+  const local = lists.uncollectSourceList(keep)
+  assert.deepEqual(local, { ...target, source: null, sourceListId: null })
+  assert.equal(db.prepare('SELECT count(*) FROM my_list_source_sync WHERE listId = ?').pluck().get(info.id), 0)
+  reloadWorker()
+  assert.deepEqual(lists.getAllUserList(), [local, legacyInfo])
+  assert.deepEqual(trackIds(lists.getListMusics(info.id)), ['c', 'a', 'local'])
+  assert.throws(() => update(tracks('stale'), 'overwrite'), /source list changed/)
+  assert.equal(lists.uncollectSourceList({ ...keep, mode: 'remove', expectedMusicIds: ['c', 'a', 'local'] }), false)
+  assert.deepEqual(trackIds(lists.getListMusics(info.id)), ['c', 'a', 'local'])
+})
+
+test('移除前核对来源、名称和弹窗打开时的歌曲顺序，拒绝过期确认', () => {
+  lists.createUserLists(0, [{ ...info }])
+  update(tracks('a', 'b'))
+  const remove = { listId: info.id, name: info.name, source: info.source, sourceListId: info.sourceListId, mode: 'remove', expectedMusicIds: ['a', 'b'] }
+  assert.equal(lists.uncollectSourceList({ ...remove, name: '更名前' }), false)
+  assert.equal(lists.uncollectSourceList({ ...remove, sourceListId: 'other' }), false)
+  lists.musicsPositionUpdate(info.id, 0, ['b'])
+  assert.equal(lists.uncollectSourceList(remove), false)
+  lists.musicsAdd(info.id, tracks('late'), 'bottom')
+  assert.equal(lists.uncollectSourceList({ ...remove, expectedMusicIds: ['b', 'a'] }), false)
+  assert.deepEqual(trackIds(lists.getListMusics(info.id)), ['b', 'a', 'late'])
+  assert.ok(lists.getSourceListSyncState(info.id))
+  assert.equal(lists.uncollectSourceList({ ...remove, expectedMusicIds: ['b', 'a', 'late'] }), 'removed')
+  reloadWorker()
+  assert.deepEqual(lists.getAllUserList(), [legacyInfo])
+  assert.deepEqual(lists.getListMusics(info.id), [])
+  assert.equal(lists.getSourceListSyncState(info.id), undefined)
+})
+
 test('新建空歌单、普通本地歌单和已更新过的空来源都不属于待首次合并的旧歌单', () => {
   const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
   lists.createUserLists(0, [info, local])

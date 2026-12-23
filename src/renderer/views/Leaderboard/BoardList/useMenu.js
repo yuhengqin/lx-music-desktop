@@ -2,7 +2,7 @@ import { computed, ref, reactive, shallowRef, watch } from '@common/utils/vueToo
 import { useI18n } from '@renderer/plugins/i18n'
 import { findCollectedSourceList, isCollectingSourceList } from '@renderer/store/list/collectSourceList'
 import { fetchingListStatus } from '@renderer/store/list/state'
-import { promptSyncSourceList } from '@renderer/store/list/syncSourceList'
+import { promptSyncSourceList, promptUncollectSourceList } from '@renderer/store/list/syncSourceList'
 import { getBoardListId, playSongListDetail } from '../action'
 
 export default ({ emit, list, props }) => {
@@ -14,12 +14,16 @@ export default ({ emit, list, props }) => {
   const collecting = computed(() => !!targetId.value && isCollectingSourceList(props.source, targetId.value))
   const collectedList = computed(() => targetId.value && !collecting.value && findCollectedSourceList(props.source, targetId.value))
 
-  const menus = computed(() => [
-    { name: t('list__play_all'), action: 'play' },
-    collectedList.value
-      ? { name: t('lists__sync_action'), action: 'update', disabled: !!fetchingListStatus[collectedList.value.id] }
-      : { name: t(collecting.value ? 'list__collecting' : 'list__collect'), action: 'collect', disabled: collecting.value },
-  ])
+  const menus = computed(() => {
+    const play = { name: t('list__play_all'), action: 'play' }
+    if (!collectedList.value) return [play, { name: t(collecting.value ? 'list__collecting' : 'list__collect'), action: 'collect', disabled: collecting.value }]
+    const disabled = !!fetchingListStatus[collectedList.value.id]
+    return [
+      play,
+      { name: t('lists__sync_action'), action: 'update', disabled },
+      { name: t('lists__uncollect_action'), action: 'uncollect', disabled },
+    ]
+  })
 
   const showMenu = (event, board) => {
     menuBoard.value = board
@@ -49,6 +53,9 @@ export default ({ emit, list, props }) => {
         break
       case 'update':
         if (saved && !fetchingListStatus[saved.id]) return promptSyncSourceList(saved)
+        break
+      case 'uncollect':
+        if (saved && !fetchingListStatus[saved.id]) return promptUncollectSourceList(saved)
         break
     }
   }

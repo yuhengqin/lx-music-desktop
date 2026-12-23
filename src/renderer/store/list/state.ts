@@ -6,6 +6,7 @@ export {
   loveList,
   tempList,
   userLists,
+  userListsReady,
 } from '@renderer/store/list/listManage'
 // import { reactive, ref, markRaw, Ref } from '@common/utils/vueTools'
 
@@ -39,7 +40,8 @@ export const tempListMeta = {
 // export const userLists: LX.List.UserListInfo[] = window.lxData.userLists = reactive([])
 
 export const collectionNotice = shallowRef<{
-  message: 'list__collect_success' | 'leaderboard__collect_success' | 'list_add__success' | 'list_add__multiple_success'
+  message: 'list__collect_success' | 'leaderboard__collect_success' | 'lists__uncollect_kept' | 'lists__uncollect_removed'
+  | 'list_add__success' | 'list_add__multiple_success'
   list?: LX.List.UserListInfo
 }>()
 

@@ -9,6 +9,7 @@ const userLists = require('vue').reactive([])
 const songsByList = new Map()
 const snapshots = new Map()
 const confirms = []
+const collectionNotice = { value: undefined }
 const firstMergeTips = []
 const alerts = []
 const fetches = []
@@ -31,7 +32,7 @@ dialog.choose = async ({ dialogLabel, message, alternateButtonText, confirmButto
 }
 global.window = { i18n: { t: (key, params) => params ? `${key}:${params.name}` : key } }
 stub('@renderer/plugins/Dialog', { dialog })
-stub('@renderer/store/list/state', { userLists, tempListMeta: {} })
+stub('@renderer/store/list/state', { userLists, tempListMeta: {}, collectionNotice })
 stub('@renderer/store/list/action', {
   async createUserList({ list = [], ...info }) {
     if (userLists.some(item => item.id === info.id)) throw new Error('UNIQUE constraint failed: my_list.id')
@@ -41,6 +42,10 @@ stub('@renderer/store/list/action', {
   async isLegacySourceList(id) {
     return !hasSourceListSnapshot(snapshots.get(id)) && !!songsByList.get(id)?.length
   },
+  async getSourceListData(id) {
+    return { musicInfos: songsByList.get(id).map(songId => ({ id: songId })) }
+  },
+  async uncollectSourceList() { throw new Error('unexpected uncollect') },
   async updateSourceListMusics({ listId, musicInfos, mode }) {
     modes.push(mode)
     const result = mergeSourceList(
@@ -78,12 +83,13 @@ stub('@renderer/utils', { toMD5 })
 const collect = require('@renderer/views/songList/Detail/action').addSongListDetail
 const collectBoard = require('@renderer/views/Leaderboard/action').addSongListDetail
 const { findCollectedSourceList, isCollectingSourceList } = require('@renderer/store/list/collectSourceList')
-const { default: syncSourceList, promptSyncSourceList } = require('@renderer/store/list/syncSourceList')
+const { default: syncSourceList, promptSyncSourceList, promptUncollectSourceList } = require('@renderer/store/list/syncSourceList')
 
 test.beforeEach(() => {
   userLists.length = confirms.length = firstMergeTips.length = alerts.length = fetches.length = updateTimes.length = modes.length = 0
   songsByList.clear()
   snapshots.clear()
+  collectionNotice.value = undefined
   confirmUpdate = false
   loadSongs = async (_, __, refresh) => [refresh ? 'updated-song' : 'original-song']
   saveSongs = async (id, list) => { songsByList.set(id, list) }
@@ -142,6 +148,41 @@ test('等待旧歌单状态时若列表已被替换，不为旧列表弹窗', as
   userLists.splice(0, 1, { ...list, name: '新歌单' })
   await pending
   assert.deepEqual(confirms, [])
+})
+
+test('取消收藏待确认时阻止重复操作，列表被替换后不提交旧确认', async t => {
+  const list = await collect('42', 'kw', '本地歌单')
+  const choose = t.mock.method(dialog, 'choose', async options => {
+    assert.equal(options.dialogLabel, 'lists__uncollect_confirm:本地歌单')
+    assert.equal(options.confirmButtonText, 'lists__uncollect_keep')
+    userLists.splice(0, 1, { ...list })
+    return 'alternate'
+  })
+  const commit = t.mock.method(require('@renderer/store/list/action'), 'uncollectSourceList', async () => true)
+  await Promise.all([promptUncollectSourceList(list), promptUncollectSourceList(list), promptSyncSourceList(list)])
+  assert.equal(choose.mock.callCount(), 1)
+  assert.equal(commit.mock.callCount(), 0)
+  assert.equal(collectionNotice.value, undefined)
+  assert.deepEqual(alerts, ['lists__uncollect_changed'])
+  assert.ok(findCollectedSourceList('kw', '42'))
+})
+
+test('取消收藏写入失败或内容过期时保留原收藏，不提示成功并允许重试', async t => {
+  t.mock.method(console, 'warn', () => {})
+  const list = await collect('42', 'kw', '本地歌单')
+  t.mock.method(dialog, 'choose', async () => 'alternate')
+  const save = t.mock.method(require('@renderer/store/list/action'), 'uncollectSourceList', async () => false)
+  save.mock.mockImplementationOnce(async () => { throw new Error('write failed') })
+  await promptUncollectSourceList(list)
+  await promptUncollectSourceList(list)
+  assert.equal(save.mock.callCount(), 2)
+  assert.deepEqual(save.mock.calls[1].arguments[0], {
+    listId: list.id, source: 'kw', sourceListId: '42', name: list.name, mode: 'remove', expectedMusicIds: ['original-song'],
+  })
+  assert.deepEqual(alerts, ['lists__uncollect_failed', 'lists__uncollect_changed'])
+  assert.equal(collectionNotice.value, undefined)
+  assert.equal(findCollectedSourceList('kw', '42'), list)
+  assert.deepEqual(songsByList.get(list.id), ['original-song'])
 })
 
 test('按来源和原始歌单 ID 匹配，兼容旧版本的本地 ID', async () => {

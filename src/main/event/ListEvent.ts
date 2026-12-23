@@ -109,6 +109,15 @@ export class Event extends EventEmitter {
     return sourceSyncState.updatedAt
   }
 
+  async list_source_uncollect(data: LX.List.SourceListUncollect) {
+    const result = await global.lx.worker.dbService.uncollectSourceList(data)
+    if (!result) return false
+    if (result === 'removed') this.emit('list_remove', [data.listId], false)
+    else this.emit('list_update', [result], false)
+    this.list_changed()
+    return true
+  }
+
   async list_remote_source_update(data: LX.List.ListActionMusicOverwrite, preferIncoming: boolean) {
     const result = await global.lx.worker.dbService.applyRemoteSourceListUpdate(data, global.lx.appSetting['list.addMusicLocationType'], preferIncoming)
     if (!result) return

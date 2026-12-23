@@ -66,6 +66,8 @@ export const collectSourceList = async({ id, name, source, sourceListId }: {
       return
     }
 
+    // 取消收藏后保留的本地歌单仍使用原 ID，再次收藏需要独立的列表。
+    if (userLists.some(item => item.id === id)) id = `${id}_${crypto.randomUUID()}`
     await createUserList({ id, name, source, sourceListId })
     const isCreatedList = (item: LX.List.UserListInfo) => item.id === id && item.source === source && item.sourceListId === sourceListId
     const createdList = userLists.find(isCreatedList) ?? (await getUserLists()).find(isCreatedList)

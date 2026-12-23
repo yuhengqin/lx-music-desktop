@@ -167,6 +167,13 @@ declare namespace LX {
       mode: SourceListUpdateMode
     }
 
+    type SourceListUncollect = {
+      listId: string
+      name: string
+      source: LX.OnlineSource
+      sourceListId: string
+    } & ({ mode: 'keep' } | { mode: 'remove', expectedMusicIds: string[] })
+
     type ListActionMusicClear = string[]
 
     interface MyDefaultListInfoFull extends MyDefaultListInfo {

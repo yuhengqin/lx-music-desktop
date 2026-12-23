@@ -80,7 +80,7 @@ import DuplicateMusicModal from './components/DuplicateMusicModal.vue'
 import ListSortModal from './components/ListSortModal.vue'
 import ListUpdateModal from './components/ListUpdateModal.vue'
 
-import { defaultList, loveList, userLists, fetchingListStatus } from '@renderer/store/list/state'
+import { defaultList, loveList, userLists, userListsReady, fetchingListStatus } from '@renderer/store/list/state'
 import { removeUserList } from '@renderer/store/list/action'
 import { LIKES_VIEW } from '@renderer/store/heartMode/likes'
 
@@ -205,16 +205,14 @@ export default {
       saveListPrevSelectId(listId)
     })
 
-    watch(() => userLists, (lists) => {
-      if (props.listId === LIKES_VIEW) return
-      if (lists.some(l => l.id == props.listId)) return
-      void router.replace({
-        path: '/list',
-        query: {
-          id: defaultList.id,
-        },
-      })
-    })
+    // 从在线详情移除上次打开的歌单后，历史记录仍可能指向它。启动时先等列表加载完成。
+    watch(() => {
+      const id = props.listId
+      return userListsReady.value && id !== LIKES_VIEW && id !== defaultList.id && id !== loveList.id &&
+        !userLists.some(list => list.id === id)
+    }, missing => {
+      if (missing) handleListToggle(defaultList.id)
+    }, { immediate: true })
 
     return {
       LIKES_VIEW,

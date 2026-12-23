@@ -221,6 +221,22 @@ const getSourceList = (listId: string) => {
   if (list?.source && list.sourceListId) return list
 }
 
+/** 核对弹窗对应的收藏，防止在等待确认期间移除已被其他设备修改的歌单。 */
+export const uncollectSourceList = (data: LX.List.SourceListUncollect) => {
+  const list = getSourceList(data.listId)
+  if (!list || list.source !== data.source || list.sourceListId !== data.sourceListId || list.name !== data.name) return false
+  if (data.mode === 'remove') {
+    const songs = getListMusics(list.id)
+    if (songs.length !== data.expectedMusicIds.length || songs.some((song, i) => song.id !== data.expectedMusicIds[i])) return false
+    removeUserLists([list.id])
+    return 'removed'
+  }
+  if (data.mode !== 'keep') throw new Error('invalid source list uncollect mode')
+  // 原地解除关联。保留列表 ID、名称、位置和全部歌曲，更新事务同时清理来源快照。
+  updateUserLists([{ ...list, source: undefined, sourceListId: undefined }])
+  return getAllUserList().find(item => item.id === list.id)!
+}
+
 const readSourceListSyncState = (list: LX.List.UserListInfo) => {
   const state = querySourceListSyncState(list.id)
   if (isSourceListSyncState(state, list.source, list.sourceListId)) return state
