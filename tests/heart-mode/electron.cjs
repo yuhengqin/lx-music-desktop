@@ -9,7 +9,7 @@ if (!process.versions.electron) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
   try {
     const profiles = new Map()
-    for (const pass of ['match', 'likes', 'cache-start', 'cache-offline', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'queue-restart', 'start', 'restart']) {
+    for (const pass of ['progress', 'match', 'likes', 'cache-start', 'cache-offline', 'resume-start', 'resume-paused', 'resume-auto', 'resume-list', 'resume-other', 'queue', 'queue-restart', 'start', 'restart']) {
       const group = pass === 'restart' ? 'start' : pass.split('-')[0]
       if (!profiles.has(group)) profiles.set(group, fs.mkdtempSync(path.join(root, 'lx-heart-')))
       const dir = profiles.get(group)
@@ -310,6 +310,7 @@ if (!process.versions.electron) {
       await wait(`(${selector}).matches(':hover')`)
       return point
     }
+    if (process.argv.includes('progress')) return require('../play-progress.cjs')({ wc, js, wait, keyboard, playDownload, hover, capture })
     if (process.argv.includes('match')) return checkMatch({ wc, js, wait, open, openQueue })
     if (process.argv.includes('likes') || cacheTest) {
       likes = [1]

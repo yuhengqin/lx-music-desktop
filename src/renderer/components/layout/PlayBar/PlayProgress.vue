@@ -1,5 +1,5 @@
 <template>
-  <div ref="transport" :class="$style.transport" @mouseenter="visible && cancelTimer()" @mouseleave="schedule(false)">
+  <div ref="transport" :class="$style.transport" @mouseenter="enter" @mouseleave="leave">
     <slot />
     <div
       v-if="mode === 'mini'" :class="$style.content" role="button" tabindex="0" :aria-expanded="visible"
@@ -15,9 +15,12 @@
           <div :class="[$style.progressBar, {[$style.barTransition]: isActiveTransition}]" :style="{ transform: `scaleX(${progress || 0})` }" @transitionend="handleTransitionEnd" />
         </div>
       </div>
-      <base-popup v-model:visible="visible" :btn-el="transport" @mouseenter="cancelTimer" @mouseleave="schedule(false)" @transitionend="handleTranEnd">
+      <base-popup v-model:visible="visible" :btn-el="transport" @mouseenter="enter" @mouseleave="leave" @transitionend="handleTranEnd">
         <div :class="$style.popupProgress">
-          <common-progress-bar v-if="visibleProgress" :progress="progress" :handle-transition-end="handleTransitionEnd" :is-active-transition="isActiveTransition" />
+          <common-progress-bar
+            v-if="visibleProgress" :preview-anchor="visible ? transport : null" :progress="progress" :handle-transition-end="handleTransitionEnd"
+            :is-active-transition="isActiveTransition" @preview-hover="hoverPreview"
+          />
         </div>
       </base-popup>
     </div>
@@ -25,7 +28,10 @@
       <span>{{ nowPlayTimeStr }}</span>
       <span v-if="mode === 'full'">/</span>
       <div :class="$style.track">
-        <common-progress-bar v-if="!isShowPlayerDetail" :class-name="$style.bar" :progress="progress" :handle-transition-end="handleTransitionEnd" :is-active-transition="isActiveTransition" />
+        <common-progress-bar
+          v-if="!isShowPlayerDetail" :preview-anchor="transport" :class-name="$style.bar" :progress="progress"
+          :handle-transition-end="handleTransitionEnd" :is-active-transition="isActiveTransition"
+        />
       </div>
       <span>{{ maxPlayTimeStr }}</span>
     </div>
@@ -56,6 +62,21 @@ const schedule = (show) => {
     visible.value = show
     if (show) visibleProgress.value = true
   }, 100)
+}
+let overPlayer = false
+let overPreview = false
+const enter = () => {
+  overPlayer = true
+  if (visible.value) cancelTimer()
+}
+const leave = () => {
+  overPlayer = false
+  if (!overPreview) schedule(false)
+}
+const hoverPreview = hover => {
+  overPreview = hover
+  if (hover) cancelTimer()
+  else if (!overPlayer) schedule(false)
 }
 const handleTranEnd = () => {
   if (!visible.value) visibleProgress.value = false
