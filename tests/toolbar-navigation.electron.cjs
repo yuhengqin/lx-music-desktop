@@ -637,7 +637,7 @@ if (!process.versions.electron) {
     // 收藏、连续点击、取消与确认更新均使用真实列表 IPC 和数据库。
     const collectButton = 'findButton("收藏")'
     const collectedLists = 'lxData.userLists.filter(list => list.source === "kw" && list.sourceListId === query().get("id"))'
-    const duplicatePrompt = 'document.body.innerText.includes("你之前已收藏过列表「测试详情 v3」")'
+    const duplicatePrompt = 'document.body.innerText.includes("你已收藏「测试详情 v3」")'
     const updateDialog = 'document.querySelector(\'[role="dialog"][aria-modal="true"]\')'
     const dialogButton = name => `[...${updateDialog}.querySelectorAll('button')].find(button => button.innerText.trim() === ${JSON.stringify(name)})`
     await js(`${collectButton}.click(); ${collectButton}.click(); true`)
@@ -654,8 +654,8 @@ if (!process.versions.electron) {
 
     await click(collectButton)
     await wait(`${duplicatePrompt} && ${collectButton}.getAttribute('aria-busy') === 'true'`)
-    await wait(`document.activeElement === ${dialogButton('合并更新')}`)
-    assert.equal(await js(`${updateDialog}.querySelectorAll('button').length`), 3)
+    await wait(`document.activeElement === ${dialogButton('合并')}`)
+    assert.deepEqual(await js(`[...${updateDialog}.querySelectorAll('button')].map(button => button.innerText.trim())`), ['取消', '覆盖', '合并'])
     if (process.env.LX_SOURCE_SYNC_SHOT) fs.writeFileSync(process.env.LX_SOURCE_SYNC_SHOT, (await wc.capturePage()).toPNG())
     key('Tab')
     await wait(`document.activeElement === ${dialogButton('取消')}`)
@@ -665,8 +665,8 @@ if (!process.versions.electron) {
 
     await js('window.__state.detailVersion = 4')
     await click(collectButton)
-    await wait(`${duplicatePrompt} && document.activeElement === ${dialogButton('合并更新')}`)
-    await click(dialogButton('合并更新'))
+    await wait(`${duplicatePrompt} && document.activeElement === ${dialogButton('合并')}`)
+    await click(dialogButton('合并'))
     await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
     assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v4 1', '详情歌曲 v4 2'])
     const mergedSnapshot = await global.lx.worker.dbService.getSourceListSyncState(collectedList.id)
@@ -690,13 +690,13 @@ if (!process.versions.electron) {
     assert.equal(await js('refreshButton().disabled'), true)
     assert.equal(await js('refreshButton().getAttribute("aria-label")'), '当前页面无法刷新')
 
-    // 我的列表右键和列表更新管理使用相同的选择弹窗，覆盖更新重置本地调整。
+    // 我的列表右键和列表更新管理使用相同的选择弹窗，选择覆盖会重置本地调整。
     const localListItem = 'document.querySelector(\'#my-list .user-list[aria-label="测试详情 v3"]\')'
     const listPoint = await hover(localListItem)
     wc.sendInputEvent({ type: 'mouseDown', ...listPoint, button: 'right', clickCount: 1 })
     wc.sendInputEvent({ type: 'mouseUp', ...listPoint, button: 'right', clickCount: 1 })
     await click('document.querySelector(\'[role="toolbar"][aria-hidden="false"] [aria-label="更新"]\')')
-    await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并更新')}`)
+    await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并')}`)
     key('Escape')
     await wait(`!${updateDialog}`)
     assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v4 1', '详情歌曲 v4 2'])
@@ -706,8 +706,8 @@ if (!process.versions.electron) {
     await wait(`!!${updateButton} && !${updateButton}.disabled && !${updateButton}.closest('[data-lx-modal]').querySelector('.animated')`)
     await js('window.__state.detailVersion = 5')
     await click(updateButton)
-    await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并更新')}`)
-    await click(dialogButton('覆盖更新'))
+    await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并')}`)
+    await click(dialogButton('覆盖'))
     await wait(`!${updateDialog} && !${updateButton}.disabled`)
     assert.deepEqual((await savedSongs()).map(song => song.name), ['详情歌曲 v5 1', '详情歌曲 v5 2'])
     const overwrittenSnapshot = await global.lx.worker.dbService.getSourceListSyncState(collectedList.id)
