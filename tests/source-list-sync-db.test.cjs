@@ -44,14 +44,27 @@ test('数据库 v2 迁移保留旧歌单并在首次更新时建立快照', () =
   assert.deepEqual(lists.getAllUserList(), [legacyInfo])
   assert.deepEqual(trackIds(lists.getListMusics(legacyInfo.id)), ['legacy', 'a'])
   assert.equal(lists.getSourceListSyncState(legacyInfo.id), undefined)
+  assert.equal(lists.isLegacySourceList(legacyInfo.id), true)
   const updateLegacy = musicInfos => lists.updateSourceList({ listId: legacyInfo.id, source: 'kw', sourceListId: '42', musicInfos, mode: 'merge' }, 'bottom')
   const result = updateLegacy(tracks('a', 'b'))
   assert.deepEqual(trackIds(result.musicInfos), ['legacy', 'a', 'b'])
   assert.deepEqual(lists.getSourceListSyncState(legacyInfo.id), result.sourceSyncState)
   reloadWorker()
   assert.deepEqual(trackIds(lists.getListMusics(legacyInfo.id)), ['legacy', 'a', 'b'])
+  assert.equal(lists.isLegacySourceList(legacyInfo.id), false)
   assert.deepEqual(lists.getSourceListSyncState(legacyInfo.id), result.sourceSyncState)
   assert.deepEqual(trackIds(updateLegacy(tracks('b', 'c')).musicInfos), ['legacy', 'b', 'c'])
+})
+
+test('新建空歌单、普通本地歌单和已更新过的空来源都不属于待首次合并的旧歌单', () => {
+  const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
+  lists.createUserLists(0, [info, local])
+  lists.musicsAdd(local.id, tracks('a'), 'bottom')
+  assert.equal(lists.isLegacySourceList(local.id), false)
+  assert.equal(lists.isLegacySourceList(info.id), false)
+  update([])
+  lists.musicsAdd(info.id, tracks('a'), 'bottom')
+  assert.equal(lists.isLegacySourceList(info.id), false)
 })
 
 test('本地编辑在数据库中参与合并，覆盖失败回滚歌曲和快照', () => {
@@ -152,6 +165,7 @@ test('历史歌单首次获取来源前的明确删除和加入参与后续更�
   lists.musicsAdd(legacyInfo.id, tracks('pin'), 'bottom')
   reloadWorker()
   assert.equal(lists.getSourceListSyncState(legacyInfo.id).hasRemoteSnapshot, false)
+  assert.equal(lists.isLegacySourceList(legacyInfo.id), true)
   const result = lists.updateSourceList({ listId: legacyInfo.id, source: 'kw', sourceListId: '42', musicInfos: tracks('a', 'pin', 'new'), mode: 'merge' }, 'bottom')
   assert.deepEqual(trackIds(result.musicInfos), ['legacy', 'pin', 'new'])
   assert.deepEqual(result.sourceSyncState.localRemovedIds, ['a'])

@@ -1,7 +1,7 @@
 import { LIST_IDS } from '@common/constants'
 import { LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { arrPush, arrPushByPosition, arrUnshift } from '@common/utils/common'
-import { accountSourceListEdits, buildUserListInfoFull, isSourceListSyncState, mergeSourceList, mergeSourceListReplicas } from '@common/utils/listSync'
+import { accountSourceListEdits, buildUserListInfoFull, hasSourceListSnapshot, isSourceListSyncState, mergeSourceList, mergeSourceListReplicas } from '@common/utils/listSync'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   deleteUserLists,
@@ -13,6 +13,7 @@ import {
   overwriteListData,
   overwriteMusicInfo,
   queryAllUserList,
+  queryListHasMusic,
   querySourceListSyncState,
   queryMusicInfoByListId,
   queryMusicInfoByListIdAndMusicInfoId,
@@ -214,11 +215,25 @@ export const musicOverwrite = (listId: string, musicInfos: LX.Music.MusicInfo[],
   }
 }
 
-export const getSourceListSyncState = (listId: string): LX.List.SourceListSyncState | undefined => {
+const getSourceList = (listId: string) => {
   userLists ??= queryAllUserList()
   const list = userLists.find(item => item.id === listId)
-  const state = querySourceListSyncState(listId)
-  if (isSourceListSyncState(state, list?.source, list?.sourceListId)) return state
+  if (list?.source && list.sourceListId) return list
+}
+
+const readSourceListSyncState = (list: LX.List.UserListInfo) => {
+  const state = querySourceListSyncState(list.id)
+  if (isSourceListSyncState(state, list.source, list.sourceListId)) return state
+}
+
+export const getSourceListSyncState = (listId: string): LX.List.SourceListSyncState | undefined => {
+  const list = getSourceList(listId)
+  if (list) return readSourceListSyncState(list)
+}
+
+export const isLegacySourceList = (listId: string): boolean => {
+  const list = getSourceList(listId)
+  return !!list && !hasSourceListSnapshot(readSourceListSyncState(list)) && queryListHasMusic(listId)
 }
 
 export const getSourceListData = (listId: string) => ({

@@ -129,6 +129,10 @@ export const getSourceListData = async(listId: string) => {
   return rendererInvoke<string, { musicInfos: LX.Music.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState }>(PLAYER_EVENT_NAME.list_source_data_get, listId)
 }
 
+export const isLegacySourceList = async(listId: string) => {
+  return rendererInvoke<string, boolean>(PLAYER_EVENT_NAME.list_source_is_legacy, listId)
+}
+
 /**
  * 清空列表内的歌曲
  * @param ids

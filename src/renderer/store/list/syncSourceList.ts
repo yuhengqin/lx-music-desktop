@@ -1,5 +1,5 @@
 import { setListUpdateTime } from '@renderer/utils/data'
-import { setFetchingListStatus, updateSourceListMusics, setUpdateTime } from './action'
+import { isLegacySourceList, setFetchingListStatus, updateSourceListMusics, setUpdateTime } from './action'
 import { userLists } from './state'
 import { dialog } from '@renderer/plugins/Dialog'
 import { getListDetailAll } from '@renderer/store/songList/action'
@@ -26,10 +26,14 @@ const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.Sour
   setFetchingListStatus(id, true)
   try {
     if (mode === 'prompt') {
+      const isLegacy = await isLegacySourceList(id)
+      if (!isCurrent()) return
       const t = window.i18n.t.bind(window.i18n)
       const tip = duplicate ? 'duplicate_list_tip' : 'lists__sync_confirm_tip'
+      const message = [t(tip, { name: targetListInfo.name }), t('lists__sync_modes_tip')]
+      if (isLegacy) message.push(t('lists__sync_first_merge_tip'))
       const choice = await dialog.choose({
-        message: `${t(tip, { name: targetListInfo.name })}\n\n${t('lists__sync_modes_tip')}`,
+        message: message.join('\n\n'),
         dialogLabel: t('lists__sync'),
         cancelButtonText: t('lists__sync_cancel'),
         alternateButtonText: t('lists__sync_overwrite'),

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const { createHash } = require('node:crypto')
-const { mergeSourceList } = require('@common/utils/listSync')
+const { hasSourceListSnapshot, mergeSourceList } = require('@common/utils/listSync')
 
 const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
 const toMD5 = value => createHash('md5').update(value).digest('hex')
@@ -9,6 +9,7 @@ const userLists = []
 const songsByList = new Map()
 const snapshots = new Map()
 const confirms = []
+const firstMergeTips = []
 const alerts = []
 const fetches = []
 const updateTimes = []
@@ -22,6 +23,7 @@ dialog.choose = async ({ message, alternateButtonText, confirmButtonText }) => {
   assert.equal(alternateButtonText, 'lists__sync_overwrite')
   assert.equal(confirmButtonText, 'lists__sync_merge')
   confirms.push(message.split('\n\n')[0])
+  firstMergeTips.push(message.includes('lists__sync_first_merge_tip'))
   return confirmUpdate
 }
 global.window = { i18n: { t: (key, params) => params ? `${key}:${params.name}` : key } }
@@ -32,6 +34,9 @@ stub('@renderer/store/list/action', {
     if (userLists.some(item => item.id === info.id)) throw new Error('UNIQUE constraint failed: my_list.id')
     userLists.push(info)
     songsByList.set(info.id, list)
+  },
+  async isLegacySourceList(id) {
+    return !hasSourceListSnapshot(snapshots.get(id)) && !!songsByList.get(id)?.length
   },
   async updateSourceListMusics({ listId, musicInfos, mode }) {
     modes.push(mode)
@@ -72,7 +77,7 @@ const collectBoard = require('@renderer/views/Leaderboard/action').addSongListDe
 const { default: syncSourceList, promptSyncSourceList } = require('@renderer/store/list/syncSourceList')
 
 test.beforeEach(() => {
-  userLists.length = confirms.length = alerts.length = fetches.length = updateTimes.length = modes.length = 0
+  userLists.length = confirms.length = firstMergeTips.length = alerts.length = fetches.length = updateTimes.length = modes.length = 0
   songsByList.clear()
   snapshots.clear()
   confirmUpdate = false
@@ -87,6 +92,7 @@ test('重复收藏已有歌单时确认更新，取消保留原列表和歌曲',
 
   await collect('42', 'kw', '在线名称变化')
   assert.deepEqual(confirms, ['duplicate_list_tip:收藏歌单'])
+  assert.deepEqual(firstMergeTips, [false])
   assert.deepEqual(songsByList.get(id), ['original-song'])
   assert.equal(fetches.length, 1)
 
@@ -97,6 +103,40 @@ test('重复收藏已有歌单时确认更新，取消保留原列表和歌曲',
   assert.deepEqual(fetches.at(-1), ['songlist', 'kw', '42', true])
   assert.deepEqual(songsByList.get(id), ['updated-song'])
   assert.deepEqual(updateTimes, [id, id])
+})
+
+test('旧歌单取消或更新失败后仍提示，首次合并或覆盖成功后不再提示', async t => {
+  t.mock.method(console, 'warn', () => {})
+  const list = { name: '历史歌单', id: 'kw__42', source: 'kw', sourceListId: '42' }
+  userLists.push(list)
+  songsByList.set(list.id, ['legacy'])
+  await collect('42', 'kw', '歌单')
+  assert.equal(fetches.length, 0)
+  confirmUpdate = true
+  loadSongs = async () => { throw new Error('offline') }
+  await promptSyncSourceList(list)
+  assert.deepEqual(alerts, ['refresh__failed'])
+  loadSongs = async () => ['new']
+  await promptSyncSourceList(list)
+  confirmUpdate = false
+  await collect('42', 'kw', '歌单')
+  assert.deepEqual(firstMergeTips, [true, true, true, false])
+
+  snapshots.delete(list.id)
+  confirmUpdate = 'alternate'
+  await promptSyncSourceList(list)
+  confirmUpdate = false
+  await promptSyncSourceList(list)
+  assert.deepEqual(firstMergeTips.slice(-2), [true, false])
+})
+
+test('等待旧歌单状态时若列表已被替换，不为旧列表弹窗', async () => {
+  const list = { name: '旧歌单', id: 'kw__42', source: 'kw', sourceListId: '42' }
+  userLists.push(list)
+  const pending = promptSyncSourceList(list)
+  userLists.splice(0, 1, { ...list, name: '新歌单' })
+  await pending
+  assert.deepEqual(confirms, [])
 })
 
 test('按来源和原始歌单 ID 匹配，兼容旧版本的本地 ID', async () => {

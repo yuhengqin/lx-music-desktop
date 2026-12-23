@@ -101,6 +101,7 @@ export {
   overwriteListMusics,
   updateSourceListMusics,
   getSourceListData,
+  isLegacySourceList,
   clearListMusics,
   overwriteListFull,
   checkListExistMusic,

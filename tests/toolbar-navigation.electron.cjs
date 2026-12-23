@@ -639,6 +639,7 @@ if (!process.versions.electron) {
     const collectedLists = 'lxData.userLists.filter(list => list.source === "kw" && list.sourceListId === query().get("id"))'
     const duplicatePrompt = 'document.body.innerText.includes("你已收藏「测试详情 v3」")'
     const updateDialog = 'document.querySelector(\'[role="dialog"][aria-modal="true"]\')'
+    const hasFirstMergeTip = `${updateDialog}.innerText.includes("首次合并旧版收藏的歌单")`
     const dialogButton = name => `[...${updateDialog}.querySelectorAll('button')].find(button => button.innerText.trim() === ${JSON.stringify(name)})`
     await js(`${collectButton}.click(); ${collectButton}.click(); true`)
     await wait(`${collectedLists}.length === 1 && !${collectButton}.disabled`)
@@ -656,6 +657,7 @@ if (!process.versions.electron) {
     await wait(`${duplicatePrompt} && ${collectButton}.getAttribute('aria-busy') === 'true'`)
     await wait(`document.activeElement === ${dialogButton('合并')}`)
     assert.deepEqual(await js(`[...${updateDialog}.querySelectorAll('button')].map(button => button.innerText.trim())`), ['取消', '覆盖', '合并'])
+    assert.equal(await js(hasFirstMergeTip), false, '新收藏的歌单不显示旧版提示')
     if (process.env.LX_SOURCE_SYNC_SHOT) fs.writeFileSync(process.env.LX_SOURCE_SYNC_SHOT, (await wc.capturePage()).toPNG())
     key('Tab')
     await wait(`document.activeElement === ${dialogButton('取消')}`)
@@ -674,6 +676,15 @@ if (!process.versions.electron) {
     assert.deepEqual(mergedSnapshot.localRemovedIds, [originalSongs[1].id])
     const savedLists = await global.lx.worker.dbService.getAllUserList()
     assert.deepEqual(savedLists.filter(list => list.source === 'kw' && list.sourceListId === collectedList.sourceListId).map(list => list.id), [collectedList.id])
+
+    // 模拟恢复没有来源快照的旧歌单，首次合并后再从右键菜单更新。
+    await global.lx.event_list.list_music_overwrite(collectedList.id, await savedSongs(), false, null)
+    await click(collectButton)
+    await wait(`${duplicatePrompt} && document.activeElement === ${dialogButton('合并')}`)
+    assert.equal(await js(hasFirstMergeTip), true)
+    await cap(wc, 'playlist-first-merge')
+    await click(dialogButton('合并'))
+    await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
     console.log('PASS song list collection')
 
     await click('backButton()')
@@ -697,6 +708,7 @@ if (!process.versions.electron) {
     wc.sendInputEvent({ type: 'mouseUp', ...listPoint, button: 'right', clickCount: 1 })
     await click('document.querySelector(\'[role="toolbar"][aria-hidden="false"] [aria-label="更新"]\')')
     await wait(`!!${updateDialog} && document.activeElement === ${dialogButton('合并')}`)
+    assert.equal(await js(hasFirstMergeTip), false, '首次合并成功后不再提示')
     key('Escape')
     await wait(`!${updateDialog}`)
     assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v4 1', '详情歌曲 v4 2'])

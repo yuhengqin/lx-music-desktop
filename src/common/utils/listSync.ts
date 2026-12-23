@@ -120,6 +120,9 @@ export const accountSourceListEdits = <T extends LX.List.SourceListSnapshot>(sna
   }
 }
 
+// 旧歌单在首次更新前也可能已有手动编辑记录，但还没有在线歌单的快照。
+export const hasSourceListSnapshot = (state?: LX.List.SourceListSnapshot) => !!state && state.hasRemoteSnapshot !== false
+
 /** 来源列表单向更新，保留用户对本地副本的修改意图。 */
 export const mergeSourceList = <T extends { id: string }>(
   localList: T[],
@@ -140,7 +143,7 @@ export const mergeSourceList = <T extends { id: string }>(
   const localIds = localList.map(music => music.id)
   const remoteSet = new Set(remoteIds)
   if (snapshot) snapshot = accountSourceListEdits(snapshot, localIds, location)
-  const knownRemote = snapshot && snapshot.hasRemoteSnapshot !== false
+  const knownRemote = hasSourceListSnapshot(snapshot)
   const localAddedIds = new Set(snapshot?.localAddedIds)
   if (!knownRemote) for (const id of localIds) if (!remoteSet.has(id)) localAddedIds.add(id)
   const localRemovedIds = new Set(snapshot?.localRemovedIds)

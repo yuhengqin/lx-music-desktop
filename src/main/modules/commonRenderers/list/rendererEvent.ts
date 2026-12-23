@@ -48,6 +48,9 @@ export default () => {
   mainHandle<string, { musicInfos: LX.Music.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState }>(PLAYER_EVENT_NAME.list_source_data_get, async({ params: listId }) => {
     return global.lx.worker.dbService.getSourceListData(listId)
   })
+  mainHandle<string, boolean>(PLAYER_EVENT_NAME.list_source_is_legacy, async({ params: listId }) => {
+    return global.lx.worker.dbService.isLegacySourceList(listId)
+  })
   mainHandle<LX.List.ListActionMusicClear>(PLAYER_EVENT_NAME.list_music_clear, async({ params: listId }) => {
     await global.lx.event_list.list_music_clear(listId, false)
   })

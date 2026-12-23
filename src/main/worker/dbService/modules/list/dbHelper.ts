@@ -46,6 +46,10 @@ export const writeWithSourceListSyncStates = <T>(updates: Array<{ listId: string
   })()
 }
 
+export const queryListHasMusic = (listId: string): boolean => {
+  return getDB().prepare<[string]>('SELECT 1 FROM "my_list_music_info" WHERE "listId"=? LIMIT 1').get(listId) != null
+}
+
 export const querySourceListSyncState = (listId: string): unknown => {
   const row = getDB().prepare<[string]>('SELECT "state" FROM "my_list_source_sync" WHERE "listId"=?').get(listId) as { state: string } | undefined
   if (!row) return
