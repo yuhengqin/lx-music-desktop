@@ -26,19 +26,18 @@
         @toggle-page="togglePage"
       />
     </div>
-    <CollectionNotice :key="source + ':' + id" :list="justCollected" :message="$t('list__collect_success')" />
   </div>
 </template>
 
 <script lang="ts">
 import { startHeart } from '@renderer/core/player/heartMode'
-import { computed, shallowRef, watch } from '@common/utils/vueTools'
+import { computed, watch } from '@common/utils/vueTools'
 import { useRefreshHandler, runRefresh } from '@renderer/utils/refreshView'
 import RefreshNotice from '@renderer/components/common/RefreshNotice.vue'
 import { sources as songListSources } from '@renderer/store/songList/state'
 import { findCollectedSourceList } from '@renderer/store/list/collectSourceList'
 import ListActions from '@renderer/components/common/ListActions.vue'
-import CollectionNotice from '@renderer/components/common/CollectionNotice.vue'
+import { collectionNotice } from '@renderer/store/list/state'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 import { addSongListDetail, playSongListDetail } from './action'
 import useList from './useList'
@@ -62,7 +61,7 @@ const verifyQueryParams = function(to: any, from: any, next: (route?: { path: st
 
 
 export default {
-  components: { RefreshNotice, SongListCover, ListActions, CollectionNotice },
+  components: { RefreshNotice, SongListCover, ListActions },
   beforeRouteEnter: verifyQueryParams,
   beforeRouteUpdate: verifyQueryParams,
   setup() {
@@ -93,10 +92,9 @@ export default {
     const source = computed(() => route.query.source as LX.OnlineSource)
     const id = computed(() => typeof route.query.id === 'string' ? route.query.id : '')
     const unavailable = computed(() => !!listDetailInfo.noItemLabel || listDetailInfo.source !== source.value || listDetailInfo.id !== id.value)
-    const justCollected = shallowRef<LX.List.UserListInfo>()
     const collect = async() => {
       const created = await addSongListDetail(id.value, source.value, listDetailInfo.info.name)
-      if (created && created === findCollectedSourceList(source.value, id.value)) justCollected.value = created
+      if (created && created === findCollectedSourceList(source.value, id.value)) collectionNotice.value = { message: 'list__collect_success', list: created }
     }
     const page = computed(() => {
       const value = Number.parseInt(String(route.query.page ?? ''))
@@ -138,7 +136,6 @@ export default {
       listRef,
       notice,
       unavailable,
-      justCollected,
       handleRetry,
       togglePage,
       startHeart,

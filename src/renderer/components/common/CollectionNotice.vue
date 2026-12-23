@@ -1,36 +1,43 @@
 <template>
-  <div role="status" :class="$style.toast">
-    <span v-if="visible">{{ message }}</span>
+  <div role="status" :class="[$style.toast, { [$style.fullWidth]: isShowPlayerDetail }]">
+    <span v-if="message">{{ message }}</span>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from '@common/utils/vueTools'
-import { fetchingListStatus, userLists } from '@renderer/store/list/state'
+import { computed, watch, watchEffect } from '@common/utils/vueTools'
+import { useRoute } from '@common/utils/vueRouter'
+import { useI18n } from '@renderer/plugins/i18n'
+import { collectionNotice, fetchingListStatus, userLists } from '@renderer/store/list/state'
+import { isShowPlayerDetail } from '@renderer/store/player/state'
 
-const props = defineProps<{ list?: LX.List.UserListInfo, message: string }>()
-const visible = ref(false)
+const route = useRoute()
+const t = useI18n()
+const message = computed(() => collectionNotice.value && t(collectionNotice.value.message))
+const clear = () => { collectionNotice.value = undefined }
 
-// 只提示本次写入成功的列表，不在重进页面、更新或移除时重放。
-watch(() => props.list, (list, _, cleanup) => {
-  visible.value = !!list && userLists.includes(list) && !fetchingListStatus[list.id]
-  if (!visible.value) return
-  const timer = setTimeout(() => { visible.value = false }, 2000)
+// 每次只展示最新一次写入的结果。翻页保留提示，切换列表或打开更新弹窗时收起。
+watch(collectionNotice, (notice, _, cleanup) => {
+  if (!notice) return
+  const timer = setTimeout(clear, 2000)
   cleanup(() => { clearTimeout(timer) })
 })
-watch(() => props.list && (fetchingListStatus[props.list.id] || !userLists.includes(props.list)), busyOrRemoved => {
-  if (busyOrRemoved) visible.value = false
+watch([() => route.path, () => route.query.source, () => route.query.id, () => route.query.boardId], clear)
+watchEffect(() => {
+  const list = collectionNotice.value?.list
+  if (list && (fetchingListStatus[list.id] || !userLists.includes(list))) clear()
 })
 </script>
 
 <style lang="less" module>
 .toast {
   position: absolute;
-  bottom: 16px;
-  inset-inline: 0;
+  bottom: calc(var(--player-height) + 16px);
+  inset-inline: var(--rail-size) 0;
+  &.fullWidth { inset-inline-start: 0; }
   display: flex;
   justify-content: center;
-  z-index: 2;
+  z-index: 11;
   pointer-events: none;
   span {
     padding: 9px 18px;

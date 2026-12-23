@@ -212,7 +212,15 @@ if (!process.versions.electron) {
 
   const handle = ipcMain.handle.bind(ipcMain)
   const likeWrites = []
+  let addAttempts = 0
+  let failAdd = false
+  let failLookup = false
   ipcMain.handle = (name, fn) => handle(name, async(event, data) => {
+    if (failLookup && name === 'player_list_music_get_list_ids') throw new Error('mock lookup failed')
+    if (name === 'player_list_music_add') {
+      addAttempts++
+      if (failAdd) throw new Error('mock write failed')
+    }
     if (name === 'winMain_netease') {
       const account = { ready: true, nickname: '测试账号', revision: 1, persistent: false }
       if (data.op === 'setLike') likeWrites.push(data.id)
@@ -374,6 +382,65 @@ if (!process.versions.electron) {
     assert.ok(await js('document.querySelector("#view .thead > span:last-child").textContent === i18n.t("list__like") && [...document.querySelectorAll("#view .list-item")].every((_, i) => !!rowHeart(i))'))
     await require('./song-table.cjs')({ js, wait, key, capture: cap, wc }, 'rank')
     assert.equal(await js('document.activeElement === input'), false, '默认启动时不聚焦搜索框')
+    // 单曲和批量收藏到本地，只有目标列表已写入时才给成功反馈。
+    const songNotice = 'document.body.innerText.includes("歌曲已收藏")'
+    const songTarget = 'document.querySelector(\'[data-lx-modal] button[aria-label="把该歌曲收藏到「我的收藏」"]\')'
+    const openSongTargets = 'tableRow().querySelector("[aria-label=加入歌单]").click()'
+    const modalReady = '!document.querySelector("[data-lx-modal] .animated")'
+    failLookup = true
+    await js(openSongTargets)
+    await wait(`document.body.innerText.includes("无法查看哪些列表已收录这首歌") && ${modalReady}`)
+    assert.equal(await js(songNotice), false)
+    await click('document.querySelector("[data-lx-modal] footer button")')
+    await wait('!document.querySelector("[data-lx-modal]")')
+    failLookup = false
+    await js(openSongTargets)
+    await wait(`${songTarget} && !${songTarget}.disabled && ${modalReady}`)
+    failAdd = true
+    await click(songTarget)
+    await wait(`document.body.innerText.includes("收藏失败") && ${modalReady}`)
+    assert.equal(await js(songNotice), false)
+    await click('document.querySelector("[data-lx-modal] footer button")')
+    await wait(`!document.querySelector("[data-lx-modal] footer") && !${songTarget}.disabled`)
+    failAdd = false
+    const previousAttempts = addAttempts
+    await js(`${songTarget}.click(); ${songTarget}.click(); true`)
+    await wait(`!document.querySelector("[data-lx-modal]") && ${songNotice}`)
+    assert.equal(addAttempts, previousAttempts + 1)
+    assert.equal((await global.lx.worker.dbService.getListMusics('love')).length, 1)
+    await cap(wc, 'song-collected')
+    await js(openSongTargets)
+    const marked = 'document.querySelector(\'[data-lx-modal] button[aria-label="我的收藏"][aria-description="已收藏"]\')'
+    await wait(`${marked}?.disabled && ${modalReady}`)
+    assert.equal(await js(`${marked}.querySelector("use").href.baseVal`), '#icon-collected')
+    const otherTarget = 'document.querySelector(\'[data-lx-modal] button[aria-label="把该歌曲收藏到「试听列表」"]\')'
+    assert.ok(await js(`!${songNotice} && !${otherTarget}.disabled`))
+    await cap(wc, 'song-targets')
+    const modifier = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await js(`${otherTarget}.dispatchEvent(new KeyboardEvent('keydown', { key: '${modifier}', bubbles: true }))`)
+    await click(otherTarget)
+    await js(`document.body.dispatchEvent(new KeyboardEvent('keyup', { key: '${modifier}', bubbles: true }))`)
+    await wait(`${songNotice} && document.querySelectorAll('[data-lx-modal] button[aria-description="已收藏"]:disabled').length === 2`)
+    assert.equal((await global.lx.worker.dbService.getListMusics('default')).length, 1)
+    await click('document.querySelector("[data-lx-modal] header button")')
+    await wait('!document.querySelector("[data-lx-modal]")')
+    await js(`
+      for (const row of [...document.querySelectorAll('#view .list-item')].slice(0, 2)) {
+        row.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }))
+      }
+      tableRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 240, clientY: 155 }))
+    `)
+    await wait('rowMenu() && menuLabels().includes("加入歌单（2 首）") && getComputedStyle(rowMenu()).opacity === "1"')
+    await click('rowMenu().querySelector(\'[aria-label="加入歌单（2 首）"]\')')
+    const batchTarget = 'document.querySelector(\'[data-lx-modal] button[aria-label="把这些歌曲收藏到「我的收藏」"]\')'
+    await wait(`${batchTarget} && ${modalReady}`)
+    await click(batchTarget)
+    await wait(`!document.querySelector("[data-lx-modal]") && ${songNotice}`)
+    assert.equal((await global.lx.worker.dbService.getListMusics('love')).length, 2)
+    assert.deepEqual(likeWrites, [])
+    assert.equal(await js('document.querySelectorAll("#view .list-item.active").length'), 0)
+    await wait(`!${songNotice}`, 60)
+    console.log('PASS single and batch collection, multiple targets, duplicate prevention and read/write failures')
     assert.equal(await js('backButton().disabled'), true)
     assert.equal(await js('forwardButton().disabled'), true)
     assert.equal(await js('refreshButton().disabled'), false)
@@ -647,7 +714,7 @@ if (!process.versions.electron) {
     // 收藏、失败重试、连续点击、取消与确认更新均使用真实列表 IPC 和数据库。
     const collectButton = 'findButton("收藏")'
     const detailUpdate = 'findButton("更新…")'
-    const collectNotice = '[...document.querySelectorAll("#view [role=status]")].some(el => el.innerText.trim() === "歌单已收藏")'
+    const collectNotice = '[...document.querySelectorAll("#container [role=status]")].some(el => el.innerText.trim() === "歌单已收藏")'
     const collected = '[...document.querySelectorAll("#view span")].some(el => el.innerText.trim() === "已收藏" && el.querySelector("use")?.href.baseVal === "#icon-collected")'
     const collectedLists = 'lxData.userLists.filter(list => list.source === "kw" && list.sourceListId === query().get("id"))'
     const updateDialog = 'document.querySelector(\'[role="dialog"][aria-modal="true"]\')'
@@ -811,7 +878,7 @@ if (!process.versions.electron) {
       wc.sendInputEvent({ type: 'mouseUp', ...point, button: 'right', clickCount: 1 })
       await wait(`!!${boardMenu('播放全部')}`)
     }
-    const boardNotice = 'text().includes("榜单已收藏")'
+    const boardNotice = 'document.body.innerText.includes("榜单已收藏")'
     const savedBoard = id => `lxData.userLists.find(item => item.sourceListId === "board__kg__${id}")`
     await assertNoTip('findButton("播放全部")')
     await assertNoTip(collectButton)

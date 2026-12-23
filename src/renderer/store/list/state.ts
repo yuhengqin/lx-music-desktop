@@ -1,4 +1,4 @@
-import { reactive } from '@common/utils/vueTools'
+import { reactive, shallowRef } from '@common/utils/vueTools'
 
 export {
   allMusicList,
@@ -37,6 +37,11 @@ export const tempListMeta = {
 
 
 // export const userLists: LX.List.UserListInfo[] = window.lxData.userLists = reactive([])
+
+export const collectionNotice = shallowRef<{
+  message: 'list__collect_success' | 'leaderboard__collect_success' | 'list_add__success' | 'list_add__multiple_success'
+  list?: LX.List.UserListInfo
+}>()
 
 export const fetchingListStatus = reactive<Record<string, boolean>>({})
 

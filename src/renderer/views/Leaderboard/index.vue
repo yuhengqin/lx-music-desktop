@@ -17,17 +17,16 @@
       </header>
       <MusicList ref="musicListRef" :source="source" :board-id="boardId" :page="page" @show-menu="$refs.boardListRef?.hideMenu()" />
     </div>
-    <CollectionNotice :key="source + ':' + boardId" :list="justCollected" :message="$t('leaderboard__collect_success')" />
   </div>
 </template>
 
 <script>
-import { computed, ref, shallowRef, watch } from '@common/utils/vueTools'
+import { computed, ref, watch } from '@common/utils/vueTools'
 import { DEFAULT_SETTING } from '@common/constants'
 import { getLeaderboardSetting, setLeaderboardSetting } from '@renderer/utils/data'
 import BoardList from './BoardList/index.vue'
 import MusicList from './MusicList/index.vue'
-import CollectionNotice from '@renderer/components/common/CollectionNotice.vue'
+import { collectionNotice } from '@renderer/store/list/state'
 import ListActions from '@renderer/components/common/ListActions.vue'
 import { addSongListDetail, getBoardListId, playSongListDetail } from './action'
 import { boards, listDetailInfo, sources } from '@renderer/store/leaderboard/state'
@@ -71,7 +70,6 @@ export default {
   components: {
     BoardList,
     MusicList,
-    CollectionNotice,
     ListActions,
   },
   beforeRouteEnter: verifyQueryParams,
@@ -84,12 +82,11 @@ export default {
     const source = computed(() => typeof route.query.source === 'string' ? route.query.source : DEFAULT_SETTING.leaderboard.source)
     const boardId = computed(() => typeof route.query.boardId === 'string' && route.query.boardId ? route.query.boardId : undefined)
     const board = computed(() => boards[source.value]?.list.find(item => item.id === boardId.value))
-    const justCollected = shallowRef()
     const collect = async(board) => {
       // 右键可以收藏未选中的榜单，切换页面后不再提示旧操作。
       const current = boardId.value
       const created = await addSongListDetail(board.id, board.name, source.value)
-      if (created && created.source === source.value && current === boardId.value) justCollected.value = created
+      if (created && created.source === source.value && current === boardId.value) collectionNotice.value = { message: 'leaderboard__collect_success', list: created }
     }
     const page = computed(() => {
       const value = Number.parseInt(String(route.query.page ?? ''))
@@ -119,7 +116,6 @@ export default {
       getBoardListId,
       playSongListDetail,
       collect,
-      justCollected,
       page,
       sourceList,
       handleToggleSource,

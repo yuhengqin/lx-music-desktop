@@ -36,7 +36,7 @@
       v-model:show="adding" :is-move="moving" :from-list-id="management?.listId" :exclude-list-id="excludeListIds"
       :music-info="addSongs[0] ?? null" teleport="#view"
     />
-    <common-list-add-multiple-modal
+    <common-list-add-modal
       v-model:show="addingMany" :is-move="moving" :from-list-id="management?.listId" :exclude-list-id="excludeListIds"
       :music-list="addSongs" teleport="#view" @confirm="clear"
     />

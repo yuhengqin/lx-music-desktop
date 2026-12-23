@@ -1,9 +1,20 @@
 <template>
-  <material-modal :show="show" :bg-close="bgClose" :teleport="teleport" max-width="70%" min-width="200px" @close="handleClose">
+  <material-modal :show="show" :bg-close="bgClose" :teleport="teleport" max-width="70%" :min-width="musicList ? '280px' : '200px'" @close="handleClose">
     <main :class="$style.main">
-      <h2>{{ $t('list_add__' + (isMove ? 'title_first_move' : 'title_first_add')) }}&nbsp;<span :class="$style.name">{{ currentMusicInfo.name }}</span>&nbsp;{{ $t('list_add__title_last') }}</h2>
+      <h2 v-if="musicList">{{ $t('list_add__multiple_' + (isMove ? 'title_move' : 'title_add'), { num: songs.length }) }}</h2>
+      <h2 v-else>{{ $t('list_add__' + (isMove ? 'title_first_move' : 'title_first_add')) }}&nbsp;<span :class="$style.name">{{ songs[0]?.name }}</span>&nbsp;{{ $t('list_add__title_last') }}</h2>
       <div class="scroll" :class="$style.btnContent">
-        <base-btn v-for="(item, index) in lists" :key="item.id" :class="$style.btn" :aria-label="$t(isMove ? 'list_add__btn_title_move' : 'list_add__btn_title', { name: item.name })" :disabled="item.isExist" @click="handleClick(index)">{{ item.name }}</base-btn>
+        <base-btn
+          v-for="item in lists" :key="item.id" :class="[$style.btn, $style.target]"
+          :disabled="checking || closing || pending.has(item.id) || existing.has(item.id)"
+          :aria-busy="pending.has(item.id) || undefined"
+          :aria-label="existing.has(item.id) ? item.name : $t(buttonLabel, { name: item.name })"
+          :aria-description="existing.has(item.id) ? $t('list__collected') : undefined"
+          @click="handleClick(item.id)"
+        >
+          <svg v-if="existing.has(item.id)" aria-hidden="true" viewBox="0 0 24 24"><use xlink:href="#icon-collected" /></svg>
+          <span>{{ item.name }}</span>
+        </base-btn>
         <base-btn :class="[$style.btn, $style.newList, isEditing ? $style.editing : null]" :aria-label="$t('lists__new_list_btn')" @click="handleEditing($event)">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" viewBox="0 0 42 42" space="preserve">
             <use xlink:href="#icon-addTo" />
@@ -17,9 +28,8 @@
 </template>
 
 <script>
-// import { mapMutations } from 'vuex'
-import { watch, ref, onBeforeUnmount } from '@common/utils/vueTools'
-import { defaultList, loveList, userLists } from '@renderer/store/list/state'
+import { computed, watch, ref, shallowRef, toRaw } from '@common/utils/vueTools'
+import { collectionNotice, defaultList, loveList, userLists } from '@renderer/store/list/state'
 import { addListMusics, moveListMusics, createUserList, getMusicExistListIds } from '@renderer/store/list/action'
 import useKeyDown from '@renderer/utils/compositions/useKeyDown'
 import { useI18n } from '@root/lang'
@@ -32,8 +42,12 @@ export default {
       default: false,
     },
     musicInfo: {
-      type: [Object, null],
-      required: true,
+      type: Object,
+      default: null,
+    },
+    musicList: {
+      type: Array,
+      default: null,
     },
     bgClose: {
       type: Boolean,
@@ -62,65 +76,81 @@ export default {
       default: '#root',
     },
   },
-  emits: ['update:show'],
-  setup(props) {
+  emits: ['update:show', 'confirm'],
+  setup(props, { emit }) {
     const keyModDown = useKeyDown('mod')
     const t = useI18n()
-    const lists = ref([])
+    const lists = computed(() => [
+      { ...defaultList, name: t(defaultList.name) },
+      { ...loveList, name: t(loveList.name) },
+      ...userLists,
+    ].filter(list => !props.excludeListId.includes(list.id)))
+    const buttonLabel = computed(() => props.musicList
+      ? props.isMove ? 'list_add__multiple_btn_title_move' : 'list_add__multiple_btn_title'
+      : props.isMove ? 'list_add__btn_title_move' : 'list_add__btn_title')
 
-    const currentMusicInfo = ref({})
-
-    const checkMusicExist = (musicInfo) => {
-      const mid = musicInfo.id
-      void getMusicExistListIds(mid).then(ids => {
-        if (mid != musicInfo.id) return
-        for (const list of lists.value) {
-          if (ids.includes(list.id)) list.isExist = true
-        }
-      })
-    }
-
-    let stopWatchUserList = null
-
-    const getList = () => {
-      lists.value = [
-        { ...defaultList, name: t(defaultList.name) },
-        { ...loveList, name: t(loveList.name) },
-        ...userLists,
-      ].filter(l => !props.excludeListId.includes(l.id)).map(l => ({ ...l, isExist: false }))
-      checkMusicExist(currentMusicInfo.value)
-    }
-
+    const songs = shallowRef([])
+    const existing = ref(new Set())
+    const pending = ref(new Set())
+    const checking = ref(false)
+    const closing = ref(false)
+    // 打开时固定收藏对象，避免播放切歌或上一轮查询返回时改动当前选择。
     watch(() => props.show, show => {
-      if (!show) {
-        if (stopWatchUserList) {
-          stopWatchUserList()
-          stopWatchUserList = null
-        }
+      if (!show) return
+      closing.value = false
+      collectionNotice.value = undefined
+      const selection = props.musicList ?? (props.musicInfo ? [props.musicInfo] : [])
+      songs.value = selection.map(item => toRaw('progress' in item ? item.metadata.musicInfo : item))
+      existing.value = new Set()
+      pending.value = new Set()
+    })
+    // 选择期间可能创建或同步新列表，单曲的收录标记需要随目标列表刷新。
+    watch(() => props.show && songs.value.length === 1 ? lists.value : null, async(targets, _, cleanup) => {
+      checking.value = !!targets
+      if (!targets) return
+      let current = true
+      cleanup(() => { current = false })
+      try {
+        const ids = await getMusicExistListIds(songs.value[0].id)
+        if (current) existing.value = new Set(ids)
+      } catch (error) {
+        if (!current) return
+        console.warn('读取歌曲所在列表失败', error)
+        emit('update:show', false)
+        await dialog(t('list_add__check_failed'))
+      } finally {
+        if (current) checking.value = false
+      }
+    })
+
+    const handleClick = async(id) => {
+      const selection = songs.value
+      const saving = pending.value
+      if (!selection.length || checking.value || closing.value || saving.has(id) || existing.value.has(id)) return
+      const move = props.isMove
+      const keepOpen = keyModDown.value && !move
+      closing.value = !keepOpen
+      saving.add(id)
+      try {
+        if (move) await moveListMusics(props.fromListId, id, selection)
+        else await addListMusics(id, selection)
+      } catch (error) {
+        console.warn('保存歌曲到列表失败', error)
+        if (songs.value === selection) closing.value = false
+        await dialog(t(move ? 'list_add__move_failed' : 'list__collect_failed'))
         return
+      } finally {
+        saving.delete(id)
       }
-      if (!props.musicInfo) return lists.value = []
-
-      currentMusicInfo.value = 'progress' in props.musicInfo ? props.musicInfo.metadata.musicInfo : props.musicInfo
-
-      getList()
-
-      stopWatchUserList = watch(userLists, getList)
-    })
-
-    onBeforeUnmount(() => {
-      if (stopWatchUserList) {
-        stopWatchUserList()
-        stopWatchUserList = null
-      }
-    })
-
-    return {
-      keyModDown,
-      lists,
-      checkMusicExist,
-      currentMusicInfo,
+      if (!props.show || songs.value !== selection) return
+      existing.value.add(id)
+      if (!move) collectionNotice.value = { message: selection.length === 1 ? 'list_add__success' : 'list_add__multiple_success' }
+      if (keepOpen) return
+      emit('update:show', false)
+      if (props.musicList) emit('confirm')
     }
+
+    return { lists, songs, checking, closing, pending, existing, buttonLabel, handleClick }
   },
   data() {
     return {
@@ -149,16 +179,6 @@ export default {
         : width < 2560
           ? 4
           : width < 3840 ? 5 : 6
-    },
-    handleClick(index) {
-      if (this.isMove) void moveListMusics(this.fromListId, this.lists[index].id, [this.currentMusicInfo])
-      else void addListMusics(this.lists[index].id, [this.currentMusicInfo])
-
-      this.lists[index].isExist = true
-      if (this.keyModDown && !this.isMove) return
-      this.$nextTick(() => {
-        this.handleClose()
-      })
     },
     handleClose() {
       this.$emit('update:show', false)
@@ -234,6 +254,17 @@ export default {
   width: calc(@item-width - 15px);
   min-width: 160px;
   .mixin-ellipsis-1();
+}
+
+.btn.target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  span { .mixin-ellipsis-1(); }
+  svg { flex: none; width: 17px; height: 17px; }
+  &[aria-description] { opacity: .8; }
+  &[aria-busy=true] { cursor: progress; }
 }
 
 .newList {

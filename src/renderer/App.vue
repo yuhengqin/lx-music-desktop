@@ -14,11 +14,13 @@
     <layout-sync-auth-code-modal />
     <layout-play-detail />
     <common-play-queue />
+    <CollectionNotice />
     <NeteaseLoginModal />
   </div>
 </template>
 
 <script setup>
+import CollectionNotice from './components/common/CollectionNotice.vue'
 import NeteaseLoginModal from './components/common/NeteaseLoginModal.vue'
 import { onBeforeUnmount, onMounted } from '@common/utils/vueTools'
 // import BubbleCursor from '@common/utils/effects/cursor-effects/bubbleCursor'
