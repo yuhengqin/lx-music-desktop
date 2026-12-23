@@ -5,8 +5,12 @@ import { dialog } from '@renderer/plugins/Dialog'
 import { getListDetailAll } from '@renderer/store/songList/action'
 import { getListDetailAll as getBoardListAll } from '@renderer/store/leaderboard/action'
 import { dateFormat } from '@common/utils/common'
+import { reactive } from '@common/utils/vueTools'
 
 const updatingLists = new Map<string, LX.List.UserListInfo>()
+// 列表和首批歌曲分两步写入。首批写入失败时允许原地重试，不把空列表当成已收藏。
+const incompleteCollections = reactive(new WeakSet<LX.List.UserListInfo>())
+export const isCollectionIncomplete = (list: LX.List.UserListInfo) => incompleteCollections.has(list)
 
 const fetchList = async(source: LX.OnlineSource, sourceListId: string) => {
   if (/^board__/.test(sourceListId)) {
@@ -17,7 +21,7 @@ const fetchList = async(source: LX.OnlineSource, sourceListId: string) => {
   return getListDetailAll(sourceListId, source, true, true)
 }
 
-const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.SourceListUpdateMode | 'prompt', initialList?: LX.Music.MusicInfoOnline[], duplicate = false) => {
+const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.SourceListUpdateMode | 'prompt', initialList?: LX.Music.MusicInfoOnline[]) => {
   const { id, source, sourceListId } = targetListInfo
   if (!source || !sourceListId || !userLists.includes(targetListInfo) || updatingLists.get(id) === targetListInfo) return
   updatingLists.set(id, targetListInfo)
@@ -29,15 +33,14 @@ const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.Sour
       const isLegacy = await isLegacySourceList(id)
       if (!isCurrent()) return
       const t = window.i18n.t.bind(window.i18n)
-      const tip = duplicate ? 'duplicate_list_tip' : 'lists__sync_confirm_tip'
-      const message = [t(tip, { name: targetListInfo.name }), t('lists__sync_modes_tip')]
-      if (isLegacy) message.push(t('lists__sync_first_merge_tip'))
       const choice = await dialog.choose({
-        message: message.join('\n\n'),
-        dialogLabel: t('lists__sync'),
+        dialogLabel: t('lists__sync_confirm_tip', { name: targetListInfo.name }),
+        message: isLegacy ? t('lists__sync_first_merge_tip') : '',
         cancelButtonText: t('lists__sync_cancel'),
         alternateButtonText: t('lists__sync_overwrite'),
+        alternateDescription: t('lists__sync_overwrite_tip'),
         confirmButtonText: t('lists__sync_merge'),
+        confirmDescription: t('lists__sync_merge_tip'),
       })
       if (choice !== true && choice !== 'alternate') return
       mode = choice === 'alternate' ? 'overwrite' : 'merge'
@@ -45,10 +48,14 @@ const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.Sour
     if (!isCurrent()) return
     const musicInfos = initialList ?? await fetchList(source, sourceListId)
     if (!isCurrent()) return
+    if (initialList) incompleteCollections.add(targetListInfo)
     const now = await updateSourceListMusics({ listId: id, source, sourceListId, musicInfos, mode })
+    incompleteCollections.delete(targetListInfo)
     if (!isCurrent()) return
     await setListUpdateTime(id, now)
+    if (!isCurrent()) return
     setUpdateTime(id, dateFormat(now))
+    return targetListInfo
   } finally {
     if (updatingLists.get(id) === targetListInfo) {
       updatingLists.delete(id)
@@ -58,12 +65,12 @@ const runUpdate = async(targetListInfo: LX.List.UserListInfo, mode: LX.List.Sour
 }
 
 export default async(targetListInfo: LX.List.UserListInfo, initialList?: LX.Music.MusicInfoOnline[]) => {
-  await runUpdate(targetListInfo, 'merge', initialList)
+  return runUpdate(targetListInfo, 'merge', initialList)
 }
 
-export const promptSyncSourceList = async(targetListInfo: LX.List.UserListInfo, duplicate = false) => {
+export const promptSyncSourceList = async(targetListInfo: LX.List.UserListInfo) => {
   try {
-    await runUpdate(targetListInfo, 'prompt', undefined, duplicate)
+    await runUpdate(targetListInfo, 'prompt')
   } catch (error) {
     console.warn('来源列表更新失败', error)
     await dialog(window.i18n.t('refresh__failed'))

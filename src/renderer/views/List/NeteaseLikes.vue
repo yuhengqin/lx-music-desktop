@@ -5,7 +5,7 @@
       <template v-if="account.ready">
         <base-btn primary :disabled="!likedSongs?.length" @click="play(0)">
           <svg aria-hidden="true" viewBox="0 0 1024 1024"><use xlink:href="#icon-play" /></svg>
-          {{ $t('likes_play') }}
+          {{ $t('list__play_all') }}
         </base-btn>
         <base-btn :disabled="!likedSongs?.length || preparing" @click="startHeart(null)">{{ $t('heart_play') }}</base-btn>
       </template>

@@ -188,8 +188,12 @@
         <path d="M69.148,97.826l17.7-17.651,333,334-17.7,17.652Z" />
       </g>
       <g id="icon-collect" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 3.5h14M5 7h14a2 2 0 0 1 2 2.2l-1 10a2 2 0 0 1-2 1.8H6a2 2 0 0 1-2-1.8l-1-10A2 2 0 0 1 5 7Z" />
+        <path id="icon-collect-box" d="M5 3.5h14M5 7h14a2 2 0 0 1 2 2.2l-1 10a2 2 0 0 1-2 1.8H6a2 2 0 0 1-2-1.8l-1-10A2 2 0 0 1 5 7Z" />
         <path d="M8.5 14h7M12 10.5v7" />
+      </g>
+      <g id="icon-collected" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <use xlink:href="#icon-collect-box" />
+        <path d="m8.5 14 2.4 2.4 4.9-5.1" />
       </g>
       <g id="icon-thumbs-up" fill="currentColor">
         <!-- 0 0 512 512-->

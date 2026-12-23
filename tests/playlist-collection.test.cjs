@@ -19,10 +19,12 @@ let loadSongs
 let saveSongs
 
 const dialog = async message => { alerts.push(message) }
-dialog.choose = async ({ message, alternateButtonText, confirmButtonText }) => {
+dialog.choose = async ({ dialogLabel, message, alternateButtonText, confirmButtonText, alternateDescription, confirmDescription }) => {
   assert.equal(alternateButtonText, 'lists__sync_overwrite')
   assert.equal(confirmButtonText, 'lists__sync_merge')
-  confirms.push(message.split('\n\n')[0])
+  assert.equal(alternateDescription, 'lists__sync_overwrite_tip')
+  assert.equal(confirmDescription, 'lists__sync_merge_tip')
+  confirms.push(dialogLabel)
   firstMergeTips.push(message.includes('lists__sync_first_merge_tip'))
   return confirmUpdate
 }
@@ -74,6 +76,7 @@ stub('@renderer/utils', { toMD5 })
 
 const collect = require('@renderer/views/songList/Detail/action').addSongListDetail
 const collectBoard = require('@renderer/views/Leaderboard/action').addSongListDetail
+const { findCollectedSourceList, isCollectingSourceList } = require('@renderer/store/list/collectSourceList')
 const { default: syncSourceList, promptSyncSourceList } = require('@renderer/store/list/syncSourceList')
 
 test.beforeEach(() => {
@@ -86,18 +89,19 @@ test.beforeEach(() => {
 })
 
 test('重复收藏已有歌单时确认更新，取消保留原列表和歌曲', async () => {
-  await collect('42', 'kw', '收藏歌单')
+  const created = await collect('42', 'kw', '收藏歌单')
   const id = `kw_${toMD5('kw__42')}`
   assert.deepEqual(userLists, [{ name: '收藏歌单', id, source: 'kw', sourceListId: '42' }])
+  assert.equal(created, userLists[0])
 
-  await collect('42', 'kw', '在线名称变化')
-  assert.deepEqual(confirms, ['duplicate_list_tip:收藏歌单'])
+  assert.equal(await collect('42', 'kw', '在线名称变化'), undefined)
+  assert.deepEqual(confirms, ['lists__sync_confirm_tip:收藏歌单'])
   assert.deepEqual(firstMergeTips, [false])
   assert.deepEqual(songsByList.get(id), ['original-song'])
   assert.equal(fetches.length, 1)
 
   confirmUpdate = true
-  await collect('42', 'kw', '在线名称变化')
+  assert.equal(await collect('42', 'kw', '在线名称变化'), undefined)
   assert.equal(userLists.length, 1)
   assert.equal(userLists[0].name, '收藏歌单')
   assert.deepEqual(fetches.at(-1), ['songlist', 'kw', '42', true])
@@ -146,7 +150,9 @@ test('按来源和原始歌单 ID 匹配，兼容旧版本的本地 ID', async (
   )
   confirmUpdate = true
   await collect('42', 'kw', '歌单')
-  assert.deepEqual(confirms, ['duplicate_list_tip:历史歌单'])
+  assert.deepEqual(confirms, ['lists__sync_confirm_tip:历史歌单'])
+  assert.equal(findCollectedSourceList('kw', '42'), userLists[1])
+  assert.equal(findCollectedSourceList('wy', '42'), undefined)
   assert.deepEqual(songsByList.get('kw__42'), ['updated-song'])
   assert.equal(songsByList.has('tx__42'), false)
   await collect('42', 'wy', '新平台歌单')
@@ -160,10 +166,12 @@ test('请求未完成时连续收藏同一歌单只创建一次，其他平台�
   loadSongs = async (_, source) => source === 'kw' ? songs : ['other-song']
   const first = collect('42', 'kw', '歌单')
   const second = collect('42', 'kw', '歌单')
+  assert.equal(isCollectingSourceList('kw', '42'), true)
   const both = Promise.all([first, second])
   await collect('42', 'wy', '同 ID 的另一张歌单')
   resolveSongs(['song'])
-  await both
+  assert.deepEqual(await both, [findCollectedSourceList('kw', '42'), undefined])
+  assert.equal(isCollectingSourceList('kw', '42'), false)
   assert.equal(fetches.filter(([, source]) => source === 'kw').length, 1)
   assert.equal(userLists.length, 2)
   assert.deepEqual(confirms, [])
@@ -175,8 +183,8 @@ test('加载歌曲期间已有同步收藏时使用现有列表', async () => {
   const pending = collect('42', 'kw', '歌单')
   userLists.push({ name: '同步歌单', id: `kw_${toMD5('kw__42')}`, source: 'kw', sourceListId: '42' })
   resolveSongs(['song'])
-  await pending
-  assert.deepEqual(confirms, ['duplicate_list_tip:同步歌单'])
+  assert.equal(await pending, undefined)
+  assert.deepEqual(confirms, ['lists__sync_confirm_tip:同步歌单'])
   assert.equal(userLists.length, 1)
 })
 
@@ -193,7 +201,8 @@ test('排行榜连续收藏和重复收藏沿用榜单来源 ID', async () => {
 test('收藏或更新请求失败时显示错误并允许重试', async t => {
   t.mock.method(console, 'warn', () => {})
   loadSongs = async () => { throw new Error('offline') }
-  await collect('42', 'kw', '歌单')
+  assert.equal(await collect('42', 'kw', '歌单'), undefined)
+  assert.equal(isCollectingSourceList('kw', '42'), false)
   assert.deepEqual(alerts, ['list__collect_failed'])
   assert.equal(userLists.length, 0)
 
@@ -212,6 +221,28 @@ test('收藏或更新请求失败时显示错误并允许重试', async t => {
   await collect('42', 'kw', '歌单')
   assert.deepEqual(songsByList.get(id), ['updated-song'])
   assert.deepEqual(updateTimes, [id, id])
+})
+
+test('歌曲首次写入失败后仍可收藏，重试复用已创建的列表', async t => {
+  t.mock.method(console, 'warn', () => {})
+  saveSongs = async () => { throw new Error('write failed') }
+  assert.equal(await collect('42', 'kw', '写入失败'), undefined)
+  assert.deepEqual(alerts, ['list__collect_failed'])
+  assert.equal(findCollectedSourceList('kw', '42'), undefined)
+  saveSongs = async (id, list) => { songsByList.set(id, list) }
+  const created = await collect('42', 'kw', '写入失败')
+  assert.equal(userLists.length, 1)
+  assert.equal(created, userLists[0])
+  assert.equal(findCollectedSourceList('kw', '42'), created)
+  assert.deepEqual(songsByList.get(created.id), ['original-song'])
+  assert.deepEqual(confirms, [])
+})
+
+test('保存期间列表被移除时不报告收藏成功', async () => {
+  saveSongs = async () => { userLists.pop() }
+  assert.equal(await collect('43', 'kw', '已被移除'), undefined)
+  assert.equal(findCollectedSourceList('kw', '43'), undefined)
+  assert.equal(isCollectingSourceList('kw', '43'), false)
 })
 
 test('重复收藏与手动更新均可选择合并或覆盖，自动更新使用合并', async () => {

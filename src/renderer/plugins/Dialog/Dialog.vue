@@ -4,7 +4,17 @@
     :role="alternateButtonText ? 'dialog' : undefined" :aria-modal="alternateButtonText ? 'true' : undefined" :aria-label="dialogLabel || undefined"
     @close="handleCancel" @after-enter="focusChoice" @after-leave="afterLeave" @keydown="handleChoiceKeydown"
   >
-    <main class="scroll" :class="[$style.main, { 'select': selection }]">{{ message }}</main>
+    <main v-if="alternateDescription && confirmDescription" class="scroll" :class="[$style.main, $style.choices]">
+      <h2>{{ dialogLabel }}</h2>
+      <dl>
+        <dt>{{ alternateButtonText }}</dt>
+        <dd>{{ alternateDescription }}</dd>
+        <dt>{{ confirmBtnText }}</dt>
+        <dd>{{ confirmDescription }}</dd>
+      </dl>
+      <p v-if="message">{{ message }}</p>
+    </main>
+    <main v-else class="scroll" :class="[$style.main, { 'select': selection }]">{{ message }}</main>
     <footer :class="[$style.footer, { [$style.choiceFooter]: alternateButtonText }]">
       <Btn v-if="showCancel" ref="cancel" :class="$style.btn" @click="handleCancel">{{ cancelBtnText }}</Btn>
       <Btn v-if="alternateButtonText" ref="alternate" :class="$style.btn" @click="handleAlternate">{{ alternateButtonText }}</Btn>
@@ -51,6 +61,8 @@ export default {
       cancelButtonText: '',
       confirmButtonText: '',
       alternateButtonText: '',
+      confirmDescription: '',
+      alternateDescription: '',
       dialogLabel: '',
       teleport: '#root',
       selection: false,
@@ -111,6 +123,27 @@ export default {
   min-width: 220px;
   line-height: 1.5;
   white-space: pre-line;
+}
+
+.choices {
+  padding-top: 16px;
+  max-width: 460px;
+  overflow-wrap: anywhere;
+  h2 {
+    margin: 0 0 16px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--color-font);
+  }
+  dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 8px 12px;
+    margin: 0;
+  }
+  dt { font-weight: 600; color: var(--color-font); }
+  dd { margin: 0; }
+  p { margin: 16px 0 0; text-wrap: balance; }
 }
 
 .footer {

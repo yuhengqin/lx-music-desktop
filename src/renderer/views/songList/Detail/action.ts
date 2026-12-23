@@ -10,7 +10,7 @@ const getListId = (id: string, source: LX.OnlineSource) => `${source}__${id}`
 
 export const addSongListDetail = async(id: string, source: LX.OnlineSource, name?: string) => {
   const listId = getListId(id, source)
-  await collectSourceList({
+  return collectSourceList({
     name,
     id: `${source}_${toMD5(listId)}`,
     source,

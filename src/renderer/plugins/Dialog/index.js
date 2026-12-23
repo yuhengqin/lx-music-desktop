@@ -9,13 +9,17 @@ const defaultOptions = {
   cancelButtonText: '',
   confirmButtonText: '',
   alternateButtonText: '',
+  confirmDescription: '',
+  alternateDescription: '',
   dialogLabel: '',
   selection: false,
 }
 
 export const dialog = function(options) {
-  const { message, showCancel, cancelButtonText, confirmButtonText, alternateButtonText, dialogLabel, teleport, selection } =
-    Object.assign({}, defaultOptions, typeof options == 'string' ? { message: options } : options || {})
+  const {
+    message, showCancel, cancelButtonText, confirmButtonText, alternateButtonText,
+    confirmDescription, alternateDescription, dialogLabel, teleport, selection,
+  } = Object.assign({}, defaultOptions, typeof options == 'string' ? { message: options } : options || {})
   return new Promise((resolve, reject) => {
     const previousFocus = alternateButtonText ? document.activeElement : null
     let app = createApp(Dialog, {
@@ -35,6 +39,8 @@ export const dialog = function(options) {
     instance.cancelButtonText = cancelButtonText
     instance.confirmButtonText = confirmButtonText
     instance.alternateButtonText = alternateButtonText
+    instance.confirmDescription = confirmDescription
+    instance.alternateDescription = alternateDescription
     instance.dialogLabel = dialogLabel
     instance.teleport = teleport
     instance.selection = selection

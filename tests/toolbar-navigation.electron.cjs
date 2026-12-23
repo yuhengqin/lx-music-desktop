@@ -194,6 +194,11 @@ if (!process.versions.electron) {
           window.__pendingSearch.push(reply)
           return
         }
+        if (url.hostname === 'nplserver.kuwo.cn' && state.holdDetail) {
+          state.holdDetail = false
+          window.__replyDetail = reply
+          return
+        }
         reply()
       })
       return req
@@ -594,10 +599,10 @@ if (!process.versions.electron) {
     await wait('query().get("page") === "2" && text().includes("测试歌单 v3 p2") && !refreshButton().disabled')
     await js('listScroll().scrollTop = 220')
     await cap(wc, 'songlist-p2')
-    await click(`[...listScroll().querySelectorAll("h4")].find(el => {
+    await click(`[...listScroll().querySelectorAll("ul > li")].find(el => {
       const bounds = listScroll().getBoundingClientRect()
       const rect = el.getBoundingClientRect()
-      return rect.top >= bounds.top && rect.bottom <= bounds.bottom
+      return el.querySelector("h4") && rect.top >= bounds.top && rect.bottom <= bounds.bottom
     })`)
     await wait('location.hash.startsWith("#/songList/detail") && query().get("page") === "1" && text().includes("测试详情 v1")')
     assert.equal(await js('refreshButton().disabled'), false)
@@ -634,15 +639,35 @@ if (!process.versions.electron) {
     await wait('text().includes("测试详情 v3") && text().includes("详情歌曲 v3 1") && !findButton("重试")')
     await cap(wc, 'songlist-detail-refreshed')
 
-    // 收藏、连续点击、取消与确认更新均使用真实列表 IPC 和数据库。
+    // 收藏、失败重试、连续点击、取消与确认更新均使用真实列表 IPC 和数据库。
     const collectButton = 'findButton("收藏")'
+    const detailUpdate = 'findButton("更新…")'
+    const collectNotice = '[...document.querySelectorAll("#view [role=status]")].some(el => el.innerText.trim() === "歌单已收藏")'
+    const collected = '[...document.querySelectorAll("#view span")].some(el => el.innerText.trim() === "已收藏" && el.querySelector("use")?.href.baseVal === "#icon-collected")'
     const collectedLists = 'lxData.userLists.filter(list => list.source === "kw" && list.sourceListId === query().get("id"))'
-    const duplicatePrompt = 'document.body.innerText.includes("你已收藏「测试详情 v3」")'
     const updateDialog = 'document.querySelector(\'[role="dialog"][aria-modal="true"]\')'
+    const updatePrompt = `${updateDialog}?.querySelector("h2")?.innerText === "更新歌单「测试详情 v3」"`
     const hasFirstMergeTip = `${updateDialog}.innerText.includes("首次合并旧版收藏的歌单")`
     const dialogButton = name => `[...${updateDialog}.querySelectorAll('button')].find(button => button.innerText.trim() === ${JSON.stringify(name)})`
-    await js(`${collectButton}.click(); ${collectButton}.click(); true`)
-    await wait(`${collectedLists}.length === 1 && !${collectButton}.disabled`)
+    await assertNoTip('findButton("播放全部")')
+    await assertNoTip(collectButton)
+    await js('window.__state.failDetail = true')
+    await click(collectButton)
+    await wait('document.body.innerText.includes("收藏失败，请稍后重试")')
+    assert.ok(await js(`!${collectNotice} && !${detailUpdate} && !${collectedLists}.length`))
+    await click('document.querySelector("[data-lx-modal] footer button")')
+    await wait(`!document.querySelector("[data-lx-modal]") && !${collectButton}.disabled`)
+    await js(`window.__state.failDetail = false; window.__state.holdDetail = true; ${collectButton}.click(); ${collectButton}.click(); true`)
+    await wait('window.__replyDetail && findButton("收藏中")?.disabled && findButton("收藏中").ariaBusy === "true"')
+    assert.ok(await js(`!${detailUpdate} && !${collectNotice} && !${collectedLists}.length`))
+    await cap(wc, 'playlist-collecting')
+    await js('window.__replyDetail()')
+    await wait(`${collectedLists}.length === 1 && ${detailUpdate} && ${collectNotice}`)
+    assert.ok(await js(`${collected} && !${collectButton} && !findButton("已收藏") && !${updateDialog}`))
+    await cap(wc, 'playlist-collected')
+    await assertNoTip(detailUpdate)
+    await wait(`!${collectNotice}`, 60)
+    assert.ok(await js(`${collected} && !${detailUpdate}.disabled`))
     const [collectedList] = await js(`${collectedLists}.map(({ id, sourceListId }) => ({ id, sourceListId }))`)
     const savedSongs = () => global.lx.worker.dbService.getListMusics(collectedList.id)
     const originalSongs = await savedSongs()
@@ -653,23 +678,29 @@ if (!process.versions.electron) {
     await global.lx.event_list.list_music_add(collectedList.id, [manualSong], 'top')
     await global.lx.event_list.list_music_remove(collectedList.id, [originalSongs[1].id])
 
-    await click(collectButton)
-    await wait(`${duplicatePrompt} && ${collectButton}.getAttribute('aria-busy') === 'true'`)
+    await js(`${detailUpdate}.focus()`)
+    key('Enter')
+    await wait(`${updatePrompt} && ${detailUpdate}.ariaBusy === 'true'`)
     await wait(`document.activeElement === ${dialogButton('合并')}`)
+    assert.equal(await js(`${updateDialog}.ariaLabel`), '更新歌单「测试详情 v3」')
+    assert.deepEqual(await js(`[...${updateDialog}.querySelectorAll('dt, dd')].map(el => el.innerText)`),
+      ['覆盖', '以在线歌单为准，丢弃本地修改。', '合并', '同步在线歌单的增删，保留本地加歌、删歌和排序。'])
     assert.deepEqual(await js(`[...${updateDialog}.querySelectorAll('button')].map(button => button.innerText.trim())`), ['取消', '覆盖', '合并'])
     assert.equal(await js(hasFirstMergeTip), false, '新收藏的歌单不显示旧版提示')
     if (process.env.LX_SOURCE_SYNC_SHOT) fs.writeFileSync(process.env.LX_SOURCE_SYNC_SHOT, (await wc.capturePage()).toPNG())
     key('Tab')
     await wait(`document.activeElement === ${dialogButton('取消')}`)
     await click(dialogButton('取消'))
-    await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
+    await wait(`!${updateDialog} && document.activeElement === ${detailUpdate} && !${detailUpdate}.ariaBusy`)
+    assert.equal(await js(collectNotice), false)
     assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v3 1'])
 
     await js('window.__state.detailVersion = 4')
-    await click(collectButton)
-    await wait(`${duplicatePrompt} && document.activeElement === ${dialogButton('合并')}`)
+    await click(detailUpdate)
+    await wait(`${updatePrompt} && document.activeElement === ${dialogButton('合并')}`)
     await click(dialogButton('合并'))
-    await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
+    await wait(`!${updateDialog} && !${detailUpdate}.ariaBusy`)
+    assert.equal(await js(collectNotice), false)
     assert.deepEqual((await savedSongs()).map(song => song.name), ['本地追加歌曲', '详情歌曲 v4 1', '详情歌曲 v4 2'])
     const mergedSnapshot = await global.lx.worker.dbService.getSourceListSyncState(collectedList.id)
     assert.deepEqual(mergedSnapshot.localAddedIds, [manualSong.id])
@@ -679,17 +710,22 @@ if (!process.versions.electron) {
 
     // 模拟恢复没有来源快照的旧歌单，首次合并后再从右键菜单更新。
     await global.lx.event_list.list_music_overwrite(collectedList.id, await savedSongs(), false, null)
-    await click(collectButton)
-    await wait(`${duplicatePrompt} && document.activeElement === ${dialogButton('合并')}`)
+    await click(detailUpdate)
+    await wait(`${updatePrompt} && document.activeElement === ${dialogButton('合并')}`)
     assert.equal(await js(hasFirstMergeTip), true)
     await cap(wc, 'playlist-first-merge')
     await click(dialogButton('合并'))
-    await wait(`!${duplicatePrompt} && !${collectButton}.disabled`)
+    await wait(`!${updateDialog} && !${detailUpdate}.ariaBusy`)
     console.log('PASS song list collection')
 
     await click('backButton()')
     await wait('location.hash.startsWith("#/songList/list") && query().get("page") === "2" && text().includes("测试歌单 v3 p2")')
     await wait('listScroll().scrollTop === 220')
+    await click('forwardButton()')
+    await wait(`${detailUpdate} && !${detailUpdate}.disabled && ${collected}`)
+    assert.equal(await js(collectNotice), false, '返回已收藏歌单时不重复提示')
+    await click('backButton()')
+    await wait('location.hash.startsWith("#/songList/list") && listScroll()?.scrollTop === 220')
     await click('backButton()')
     await wait('location.hash.startsWith("#/search") && !query().get("text")')
     await click('backButton()')
