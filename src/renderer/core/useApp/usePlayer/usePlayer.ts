@@ -74,7 +74,7 @@ export default () => {
   }
 
   const handleUpdatePlayInfo = () => {
-    setTitle(musicInfo.id ? `${musicInfo.name} - ${musicInfo.singer}` : null)
+    setTitle(musicInfo.id ? [musicInfo.name, musicInfo.singer].filter(Boolean).join(' - ') : null)
   }
 
   const handleCanplay = () => {

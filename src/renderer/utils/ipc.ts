@@ -766,7 +766,7 @@ export const setFullScreen = (fullscreen: boolean) => {
   rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen, fullscreen)
 }
 
-export const onFullscreenChanged = (listener: LX.IpcRendererEventListenerParams<boolean>) => {
+export const onFullscreenChanged = (listener: LX.IpcRendererEventListenerParams<LX.FullscreenState>) => {
   // 首次加载和页面重载都先订阅，再通过同一通道接收当前状态和后续变化。
   rendererOn(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen_changed, listener)
   rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.get_fullscreen)

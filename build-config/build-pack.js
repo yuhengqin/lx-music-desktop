@@ -109,6 +109,7 @@ const linuxOptions = {
  */
 const macOptions = {
   mac: {
+    asarUnpack: ['dist/mac-titlebar.node'],
     icon: './resources/icons/icon.icns',
     category: 'public.app-category.music',
     // Sign the complete app bundle even without a Developer ID certificate.

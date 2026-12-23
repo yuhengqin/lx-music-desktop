@@ -61,7 +61,8 @@ if (!process.versions.electron) {
     }
     checkBounds(original, 1114, 718)
 
-    const check = async(fullscreen, bounds) => {
+    const macTitlebar = process.platform === 'darwin' && require('../dist/mac-titlebar.node')
+    const check = async(fullscreen, bounds, simulatedInset) => {
       const drag = fullscreen ? 'no-drag' : 'drag'
       const expected = [fullscreen, drag, drag]
       let actual
@@ -75,7 +76,7 @@ if (!process.versions.electron) {
       }
       assert.deepEqual(actual, expected)
       assert.equal(win.isFullScreen(), fullscreen)
-      const layout = await wc.executeJavaScript(`(() => {
+      const readLayout = () => wc.executeJavaScript(`(() => {
         const rect = selector => document.querySelector(selector).getBoundingClientRect()
         return {
           top: rect('#container').top,
@@ -85,8 +86,19 @@ if (!process.versions.electron) {
           transparent: document.documentElement.classList.contains('transparent'),
         }
       })()`)
+      let layout = await readLayout()
       const shadow = layout.transparent ? 8 : 0
-      const inset = process.platform === 'darwin' && fullscreen ? 32 : shadow
+      let inset = shadow
+      if (macTitlebar && fullscreen) {
+        // 进入全屏的事件可能早于标题栏动画结束，等待页面与实际窗口位置一致。
+        const number = Number(win.getMediaSourceId().split(':')[1])
+        for (let i = 0; i < 60; i++) {
+          inset = simulatedInset ?? macTitlebar.measure(number) / wc.getZoomFactor()
+          if (layout.top === inset) break
+          await delay(40)
+          layout = await readLayout()
+        }
+      }
       assert.equal(layout.top, inset)
       assert.ok(layout.firstControl >= inset, '导航、搜索框和侧栏图标须在系统标题栏下方')
       assert.equal(layout.bottom, layout.height - shadow, '顶部避让不应挤出播放栏')
@@ -113,6 +125,24 @@ if (!process.versions.electron) {
     await once(win, start ? 'enter-full-screen' : 'show', { signal: AbortSignal.timeout(12000) })
     await check(start, original)
     if (start) {
+      if (macTitlebar) {
+        assert.equal(win.getTitle(), 'LX Music')
+        const checkTitle = async(code, expected) => {
+          await wc.executeJavaScript(code)
+          for (let i = 0; i < 60 && win.getTitle() !== expected; i++) await delay(40)
+          assert.equal(win.getTitle(), expected)
+        }
+        await checkTitle("Object.assign(lxData.musicInfo, { id: 'a', name: '有何不可', singer: '许嵩' }); app_event.musicToggled()", '有何不可 - 许嵩')
+        await checkTitle("Object.assign(lxData.musicInfo, { id: 'b', name: '纯音乐', singer: '' }); app_event.musicToggled()", '纯音乐')
+        await checkTitle('app_event.stop()', 'LX Music')
+        // 这台机器的系统偏好可能让标题栏始终可见，单独覆盖部分展开、收起和重新展开。
+        for (const topInset of [14, 0, 28]) {
+          wc.send('winMain_fullscreen_changed', { fullscreen: true, topInset })
+          await check(true, undefined, topInset)
+        }
+        await wc.executeJavaScript("require('electron').ipcRenderer.send('winMain_get_fullscreen')")
+        await check(true)
+      }
       await transition('leave-full-screen', () => key('Escape'))
       await check(false, original)
       // 重载后启动偏好仍为全屏，实际窗口已退出。

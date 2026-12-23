@@ -113,7 +113,10 @@ async function main(dmg) {
     run('codesign', ['--verify', '--deep', '--strict', install])
     const actualVersion = run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', path.join(install, 'Contents/Info.plist')])
     assert.equal(actualVersion, version)
-    assert.equal(run('lipo', ['-archs', executable]), process.arch === 'arm64' ? 'arm64' : 'x86_64')
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64'
+    assert.equal(run('lipo', ['-archs', executable]), arch)
+    const titlebar = path.join(install, 'Contents/Resources/app.asar.unpacked/dist/mac-titlebar.node')
+    run('lipo', ['-verify_arch', arch, titlebar])
     console.log(`Verified installed ${actualVersion} ${process.arch} app signature`)
     const profile = path.join(directory, 'profile')
     await verifyLaunch(executable, profile)

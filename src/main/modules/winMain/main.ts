@@ -5,6 +5,7 @@ import { getOSVersion, getPlatform, isLinux, isMac, isWin } from '@common/utils'
 import { getProxy, openDevTools as handleOpenDevTools } from '@main/utils'
 import { mainSend } from '@common/mainIpc'
 import { sendFocus, sendFullscreen, sendTaskbarButtonClick } from './rendererEvent'
+import { getMacTitlebarInset, watchMacTitlebar } from './macTitlebar'
 import { encodePath } from '@common/utils/electron'
 
 let browserWindow: Electron.BrowserWindow | null = null
@@ -52,7 +53,8 @@ const winEvent = () => {
   let normalBounds = win.getNormalBounds()
   win.on('enter-full-screen', () => {
     normalBounds = win.getNormalBounds()
-    sendFullscreen(true)
+    if (isMac) watchMacTitlebar(win, topInset => { sendFullscreen(true, topInset) })
+    else sendFullscreen(true)
     global.lx.event_app.main_window_fullscreen(true)
   })
   win.on('leave-full-screen', () => {
@@ -257,6 +259,8 @@ export const toggleDevTools = () => {
 }
 
 export const isFullScreen = () => browserWindow?.isFullScreen() ?? false
+
+export const getFullscreenTopInset = () => isMac && browserWindow?.isFullScreen() ? getMacTitlebarInset(browserWindow) : 0
 
 export const setFullScreen = (fullscreen: boolean) => {
   if (!browserWindow || browserWindow.isFullScreen() == fullscreen) return

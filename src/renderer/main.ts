@@ -52,7 +52,8 @@ router.afterEach((to, from, failure) => {
 initNavigation(router)
 
 onFullscreenChanged(({ params }) => {
-  isFullscreen.value = params
+  document.documentElement.style.setProperty('--fullscreen-top-inset', params.topInset + 'px')
+  isFullscreen.value = params.fullscreen
 })
 
 void getSetting().then(setting => {

@@ -14,6 +14,7 @@ import {
   getCacheSize,
   toggleDevTools,
   isFullScreen,
+  getFullscreenTopInset,
   setIgnoreMouseEvents,
   // setThumbnailClip,
   toggleMinimize,
@@ -68,7 +69,7 @@ export default () => {
     setFullScreen(params)
   })
   mainOn(WIN_MAIN_RENDERER_EVENT_NAME.get_fullscreen, () => {
-    sendFullscreen(isFullScreen())
+    sendFullscreen(isFullScreen(), getFullscreenTopInset())
   })
 
   // 选择目录
@@ -135,8 +136,8 @@ export const sendFocus = () => {
   sendEvent(WIN_MAIN_RENDERER_EVENT_NAME.focus)
 }
 
-export const sendFullscreen = (fullscreen: boolean) => {
-  sendEvent(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen_changed, fullscreen)
+export const sendFullscreen = (fullscreen: boolean, topInset = 0) => {
+  sendEvent<LX.FullscreenState>(WIN_MAIN_RENDERER_EVENT_NAME.fullscreen_changed, { fullscreen, topInset })
 }
 
 export const sendTaskbarButtonClick = (action: LX.Player.StatusButtonActions, data?: unknown) => {

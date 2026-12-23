@@ -130,9 +130,8 @@ body {
   }
 }
 
-// macOS 原生全屏标题栏会覆盖网页顶部 32pt，无法随应用字号缩放。
 html.mac.fullscreen #root {
-  padding-top: max(32px, env(safe-area-inset-top));
+  padding-top: max(var(--fullscreen-top-inset, 0px), env(safe-area-inset-top));
 }
 
 #container {

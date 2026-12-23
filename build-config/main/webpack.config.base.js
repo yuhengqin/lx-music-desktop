@@ -41,5 +41,6 @@ module.exports = {
   },
   plugins: [
     new ESLintPlugin(),
+    ...(process.platform == 'darwin' ? [require('./macTitlebar')] : []),
   ],
 }

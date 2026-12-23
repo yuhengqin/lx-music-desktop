@@ -1,6 +1,11 @@
 // import './app_setting'
 
 declare namespace LX {
+  interface FullscreenState {
+    fullscreen: boolean
+    topInset: number
+  }
+
   interface CmdParams {
     /**
      * 搜索，启动软件时自动在搜索框搜索指定的内容，例如：-search="突然的自我 - 伍佰"
