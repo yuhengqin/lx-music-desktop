@@ -79,6 +79,19 @@ exports.logStats = (proc, data) => {
   console.log(log)
 }
 
+exports.createFilesystemCache = (targetName, mode, extraDeps = []) => ({
+  type: 'filesystem',
+  name: `${targetName}-${mode}`,
+  cacheDirectory: path.resolve(__dirname, '../node_modules/.cache/webpack'),
+  buildDependencies: {
+    config: [
+      path.join(__dirname, 'utils.js'),
+      path.join(__dirname, 'webpack-build-config.js'),
+      ...extraDeps,
+    ],
+  },
+})
+
 exports.debounce = (fn, delay = 100) => {
   let timer = null
   let _args

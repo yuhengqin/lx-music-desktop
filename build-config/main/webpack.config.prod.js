@@ -4,6 +4,7 @@ const webpack = require('webpack')
 const CopyWebpackPlugin = require('copy-webpack-plugin')
 
 const baseConfig = require('./webpack.config.base')
+const { createFilesystemCache } = require('../utils')
 
 // const { dependencies } = require('../../package.json')
 
@@ -12,6 +13,11 @@ const baseConfig = require('./webpack.config.base')
 
 module.exports = merge(baseConfig, {
   mode: 'production',
+  cache: createFilesystemCache('main', 'production', [
+    __filename,
+    path.join(__dirname, 'webpack.config.base.js'),
+    ...(process.platform == 'darwin' ? [path.join(__dirname, 'macTitlebar.js')] : []),
+  ]),
   devtool: false,
   entry: {
     main: path.join(__dirname, '../../src/main/index.ts'),

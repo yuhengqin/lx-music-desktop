@@ -4,6 +4,7 @@ const webpack = require('webpack')
 const { merge } = require('webpack-merge')
 
 const baseConfig = require('./webpack.config.base')
+const { createFilesystemCache } = require('../utils')
 
 const gitInfo = {
   commit_id: '',
@@ -12,6 +13,12 @@ const gitInfo = {
 
 module.exports = merge(baseConfig, {
   mode: 'development',
+  cache: createFilesystemCache('renderer', 'development', [
+    __filename,
+    path.join(__dirname, 'webpack.config.base.js'),
+    path.join(__dirname, '../vue-loader.config.js'),
+    path.join(__dirname, '../css-loader.config.js'),
+  ]),
   devtool: 'eval-source-map',
   plugins: [
     new webpack.DefinePlugin({

@@ -99,28 +99,31 @@ function runPack(config) {
   return new Promise((resolve, reject) => {
     config = require(config)
     config.mode = 'production'
-    webpack(config, (err, stats) => {
-      if (err) reject(err.stack || err)
-      else if (stats.hasErrors()) {
-        let err = ''
+    const compiler = webpack(config)
+    compiler.run((err, stats) => {
+      compiler.close(closeErr => {
+        if (err || closeErr) reject((err || closeErr).stack || (err || closeErr))
+        else if (stats.hasErrors()) {
+          let errText = ''
 
-        stats.toString({
-          chunks: false,
-          modules: false,
-          colors: true,
-        })
-          .split(/\r?\n/)
-          .forEach(line => {
-            err += `    ${line}\n`
+          stats.toString({
+            chunks: false,
+            modules: false,
+            colors: true,
           })
+            .split(/\r?\n/)
+            .forEach(line => {
+              errText += `    ${line}\n`
+            })
 
-        reject(err)
-      } else {
-        resolve(stats.toString({
-          chunks: false,
-          colors: true,
-        }))
-      }
+          reject(errText)
+        } else {
+          resolve(stats.toString({
+            chunks: false,
+            colors: true,
+          }))
+        }
+      })
     })
   })
 }

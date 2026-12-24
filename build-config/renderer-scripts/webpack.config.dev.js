@@ -4,9 +4,14 @@ const webpack = require('webpack')
 const { merge } = require('webpack-merge')
 
 const baseConfig = require('./webpack.config.base')
+const { createFilesystemCache } = require('../utils')
 
 module.exports = merge(baseConfig, {
   mode: 'development',
+  cache: createFilesystemCache('renderer-scripts', 'development', [
+    __filename,
+    path.join(__dirname, 'webpack.config.base.js'),
+  ]),
   devtool: 'eval-source-map',
   plugins: [
     new webpack.DefinePlugin({

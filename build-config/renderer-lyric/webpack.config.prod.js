@@ -1,4 +1,4 @@
-// const path = require('path')
+const path = require('path')
 const webpack = require('webpack')
 const CssMinimizerPlugin = require('css-minimizer-webpack-plugin')
 const TerserPlugin = require('terser-webpack-plugin')
@@ -6,6 +6,7 @@ const { merge } = require('webpack-merge')
 
 const baseConfig = require('./webpack.config.base')
 const buildConfig = require('../webpack-build-config')
+const { createFilesystemCache } = require('../utils')
 
 // const { dependencies } = require('../../package.json')
 
@@ -15,6 +16,12 @@ const buildConfig = require('../webpack-build-config')
 
 module.exports = merge(baseConfig, {
   mode: 'production',
+  cache: createFilesystemCache('renderer-lyric', 'production', [
+    __filename,
+    path.join(__dirname, 'webpack.config.base.js'),
+    path.join(__dirname, '../vue-loader.config.js'),
+    path.join(__dirname, '../css-loader.config.js'),
+  ]),
   devtool: 'source-map',
   externals: [
     // ...Object.keys(dependencies || {}).filter(d => !whiteListedModules.includes(d)),

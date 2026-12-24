@@ -492,6 +492,13 @@ interface MusicUrlCache {
 
 ### 3.3 工程效率与持续集成（13）
 
+**进行中（13c Webpack 持久化缓存已完成，13d 统一脚本与 CI 待实施）**（分支 `perf/optimization-plan`）。
+
+13c 实际实施结果：
+- 在 [build-config/utils.js](../build-config/utils.js) 新增 `createFilesystemCache(targetName, mode, extraDeps)`，为 `main`、`renderer`、`renderer-lyric`、`renderer-scripts` 四套目标的 `dev`/`prod` 配置分别启用文件系统缓存，按 `<target>-<mode>` 隔离，并通过 `buildDependencies.config` 跟踪共享与目标配置文件。
+- [build-config/pack.js](../build-config/pack.js) 改为 `compiler.run(...)` 完成后先调用 `compiler.close(...)` 再结束 worker，确保并行构建在退出前完整落盘缓存。
+- 实测：冷构建 `15.33s` → 热构建 `1.74s`（`-88.6%`，`8.8x` 加速）；修改共享配置 `webpack-build-config.js` 后缓存正确失效重编（`15.67s`），还原后恢复热构建（`1.77s`）。四个独立缓存目录（`main-production`、`renderer-production`、`renderer-lyric-production`、`renderer-scripts-production`）互不覆盖。
+
 1. **Webpack 持久化缓存。** [生产构建](../build-config/pack.js)并行运行四套配置。分别为 [main](../build-config/main/webpack.config.base.js)、[renderer](../build-config/renderer/webpack.config.base.js)、[renderer-lyric](../build-config/renderer-lyric/webpack.config.base.js) 和 [renderer-scripts](../build-config/renderer-scripts/webpack.config.base.js) 启用文件系统缓存，以编译目标和开发或生产模式区分 `cache.name`。通过 [`cache.buildDependencies.config`](https://webpack.js.org/configuration/cache/#cachebuilddependencies) 跟踪实际配置入口、基础配置和共享构建工具。验证并行构建不互相覆盖，修改配置能使对应缓存失效，比较冷构建与二次构建耗时。
 2. **TypeScript 随改随迁。** 新增或修改核心业务时补齐类型，减少 `any`，保留现有框架版本，提供独立的类型检查入口。
 3. **测试与 CI。** 保留 [package.json](../package.json) 现有有效脚本，增加下表四个统一入口。[构建检查](../.github/workflows/build-test.yml)目前只监听面向 `dev` 的 PR，建议补充 `master` 和相关 PR 的检查，接入 [tests](../tests) 中适合无头环境的测试。

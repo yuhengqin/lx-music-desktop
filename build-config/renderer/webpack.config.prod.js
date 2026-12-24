@@ -8,6 +8,7 @@ const { merge } = require('webpack-merge')
 
 const baseConfig = require('./webpack.config.base')
 const buildConfig = require('../webpack-build-config')
+const { createFilesystemCache } = require('../utils')
 
 // const { dependencies } = require('../../package.json')
 
@@ -30,6 +31,12 @@ try {
 
 module.exports = merge(baseConfig, {
   mode: 'production',
+  cache: createFilesystemCache('renderer', 'production', [
+    __filename,
+    path.join(__dirname, 'webpack.config.base.js'),
+    path.join(__dirname, '../vue-loader.config.js'),
+    path.join(__dirname, '../css-loader.config.js'),
+  ]),
   devtool: 'source-map',
   externals: [
     // ...Object.keys(dependencies || {}).filter(d => !whiteListedModules.includes(d)),
