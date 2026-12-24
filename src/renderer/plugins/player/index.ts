@@ -276,26 +276,26 @@ export const setPannerSoundR = (r: number) => {
 
 export const setPannerSpeed = (speed: number) => {
   pannerInfo.speed = speed
-  if (pannerInfo.intv) startPanner()
+  if (pannerInfo.intv != null) startPanner()
 }
+export const isPannerRunning = () => pannerInfo.intv != null
+
 export const stopPanner = () => {
-  if (pannerInfo.intv) {
+  if (pannerInfo.intv != null) {
     clearInterval(pannerInfo.intv)
     pannerInfo.intv = null
     pannerInfo.rad = 0
   }
-  panner.positionX.value = 0
-  panner.positionY.value = 0
-  panner.positionZ.value = 0
+  if (panner) {
+    panner.positionX.value = 0
+    panner.positionY.value = 0
+    panner.positionZ.value = 0
+  }
 }
 
 export const startPanner = () => {
+  if (isPannerRunning()) stopPanner()
   initAdvancedAudioFeatures()
-  if (pannerInfo.intv) {
-    clearInterval(pannerInfo.intv)
-    pannerInfo.intv = null
-    pannerInfo.rad = 0
-  }
   pannerInfo.intv = setInterval(() => {
     pannerInfo.rad += 1
     if (pannerInfo.rad > 360) pannerInfo.rad -= 360

@@ -435,6 +435,17 @@ interface MusicUrlCache {
 
 ### 3.1 首屏、后台资源与本地导入（12）
 
+**进行中（12a 已完成，12b 歌单 LRU 缓存待实施）**（分支 `perf/optimization-plan`）。
+
+12a 实际实施结果：
+- 首屏拆包：[router.ts](../src/renderer/router.ts) 将 7 个业务路由改为动态懒加载（保留根路径 `/` 空占位）；[components/index.js](../src/renderer/components/index.js) 将 11 个重型非首屏弹窗/浮层移出同步 `require.context` 并改为 `defineAsyncComponent`；[PlayDetail/index.vue](../src/renderer/components/layout/PlayDetail/index.vue) 将评论组件拆为异步 chunk（首次打开才加载，并通过 `commentReady` 保证首次挂载后正常触发数据请求）。
+  - 产物实测：`dist/renderer.js` `1.86 MiB` → `1.39 MiB`（`-25.3%`），入口 `renderer` `2.01 MiB` → `1.46 MiB`（`-27.4%`），首屏 CSS `155 KiB` → `78.1 KiB`（`-49.6%`）。注：`App.vue` 仍直接挂载部分浮层，对应分包可能在启动时异步拉取。
+- 后台资源：[AudioVisualizer.vue](../src/renderer/components/common/AudioVisualizer.vue) 监听 `visibilitychange`，隐藏时停止 RAF，恢复可见且播放中时仅重启单条循环；桌面歌词频谱保持独立。
+- 空间声像：[plugins/player/index.ts](../src/renderer/plugins/player/index.ts) 为 `stopPanner()` 补齐 `if (panner)` 防护并导出 `isPannerRunning()`；[useSoundEffect.ts](../src/renderer/core/useApp/usePlayer/useSoundEffect.ts) 仅在播放中且开启音效时运行定时器，暂停/停止/错误/关闭音效时停止，最小化到托盘播放时继续运行。
+- 本地导入：[worker/main/list.ts](../src/renderer/worker/main/list.ts) 实现默认并发 6（限 `[1, 8]`）的并发读取及 2000 条 `(path, mtimeMs, size)` LRU 元数据缓存，保持输入顺序与重复项、隔离单文件失败且不缓存失败。
+  - 60 个临时 WAV 实测：冷导入 `49.82 ms` → `32.06 ms`（`-35.6%`），重复导入 `11.76 ms` → `0.19 ms`（`-98.4%`）。
+- 验收：[p2-resources-import.test.cjs](../tests/p2-resources-import.test.cjs) + `list-search.test.cjs` 13 项、`npm run test:heart` 218 项、主/渲染进程 `tsc`、`eslint` 和 `npm run build`（14.47s）通过。
+
 | 范围 | 现状与改动 | 验收 |
 |---|---|---|
 | 首屏 | [全局组件](../src/renderer/components/index.js)使用同步 `require.context`，[路由](../src/renderer/router.ts)也同步引入页面。先分析产物，再按需拆分播放详情、评论、音效及其他非首屏弹窗，懒加载设置和下载页 | 比较冷启动到首屏可操作的耗时及首次访问各页的成本。恢复上次页面不额外加载排行榜，保留导航和滚动位置 |

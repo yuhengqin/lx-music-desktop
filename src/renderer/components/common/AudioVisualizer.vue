@@ -53,7 +53,7 @@ export default {
     let barHeight
     let x = 0
     let isPlaying = false
-    let animationFrameId
+    let animationFrameId = null
 
     let num
     let mult
@@ -106,21 +106,33 @@ export default {
       }
 
       animationFrameId = null
-      if (isPlaying) animationFrameId = window.requestAnimationFrame(renderFrame)
+      startLoop()
     }
 
+    const stopLoop = () => {
+      if (animationFrameId != null) window.cancelAnimationFrame(animationFrameId)
+      animationFrameId = null
+    }
+    const startLoop = () => {
+      if (!isPlaying || !ctx || !analyser || animationFrameId != null) return
+      if (!dataArray || bufferLength !== analyser.frequencyBinCount) {
+        bufferLength = analyser.frequencyBinCount
+        barWidth = getBarWidth(WIDTH)
+        dataArray = new Uint8Array(bufferLength)
+      }
+      if (!document.hidden) animationFrameId = window.requestAnimationFrame(renderFrame)
+    }
+    const handleVisibilityChange = () => {
+      if (document.hidden) stopLoop()
+      else startLoop()
+    }
     const handlePlay = () => {
       isPlaying = true
-      // analyser.fftSize = 256
-      bufferLength = analyser.frequencyBinCount
-      // console.log(bufferLength)
-      barWidth = getBarWidth(WIDTH)
-      dataArray = new Uint8Array(bufferLength)
-      renderFrame()
+      startLoop()
     }
     const handlePause = () => {
-      if (animationFrameId) window.cancelAnimationFrame(animationFrameId)
       isPlaying = false
+      stopLoop()
     }
 
     const handleResize = () => {
@@ -137,25 +149,24 @@ export default {
     window.app_event.on('play', handlePlay)
     window.app_event.on('pause', handlePause)
     window.app_event.on('error', handlePause)
+    window.app_event.on('stop', handlePause)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     window.addEventListener('resize', handleResize)
     onBeforeUnmount(() => {
       handlePause()
       window.app_event.off('play', handlePlay)
       window.app_event.off('pause', handlePause)
       window.app_event.off('error', handlePause)
+      window.app_event.off('stop', handlePause)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('resize', handleResize)
     })
 
     onMounted(() => {
       const canvas = dom_canvas.value
       ctx = canvas.getContext('2d')
-      canvas.width = canvas.clientWidth
-      canvas.height = canvas.clientHeight
-      WIDTH = canvas.width
-      HEIGHT = canvas.height
-      MAX_HEIGHT = Math.round(HEIGHT * 0.4 / 255 * 10000) / 10000
-      // console.log(MAX_HEIGHT)
-      if (isPlay.value) handlePlay()
+      handleResize()
+      if (isPlaying || isPlay.value) handlePlay()
     })
 
     return {

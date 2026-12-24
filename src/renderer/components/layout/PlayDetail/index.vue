@@ -17,7 +17,7 @@ transition(enter-active-class="animated-fast slideInUp" leave-active-class="anim
 
       transition(enter-active-class="animated fadeIn" leave-active-class="animated fadeOut")
         LyricPlayer(v-if="visibled")
-      music-comment(v-if="visibled" :class="$style.comment" :show="isShowPlayComment" :music-info="playMusicInfo.musicInfo" @close="hideComment")
+      music-comment(v-if="visibled && (commentMounted || isShowPlayComment)" :class="$style.comment" :show="commentReady && isShowPlayComment" :music-info="playMusicInfo.musicInfo" @vue:mounted="commentReady = true" @close="hideComment")
     transition(enter-active-class="animated fadeIn" leave-active-class="animated fadeOut")
       play-bar(v-if="visibled")
     transition(enter-active-class="animated-slow fadeIn" leave-active-class="animated-slow fadeOut")
@@ -41,7 +41,7 @@ import {
 } from '@renderer/store/player/action'
 import LyricPlayer from './LyricPlayer.vue'
 import PlayBar from './PlayBar.vue'
-import MusicComment from './components/MusicComment/index.vue'
+import { defineAsyncComponent } from 'vue'
 import DetailHeader from './DetailHeader.vue'
 import { registerAutoHideMounse, unregisterAutoHideMounse } from './autoHideMounse'
 import { appSetting } from '@renderer/store/setting'
@@ -52,10 +52,16 @@ export default {
     DetailHeader,
     LyricPlayer,
     PlayBar,
-    MusicComment,
+    MusicComment: defineAsyncComponent(async() => import(/* webpackChunkName: "play-detail-comment" */ './components/MusicComment/index.vue')),
   },
   setup() {
     const visibled = ref(false)
+    const commentMounted = ref(false)
+    // 评论组件依赖挂载后 show 变为 true 才加载数据。
+    const commentReady = ref(false)
+    watch(isShowPlayComment, show => {
+      if (show) commentMounted.value = true
+    }, { immediate: true })
 
     let clickTime = -Infinity
 
@@ -83,6 +89,8 @@ export default {
       setShowPlayLrcSelectContentLrc(false)
       hideComment()
       visibled.value = false
+      commentMounted.value = false
+      commentReady.value = false
 
       unregisterAutoHideMounse()
       if (!isShowPlayerDetail.value && document.activeElement === document.body) {
@@ -107,6 +115,8 @@ export default {
       handleAfterEnter,
       handleAfterLeave,
       visibled,
+      commentMounted,
+      commentReady,
       isFullscreen,
     }
   },

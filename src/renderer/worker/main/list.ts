@@ -1,7 +1,7 @@
 // import { throttle } from '@common/utils'
 
 import { filterFileName, similar, arrPushByPosition, arrShuffle } from '@common/utils/common'
-import { joinPath, saveStrToFile } from '@common/utils/nodejs'
+import { getFileStats, joinPath, saveStrToFile } from '@common/utils/nodejs'
 import { createLocalMusicInfo } from '@renderer/utils/music'
 
 
@@ -241,19 +241,51 @@ export const createSortedList = (list: LX.Music.MusicInfo[], position: number, i
 }
 
 
-/**
- * 创建本地列表音乐信息
- * @param filePaths 文件路径
- */
-export const createLocalMusicInfos = async(filePaths: string[]): Promise<LX.Music.MusicInfoLocal[]> => {
-  const list: LX.Music.MusicInfoLocal[] = []
-  for await (const path of filePaths) {
-    const musicInfo = await createLocalMusicInfo(path)
-    if (!musicInfo) continue
-    list.push(musicInfo)
+const LOCAL_MUSIC_CACHE_LIMIT = 2000
+const localMusicInfoCache = new Map<string, {
+  mtimeMs: number
+  size: number
+  musicInfo: LX.Music.MusicInfoLocal
+}>()
+
+export const clearLocalMusicInfoCache = () => {
+  localMusicInfoCache.clear()
+}
+
+export const createLocalMusicInfos = async(filePaths: string[], options?: { concurrency?: number }): Promise<LX.Music.MusicInfoLocal[]> => {
+  const requested = options?.concurrency ?? 6
+  const concurrency = Number.isNaN(requested) ? 6 : Math.min(8, Math.max(1, Math.floor(requested)))
+  const results: Array<LX.Music.MusicInfoLocal | null> = new Array(filePaths.length).fill(null)
+  let nextIndex = 0
+  const worker = async() => {
+    while (nextIndex < filePaths.length) {
+      const index = nextIndex++
+      const filePath = filePaths[index]
+      const stats = await getFileStats(filePath)
+      if (!stats) continue
+
+      let entry = localMusicInfoCache.get(filePath)
+      if (!entry || entry.mtimeMs !== stats.mtimeMs || entry.size !== stats.size) {
+        try {
+          const info = await createLocalMusicInfo(filePath)
+          if (!info) continue
+          entry = { mtimeMs: stats.mtimeMs, size: stats.size, musicInfo: info }
+        } catch (err) {
+          console.error('解析本地音乐失败', filePath, err)
+          continue
+        }
+      }
+
+      localMusicInfoCache.delete(filePath)
+      localMusicInfoCache.set(filePath, entry)
+      if (localMusicInfoCache.size > LOCAL_MUSIC_CACHE_LIMIT) localMusicInfoCache.delete(localMusicInfoCache.keys().next().value!)
+      const info = entry.musicInfo
+      results[index] = { ...info, meta: { ...info.meta } }
+    }
   }
 
-  return list
+  await Promise.all(Array.from({ length: Math.min(concurrency, filePaths.length) }, worker))
+  return results.filter((item): item is LX.Music.MusicInfoLocal => item != null)
 }
 
 /**

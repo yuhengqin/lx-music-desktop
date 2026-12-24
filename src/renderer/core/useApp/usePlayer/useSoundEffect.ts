@@ -1,4 +1,4 @@
-import { watch } from '@common/utils/vueTools'
+import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import {
   freqs,
   getAudioContext,
@@ -13,6 +13,7 @@ import {
   setPitchShifter,
 } from '@renderer/plugins/player'
 
+import { isPlay } from '@renderer/store/player/state'
 import { appSetting } from '@renderer/store/setting'
 
 const cache = new Map<string, AudioBuffer>()
@@ -52,10 +53,35 @@ const loadBuffer = async(name: string) => new Promise<AudioBuffer>((resolve, rej
 })
 
 export default () => {
-  // console.log(appSetting['player.soundEffect.panner.enable'])
-  if (appSetting['player.soundEffect.panner.enable']) startPanner()
+  let isPlaying = isPlay.value
+  const syncPanner = (playing: boolean) => {
+    if (playing && appSetting['player.soundEffect.panner.enable']) startPanner()
+    else stopPanner()
+  }
+  const handlePlay = () => {
+    isPlaying = true
+    syncPanner(true)
+  }
+  const handlePause = () => {
+    isPlaying = false
+    stopPanner()
+  }
+
   setPannerSoundR(appSetting['player.soundEffect.panner.soundR'] / 10)
   setPannerSpeed(2 * (appSetting['player.soundEffect.panner.speed'] / 10))
+  syncPanner(isPlay.value)
+  window.app_event.on('play', handlePlay)
+  window.app_event.on('pause', handlePause)
+  window.app_event.on('stop', handlePause)
+  window.app_event.on('error', handlePause)
+  onBeforeUnmount(() => {
+    window.app_event.off('play', handlePlay)
+    window.app_event.off('pause', handlePause)
+    window.app_event.off('stop', handlePause)
+    window.app_event.off('error', handlePause)
+    stopPanner()
+  })
+
   if (freqs.some(v => appSetting[`player.soundEffect.biquadFilter.hz${v}`] != 0)) {
     const bfs = getBiquadFilter()
     for (const item of freqs) {
@@ -72,12 +98,8 @@ export default () => {
   }
 
 
-  watch(() => appSetting['player.soundEffect.panner.enable'], (enable) => {
-    if (enable) {
-      startPanner()
-    } else {
-      stopPanner()
-    }
+  watch(() => appSetting['player.soundEffect.panner.enable'], () => {
+    syncPanner(isPlaying)
   })
   watch(() => appSetting['player.soundEffect.panner.soundR'], (soundR) => {
     setPannerSoundR(soundR / 10)
@@ -148,15 +170,4 @@ export default () => {
   watch(() => appSetting['player.soundEffect.pitchShifter.playbackRate'], (playbackRate) => {
     setPitchShifter(playbackRate)
   })
-
-
-  // window.key_event.on(HOTKEY_PLAYER.volume_up.action, hotkeyVolumeUp)
-  // window.key_event.on(HOTKEY_PLAYER.volume_down.action, hotkeyVolumeDown)
-  // window.app_event.on('setPlaybackRate', handleSetPlaybackRate)
-
-  // onBeforeUnmount(() => {
-  //   // window.key_event.off(HOTKEY_PLAYER.volume_up.action, hotkeyVolumeUp)
-  //   // window.key_event.off(HOTKEY_PLAYER.volume_down.action, hotkeyVolumeDown)
-  //   window.app_event.off('setPlaybackRate', handleSetPlaybackRate)
-  // })
 }
