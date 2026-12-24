@@ -124,6 +124,8 @@ LX Music Desktop
 
 ### 1.3 SQLite 增量索引与兼容迁移（03）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 [表定义](../src/main/worker/dbService/tables.ts)中，`music_url` 和 `lyric` 缺少按 ID 查找的索引。歌单歌曲表已有 `(id, listId)`，而[读取整个歌单](../src/main/worker/dbService/modules/list/statements.ts)主要按 `listId` 过滤。建议 v5 仅新增以下非唯一索引。
 
 ```sql
@@ -131,6 +133,20 @@ CREATE INDEX idx_music_url_id ON music_url(id);
 CREATE INDEX idx_lyric_lookup ON lyric(id, source, type);
 CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 ```
+
+实际实施与磁盘实测（项目 `better-sqlite3`，WAL 临时磁盘库，同机同数据）：
+- 升级 `DB_VERSION = '5'`，保留旧表及旧索引定义不变，兼容旧版 v4 `verifyDB`。
+- [db.ts](../src/main/worker/dbService/db.ts) 在迁移前使用 `VACUUM INTO ?` 生成包含 WAL 已提交内容的一致性备份，并执行 `PRAGMA quick_check` 与版本校验；备份或验证失败时抛出异常并终止启动，[app.ts](../src/main/app.ts) 弹窗提示且不移动或重建原库。
+- [migrate.ts](../src/main/worker/dbService/migrate.ts) 将 v1–v4 升级、幂等创建三条索引、结构核对（失败回滚）和版本更新放在同一事务中。
+
+| 场景（磁盘 WAL，`better-sqlite3`） | v4 基线（P50 / P95） | v5 索引后（P50 / P95） | 查询计划变化 |
+|---|---:|---:|---|
+| 1 万条播放地址，查询 400 次 | 25.49 / 25.80 ms | 0.44 / 0.60 ms | `SCAN` → `SEARCH USING INDEX idx_music_url_id` |
+| 1 万条歌词，查询 400 次 | 58.35 / 58.55 ms | 0.54 / 0.68 ms | `SCAN` → `SEARCH USING INDEX idx_lyric_lookup` |
+| 10 万条歌单记录，30 次读 500 首 | 1.88 / 2.00 ms | 0.28 / 0.32 ms | `SCAN` → `SEARCH USING COVERING INDEX idx_music_list_lookup` |
+| 批量写入 12 万行耗时 / 文件体积 | 244.74 ms / 16.73 MB | 285.55 ms / 19.96 MB | +16.7% 写耗时 / +3.23 MB |
+
+- 验收：[db-v5-migration.test.cjs](../tests/db-v5-migration.test.cjs)、[source-list-sync-db.test.cjs](../tests/source-list-sync-db.test.cjs) 和 [recent-plays.test.cjs](../tests/recent-plays.test.cjs) 共 35 项通过（含 WAL 脏页备份、备份冲突保留原库、事务回滚、v4 兼容读写及重复启动），主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 **保留旧索引。** `index_my_list_music_info` 和 `index_music_info_other_source` 虽与对应的唯一约束同列同序，但 v4 的[结构校验](../src/main/worker/dbService/verifyDB.ts)逐项检查旧表和索引的名称及 SQL 定义。内存库验证中，仅新增三条索引时旧校验通过，删除两条旧索引后失败。校验失败会进入[移走原库并重新初始化的流程](../src/main/app.ts)。新版放宽校验也无法改变旧客户端的行为。
 

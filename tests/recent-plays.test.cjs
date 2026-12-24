@@ -16,12 +16,13 @@ const ids = () => getRecentPlays().map(row => row.musicInfo.id)
 test.beforeEach(() => { db = new Database(':memory:') })
 test.afterEach(() => { db.close() })
 
-for (const version of ['1', '2', '3', DB_VERSION]) {
+for (const version of ['1', '2', '3', '4', DB_VERSION]) {
   test('数据库 v' + version + ' 初始化后可幂等打开，最近播放独立于歌单', () => {
     for (const [name, schema] of tables) {
       if (version === '1' && name === 'dislike_list') continue
       if (version < '3' && name === 'my_list_source_sync') continue
       if (version < '4' && name === 'recent_play') continue
+      if (version < '5' && ['idx_music_url_id', 'idx_lyric_lookup', 'idx_music_list_lookup'].includes(name)) continue
       db.exec(schema)
     }
     db.prepare('INSERT INTO db_info (field_name, field_value) VALUES (?, ?)').run('version', version)

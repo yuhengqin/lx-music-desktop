@@ -1,9 +1,13 @@
 import Database from 'better-sqlite3'
+import { existsSync } from 'fs'
 import path from 'path'
 import tables, { DB_VERSION } from './tables'
 import verifyDB from './verifyDB'
-import migrateData from './migrate'
+import migrateData, { getDBVersion } from './migrate'
 
+const nativeBinding = process.versions.electron
+  ? path.join(__dirname, '../node_modules/better-sqlite3/build/Release/better_sqlite3.node')
+  : undefined
 let db: Database.Database
 
 
@@ -15,36 +19,47 @@ const initTables = (db: Database.Database) => {
 }
 
 
+const backupBeforeMigration = (db: Database.Database, databasePath: string, version: string) => {
+  const backupPath = `${databasePath}.v${version}.migrate-${Date.now()}.bak`
+  try {
+    db.prepare('VACUUM INTO ?').run(backupPath)
+    const backup = new Database(backupPath, { fileMustExist: true, readonly: true, nativeBinding })
+    try {
+      if (backup.pragma('quick_check', { simple: true }) !== 'ok' || getDBVersion(backup) !== version) {
+        throw new Error('Backup verification failed')
+      }
+    } finally {
+      backup.close()
+    }
+  } catch (error) {
+    throw new Error(`Database backup failed before migration: ${backupPath}`, { cause: error })
+  }
+}
+
 // 打开、初始化数据库
 export const init = (lxDataPath: string): boolean | null => {
   const databasePath = path.join(lxDataPath, 'lx.data.db')
-  const nativeBinding = path.join(__dirname, '../node_modules/better-sqlite3/build/Release/better_sqlite3.node')
-  let dbFileExists = true
-
+  const dbFileExists = existsSync(databasePath)
+  db = new Database(databasePath, { fileMustExist: dbFileExists, nativeBinding })
   try {
-    db = new Database(databasePath, {
-      fileMustExist: true,
-      nativeBinding,
-      // verbose: process.env.NODE_ENV !== 'production' ? console.log : undefined,
-    })
+    if (!dbFileExists) initTables(db)
+    if (dbFileExists) {
+      const version = getDBVersion(db)
+      if (version !== DB_VERSION) {
+        if (!db.memory) backupBeforeMigration(db, databasePath, version)
+        migrateData(db)
+      }
+    }
+    db.pragma('journal_mode = WAL')
+    // https://www.sqlite.org/pragma.html#pragma_optimize
+    if (dbFileExists) db.exec('PRAGMA optimize;')
+    if (!verifyDB(db)) {
+      db.close()
+      return null
+    }
   } catch (error) {
-    console.log(error)
-    db = new Database(databasePath, {
-      nativeBinding,
-      // verbose: process.env.NODE_ENV !== 'production' ? console.log : undefined,
-    })
-    initTables(db)
-    dbFileExists = false
-  }
-  db.pragma('journal_mode = WAL')
-
-  if (dbFileExists) migrateData(db)
-
-  // https://www.sqlite.org/pragma.html#pragma_optimize
-  if (dbFileExists) db.exec('PRAGMA optimize;')
-  if (!verifyDB(db)) {
     db.close()
-    return null
+    throw error
   }
 
   // https://www.sqlite.org/lang_vacuum.html

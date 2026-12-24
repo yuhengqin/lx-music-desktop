@@ -310,7 +310,14 @@ export const initAppSetting = async() => {
   }
 
   if (!isInitialized) {
-    let dbFileExists = await global.lx.worker.dbService.init(global.lxDataPath)
+    let dbFileExists: boolean | null
+    try {
+      dbFileExists = await global.lx.worker.dbService.init(global.lxDataPath)
+    } catch (error) {
+      dialog.showErrorBox('数据库初始化失败', '原数据库已保留，未移动或重建。请检查磁盘空间和数据目录权限后重新启动。\n\nDatabase initialization failed. The original database was preserved. Check disk space and data directory permissions before restarting.')
+      app.quit()
+      throw error
+    }
     if (dbFileExists === null) {
       const backupPath = path.join(global.lxDataPath, `lx.data.db.${Date.now()}.bak`)
       dialog.showMessageBoxSync({

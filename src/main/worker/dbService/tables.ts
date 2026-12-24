@@ -115,6 +115,9 @@ type Tables = 'db_info'
 | 'download_list'
 | 'dislike_list'
 | 'recent_play'
+| 'idx_music_url_id'
+| 'idx_lyric_lookup'
+| 'idx_music_list_lookup'
 
 const tables = new Map<Tables, string>()
 
@@ -247,6 +250,10 @@ tables.set('recent_play', `
   );
 `)
 
+tables.set('idx_music_url_id', 'CREATE INDEX "idx_music_url_id" ON "music_url" ("id");')
+tables.set('idx_lyric_lookup', 'CREATE INDEX "idx_lyric_lookup" ON "lyric" ("id", "source", "type");')
+tables.set('idx_music_list_lookup', 'CREATE INDEX "idx_music_list_lookup" ON "my_list_music_info" ("listId", "id");')
+
 export default tables
 
-export const DB_VERSION = '4'
+export const DB_VERSION = '5'

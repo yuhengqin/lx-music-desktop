@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3'
 import tables, { DB_VERSION } from './tables'
+import verifyDB from './verifyDB'
 
 // const migrateV1 = (db: Database.Database) => {
 //   const sql = `
@@ -35,17 +36,26 @@ const migrateV1 = (db: Database.Database) => {
   }
 }
 
+export const getDBVersion = (db: Database.Database): string => {
+  const version = db.prepare<[string], string>('SELECT "field_value" FROM "main"."db_info" WHERE "field_name" = ?').pluck().get('version')
+  if (!version || !/^\d+$/.test(version)) throw new Error('Invalid database version')
+  return version
+}
+
 export default (db: Database.Database) => {
-  // PRAGMA user_version = x
-  // console.log(db.prepare('PRAGMA user_version').get().user_version)
-  // https://github.com/WiseLibs/better-sqlite3/issues/668#issuecomment-1145285728
-  const version = (db.prepare<[string]>('SELECT "field_value" FROM "main"."db_info" WHERE "field_name" = ?').get('version') as { field_value: string }).field_value
-  if (version === '1' || version === '2' || version === '3') {
-    db.transaction(() => {
-      if (version === '1') migrateV1(db)
-      if (version !== '3') db.exec(tables.get('my_list_source_sync')!)
-      db.exec(tables.get('recent_play')!)
-      db.prepare('UPDATE "main"."db_info" SET "field_value"=@value WHERE "field_name"=@name').run({ name: 'version', value: DB_VERSION })
-    })()
-  }
+  const version = getDBVersion(db)
+  if (!['1', '2', '3', '4'].includes(version)) return
+
+  db.transaction(() => {
+    if (version === '1') migrateV1(db)
+    if (version === '1' || version === '2') db.exec(tables.get('my_list_source_sync')!)
+    if (version !== '4') db.exec(tables.get('recent_play')!)
+
+    const exists = db.prepare<[string]>('SELECT 1 FROM "main".sqlite_master WHERE type = \'index\' AND name = ?')
+    for (const name of ['idx_music_url_id', 'idx_lyric_lookup', 'idx_music_list_lookup'] as const) {
+      if (!exists.get(name)) db.exec(tables.get(name)!)
+    }
+    if (!verifyDB(db)) throw new Error('Database schema verification failed during migration')
+    db.prepare('UPDATE "main"."db_info" SET "field_value"=@value WHERE "field_name"=@name').run({ name: 'version', value: DB_VERSION })
+  })()
 }
