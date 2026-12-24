@@ -1,6 +1,6 @@
 import { watch } from '@common/utils/vueTools'
 import { playProgress, savePlayProgress } from '@renderer/store/player/playProgress'
-import { getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
+import { activateStandbyResource, releaseStandbyResource, getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
 import { attempts, clearRecoveryTimer, MAX_FAULT_REFRESHES, recovery, scheduleRecovery, isVirtualPlay, isPlay, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
   getList,
@@ -59,7 +59,22 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
   })
 }
 
-export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false) => {
+type PreloadConsumer = (music: LX.Player.PlayMusicInfo['musicInfo']) => { url: string } | null
+let consumeReadyPreload: PreloadConsumer | undefined
+export const registerPreloadConsumer = (consume?: PreloadConsumer) => { consumeReadyPreload = consume }
+
+// 仅同步提交已选曲目的过程允许保留预载，异步选曲期间仍按原规则失效。
+export let selectingPreload = false
+const selectTrack = <T>(usePreload: boolean, select: () => T): T => {
+  selectingPreload = usePreload
+  try {
+    return select()
+  } finally {
+    selectingPreload = false
+  }
+}
+
+export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, options?: { usePreload?: boolean }) => {
   if (recovery.paused || (!isRefresh && !diffCurrentMusicInfo(musicInfo))) return
   clearRecoveryTimer()
   const attempt = ++attempts.current
@@ -80,7 +95,21 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   }
   setAllStatus(window.i18n.t('player__getting_url'))
   if (appSetting['player.autoSkipOnError']) scheduleRecovery(URL_TIMEOUT, handleFailure)
-  void getMusicPlayUrl(musicInfo, isRefresh, isFetching).then((url) => {
+  const load = async() => {
+    if (options?.usePreload && !isRefresh) {
+      try {
+        const matched = consumeReadyPreload?.(musicInfo)
+        if (matched && await activateStandbyResource(matched.url, attempt, isCurrent)) return null
+      } catch (err) {
+        if (isFetching()) console.warn('Standby playback failed', err)
+      }
+      if (!isFetching()) return null
+      releaseStandbyResource()
+      setStop()
+    }
+    return getMusicPlayUrl(musicInfo, isRefresh, isFetching)
+  }
+  void load().then((url) => {
     if (!isFetching()) return
     gettingUrlId = ''
     clearRecoveryTimer()
@@ -110,11 +139,10 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
 type ResumeProgress = Pick<LX.Player.SavedPlayInfo, 'time' | 'maxTime'>
 
 // 恢复时只装载歌曲、进度和媒体信息，是否开始取源由启动播放设置决定。
-const handlePlay = (resume?: ResumeProgress) => {
+const handlePlay = (resume?: ResumeProgress, usePreload = false) => {
   window.lx.isPlayedStop &&= false
 
   recovery.paused = false
-  queueRevision.value++
   attempts.current++
   gettingUrlId = ''
   const musicInfo = playMusicInfo.musicInfo
@@ -122,12 +150,13 @@ const handlePlay = (resume?: ResumeProgress) => {
   if (!musicInfo) return
 
   if (resume) window.app_event.setProgress(appSetting['player.isSavePlayTime'] ? resume.time : 0, resume.maxTime)
-  else setStop()
+  else if (!usePreload) setStop()
   window.app_event.pause()
 
   if (appSetting['player.togglePlayMethod'] == 'random' && !isVirtualPlay(playMusicInfo)) addPlayedList({ ...(playMusicInfo as LX.Player.PlayMusicInfo) })
 
-  if (!resume) setMusicUrl(musicInfo)
+  if (!resume) setMusicUrl(musicInfo, false, { usePreload })
+  queueRevision.value++
 
   void getPicPath({ musicInfo, listId: playMusicInfo.listId }).then((url: string) => {
     if (musicInfo.id != playMusicInfo.musicInfo?.id || url == _musicInfo.pic) return
@@ -201,12 +230,12 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
   return version === queueRevision.value ? queuePlan().next : null
 }
 
-export const playHeart = (selection: Selection, refilled = false) => {
+export const playHeart = (selection: Selection, refilled = false, usePreload = false) => {
   const s = session.value
   if (!s) return
   s.pending = { ...selection, attempt: -1 }
   setPlayMusicInfo(null, selection.track.musicInfo, false, 'heart')
-  handlePlay()
+  handlePlay(undefined, usePreload)
   if (!refilled && !selection.isSeed && !selection.track.replay && selection.historyIndex == null) void replenish()
 }
 
@@ -246,17 +275,19 @@ export const jumpQueue = (key: string) => {
 }
 
 let changeId = 0
-const toggleTrack = async(next: boolean, automatic: boolean) => {
+const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false) => {
   cancelPreparation()
   const change = ++changeId
   const attempt = attempts.current
   const insertion = next && tempPlayList.length ? queuePlan().next : null
   if (insertion?.isTempPlay) {
     const item = insertion
-    removeTempPlayList(tempPlayList.indexOf(item))
-    if (session.value) session.value.pending = null
-    setPlayMusicInfo(item.listId, item.musicInfo, true)
-    handlePlay()
+    selectTrack(usePreload, () => {
+      removeTempPlayList(tempPlayList.indexOf(item))
+      if (session.value) session.value.pending = null
+      setPlayMusicInfo(item.listId, item.musicInfo, true)
+      handlePlay(undefined, usePreload)
+    })
     return
   }
   const s = session.value
@@ -282,19 +313,20 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
         if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop) return
         if (preparing.value) continue
         if (session.value !== s) {
-          if (exiting.value === s.original || session.value?.original === s.original) return toggleTrack(true, automatic)
+          if (exiting.value === s.original || session.value?.original === s.original) return toggleTrack(true, automatic, usePreload)
           return
         }
-        if (tempPlayList.length) return toggleTrack(true, automatic)
+        if (tempPlayList.length) return toggleTrack(true, automatic, usePreload)
       }
       // 选种失败或取消，原会话仍有效，刚才被取消的补充需要重启一次。
-      if (s.request !== request && s.status === 'active' && !peekNext(s, allowed)) return toggleTrack(true, automatic)
+      if (s.request !== request && s.status === 'active' && !peekNext(s, allowed)) return toggleTrack(true, automatic, usePreload)
     }
-    const selection = consumeNext(s, allowed)
-    if (selection) {
-      playHeart(selection, empty)
-      return
-    }
+    const selected = selectTrack(usePreload, () => {
+      const selection = consumeNext(s, allowed)
+      if (selection) playHeart(selection, empty, usePreload)
+      return selection
+    })
+    if (selected) return
     exitHeart()
   }
   const original = exiting.value
@@ -302,19 +334,22 @@ const toggleTrack = async(next: boolean, automatic: boolean) => {
   await Promise.resolve()
   if (change !== changeId || attempt !== attempts.current || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
   const result = ordinaryCandidate(next, automatic)
-  if (result.item?.isTempPlay) return toggleTrack(next, automatic)
+  if (result.item?.isTempPlay) return toggleTrack(next, automatic, usePreload)
   exiting.value = null
   if (!result.item) {
     if (original || result.stop) handleToggleStop()
     return
   }
-  acceptCandidate(result, result.item.musicInfo)
-  setPlayListId(result.item.listId)
-  setPlayMusicInfo(result.item.listId, result.item.musicInfo, result.item.isTempPlay)
-  handlePlay()
+  const { item } = result
+  selectTrack(usePreload, () => {
+    acceptCandidate(result, item.musicInfo)
+    setPlayListId(item.listId)
+    setPlayMusicInfo(item.listId, item.musicInfo, item.isTempPlay)
+    handlePlay(undefined, usePreload)
+  })
 }
 
-export const playNext = async(isAutoToggle = false, options: { errorAttempt?: number } = {}): Promise<void> => {
+export const playNext = async(isAutoToggle = false, options: { errorAttempt?: number, naturalEnd?: boolean } = {}): Promise<void> => {
   const attempt = options.errorAttempt
   if (attempt != null) {
     if (attempts.current !== attempt || recovery.paused || window.lx.isPlayedStop || !appSetting['player.autoSkipOnError']) return
@@ -330,7 +365,7 @@ export const playNext = async(isAutoToggle = false, options: { errorAttempt?: nu
       return
     }
   }
-  await toggleTrack(true, isAutoToggle)
+  await toggleTrack(true, isAutoToggle, isAutoToggle && options.naturalEnd === true && attempt == null)
 }
 
 export const playPrev = async(isAutoToggle = false) => toggleTrack(false, isAutoToggle)

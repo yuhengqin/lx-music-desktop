@@ -33,6 +33,7 @@ import useMaxOutputChannelCount from './useMaxOutputChannelCount'
 import { setPowerSaveBlocker } from '@renderer/core/player/utils'
 import { watchHeartAccount } from '@renderer/core/player/heartMode'
 import { watchHeartResume } from '@renderer/core/player/heartResume'
+import { account } from '@renderer/store/heartMode/account'
 import usePreloadNextMusic from './usePreloadNextMusic'
 
 
@@ -48,7 +49,7 @@ export default () => {
   useSoundEffect()
   usePlaybackRate()
   useWatchList()
-  usePreloadNextMusic()
+  usePreloadNextMusic(account)
 
   const handlePlayNext = () => {
     void playNext()
@@ -82,16 +83,12 @@ export default () => {
   }
   const handleEnded = (attempt?: number) => {
     if (attempt !== attempts.current) return
-    // setTimeout(() => {
     setAllStatus(t('player__end'))
     if (window.lx.isPlayedStop) {
       console.log('played stop')
       return
     }
-    // resetPlayerMusicInfo()
-    // window.app_event.stop()
-    void playNext(true)
-    // })
+    void playNext(true, { naturalEnd: true })
   }
 
   const setProgress = (time: number) => {

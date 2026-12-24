@@ -3,7 +3,12 @@ interface HTMLAudioElementChrome extends HTMLAudioElement {
 }
 let audio: HTMLAudioElementChrome | null = null
 let audioContext: AudioContext
-let mediaSource: MediaElementAudioSourceNode
+let standbyAudio: HTMLAudioElementChrome | null = null
+let standbySrc = ''
+let standbyDeviceId = ''
+let standbyReady = false
+let standbyCleanup: (() => void) | null = null
+const mediaInputs = new WeakMap<HTMLAudioElementChrome, { source: MediaElementAudioSourceNode, gain: GainNode }>()
 let analyser: AnalyserNode
 // https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext
 // https://benzleung.gitbooks.io/web-audio-api-mini-guide/content/chapter5-1.html
@@ -122,6 +127,27 @@ const initGain = () => {
   gainNode = audioContext.createGain()
 }
 
+const getOrCreateMediaInput = (element: HTMLAudioElementChrome) => {
+  const existing = mediaInputs.get(element)
+  if (existing) return existing
+  const source = audioContext.createMediaElementSource(element)
+  const gain = audioContext.createGain()
+  gain.gain.value = element === audio ? 1 : 0
+  source.connect(gain)
+  gain.connect(analyser)
+  const input = { source, gain }
+  mediaInputs.set(element, input)
+  return input
+}
+
+const disconnectMediaInput = (element: HTMLAudioElementChrome) => {
+  const input = mediaInputs.get(element)
+  if (!input) return
+  input.gain.gain.value = 0
+  input.source.disconnect()
+  input.gain.disconnect()
+}
+
 const initAdvancedAudioFeatures = () => {
   if (audioContext) return
   if (!audio) throw new Error('audio not defined')
@@ -136,10 +162,9 @@ const initAdvancedAudioFeatures = () => {
   initBiquadFilter()
   initConvolver()
   initPanner()
+  getOrCreateMediaInput(audio)
+  if (standbyAudio) getOrCreateMediaInput(standbyAudio)
   initGain()
-  // source -> analyser -> biquadFilter -> pitchShifter -> [(convolver & convolverSource)->convolverDynamicsCompressor] -> panner -> gain
-  mediaSource = audioContext.createMediaElementSource(audio)
-  mediaSource.connect(analyser)
   analyser.connect(biquads.get(`hz${freqs[0]}`)!)
   const lastBiquadFilter = (biquads.get(`hz${freqs.at(-1)!}`)!)
   lastBiquadFilter.connect(convolverSourceGainNode)
@@ -150,39 +175,14 @@ const initAdvancedAudioFeatures = () => {
 
   // 音频输出设备改变时刷新 audio node 连接
   window.app_event.on('playerDeviceChanged', handleMediaListChange)
-
-  // audio.addEventListener('playing', connectAudioNode)
-  // audio.addEventListener('pause', disconnectAudioNode)
-  // audio.addEventListener('waiting', disconnectAudioNode)
-  // audio.addEventListener('emptied', disconnectAudioNode)
-  // if (!audio.paused) connectAudioNode()
 }
 
 const handleMediaListChange = () => {
-  mediaSource.disconnect()
-  mediaSource.connect(analyser)
+  if (!audio) return
+  const { source, gain } = getOrCreateMediaInput(audio)
+  source.disconnect()
+  source.connect(gain)
 }
-
-// let isConnected = true
-// const connectAudioNode = () => {
-//   if (isConnected) return
-//   console.log('connect Node')
-//   mediaSource.connect(analyser)
-//   isConnected = true
-//   if (pitchShifterNodeTempValue == 1 && pitchShifterNodeLoadStatus == 'connected') {
-//     disconnectPitchShifterNode()
-//   }
-// }
-
-// const disconnectAudioNode = () => {
-//   if (!isConnected) return
-//   console.log('disconnect Node')
-//   mediaSource.disconnect()
-//   isConnected = false
-//   if (pitchShifterNodeTempValue == 1 && pitchShifterNodeLoadStatus == 'connected') {
-//     disconnectPitchShifterNode()
-//   }
-// }
 
 export const getAudioContext = () => {
   initAdvancedAudioFeatures()
@@ -462,22 +462,81 @@ export const ensureAdvancedAudioOutput = async(): Promise<void> => {
   if (audio && audioContext && canAudioContextSetSinkId()) await applyOutputDevice(audio, () => true)
 }
 
-export const setResource = async(src: string, attempt: number, isCurrent: () => boolean = () => true) => {
-  if (!audio) return
-  const previous = audio
+export const getOutputDeviceId = () => normalizeContextSinkId(outputDevice.id)
+
+const unload = (element: HTMLAudioElementChrome) => {
+  element.pause()
+  element.removeAttribute('src')
+  element.load()
+}
+
+const clearStandby = () => {
+  standbyAudio = null
+  standbySrc = standbyDeviceId = ''
+  standbyReady = false
+  standbyCleanup?.()
+  standbyCleanup = null
+}
+
+export const releaseStandbyResource = () => {
+  const element = standbyAudio
+  clearStandby()
+  if (!element) return
+  disconnectMediaInput(element)
+  unload(element)
+}
+
+type StandbyStatus = 'ready' | 'failed' | 'cancelled'
+export const prepareStandbyResource = async(src: string, signal: AbortSignal): Promise<{ status: StandbyStatus, deviceId: string }> => {
+  releaseStandbyResource()
+  if (signal.aborted) return { status: 'cancelled', deviceId: '' }
+  const element = standbyAudio = newAudio()
+  element.autoplay = false
+  element.muted = true
+  element.volume = 0
+  standbySrc = src
+  const deviceId = standbyDeviceId = getOutputDeviceId()
+
+  return new Promise(resolve => {
+    const finish = (status: StandbyStatus) => {
+      element.removeEventListener('canplay', ready)
+      element.removeEventListener('error', fail)
+      signal.removeEventListener('abort', cancel)
+      standbyCleanup = null
+      standbyReady = status === 'ready'
+      if (!standbyReady && element === standbyAudio) releaseStandbyResource()
+      resolve({ status, deviceId })
+    }
+    const ready = () => { finish('ready') }
+    const cancel = () => { finish('cancelled') }
+    const fail = () => {
+      if (element === standbyAudio) finish('failed')
+    }
+    standbyCleanup = cancel
+    signal.addEventListener('abort', cancel, { once: true })
+    element.addEventListener('canplay', ready)
+    element.addEventListener('error', fail)
+    const load = async() => {
+      if (audioContext) getOrCreateMediaInput(element)
+      else if (deviceId) await element.setSinkId(deviceId)
+      if (element === standbyAudio && !signal.aborted) element.src = src
+    }
+    void load().catch(fail)
+  })
+}
+
+const replaceAudio = (previous: HTMLAudioElementChrome, element: HTMLAudioElementChrome, attempt: number) => {
+  const rate = previous.playbackRate
+  disconnectMediaInput(previous)
   setStop()
-  const element = audio = newAudio()
+  audio = element
   element.volume = previous.volume
   element.muted = previous.muted
   element.loop = previous.loop
   element.defaultPlaybackRate = previous.defaultPlaybackRate
-  element.playbackRate = previous.defaultPlaybackRate
+  element.playbackRate = rate
   element.preservesPitch = previous.preservesPitch
-  if (audioContext) {
-    mediaSource.disconnect()
-    mediaSource = audioContext.createMediaElementSource(element)
-    mediaSource.connect(analyser)
-  }
+  if (audioContext) getOrCreateMediaInput(element).gain.gain.value = 1
   if (pitchShifterNodeLoadStatus === 'connected') {
     element.addEventListener('playing', connectNode)
     for (const name of ['pause', 'waiting', 'emptied']) element.addEventListener(name, disconnectNode)
@@ -489,6 +548,34 @@ export const setResource = async(src: string, attempt: number, isCurrent: () => 
       for (const callback of callbacks) callback(attempt)
     })
   }
+}
+
+export const activateStandbyResource = async(src: string, attempt: number, isCurrent: () => boolean): Promise<boolean> => {
+  if (!audio || !standbyAudio || !standbyReady || standbySrc !== src || !isCurrent()) return false
+  const element = standbyAudio
+  if (standbyDeviceId !== getOutputDeviceId() || element.error != null ||
+    (audioContext && normalizeContextSinkId((audioContext as SinkContext).sinkId ?? '') !== standbyDeviceId)) {
+    releaseStandbyResource()
+    return false
+  }
+  clearStandby()
+  replaceAudio(audio, element, attempt)
+  if (element.currentTime !== 0) element.currentTime = 0
+  // 预载期间的 loadeddata 已结束，正式播放时补报时长。
+  for (const callback of listeners.get('loadeddata') ?? []) callback(attempt)
+  if (!isCurrent() || element !== audio || activeResourceAttemptId !== attempt) return false
+  try {
+    await element.play()
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const setResource = async(src: string, attempt: number, isCurrent: () => boolean = () => true) => {
+  if (!audio) return
+  const element = newAudio()
+  replaceAudio(audio, element, attempt)
   const valid = () => attempt === activeResourceAttemptId && element === audio && isCurrent()
   if (outputDevice.id && outputDevice.id !== 'default') {
     try {
@@ -555,9 +642,7 @@ export const setStop = () => {
   if (audio) {
     audio.removeEventListener('playing', connectNode)
     for (const name of ['pause', 'waiting', 'emptied']) audio.removeEventListener(name, disconnectNode)
-    audio.pause()
-    audio.removeAttribute('src')
-    audio.load()
+    unload(audio)
   }
 }
 
@@ -601,10 +686,11 @@ export const setCurrentTime = (time: number) => {
 
 export const setMediaDeviceId = async(mediaDeviceId: string): Promise<void> => {
   if (!audio) return
-  if (audioContext && !canAudioContextSetSinkId() && mediaDeviceId !== 'default') {
+  if (audioContext && !canAudioContextSetSinkId() && normalizeContextSinkId(mediaDeviceId)) {
     throw new Error('AudioContext.setSinkId is not supported')
   }
   // 切歌会创建新元素，必须在异步切换完成前就能继承目标设备。
+  if (standbyAudio && standbyDeviceId !== normalizeContextSinkId(mediaDeviceId)) releaseStandbyResource()
   outputDevice = { id: mediaDeviceId }
   await applyOutputDevice(audio)
 }

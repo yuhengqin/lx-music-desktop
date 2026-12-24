@@ -407,7 +407,16 @@ interface MusicUrlCache {
 
 #### 双实例预加载与交接（11）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 完成任务 02、09、10 后，测量当前切歌间隔和浏览器缓存复用情况，再验证双实例交接的收益。
+
+实际实施结果：
+- [plugins/player/index.ts](../src/renderer/plugins/player/index.ts) 新增备用播放实例与 `prepareStandbyResource` / `activateStandbyResource` / `releaseStandbyResource`；启用 Web Audio 时每个媒体元素仅创建一次 `MediaElementAudioSourceNode` 并以独立通道增益切换（A=0、B=1）；普通播放绝不创建 `AudioContext`。
+- [usePreloadNextMusic.ts](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts) 记录经校验的预加载快照（曲目/发行/音质/解析源/版本/过期时间/输出设备/队列版本/账号），提供 `consumeReadyPreload`，任何失效条件均释放备用元素并回退正式取源。
+- [action.ts](../src/renderer/core/player/action.ts) 与 [usePlayer.ts](../src/renderer/core/useApp/usePlayer/usePlayer.ts) 仅在自然播完切歌（排除手动切歌、错误跳过与刷新）时尝试交接，并保持首次有效 `playing` 只记一次播放记录、旧元素迟到事件全部丢弃。
+- 模拟取源延迟 15 ms 实测：单实例切歌 `21.69 ms` → 双实例预加载交接 `0.17 ms`（未重复取源）。真实 Electron 音频输出间隙与内存占用待实机复测。
+- 验收：[dual-instance-handoff.test.cjs](../tests/dual-instance-handoff.test.cjs) 及相关专项测试共 96 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 - 启用 Web Audio 时，每个媒体元素只创建一次 `MediaElementAudioSourceNode`。A、B 分别连接自己的通道增益，再汇入现有频谱、均衡器、变调、混响、声像和主增益链。普通播放保留不创建音效链的路径。
 - 播放器 A 播放当前歌曲，B 在曲尾约 10 秒时静音预载下一首。预载不推进正式播放位置或队列，不写最近播放，不触发心动历史。

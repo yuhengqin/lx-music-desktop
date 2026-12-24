@@ -1,0 +1,408 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
+const vue = require('vue')
+const { AppEvent } = require('@renderer/event/appEvent')
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+const flush = () => new Promise(resolve => setImmediate(resolve))
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+const bus = new AppEvent()
+const elements = []
+const inputs = new Map()
+let contexts = 0
+let switchSink
+class Audio extends EventTarget {
+  constructor() {
+    super()
+    elements.push(this)
+  }
+
+  calls = []
+  currentTime = 0
+  duration = 100
+  defaultPlaybackRate = 1
+  playbackRate = 1
+  volume = 1
+  muted = false
+  sinkId = ''
+  async setSinkId(id) {
+    this.calls.push('sink:' + id)
+    await switchSink?.(id)
+    this.sinkId = id
+  }
+
+  set src(value) {
+    this.url = value
+    this.calls.push(value)
+    if (latency && this.autoplay) queueMicrotask(() => this.fire('playing'))
+  }
+  get src() { return this.url }
+  pause() { this.calls.push('pause') }
+  removeAttribute(key) { this.calls.push(key); this.url = '' }
+  load() { this.calls.push('load') }
+  async play() {
+    this.calls.push('play')
+    if (this.fail) throw Error('play rejected')
+    if (latency) queueMicrotask(() => this.fire('playing'))
+  }
+
+  fire(name) { this.dispatchEvent(new Event(name)) }
+}
+const node = () => ({
+  connect(target) { this.target = target },
+  disconnect() { this.target = null },
+})
+class AudioContext {
+  constructor() { contexts++ }
+  destination = { channelCount: 2 }
+  createAnalyser = node
+  createPanner = node
+  createDynamicsCompressor = node
+  createConvolver = node
+  createBiquadFilter = () => ({ ...node(), frequency: {}, Q: {}, gain: {} })
+  createGain = () => ({ ...node(), gain: { value: 1, cancelScheduledValues() {} } })
+  createMediaElementSource(element) {
+    assert.ok(!inputs.has(element))
+    const source = node()
+    inputs.set(element, source)
+    return source
+  }
+}
+global.window = { Audio, AudioContext, app_event: bus, key_event: new EventEmitter(), lx: {}, lxData: {}, i18n: { t: key => key } }
+global.document = new EventTarget()
+const appSetting = vue.reactive({})
+const account = vue.shallowRef({ revision: 0 })
+const dislikeInfo = vue.shallowReactive({})
+let songs, requests, starts, expiresAt, latency
+stub('@common/utils/vueTools', { ...vue, onBeforeUnmount() {} })
+stub('@renderer/store/setting', { appSetting })
+stub('@renderer/store/heartMode/account', { account })
+stub('@renderer/store/dislikeList', { dislikeInfo })
+stub('@renderer/core/dislikeList', { hasDislike: song => song.id === dislikeInfo.rules })
+stub('@renderer/store/download/state', {})
+stub('@renderer/store/list/state', {})
+stub('@renderer/store/list/action', { getListMusicsFromCache: () => songs })
+stub('@renderer/store/player/recentPlays', { saveRecentSource: () => ({}) })
+stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
+stub('@renderer/utils', { setTitle() {} })
+stub('@renderer/utils/ipc', {
+  savePlayInfo() {},
+  async getMusicUrlCache(key) { return { ...key, url: 'https://test/' + key.musicId, expiresAt } },
+})
+stub('@renderer/core/music/utils', { getPlayQuality: quality => quality })
+stub('@renderer/core/music', {
+  async getMusicUrl({ musicInfo }) {
+    requests.push(musicInfo.id)
+    if (latency) await delay(latency)
+    return 'https://test/' + musicInfo.id
+  },
+  async getPicPath() { return null },
+  async getLyricInfo() { return { rawlrcInfo: {} } },
+})
+const { session } = require('@renderer/store/heartMode/state')
+const { createQueue, commitPlaying } = require('@renderer/core/player/heartQueue')
+stub('@renderer/core/player/heartMode', {
+  watchHeartAccount() {},
+  cancelPreparation() {},
+  replenish() {},
+  exitHeart() { session.value = null },
+  allowed: () => true,
+  onHeartPlaying(attempt) { if (session.value) commitPlaying(session.value, attempt) },
+})
+stub('@renderer/core/player/heartResume', { watchHeartResume() {} })
+stub('@renderer/core/player/utils', { setPowerSaveBlocker() {} })
+const hooks = '@renderer/core/useApp/usePlayer/'
+for (const hook of ['useMediaSessionInfo', 'useLyric', 'useVolume', 'useMaxOutputChannelCount', 'useSoundEffect', 'usePlaybackRate', 'useWatchList']) {
+  stub(hooks + hook, () => {})
+}
+const media = require('@renderer/plugins/player')
+const player = require('@renderer/core/player')
+const { queuePlan, removeQueueRow } = require('@renderer/core/player/playQueue')
+const { attempts, tempPlayList, playMusicInfo } = require('@renderer/store/player/state')
+const { playProgress } = require('@renderer/store/player/playProgress')
+const { bumpProviderRevision } = require('@renderer/core/music/urlCache')
+media.createAudio()
+require(hooks + 'usePlayerEvent').default()
+require(hooks + 'usePlayer').default()
+bus.on('playbackStarted', ({ musicInfo }) => starts.push(musicInfo.id))
+const song = id => ({ id, source: 'wy', meta: {}, interval: '01:40' })
+const track = musicInfo => ({ id: musicInfo.id, musicInfo })
+const insert = () => tempPlayList.push({ musicInfo: song('temp'), isTempPlay: true, listId: null, playSource: 'temp' })
+const latest = () => elements.at(-1)
+async function start(mode = 'list') {
+  latency = 0
+  requests = []
+  starts = []
+  expiresAt = null
+  switchSink = null
+  songs = ['a', 'b', 'c'].map(song)
+  dislikeInfo.rules = null
+  Object.assign(appSetting, {
+    'player.playQuality': '128k', 'common.apiSource': 'test', 'player.togglePlayMethod': 'list',
+    'player.autoSkipOnError': true, 'player.mediaDeviceId': 'default',
+  })
+  await media.setMediaDeviceId('default')
+  player.playList('list', 0)
+  await flush()
+  const a = latest()
+  a.fire('loadeddata')
+  a.fire('playing')
+  if (mode === 'temp') insert()
+  if (mode === 'heart') session.value = vue.shallowReactive(createQueue(track(songs[0]), songs.slice(1).map(track), {}, track(songs[0])))
+  a.currentTime = 96
+  return a
+}
+async function prepare(a) {
+  const before = [...starts]
+  const next = queuePlan().next.musicInfo.id
+  a.fire('timeupdate')
+  await flush()
+  const b = latest()
+  assert.notEqual(a, b)
+  assert.equal(b.src, 'https://test/' + next)
+  assert.deepEqual([b.muted, b.volume, b.autoplay, b.preload], [true, 0, false, 'auto'])
+  b.fire('canplay')
+  await flush()
+  assert.equal(queuePlan().next.musicInfo.id, next)
+  assert.deepEqual(starts, before)
+  assert.ok(!b.calls.includes('play'))
+  return b
+}
+for (const mode of ['list', 'temp', 'heart']) {
+  test(mode + ' 自然结束直接交接，迟到事件不重复起播', async() => {
+    const a = await start(mode)
+    media.setVolume(0.4)
+    media.setPlaybackRate(1.25)
+    media.setPreservesPitch(false)
+    const b = await prepare(a)
+    if (session.value) assert.equal(session.value.history.length, 1)
+    const id = mode === 'temp' ? 'temp' : 'b'
+    b.currentTime = 3
+    b.duration = 121
+    a.fire('ended')
+    await flush()
+    assert.deepEqual(requests, ['a', id])
+    assert.equal(latest(), b)
+    assert.deepEqual(a.calls.slice(-3), ['pause', 'src', 'load'])
+    assert.equal(b.calls.at(-1), 'play')
+    assert.deepEqual([b.volume, b.muted, b.playbackRate, b.defaultPlaybackRate, b.preservesPitch, b.currentTime], [0.4, false, 1.25, 1.25, false, 0])
+    assert.equal(playProgress.maxPlayTime, 121)
+    assert.equal(playMusicInfo.playSource, mode)
+    for (const event of ['playing', 'error', 'ended', 'pause']) a.fire(event)
+    assert.deepEqual(starts, ['a'])
+    if (session.value) assert.equal(session.value.history.length, 1)
+    b.fire('playing')
+    b.fire('playing')
+    await flush()
+    assert.deepEqual(starts, ['a', id])
+    assert.equal(tempPlayList.length, 0)
+    if (session.value) assert.equal(session.value.history.length, 2)
+    assert.equal(contexts, 0)
+  })
+}
+
+const invalidations = {
+  '手动下一首': () => player.playNext(),
+  '错误跳过': () => player.playNext(true, { errorAttempt: attempts.current }),
+  '修改音质': () => { appSetting['player.playQuality'] = '320k' },
+  '切换解析源': () => { appSetting['common.apiSource'] = 'other' },
+  '解析源版本变化': () => { bumpProviderRevision() },
+  '手动换源': () => { songs[1].meta.toggleMusicInfo = song('new') },
+  '发行变化': () => { songs[1].source = 'kg' },
+  '插播': insert,
+  '移除下一首': () => { removeQueueRow('list:b') },
+  '不喜欢': () => { dislikeInfo.rules = 'b' },
+  '切换模式': () => { appSetting['player.togglePlayMethod'] = 'listLoop' },
+  '心动换批': () => { session.value.queue = [track(songs[2])] },
+  '心动退出': () => { session.value = null },
+  '账号切换': () => { account.value = { ...account.value, resumeKey: 'other' } },
+  '账号版本': () => { account.value = { ...account.value, revision: 2 } },
+  '设备列表变化': () => { bus.playerDeviceChanged() },
+  '设备设置变化': () => { appSetting['player.mediaDeviceId'] = 'usb' },
+  '输出切换': () => media.setMediaDeviceId('usb'),
+  '地址过期': () => {},
+  '媒体异常': b => { b.error = { code: 2 } },
+  '播放被拒': b => { b.fail = true },
+}
+for (const [name, invalidate] of Object.entries(invalidations)) {
+  test(name + ' 后从正式选择重新取源', async t => {
+    const a = await start(name.startsWith('心动') ? 'heart' : 'list')
+    if (name === '地址过期') {
+      t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+      expiresAt = Date.now() + 10
+    }
+    const b = await prepare(a)
+    if (expiresAt) t.mock.timers.tick(10)
+    await invalidate(b)
+    if (playMusicInfo.musicInfo.id === 'a') a.fire('ended')
+    await flush()
+    const id = ['移除下一首', '不喜欢', '心动换批'].includes(name) ? 'c' : name === '插播' ? 'temp' : 'b'
+    const target = name === '手动换源' ? 'new' : id
+    assert.deepEqual(requests, ['a', 'b', target])
+    assert.deepEqual(b.calls.slice(-3), ['pause', 'src', 'load'])
+    if (name !== '播放被拒') assert.ok(!b.calls.includes('play'))
+    assert.notEqual(latest(), b)
+    assert.equal(latest().src, 'https://test/' + target)
+    if (name === '输出切换') assert.equal(latest().sinkId, 'usb')
+    latest().fire('playing')
+    assert.deepEqual(starts, ['a', id])
+  })
+}
+
+test('自然结束后立即点播其他歌曲，旧选择不能覆盖点播结果', async() => {
+  const a = await start()
+  const b = await prepare(a)
+  a.fire('ended')
+  player.playList('list', 2)
+  await flush()
+  assert.deepEqual(requests, ['a', 'b', 'c'])
+  assert.equal(b.src, '')
+  assert.ok(!b.calls.includes('play'))
+  b.fire('playing')
+  latest().fire('playing')
+  assert.deepEqual(starts, ['a', 'c'])
+})
+
+test('刷新当前歌曲与手动重播均不消费下一首', async() => {
+  const a = await start()
+  const b = await prepare(a)
+  player.setMusicUrl(songs[0], true, { usePreload: true })
+  await flush()
+  latest().fire('playing')
+  player.playList('list', 0)
+  await flush()
+  latest().fire('playing')
+  assert.deepEqual(requests, ['a', 'b', 'a', 'a'])
+  assert.deepEqual(starts, ['a', 'a'])
+  assert.equal(b.src, '')
+  assert.ok(!b.calls.includes('play'))
+})
+
+test('曲尾尚未就绪则取消等待，迟到的 canplay 不再交接', async() => {
+  const a = await start()
+  a.fire('timeupdate')
+  await flush()
+  const b = latest()
+  a.fire('ended')
+  await flush()
+  b.fire('canplay')
+  assert.equal(b.src, '')
+  assert.deepEqual(requests, ['a', 'b', 'b'])
+  assert.notEqual(latest(), b)
+  latest().fire('playing')
+  assert.deepEqual(starts, ['a', 'b'])
+})
+
+test('清空队列、迟到的 ended 不恢复预载', async() => {
+  const a = await start()
+  const b = await prepare(a)
+  player.clearPlayQueue()
+  a.fire('ended')
+  await flush()
+  assert.equal(playMusicInfo.musicInfo, null)
+  assert.equal(b.src, '')
+  assert.deepEqual(requests, ['a', 'b'])
+  assert.deepEqual(starts, ['a'])
+})
+
+test('预载和刷新均失败，不打断当前歌曲、不推进心动队列', async() => {
+  const a = await start('heart')
+  const before = [...a.calls]
+  a.fire('timeupdate')
+  await flush()
+  for (let i = 0; i < 2; i++) {
+    const b = latest()
+    b.fire('error')
+    await flush()
+    assert.equal(b.src, '')
+  }
+  assert.deepEqual(a.calls, before)
+  assert.equal(queuePlan().next.musicInfo.id, 'b')
+  assert.equal(session.value.history.length, 1)
+  assert.deepEqual(starts, ['a'])
+  a.fire('ended')
+  await flush()
+  assert.deepEqual(requests, ['a', 'b', 'b', 'b'])
+  latest().fire('playing')
+  assert.deepEqual(starts, ['a', 'b'])
+})
+
+test('自选设备在赋值 src 前生效，失败或取消均不外放，迟到结果不释放新预载', async() => {
+  const a = await start()
+  await media.setMediaDeviceId('usb')
+  const controller = new AbortController()
+  switchSink = async() => { throw Error('offline') }
+  assert.equal((await media.prepareStandbyResource('bad', controller.signal)).status, 'failed')
+  assert.deepEqual(latest().calls, ['sink:usb', 'pause', 'src', 'load'])
+  const pending = Promise.withResolvers()
+  switchSink = () => pending.promise
+  const old = media.prepareStandbyResource('old', controller.signal)
+  const cancelled = latest()
+  controller.abort()
+  assert.equal((await old).status, 'cancelled')
+  switchSink = null
+  const b = await prepare(a)
+  pending.reject(Error('late'))
+  await flush()
+  assert.deepEqual(cancelled.calls, ['sink:usb', 'pause', 'src', 'load'])
+  assert.deepEqual(b.calls, ['sink:usb', 'https://test/b'])
+  a.fire('ended')
+  await flush()
+  assert.equal(b.sinkId, 'usb')
+  assert.equal(b.calls.at(-1), 'play')
+  b.fire('playing')
+})
+
+test('对比 ended 到 playing 的模拟耗时', async t => {
+  const measure = async dual => {
+    const a = await start()
+    if (dual) await prepare(a)
+    latency = 15
+    const count = requests.length
+    const playing = new Promise(resolve => {
+      const started = () => {
+        bus.off('playbackStarted', started)
+        resolve(performance.now())
+      }
+      bus.on('playbackStarted', started)
+    })
+    const begin = performance.now()
+    a.fire('ended')
+    const elapsed = await playing - begin
+    const b = latest()
+    assert.notEqual(b, a)
+    assert.equal(requests.length - count, dual ? 0 : 1)
+    assert.equal(b.calls.includes('play'), dual)
+    assert.deepEqual(starts, ['a', 'b'])
+    return elapsed.toFixed(2)
+  }
+  t.diagnostic('模拟取源 15ms，ended → playing，单实例 getMusicUrl + setResource ' + await measure(false) +
+    'ms，双实例 activateStandbyResource ' + await measure(true) + 'ms')
+})
+
+test('Web Audio 每个元素只建一次输入，通道增益独立切换', async() => {
+  const a = await start()
+  assert.equal(contexts, 0)
+  media.getAudioContext()
+  const b = await prepare(a)
+  const inputA = inputs.get(a).target
+  const inputB = inputs.get(b).target
+  assert.equal(inputA.target, media.getAnalyser())
+  assert.equal(inputB.target, inputA.target)
+  assert.deepEqual([inputA.gain.value, inputB.gain.value], [1, 0])
+  a.fire('ended')
+  await flush()
+  b.fire('playing')
+  assert.deepEqual([inputA.gain.value, inputB.gain.value], [0, 1])
+  assert.equal(inputs.get(a).target, null)
+  assert.equal(inputs.get(b).target, inputB)
+  assert.equal(inputs.size, 2)
+  assert.equal(contexts, 1)
+  b.currentTime = 96
+  const c = await prepare(b)
+  const inputC = inputs.get(c).target
+  bus.playerDeviceChanged()
+  assert.equal(inputs.get(c).target, null)
+  assert.equal(inputC.gain.value, 0)
+  assert.equal(inputs.get(b).target, inputB)
+})
