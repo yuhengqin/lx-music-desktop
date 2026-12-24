@@ -5,11 +5,11 @@
         <div v-show="visible" :class="$style.search">
           <div :class="$style.form">
             <input
-              ref="dom_input" v-model.trim="text" class="ignore-esc" :placeholder="placeholder" @input="handleDelaySearch"
+              ref="dom_input" v-model.trim="text" class="ignore-esc" :placeholder="placeholder"
               @keydown.arrow-down.arrow-up.prevent @keyup.arrow-down.prevent.exact="handleKeyDown" @keyup.arrow-up.prevent.exact="handleKeyUp"
-              @keyup.enter="handleTemplistClick(selectIndex)"
+              @keyup.enter="handleTemplistClick(resultList[selectIndex], $event)"
               @keyup.escape.prevent.exact="handleKeyEsc" @keydown.control.prevent="handle_key_mod_down" @keydown.meta.prevent="handle_key_mod_down"
-              @keyup.control.prevent="handle_key_mod_up" @keyup.meta.prevent="handle_key_mod_up" @contextmenu="handleContextMenu"
+              @blur="handle_key_mod_up" @keyup.control.prevent="handle_key_mod_up" @keyup.meta.prevent="handle_key_mod_up" @contextmenu="handleContextMenu"
             >
             <button type="button" @click="handleHide">
               <slot>
@@ -19,18 +19,20 @@
               </slot>
             </button>
           </div>
-          <div v-if="resultList" ref="dom_scrollContainer" class="scroll" :class="$style.list" :style="listStyle">
-            <ul ref="dom_list">
-              <li v-for="(item, index) in resultList" :key="item.songmid" :class="selectIndex === index ? $style.select : null" @mouseenter="selectIndex = index" @click="handleTemplistClick(index)">
-                <div :class="$style.img" />
-                <div :class="$style.text">
-                  <h3 :class="$style.text">{{ item.name }} - {{ item.singer }}</h3>
-                  <h3 v-if="item.meta.albumName" :class="[$style.text, $style.albumName]">{{ item.meta.albumName }}</h3>
-                </div>
-                <div :class="$style.source">{{ item.source }}</div>
-              </li>
-            </ul>
-          </div>
+          <VirtualizedList
+            ref="dom_list" v-slot="{ item, index }" class="scroll" :class="$style.list"
+            :list="resultList" key-name="id" :item-height="itemHeight" :style="{ height: listHeight + 'px' }"
+            tabindex="-1" @mousedown.prevent
+          >
+            <div :class="[$style.row, { [$style.select]: selectIndex === index }]" @mouseenter="selectIndex = index" @click="handleTemplistClick(item, $event)">
+              <div :class="$style.img" />
+              <div :class="$style.text">
+                <h3 :class="$style.text">{{ item.name }} - {{ item.singer }}</h3>
+                <h3 v-if="item.meta?.albumName" :class="[$style.text, $style.albumName]">{{ item.meta.albumName }}</h3>
+              </div>
+              <div :class="$style.source">{{ item.source }}</div>
+            </div>
+          </VirtualizedList>
         </div>
       </transition>
     </div>
@@ -41,9 +43,13 @@
 import { debounce } from '@common/utils'
 import { clipboardReadText } from '@common/utils/electron'
 import { toRaw } from '@common/utils/vueTools'
+import VirtualizedList from '@renderer/components/base/VirtualizedList.vue'
 
 export default {
+  components: { VirtualizedList },
   props: {
+    listId: { type: String, default: '' },
+    listVersion: { type: Number, default: 0 },
     placeholder: {
       type: String,
       default: 'Search for something...',
@@ -64,84 +70,77 @@ export default {
     return {
       text: '',
       selectIndex: -1,
-      listStyle: {
-        height: 0,
-        maxHeight: 0,
-        overflow: 'hidden',
-      },
+      itemHeight: 46,
+      cachedKey: null,
+      searchRequestId: 0,
       maxHeight: 0,
       resultList: [],
       isModDown: false,
       isShow: false,
     }
   },
+  computed: {
+    listHeight() {
+      return Math.min(this.maxHeight, this.resultList.length * this.itemHeight)
+    },
+  },
   watch: {
-    resultList(n) {
-      if (this.selectIndex > -1) this.selectIndex = -1
-      this.$nextTick(() => {
-        const height = this.$refs.dom_list.scrollHeight
-        if (height > this.maxHeight) {
-          this.listStyle.height = this.maxHeight + 'px'
-          this.listStyle.overflow = 'auto'
-        } else {
-          this.listStyle.height = height + 'px'
-          this.listStyle.overflow = 'hidden'
-        }
-      })
-    },
-    list(n) {
-      if (!this.visible) return
-      this.handleDelaySearch()
-    },
+    text: { flush: 'sync', handler: 'queueSearch' },
+    listId: 'queueSearch',
+    listVersion: 'queueSearch',
     visible(n) {
-      if (!n) return
-      this.isShow = true
-      this.init()
+      if (n) {
+        this.isShow = true
+        this.init()
+      } else {
+        this.isModDown = false
+        this.resetSearch()
+      }
     },
   },
   created() {
-    this.handleDelaySearch = debounce(() => {
-      this.handleSearch()
-    })
-    if (this.visible) this.isShow = true
+    this.handleDelaySearch = debounce(this.handleSearch)
+    this.isShow = this.visible
   },
   mounted() {
     this.init()
-    // window.key_event.on('key_mod_down', this.handle_key_mod_down)
-    // window.key_event.on('key_mod_up', this.handle_key_mod_up)
     window.key_event.on('key_mod+f_down', this.handle_key_mod_f_down)
   },
   beforeUnmount() {
-    // window.key_event.off('key_mod_down', this.handle_key_mod_down)
-    // window.key_event.off('key_mod_up', this.handle_key_mod_up)
+    this.searchRequestId++
     window.key_event.off('key_mod+f_down', this.handle_key_mod_f_down)
   },
   methods: {
     init() {
       if (!this.visible) return
-      this.handleSearch()
+      this.queueSearch()
       this.$nextTick(() => {
-        if (!this.listStyle.maxHeight) {
-          this.maxHeight = this.$refs.dom_container.offsetParent.clientHeight - this.$refs.dom_list.offsetTop - 70
-          this.listStyle.maxHeight = this.maxHeight + 'px'
-        }
+        if (!this.visible || !this.$refs.dom_input) return
+        this.maxHeight = Math.max(0, this.$refs.dom_container.offsetParent.clientHeight - this.$refs.dom_list.$el.offsetTop - 70)
         this.$refs.dom_input.focus()
       })
+    },
+    resetSearch() {
+      this.searchRequestId++
+      this.selectIndex = -1
+      this.resultList = []
+    },
+    queueSearch() {
+      this.resetSearch()
+      if (this.visible && this.text) this.handleDelaySearch(this.searchRequestId)
     },
     handleKeyEsc() {
       if (this.text.length > 0) {
         this.text = ''
-        this.resultList = []
       } else {
         this.handleHide()
       }
     },
     handle_key_mod_down() {
-      console.log('handle_key_mod_down')
-      this.isModDown ||= true
+      this.isModDown = true
     },
     handle_key_mod_up() {
-      this.isModDown &&= false
+      this.isModDown = false
     },
     handle_key_mod_f_down() {
       if (this.visible) this.$refs.dom_input.focus()
@@ -150,15 +149,14 @@ export default {
       if (this.visible) return
       this.isShow = false
     },
-    handleTemplistClick(index) {
+    handleTemplistClick(item, event) {
+      if (!item) return
+      const index = this.list.findIndex(m => m.id === item.id)
       if (index < 0) return
-      const id = this.resultList[index].id
-      this.sendEvent('listClick', {
-        index: this.list.findIndex(m => m.id == id),
-        isPlay: this.isModDown,
-      })
+      this.sendEvent('listClick', { id: item.id, index, isPlay: this.isModDown || event.ctrlKey || event.metaKey })
     },
     handleHide() {
+      this.resetSearch()
       this.sendEvent('hide')
     },
     sendEvent(action, data) {
@@ -185,16 +183,13 @@ export default {
     },
     handleScrollList() {
       if (this.selectIndex < 0) return
-      let dom = this.$refs.dom_list.children[this.selectIndex]
-      let offsetTop = dom.offsetTop
-      let scrollTop = this.$refs.dom_scrollContainer.scrollTop
-      let top
-      if (offsetTop < scrollTop) {
-        top = offsetTop
-      } else if (offsetTop + dom.clientHeight > this.$refs.dom_scrollContainer.clientHeight + scrollTop) {
-        top = offsetTop + dom.clientHeight - this.$refs.dom_scrollContainer.clientHeight
-      } else return
-      this.$refs.dom_scrollContainer.scrollTo(0, top)
+      const list = this.$refs.dom_list
+      const top = this.selectIndex * this.itemHeight
+      const scrollTop = list.getScrollTop()
+      if (top < scrollTop) list.scrollToIndex(this.selectIndex)
+      else if (top + this.itemHeight > scrollTop + this.listHeight) {
+        list.scrollToIndex(this.selectIndex, this.itemHeight - this.listHeight)
+      }
     },
     handleContextMenu() {
       let str = clipboardReadText()
@@ -211,9 +206,25 @@ export default {
       //   clipboardWriteText(text.substring(dom_input.selectionStart, dom_input.selectionEnd))
       // }
     },
-    async handleSearch() {
-      if (!this.text.length) return this.resultList = []
-      this.resultList = await window.lx.worker.main.searchListMusic(toRaw(this.list), this.text)
+    async handleSearch(requestId) {
+      if (requestId !== this.searchRequestId) return
+      const query = { listId: this.listId, version: this.listVersion, text: this.text }
+      const key = `${query.listId}:${query.version}`
+      const worker = window.lx.worker.main
+      let response
+      if (this.cachedKey === key) {
+        response = await worker.searchListMusicCached(query)
+        if (requestId !== this.searchRequestId) return
+      }
+      const list = toRaw(this.list)
+      if (!response?.hit) {
+        const items = list.map(({ id, name, singer, meta }) => ({ id, name, singer, albumName: meta?.albumName ?? '' }))
+        response = await worker.searchListMusicCached({ ...query, items })
+        if (requestId !== this.searchRequestId) return
+        this.cachedKey = key
+      }
+      this.resultList = response.results.map(({ index }) => list[index])
+      this.$refs.dom_list.scrollToIndex(0)
     },
   },
 }
@@ -315,13 +326,15 @@ export default {
     position: relative;
     scroll-behavior: smooth;
 
-    li {
+    .row {
+      box-sizing: border-box;
+      height: 100%;
+      align-items: center;
       position: relative;
       cursor: pointer;
-      padding: 8px 5px;
+      padding: 0 5px;
       transition: background-color .2s ease;
       line-height: 1.3;
-      // overflow: hidden;
       display: flex;
       flex-flow: row nowrap;
 
@@ -341,6 +354,7 @@ export default {
   flex: none;
 }
 .text {
+  min-width: 0;
   flex: auto;
   .mixin-ellipsis-1();
 }

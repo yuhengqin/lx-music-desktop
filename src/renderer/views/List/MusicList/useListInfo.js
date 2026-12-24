@@ -3,16 +3,23 @@ import { playMusicInfo, playInfo } from '@renderer/store/player/state'
 import { getListMusics } from '@renderer/store/list/action'
 import { appSetting } from '@renderer/store/setting'
 
+let nextListVersion = 0
+
 export default ({ props, onLoadedList }) => {
   const selectedIndex = ref(-1)
 
   const list = ref([])
+  const listVersion = ref(0)
+  const replaceList = songs => {
+    list.value = songs
+    listVersion.value = ++nextListVersion
+  }
   watch(() => props.listId, id => {
     selectedIndex.value = -1
-    list.value = []
+    replaceList([])
     getListMusics(id).then(l => {
       if (id != props.listId) return
-      list.value = [...l]
+      replaceList([...l])
       onLoadedList()
     })
   }, {
@@ -34,7 +41,7 @@ export default ({ props, onLoadedList }) => {
     if (!ids.includes(props.listId)) return
     const id = props.listId
     getListMusics(id).then(l => {
-      if (id === props.listId) list.value = [...l]
+      if (id === props.listId) replaceList([...l])
     })
   }
 
@@ -47,6 +54,7 @@ export default ({ props, onLoadedList }) => {
   return {
     selectedIndex,
     list,
+    listVersion,
     playerInfo,
     setSelectedIndex,
     isShowSource,

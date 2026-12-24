@@ -186,7 +186,24 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 ### 1.5 大型歌单内搜索（05）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 [搜索窗口](../src/renderer/views/List/MusicList/components/SearchList.vue)使用了失效的 `item.songmid` 键，每次非空查询都传输整份列表，并一次渲染所有命中项。[搜索 Worker](../src/renderer/worker/main/list.ts)拼接含多个 `.*` 的正则进行模糊匹配，长串不匹配时存在回溯风险。候选较多时，逐项插入排序也会退化。
+
+实际实施与同机实测结果：
+- Worker 改为线性子序列匹配 + 单轮 `similar` 评分 + 稳定降序排序，保留原有优先级与同分顺序，并新增容量 10 份歌单的 LRU 缓存 `searchListMusicCached`（命中仅传 ID/版本/关键词，未命中仅传轻量投影字段）。
+- [useListInfo.js](../src/renderer/views/List/MusicList/useListInfo.js)、[index.vue](../src/renderer/views/List/MusicList/index.vue) 和 [useSearch.js](../src/renderer/views/List/MusicList/useSearch.js) 维护单调 `listVersion`，定位与延迟 600 ms 播放前均按 `id` 复核身份。
+- [SearchList.vue](../src/renderer/views/List/MusicList/components/SearchList.vue) 改用 `id` 键和 46 px 固定行高 [VirtualizedList](../src/renderer/components/base/VirtualizedList.vue)，新增 `searchRequestId` 丢弃过期异步结果，保留方向键、Enter、Esc、Ctrl/Command+F、悬停与滚动定位。
+
+| 场景（同机计算耗时，P50 / P95） | 优化前 `searchListMusic` | 优化后 `searchListMusic` | 缓存命中 `searchListMusicCached` |
+|---|---:|---:|---:|
+| 1,000 首，大量同分 | 0.57 / 1.21 ms | 0.24 / 0.68 ms | — |
+| 5,000 首，大量同分 | 8.16 / 8.51 ms | 0.72 / 1.05 ms | — |
+| 10,000 首，大量同分 | 74.03 / 83.18 ms | 1.47 / 2.19 ms | 1.02 / 1.17 ms |
+| 10,000 首，混合匹配 | 31.36 / 32.04 ms | 3.34 / 3.75 ms | 0.45 / 0.47 ms |
+| 10,000 首，长串不匹配 | > 10,000 ms（正则回溯卡死） | 2.15 ms（含造表 5.82 ms） | — |
+
+- 验收：[list-search.test.cjs](../tests/list-search.test.cjs) 8 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。实机视觉与行高交互待在 P0 Electron 阶段核对。
 
 1. 改用 `:key="item.id"`，通过线性子序列扫描筛选模糊候选。沿用原相似度评分，统一评分后稳定降序排序，保留歌名、歌手、专辑和模糊匹配的优先级与同分原顺序。若评分仍是瓶颈，先验证剪枝前后结果一致。
 2. 由[父组件](../src/renderer/views/List/MusicList/index.vue)传入歌单 ID 和当前展示数据的版本。首次查询、版本变化或 Worker 缓存被淘汰时传入检索字段。列表增删、原地编辑、排序、换源、同步或筛选范围变化时更新版本。

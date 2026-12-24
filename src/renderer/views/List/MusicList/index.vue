@@ -5,7 +5,7 @@
       :management="management" :highlighted="selectedIndex" :no-item="list.length ? '' : $t('no_item')"
       @scroll="saveListPosition" @show-menu="$emit('show-menu')"
     />
-    <SearchList :list="list" :visible="isShowSearchBar" @action="handleMusicSearchAction" />
+    <SearchList :list-id="listId" :list-version="listVersion" :list="list" :visible="isShowSearchBar" @action="handleMusicSearchAction" />
     <MusicSortModal
       v-model:show="showSort" :music-info="sorting[0]" :selected-num="sorting.length > 1 ? sorting.length : 0"
       @confirm="sortMusic"
@@ -46,7 +46,7 @@ const handleRestoreScroll = (index: number | null, animate: boolean) => {
 const onLoadedList = () => {
   void nextTick(() => { void restoreScroll(scrollIndex, isAnimation) })
 }
-const { selectedIndex, list, playerInfo, setSelectedIndex, isShowSource } = useListInfo({ props, onLoadedList })
+const { selectedIndex, list, listVersion, playerInfo, setSelectedIndex, isShowSource } = useListInfo({ props, onLoadedList })
 const { saveListPosition, restoreScroll } = useListScroll({ props, listRef, list, handleRestoreScroll })
 const { handleShowMusicToggleModal, isShowMusicToggleModal, selectedToggleMusicInfo, toggleSource } = useMusicToggle(props, list)
 
@@ -62,7 +62,7 @@ const actions: SongActions = {
   play: index => { playList(props.listId, index) },
   playLater: songs => { addTempPlayList(songs.map(musicInfo => ({ listId: props.listId, musicInfo }))) },
 }
-const { isShowSearchBar, handleMusicSearchAction } = useSearch({ setSelectedIndex, handlePlayMusic: actions.play, listRef })
+const { isShowSearchBar, handleMusicSearchAction } = useSearch({ list, setSelectedIndex, handlePlayMusic: actions.play, listRef })
 
 const showSort = ref(false)
 const sorting = shallowRef<Song[]>([])
