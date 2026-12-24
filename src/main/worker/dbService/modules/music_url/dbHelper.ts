@@ -1,9 +1,14 @@
+import type Database from 'better-sqlite3'
+import type { MusicUrlCacheEntry, MusicUrlCacheKey } from '@common/ipcNames'
 import { getDB } from '../../db'
 import {
   createQueryStatement,
   createInsertStatement,
   createDeleteStatement,
-  // createUpdateStatement,
+  queryCacheStatement,
+  touchCacheStatement,
+  saveCacheStatement,
+  clearCacheStatement,
   createClearStatement,
   createCountStatement,
 } from './statements'
@@ -62,8 +67,10 @@ export const deleteMusicUrl = (ids: string[]) => {
  * 清空歌曲url
  */
 export const clearMusicUrl = () => {
-  const clearStatement = createClearStatement()
-  clearStatement.run()
+  getDB().transaction(() => {
+    clearCacheStatement().run()
+    createClearStatement().run()
+  })()
 }
 
 /**
@@ -72,4 +79,33 @@ export const clearMusicUrl = () => {
 export const countMusicUrl = () => {
   const countStatement = createCountStatement()
   return (countStatement.get() as { count: number }).count
+}
+
+export const getMusicUrlCache = (key: MusicUrlCacheKey & { now?: number }): MusicUrlCacheEntry | null => {
+  const entry = queryCacheStatement().get(key)
+  const now = key.now ?? Date.now()
+  if (!entry || (entry.expiresAt != null && entry.expiresAt <= now)) return null
+  touchCacheStatement().run({ ...key, now })
+  return { ...entry, lastUsedAt: now }
+}
+
+// 请求序号只在本次连接内可比，重启后不能沿用磁盘中的序号。
+const committed = new WeakMap<Database.Database, Map<string, number>>()
+
+export const saveMusicUrlCache = (entry: MusicUrlCacheEntry): boolean => {
+  const db = getDB()
+  let sequences = committed.get(db)
+  if (!sequences) {
+    sequences = new Map()
+    committed.set(db, sequences)
+  }
+  const key = JSON.stringify([entry.musicId, entry.source, entry.quality, entry.providerId, entry.providerRevision])
+  const saved = db.transaction(() => {
+    const previous = sequences.get(key)
+    if (previous != null && entry.requestSeq <= previous) return false
+    saveCacheStatement().run(entry)
+    return true
+  })()
+  if (saved) sequences.set(key, entry.requestSeq)
+  return saved
 }

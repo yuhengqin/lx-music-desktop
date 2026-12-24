@@ -24,7 +24,7 @@ const reloadWorker = () => {
 
 test.beforeEach(() => {
   db = new Database(':memory:')
-  for (const [name, schema] of tables) if (!['my_list_source_sync', 'recent_play', 'idx_music_url_id', 'idx_lyric_lookup', 'idx_music_list_lookup'].includes(name)) db.exec(schema)
+  for (const [name, schema] of tables) if (!['my_list_source_sync', 'recent_play', 'music_url_cache', 'idx_music_url_id', 'idx_lyric_lookup', 'idx_music_list_lookup'].includes(name)) db.exec(schema)
   db.prepare('INSERT INTO db_info (field_name, field_value) VALUES (?, ?)').run('version', '2')
   db.prepare('INSERT INTO my_list (id, name, source, sourceListId, position, locationUpdateTime) VALUES (@id, @name, @source, @sourceListId, 0, @locationUpdateTime)').run(legacyInfo)
   for (const [order, song] of tracks('legacy', 'a').entries()) {
@@ -40,7 +40,7 @@ test.afterEach(() => { db.close() })
 test('数据库 v2 迁移保留旧歌单并在首次更新时建立快照', () => {
   // 旧数据库的数据没有来源快照，新版读取时仍保留原歌曲与顺序。
   assert.equal(verifyDB(db), true)
-  assert.equal(db.prepare('SELECT field_value FROM db_info WHERE field_name = ?').pluck().get('version'), '5')
+  assert.equal(db.prepare('SELECT field_value FROM db_info WHERE field_name = ?').pluck().get('version'), '6')
   assert.deepEqual(lists.getAllUserList(), [legacyInfo])
   assert.deepEqual(trackIds(lists.getListMusics(legacyInfo.id)), ['legacy', 'a'])
   assert.equal(lists.getSourceListSyncState(legacyInfo.id), undefined)

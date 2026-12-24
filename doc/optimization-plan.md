@@ -342,7 +342,16 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 ### 2.5 播放地址缓存与写入顺序（09）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 目前[地址缓存](../src/renderer/utils/ipc.ts)以歌曲 ID 和音质生成键，库表只保存 `id` 与 `url`。建议按实际平台、实际曲目、实际音质和解析服务版本区分缓存。以下为内部记录草案。
+
+实际实施结果：
+- 数据库升级至 `DB_VERSION = '6'`（保留旧 `music_url` 表与 `idx_music_url_id`，兼容 v4/v5 `verifyDB`），新增独立表 `music_url_cache`（主键 `(musicId, source, quality, providerId, providerRevision)`，含 `resolvedAt`、`expiresAt`、`lastUsedAt`、`requestSeq`），[migrate.ts](../src/main/worker/dbService/migrate.ts) 支持 v1–v5 幂等事务升级至 v6。
+- 新增 [urlCache.ts](../src/renderer/core/music/urlCache.ts)：200 条 L1 内存 LRU 缓存 + L2 SQLite 持久化；在 [useInitUserApi.ts](../src/renderer/core/useApp/useInitUserApi.ts) 切换或同 ID 重载自定义源时递增 `providerRevision`；未知有效期保持 `null`，已过期按未命中处理。
+- 统一 [online.ts](../src/renderer/core/music/online.ts)、[utils.ts](../src/renderer/core/music/utils.ts) 和 [local.ts](../src/renderer/core/music/local.ts) 按实际返回曲目与音质写入；L1 和 L2 事务内均校对同会话单调 `requestSeq` 与当前 `providerRevision`，拒绝旧预加载晚到覆盖新刷新或取消后写入。
+- 缓存统计与清理同步覆盖 `music_url_cache` 和旧 `music_url` 两张表；旧 `music_url` 行按未命中处理。
+- 验收：[music-url-cache.test.cjs](../tests/music-url-cache.test.cjs) 11 项及全部数据库/预加载测试共 75 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 ```ts
 interface MusicUrlCache {

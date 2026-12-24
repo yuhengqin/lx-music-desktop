@@ -138,16 +138,24 @@ const v4Tables = new Map([
 `],
 ])
 
-const verifyV4 = db => {
+const v5Indexes = new Map([
+  ['idx_music_url_id', 'CREATE INDEX "idx_music_url_id" ON "music_url" ("id");'],
+  ['idx_lyric_lookup', 'CREATE INDEX "idx_lyric_lookup" ON "lyric" ("id", "source", "type");'],
+  ['idx_music_list_lookup', 'CREATE INDEX "idx_music_list_lookup" ON "my_list_music_info" ("listId", "id");'],
+])
+
+const verifySchema = (db, schema) => {
   const rxp = /\n|\s|;|--.+/g
   const result = db.prepare('SELECT type,name,tbl_name,sql FROM "main".sqlite_master WHERE sql NOT NULL;').all()
   const dbTableMap = new Map()
   for (const info of result) dbTableMap.set(info.name, info.sql.replace(rxp, ''))
-  return Array.from(v4Tables.entries()).every(([name, sql]) => {
+  return Array.from(schema.entries()).every(([name, sql]) => {
     const dbSql = dbTableMap.get(name)
     return dbSql && dbSql == sql.replace(rxp, '')
   })
 }
+
+const verifyV4 = db => verifySchema(db, v4Tables)
 
 let dir
 let file
@@ -180,16 +188,17 @@ const legacy = version => {
     if (version < '4' && name === 'recent_play') continue
     db.exec(sql)
   }
+  if (version === '5') for (const sql of v5Indexes.values()) db.exec(sql)
   db.prepare('INSERT INTO db_info (field_name, field_value) VALUES (?, ?)').run('version', version)
   db.pragma('wal_checkpoint(TRUNCATE)')
   db.exec("INSERT INTO music_url VALUES ('a', 'first'), ('a', 'second')")
   return db
 }
 
-test('新库直接使用 v5，三类查询命中新增索引', () => {
+test('新库直接使用 v6，三类查询命中新增索引', () => {
   assert.equal(init(dir), false)
   const db = getDB()
-  assert.equal(getDBVersion(db), '5')
+  assert.equal(getDBVersion(db), '6')
   assert.equal(verifyDB(db), true)
   assert.deepEqual(backups(), [])
   for (const [index, query] of [
@@ -202,7 +211,7 @@ test('新库直接使用 v5，三类查询命中新增索引', () => {
   }
 })
 
-for (const version of ['1', '2', '3', '4']) {
+for (const version of ['1', '2', '3', '4', '5']) {
   test('v' + version + ' 升级前备份包含尚未写回主库的 WAL 数据', () => {
     const writer = legacy(version)
     assert.ok(fs.statSync(file + '-wal').size > 32)
@@ -211,7 +220,7 @@ for (const version of ['1', '2', '3', '4']) {
     assert.deepEqual(urls(open(mainOnly)), [])
     assert.equal(init(dir), true)
     writer.close()
-    assert.equal(getDBVersion(getDB()), '5')
+    assert.equal(getDBVersion(getDB()), '6')
     assert.equal(verifyDB(getDB()), true)
     assert.deepEqual(urls(getDB()), ['first', 'second'])
     const files = backups()
@@ -220,7 +229,9 @@ for (const version of ['1', '2', '3', '4']) {
     const backup = open(path.join(dir, files[0]), { fileMustExist: true, readonly: true })
     assert.equal(backup.pragma('quick_check', { simple: true }), 'ok')
     assert.equal(getDBVersion(backup), version)
-    assert.deepEqual(indexes(backup), [])
+    assert.deepEqual(indexes(backup), version === '5' ? [...v5Indexes.keys()].sort() : [])
+    assert.equal(verifyV4(getDB()), true)
+    assert.equal(verifySchema(getDB(), v5Indexes), true)
     assert.deepEqual(urls(backup), ['first', 'second'])
   })
 }
@@ -260,10 +271,10 @@ test('v4 已有部分新索引时可继续升级', () => {
   old.close()
   assert.equal(init(dir), true)
   assert.equal(verifyDB(getDB()), true)
-  assert.equal(getDBVersion(getDB()), '5')
+  assert.equal(getDBVersion(getDB()), '6')
 })
 
-test('v4 可读写升级后的数据库，v5 再次启动保留写入且不重复备份', () => {
+test('v4 可读写升级后的数据库，v6 再次启动保留写入且不重复备份', () => {
   const old = legacy('4')
   old.exec(`
     INSERT INTO my_list VALUES ('list', '原歌单', 'kw', '42', 0, NULL);
@@ -303,7 +314,7 @@ test('v4 可读写升级后的数据库，v5 再次启动保留写入且不重�
   v4.close()
   assert.equal(init(dir), true)
   assert.equal(verifyDB(getDB()), true)
-  assert.equal(getDBVersion(getDB()), '5')
+  assert.equal(getDBVersion(getDB()), '6')
   assert.deepEqual(snapshot(getDB()), after)
   assert.deepEqual(backups(), files)
 })

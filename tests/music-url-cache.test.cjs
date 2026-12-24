@@ -1,0 +1,181 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { init, close, getDB } = require('@main/worker/dbService/db')
+const urls = require('@main/worker/dbService/modules/music_url')
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+const appSetting = { 'common.apiSource': 'user_api_a', 'player.playQuality': '128k' }
+const song = (id, source = 'wy') => ({ id, name: '同名曲', source, meta: { _qualitys: { '128k': {}, '320k': {} } } })
+const api = { getMusicUrl: (info, type) => ({ promise: Promise.resolve({ type, url: info.id + type }) }) }
+const ipc = {
+  getMusicUrlCache: async key => urls.getMusicUrlCache(key),
+  saveMusicUrlCache: async entry => urls.saveMusicUrlCache(entry),
+}
+global.window = { lx: { apiInitPromise: [Promise.resolve(true)] } }
+stub('@common/utils/vueTools', { markRaw: value => value })
+stub('@renderer/store/setting', { appSetting })
+stub('@renderer/store', {})
+stub('@renderer/store/utils', { assertApiSupport: () => true })
+stub('@renderer/store/list/action', {})
+stub('@renderer/utils', { toOldMusicInfo: info => info, toNewMusicInfo: info => info })
+stub('@renderer/utils/musicSdk/api-source', { apis: () => api })
+stub('@renderer/utils/musicSdk', { wy: api, kg: api, findMusic: async() => [song('other', 'kg')] })
+stub('@renderer/utils/ipc', ipc)
+stub('@renderer/utils/music', { getLocalFilePath: async() => '' })
+const { getMusicUrl } = require('@renderer/core/music/online')
+const local = require('@renderer/core/music/local')
+const { getCurrentUrlProvider, bumpProviderRevision, readUrlCache, writeUrlCache } = require('@renderer/core/music/urlCache')
+const key = (musicId, quality = '128k', source = 'wy') => ({ musicId, source, quality, ...getCurrentUrlProvider() })
+const entry = (requestSeq, url) => ({ ...key('track'), requestSeq, url, resolvedAt: 10, expiresAt: null, lastUsedAt: 10 })
+const play = (id, opts) => getMusicUrl({ musicInfo: song(id), isRefresh: false, ...opts })
+const flush = () => new Promise(resolve => setImmediate(resolve))
+let dir
+test.beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-url-'))
+  init(dir)
+  appSetting['common.apiSource'] = 'user_api_a'
+  bumpProviderRevision()
+})
+test.afterEach(() => {
+  close()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('旧预加载迟到，内存和 SQLite 均拒绝覆盖先完成的正式刷新', async t => {
+  const pending = Promise.withResolvers()
+  const requests = t.mock.method(api, 'getMusicUrl', () => pending)
+  const reads = t.mock.method(ipc, 'getMusicUrlCache')
+  const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+  const preload = play('track')
+  await flush()
+  assert.equal(requests.mock.callCount(), 1)
+  requests.mock.mockImplementation(() => ({ promise: Promise.resolve({ type: '128k', url: 'new' }) }))
+  assert.equal(await play('track', { isRefresh: true }), 'new')
+  pending.resolve({ type: '128k', url: 'old' })
+  await preload
+  assert.equal(saves.mock.callCount(), 1)
+  assert.equal(saves.mock.calls[0].arguments[0].requestSeq, 2)
+  assert.equal(await play('track'), 'new')
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(urls.saveMusicUrlCache({ ...entry(1, 'old'), resolvedAt: Date.now() + 1000 }), false)
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'new')
+})
+
+test('同曲不同音质、发行和平台独立，未知有效期为 null', async() => {
+  assert.equal(await play('a'), 'a128k')
+  assert.equal(await play('a', { quality: '320k' }), 'a320k')
+  assert.equal(await play('b'), 'b128k')
+  assert.equal(await readUrlCache(key('a', '128k', 'kg')), null)
+  assert.equal(urls.getMusicUrlCache(key('a')).expiresAt, null)
+  assert.equal(urls.musicUrlCount(), 3)
+})
+
+test('换源后降档仅缓存实际曲目和音质，备用源命中后不再解析', async t => {
+  const requests = t.mock.method(api, 'getMusicUrl', info => {
+    if (info.source === 'wy') throw new Error('offline')
+    return { promise: Promise.resolve({ type: '128k', url: 'fallback' }) }
+  })
+  assert.equal(await play('a', { quality: '320k' }), 'fallback')
+  assert.equal(await readUrlCache(key('a', '320k')), null)
+  assert.equal(await readUrlCache(key('other', '320k', 'kg')), null)
+  assert.equal(urls.getMusicUrlCache(key('other', '128k', 'kg')).url, 'fallback')
+  assert.equal(await play('a'), 'fallback')
+  assert.equal(requests.mock.callCount(), 3)
+  assert.equal(urls.musicUrlCount(), 1)
+})
+
+test('本地文件缺失时复用在线解析结果，过期后重新解析', async t => {
+  let now = 100
+  t.mock.method(Date, 'now', () => now)
+  const requests = t.mock.method(api, 'getMusicUrl', () => ({ promise: Promise.resolve({ url: String(now), expiresAt: 200 }) }))
+  const resolve = () => local.getMusicUrl({ musicInfo: song('file', 'local'), isRefresh: false })
+  assert.equal(await resolve(), '100')
+  now = 199
+  assert.equal(await resolve(), '100')
+  now = 200
+  assert.equal(urls.getMusicUrlCache(key('file', '128k', 'local')), null)
+  assert.equal(await resolve(), '200')
+  assert.equal(requests.mock.callCount(), 2)
+})
+
+test('切换解析源和同 ID 重载均隔离旧缓存并拒绝在途写入', async t => {
+  await play('a')
+  const previous = key('a')
+  appSetting['common.apiSource'] = 'user_api_b'
+  assert.equal(await readUrlCache(key('a')), null)
+  assert.equal(await readUrlCache(previous), null)
+  await play('a')
+  const current = key('a')
+  const pending = Promise.withResolvers()
+  t.mock.method(api, 'getMusicUrl', () => pending)
+  const refresh = play('a', { isRefresh: true })
+  await flush()
+  bumpProviderRevision('user_api_b')
+  pending.resolve({ type: '128k', url: 'late' })
+  await refresh
+  assert.notEqual(current.providerRevision, key('a').providerRevision)
+  assert.equal(await readUrlCache(key('a')), null)
+  assert.equal(urls.getMusicUrlCache(current).url, 'a128k')
+})
+
+test('取消后迟到的响应不提交', async t => {
+  const pending = Promise.withResolvers()
+  t.mock.method(api, 'getMusicUrl', () => pending)
+  const controller = new AbortController()
+  const preload = play('a', { signal: controller.signal })
+  await flush()
+  controller.abort()
+  pending.resolve({ type: '128k', url: 'late' })
+  await assert.rejects(preload)
+  assert.equal(urls.musicUrlCount(), 0)
+  assert.equal(await readUrlCache(key('a')), null)
+})
+
+test('旧地址不参与命中，统计和清理覆盖两张表', () => {
+  urls.musicUrlSave([{ id: 'track_128k', url: 'legacy' }])
+  assert.equal(urls.getMusicUrl('track_128k'), 'legacy')
+  assert.equal(urls.getMusicUrlCache(key('track')), null)
+  assert.equal(urls.saveMusicUrlCache(entry(9, 'new')), true)
+  assert.equal(urls.musicUrlCount(), 2)
+  urls.musicUrlClear()
+  assert.equal(urls.musicUrlCount(), 0)
+  assert.equal(urls.getMusicUrl('track_128k'), null)
+  assert.equal(urls.getMusicUrlCache(key('track')), null)
+})
+
+test('重开磁盘库后允许新会话从序号 1 写入，命中更新使用时间', async() => {
+  assert.equal(urls.saveMusicUrlCache(entry(99, 'old')), true)
+  init(dir)
+  assert.equal(await readUrlCache(key('track')), 'old')
+  assert.equal(await writeUrlCache({ ...entry(1, 'new'), resolvedAt: 20 }), true)
+  assert.equal(urls.getMusicUrlCache({ ...key('track'), now: 30 }).url, 'new')
+  assert.equal(getDB().prepare('SELECT lastUsedAt FROM music_url_cache').pluck().get(), 30)
+})
+
+test('内存仅保留最近使用的 200 条，淘汰后从 SQLite 回填', async t => {
+  const reads = t.mock.method(ipc, 'getMusicUrlCache')
+  for (let i = 0; i < 200; i++) await writeUrlCache({ ...entry(i + 1, String(i)), musicId: String(i) })
+  assert.equal(await readUrlCache(key('0')), '0')
+  await writeUrlCache(entry(201, 'last'))
+  assert.equal(await readUrlCache(key('0')), '0')
+  assert.equal(reads.mock.callCount(), 0)
+  assert.equal(await readUrlCache(key('1')), '1')
+  assert.equal(await readUrlCache(key('1')), '1')
+  assert.equal(reads.mock.callCount(), 1)
+})
+
+for (const version of ['4', '5']) {
+  test('v' + version + ' 磁盘库已有缓存表时升级到 v6 保留新旧地址', () => {
+    const db = getDB()
+    urls.musicUrlSave([{ id: 'track_128k', url: 'legacy' }])
+    urls.saveMusicUrlCache(entry(10, 'cached'))
+    db.prepare("UPDATE db_info SET field_value = ? WHERE field_name = 'version'").run(version)
+    if (version === '4') db.exec('DROP INDEX idx_music_url_id; DROP INDEX idx_lyric_lookup; DROP INDEX idx_music_list_lookup')
+    assert.equal(init(dir), true)
+    assert.equal(getDB().prepare("SELECT field_value FROM db_info WHERE field_name = 'version'").pluck().get(), '6')
+    assert.equal(urls.getMusicUrl('track_128k'), 'legacy')
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'cached')
+  })
+}

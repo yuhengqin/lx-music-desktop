@@ -6,6 +6,9 @@ import {
   countMusicUrl,
 } from './dbHelper'
 
+export type { MusicUrlCacheKey, MusicUrlCacheEntry } from '@common/ipcNames'
+export { getMusicUrlCache, saveMusicUrlCache } from './dbHelper'
+
 
 /**
  * 获取歌曲url

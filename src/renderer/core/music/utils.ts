@@ -1,3 +1,4 @@
+import type { createUrlRequest } from './urlCache'
 import { checkCancelled, waitForRequest } from './cancellation'
 import { getPlaybackSources } from './playbackSources'
 import { qualityList } from '@renderer/store'
@@ -6,7 +7,6 @@ import musicSdk from '@renderer/utils/musicSdk'
 import {
   // getOtherSource as getOtherSourceFromStore,
   // saveOtherSource as saveOtherSourceFromStore,
-  getMusicUrl as getStoreMusicUrl,
   getPlayerLyric as getStoreLyric,
 } from '@renderer/utils/ipc'
 import { appSetting } from '@renderer/store/setting'
@@ -172,8 +172,10 @@ export const getCachedLyricInfo = async(musicInfo: LX.Music.MusicInfo): Promise<
   return null
 }
 
-export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.MusicInfoLocal, isRefresh: boolean, signal?: AbortSignal): Promise<{
+export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.MusicInfoLocal, cache: ReturnType<typeof createUrlRequest>, signal?: AbortSignal): Promise<{
   url: string
+  expiresAt?: number
+  musicInfo: LX.Music.MusicInfoLocal
   quality: LX.Quality
   isFromCache: boolean
 }> => {
@@ -183,12 +185,11 @@ export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.Mus
 
   const quality = '128k'
 
-  const cachedUrl = await getStoreMusicUrl(musicInfo, quality)
-  checkCancelled(signal)
-  if (cachedUrl && !isRefresh) return { url: cachedUrl, quality, isFromCache: true }
+  const cachedUrl = await cache.read(musicInfo, quality)
+  if (cachedUrl) return { musicInfo, url: cachedUrl, quality, isFromCache: true }
 
-  const { url } = await waitForRequest<{ url: string }>(apis('local').getMusicUrl(toOldMusicInfo(musicInfo), null), signal)
-  return { url, quality, isFromCache: false }
+  const { url, expiresAt } = await waitForRequest<{ url: string, expiresAt?: number }>(apis('local').getMusicUrl(toOldMusicInfo(musicInfo), null), signal)
+  return { musicInfo, url, expiresAt, quality, isFromCache: false }
 }
 
 export const getOnlineOtherSourceLyricByLocal = async(musicInfo: LX.Music.MusicInfoLocal, isRefresh: boolean): Promise<{
@@ -248,15 +249,16 @@ export const getPlayQuality = (highQuality: LX.Quality, musicInfo: LX.Music.Musi
   return type
 }
 
-export const getOnlineOtherSourceMusicUrl = async({ signal, musicInfos, quality, onToggleSource, isRefresh, retryedSource = [] }: {
+export const getOnlineOtherSourceMusicUrl = async({ cache, signal, musicInfos, quality, onToggleSource, retryedSource = [] }: {
   musicInfos: LX.Music.MusicInfoOnline[]
   quality?: LX.Quality
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
+  cache: ReturnType<typeof createUrlRequest>
   signal?: AbortSignal
-  isRefresh: boolean
   retryedSource?: LX.OnlineSource[]
 }): Promise<{
   url: string
+  expiresAt?: number
   musicInfo: LX.Music.MusicInfoOnline
   quality: LX.Quality
   isFromCache: boolean
@@ -282,33 +284,33 @@ export const getOnlineOtherSourceMusicUrl = async({ signal, musicInfos, quality,
   if (!musicInfo || !itemQuality) throw new Error(window.i18n.t('toggle_source_failed'))
 
   checkCancelled(signal)
-  const cachedUrl = await getStoreMusicUrl(musicInfo, itemQuality)
-  checkCancelled(signal)
-  if (cachedUrl && !isRefresh) return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
+  const cachedUrl = await cache.read(musicInfo, itemQuality)
+  if (cachedUrl) return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
 
   try {
     const request = musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), itemQuality)
-    const { url, type } = await waitForRequest<{ url: string, type: LX.Quality }>(request, signal)
-    return { musicInfo, url, quality: type, isFromCache: false }
+    const { url, type, expiresAt } = await waitForRequest<{ url: string, type: LX.Quality, expiresAt?: number }>(request, signal)
+    return { musicInfo, url, expiresAt, quality: type, isFromCache: false }
   } catch (err: any) {
     checkCancelled(signal)
     if (err.message === requestMsg.cancelRequest || err.message === requestMsg.tooManyRequests) throw err
-    return getOnlineOtherSourceMusicUrl({ musicInfos, quality, onToggleSource, isRefresh, retryedSource, signal })
+    return getOnlineOtherSourceMusicUrl({ cache, musicInfos, quality, onToggleSource, retryedSource, signal })
   }
 }
 
 /**
  * 获取在线音乐URL
  */
-export const handleGetOnlineMusicUrl = async({ signal, musicInfo, quality, onToggleSource, isRefresh, allowToggleSource }: {
+export const handleGetOnlineMusicUrl = async({ cache, signal, musicInfo, quality, onToggleSource, allowToggleSource }: {
   musicInfo: LX.Music.MusicInfoOnline
   quality?: LX.Quality
+  cache: ReturnType<typeof createUrlRequest>
   signal?: AbortSignal
-  isRefresh: boolean
   allowToggleSource: boolean
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
 }): Promise<{
   url: string
+  expiresAt?: number
   musicInfo: LX.Music.MusicInfoOnline
   quality: LX.Quality
   isFromCache: boolean
@@ -321,8 +323,8 @@ export const handleGetOnlineMusicUrl = async({ signal, musicInfo, quality, onTog
 
   try {
     const request = musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), targetQuality)
-    const { url, type } = await waitForRequest<{ url: string, type: LX.Quality }>(request, signal)
-    return { musicInfo, url, quality: type, isFromCache: false }
+    const { url, type, expiresAt } = await waitForRequest<{ url: string, type: LX.Quality, expiresAt?: number }>(request, signal)
+    return { musicInfo, url, expiresAt, quality: type, isFromCache: false }
   } catch (err: any) {
     checkCancelled(signal)
     if (!allowToggleSource || err.message === requestMsg.cancelRequest || err.message === requestMsg.tooManyRequests) throw err
@@ -331,10 +333,10 @@ export const handleGetOnlineMusicUrl = async({ signal, musicInfo, quality, onTog
     checkCancelled(signal)
     if (!otherSource.length) throw err
     return getOnlineOtherSourceMusicUrl({
+      cache,
       musicInfos: [...otherSource],
       onToggleSource,
       quality,
-      isRefresh,
       retryedSource: [musicInfo.source],
       signal,
     })

@@ -1,3 +1,19 @@
+export interface MusicUrlCacheKey {
+  musicId: string
+  source: string
+  quality: string
+  providerId: string
+  providerRevision: string
+}
+
+export interface MusicUrlCacheEntry extends MusicUrlCacheKey {
+  url: string
+  resolvedAt: number
+  expiresAt: number | null
+  lastUsedAt: number
+  requestSeq: number
+}
+
 const modules = {
   common: {
     get_env_params: 'get_env_params',
@@ -137,6 +153,8 @@ const modules = {
     remove_lyric_edited: 'remove_lyric_edited',
     clear_lyric_edited: 'clear_lyric_edited',
     get_lyric_edited_count: 'get_lyric_edited_count',
+    get_music_url_cache: 'get_music_url_cache',
+    save_music_url_cache: 'save_music_url_cache',
     get_music_url: 'get_music_url',
     save_music_url: 'save_music_url',
     clear_music_url: 'clear_music_url',

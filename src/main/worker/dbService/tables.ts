@@ -112,6 +112,7 @@ type Tables = 'db_info'
 | 'index_music_info_other_source'
 | 'lyric'
 | 'music_url'
+| 'music_url_cache'
 | 'download_list'
 | 'dislike_list'
 | 'recent_play'
@@ -208,6 +209,22 @@ tables.set('lyric', `
     "text" TEXT NOT NULL
   );
 `)
+tables.set('music_url_cache', `
+  CREATE TABLE "music_url_cache" (
+    "musicId" TEXT NOT NULL,
+    "source" TEXT NOT NULL,
+    "quality" TEXT NOT NULL,
+    "providerId" TEXT NOT NULL,
+    "providerRevision" TEXT NOT NULL,
+    "url" TEXT NOT NULL,
+    "resolvedAt" INTEGER NOT NULL,
+    "expiresAt" INTEGER,
+    "lastUsedAt" INTEGER NOT NULL,
+    "requestSeq" INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY("musicId", "source", "quality", "providerId", "providerRevision")
+  );
+`)
+
 tables.set('music_url', `
   CREATE TABLE "music_url" (
     "id" TEXT NOT NULL,
@@ -256,4 +273,4 @@ tables.set('idx_music_list_lookup', 'CREATE INDEX "idx_music_list_lookup" ON "my
 
 export default tables
 
-export const DB_VERSION = '5'
+export const DB_VERSION = '6'

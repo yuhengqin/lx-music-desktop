@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron'
 import type { Command, Reply } from '@common/types/heartMode'
 import type { SavedHeartQueue, SavedHeartProgress } from '@renderer/core/player/heartResume'
 import { rendererSend, rendererInvoke, rendererOn, rendererOff } from '@common/rendererIpc'
-import { HOTKEY_RENDERER_EVENT_NAME, WIN_MAIN_RENDERER_EVENT_NAME, CMMON_EVENT_NAME } from '@common/ipcNames'
+import { type MusicUrlCacheEntry, type MusicUrlCacheKey, HOTKEY_RENDERER_EVENT_NAME, WIN_MAIN_RENDERER_EVENT_NAME, CMMON_EVENT_NAME } from '@common/ipcNames'
 import { type ProgressInfo, type UpdateDownloadedEvent, type UpdateInfo } from 'electron-updater'
 import { markRaw } from '@common/utils/vueTools'
 import * as hotKeys from '@common/hotKey'
@@ -661,6 +661,12 @@ export const getThemes = async() => {
   return rendererInvoke<{ themes: LX.Theme[], userThemes: LX.Theme[], dataPath: string }>(WIN_MAIN_RENDERER_EVENT_NAME.get_themes)
 }
 
+export const getMusicUrlCache = async(key: MusicUrlCacheKey) =>
+  rendererInvoke<MusicUrlCacheKey, MusicUrlCacheEntry | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url_cache, key)
+
+export const saveMusicUrlCache = async(entry: MusicUrlCacheEntry) =>
+  rendererInvoke<MusicUrlCacheEntry, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url_cache, entry)
+
 /**
  * 从缓存获取歌曲URL
  * @param musicInfo 歌曲信息
@@ -687,7 +693,9 @@ export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Qualit
  * 清理所有缓存的歌曲URL
  */
 export const clearMusicUrl = async() => {
+  const { clearUrlCache } = await import('@renderer/core/music/urlCache')
   await rendererInvoke(WIN_MAIN_RENDERER_EVENT_NAME.clear_music_url)
+  clearUrlCache()
 }
 
 export const getMusicUrlCount = async() => {

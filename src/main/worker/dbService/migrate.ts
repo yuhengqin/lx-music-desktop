@@ -44,16 +44,19 @@ export const getDBVersion = (db: Database.Database): string => {
 
 export default (db: Database.Database) => {
   const version = getDBVersion(db)
-  if (!['1', '2', '3', '4'].includes(version)) return
+  if (!['1', '2', '3', '4', '5'].includes(version)) return
 
   db.transaction(() => {
     if (version === '1') migrateV1(db)
     if (version === '1' || version === '2') db.exec(tables.get('my_list_source_sync')!)
-    if (version !== '4') db.exec(tables.get('recent_play')!)
+    if (version < '4') db.exec(tables.get('recent_play')!)
 
     const exists = db.prepare<[string]>('SELECT 1 FROM "main".sqlite_master WHERE type = \'index\' AND name = ?')
     for (const name of ['idx_music_url_id', 'idx_lyric_lookup', 'idx_music_list_lookup'] as const) {
       if (!exists.get(name)) db.exec(tables.get(name)!)
+    }
+    if (!db.prepare('SELECT 1 FROM "main".sqlite_master WHERE type = \'table\' AND name = \'music_url_cache\'').get()) {
+      db.exec(tables.get('music_url_cache')!)
     }
     if (!verifyDB(db)) throw new Error('Database schema verification failed during migration')
     db.prepare('UPDATE "main"."db_info" SET "field_value"=@value WHERE "field_name"=@name').run({ name: 'version', value: DB_VERSION })

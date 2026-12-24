@@ -1,3 +1,4 @@
+import type { MusicUrlCacheEntry, MusicUrlCacheKey } from '@common/ipcNames'
 import { getDB } from '../../db'
 import { prepareStatement } from '../../statementCache'
 
@@ -60,5 +61,24 @@ export const createUpdateStatement = () => {
  * @returns 统计语句
  */
 export const createCountStatement = () => {
-  return prepareStatement<[]>(getDB(), 'SELECT COUNT(*) as count FROM "main"."music_url"')
+  return prepareStatement<[]>(getDB(), 'SELECT (SELECT COUNT(*) FROM "main"."music_url") + (SELECT COUNT(*) FROM "main"."music_url_cache") AS count')
 }
+
+const cacheWhere = `"musicId"=@musicId AND "source"=@source AND "quality"=@quality
+  AND "providerId"=@providerId AND "providerRevision"=@providerRevision`
+
+export const queryCacheStatement = () => prepareStatement<[MusicUrlCacheKey], MusicUrlCacheEntry>(getDB(), `
+  SELECT * FROM "main"."music_url_cache" WHERE ${cacheWhere}`)
+
+export const touchCacheStatement = () => prepareStatement<[MusicUrlCacheKey & { now: number }]>(getDB(), `
+  UPDATE "main"."music_url_cache" SET "lastUsedAt"=@now WHERE ${cacheWhere}`)
+
+export const saveCacheStatement = () => prepareStatement<[MusicUrlCacheEntry]>(getDB(), `
+  INSERT INTO "main"."music_url_cache"
+    (musicId, source, quality, providerId, providerRevision, url, resolvedAt, expiresAt, lastUsedAt, requestSeq)
+  VALUES (@musicId, @source, @quality, @providerId, @providerRevision, @url, @resolvedAt, @expiresAt, @lastUsedAt, @requestSeq)
+  ON CONFLICT(musicId, source, quality, providerId, providerRevision) DO UPDATE SET
+    url=excluded.url, resolvedAt=excluded.resolvedAt, expiresAt=excluded.expiresAt,
+    lastUsedAt=excluded.lastUsedAt, requestSeq=excluded.requestSeq`)
+
+export const clearCacheStatement = () => prepareStatement<[]>(getDB(), 'DELETE FROM "main"."music_url_cache"')

@@ -1,7 +1,8 @@
+import { createUrlRequest } from './urlCache'
 import { checkCancelled } from './cancellation'
 import { encodePath } from '@common/utils/common'
 import { updateListMusics } from '@renderer/store/list/action'
-import { saveLyric, saveMusicUrl } from '@renderer/utils/ipc'
+import { saveLyric } from '@renderer/utils/ipc'
 import { getLocalFilePath } from '@renderer/utils/music'
 
 import {
@@ -81,11 +82,9 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
     if (path) return encodePath(path)
   }
 
+  const cache = createUrlRequest(isRefresh, signal)
   try {
-    return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, isRefresh, signal).then(({ url, quality, isFromCache }) => {
-      if (!isFromCache && !signal?.aborted) void saveMusicUrl(musicInfo, quality, url)
-      return url
-    })
+    return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, cache, signal).then(cache.finish)
   } catch {
     checkCancelled(signal)
   }
@@ -94,13 +93,7 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
 
   onToggleSource()
   return getOtherSourceByLocal(musicInfo, async(otherSource) => {
-    return getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, isRefresh, signal }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
-      // saveLyric(musicInfo, data.lyricInfo)
-      if (!isFromCache && !signal?.aborted) void saveMusicUrl(targetMusicInfo, targetQuality, url)
-
-      // TODO: save url ?
-      return url
-    })
+    return getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, signal, cache }).then(cache.finish)
   }, signal)
 }
 

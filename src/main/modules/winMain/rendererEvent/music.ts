@@ -1,4 +1,4 @@
-import { WIN_MAIN_RENDERER_EVENT_NAME } from '@common/ipcNames'
+import { type MusicUrlCacheEntry, type MusicUrlCacheKey, WIN_MAIN_RENDERER_EVENT_NAME } from '@common/ipcNames'
 import { mainHandle } from '@common/mainIpc'
 
 
@@ -53,6 +53,12 @@ export default () => {
 
 
   // =========================歌曲URL=========================
+  mainHandle<MusicUrlCacheKey, MusicUrlCacheEntry | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url_cache, async({ params }) => {
+    return global.lx.worker.dbService.getMusicUrlCache(params)
+  })
+  mainHandle<MusicUrlCacheEntry, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url_cache, async({ params }) => {
+    return global.lx.worker.dbService.saveMusicUrlCache(params)
+  })
   mainHandle<string, string>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url, async({ params: id }) => {
     return (await global.lx.worker.dbService.getMusicUrl(id)) ?? ''
   })

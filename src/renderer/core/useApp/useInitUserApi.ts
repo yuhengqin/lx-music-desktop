@@ -5,6 +5,7 @@ import { openUrl } from '@common/utils/electron'
 import { qualityList, userApi } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 import { dialog } from '@renderer/plugins/Dialog'
+import { bumpProviderRevision } from '@renderer/core/music/urlCache'
 import { setUserApi } from '@renderer/core/apiSource'
 
 const sendUserApiRequest: typeof sendUserApiRequestRemote = async(data) => {
@@ -22,12 +23,15 @@ const sendUserApiRequest: typeof sendUserApiRequestRemote = async(data) => {
 export default () => {
   const t = useI18n()
 
+  watch(() => appSetting['common.apiSource'], id => { bumpProviderRevision(id) }, { flush: 'sync' })
+
   const rUserApiStatus = onUserApiStatus(({ params: { status, message, apiInfo } }) => {
     // console.log({ status, message, apiInfo })
     userApi.status = status
     userApi.message = message
 
     if (!apiInfo || apiInfo.id !== appSetting['common.apiSource']) return
+    bumpProviderRevision(apiInfo.id)
     if (status) {
       if (apiInfo.sources) {
         let apis: any = {}
@@ -57,7 +61,7 @@ export default () => {
                       // eslint-disable-next-line @typescript-eslint/promise-function-async
                     }).then(res => {
                       // console.log(res)
-                      return { type, url: res.data.url }
+                      return { type, url: res.data.url, expiresAt: res.data.expiresAt }
                     }).catch(async err => {
                       console.log(err.message)
                       return Promise.reject(err)

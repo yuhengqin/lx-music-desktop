@@ -1,11 +1,8 @@
 import { checkCancelled } from './cancellation'
 import { updateListMusics } from '@renderer/store/list/action'
 import { appSetting } from '@renderer/store/setting'
-import {
-  saveLyric,
-  saveMusicUrl,
-  getMusicUrl as getStoreMusicUrl,
-} from '@renderer/utils/ipc'
+import { saveLyric } from '@renderer/utils/ipc'
+import { createUrlRequest } from './urlCache'
 import {
   buildLyricInfo,
   getPlayQuality,
@@ -14,30 +11,6 @@ import {
   handleGetOnlinePicUrl,
   getCachedLyricInfo,
 } from './utils'
-
-/* export const setMusicUrl = ({ musicInfo, type, url }: {
-  musicInfo: LX.Music.MusicInfo
-  type: LX.Quality
-  url: string
-}) => {
-  saveMusicUrl(musicInfo, type, url)
-}
-
-export const setPic = (datas: {
-  listId: string
-  musicInfo: LX.Music.MusicInfo
-  url: string
-}) => {
-  datas.musicInfo.img = datas.url
-  updateMusicInfo({
-    listId: datas.listId,
-    id: datas.musicInfo.songmid,
-    data: { img: datas.url },
-    musicInfo: datas.musicInfo,
-  })
-}
- */
-
 
 export const getMusicUrl = async({ musicInfo, signal, quality, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
   musicInfo: LX.Music.MusicInfoOnline
@@ -55,15 +28,11 @@ export const getMusicUrl = async({ musicInfo, signal, quality, isRefresh, allowT
   // }
   const targetQuality = quality ?? getPlayQuality(appSetting['player.playQuality'], musicInfo)
   checkCancelled(signal)
-  const cachedUrl = await getStoreMusicUrl(musicInfo, targetQuality)
-  checkCancelled(signal)
-  if (cachedUrl && !isRefresh) return cachedUrl
+  const cache = createUrlRequest(isRefresh, signal)
+  const cachedUrl = await cache.read(musicInfo, targetQuality)
+  if (cachedUrl) return cachedUrl
 
-  return handleGetOnlineMusicUrl({ musicInfo, quality, onToggleSource, isRefresh, allowToggleSource, signal }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
-    // 换源时歌曲和音质都可能改变，地址只属于实际返回它的来源。
-    if (!isFromCache && !signal?.aborted) void saveMusicUrl(targetMusicInfo, targetQuality, url)
-    return url
-  })
+  return handleGetOnlineMusicUrl({ musicInfo, quality, onToggleSource, allowToggleSource, signal, cache }).then(cache.finish)
 }
 
 export const getPicUrl = async({ musicInfo, listId, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
