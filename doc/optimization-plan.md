@@ -108,7 +108,15 @@ LX Music Desktop
 
 ### 1.2 预加载取消与资源清理（02）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 [预加载模块](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts)的 `resetPreloadInfo()` 重置状态并递增 `generation`，但没有释放媒体资源或结束正在等待 `canplay` / `error` 的任务。另一个时间差发生在[在线取源](../src/renderer/core/music/online.ts)内部，地址可能在预加载方检查代次前就已提交缓存写入。
+
+实际实施结果：
+- 新增取消辅助 [cancellation.ts](../src/renderer/core/music/cancellation.ts)，将可选 `AbortSignal` 透传至 [music/index.ts](../src/renderer/core/music/index.ts)、[online.ts](../src/renderer/core/music/online.ts)、[utils.ts](../src/renderer/core/music/utils.ts)、[download.ts](../src/renderer/core/music/download.ts) 和 [local.ts](../src/renderer/core/music/local.ts)。
+- 取消后立即停止重试与换源通知，并在 `saveMusicUrl` 前再次核对 `!signal?.aborted`；共享 `getOtherSourcePromises` 仅解除当前消费者等待，不影响其他消费者；独占底层请求在中止时调用 `cancelHttp()`。
+- [usePreloadNextMusic.ts](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts) 取消时中止在途请求、移除监听器、释放音频元素（`pause()`、`removeAttribute('src')`、`load()`）并以 `'cancelled'` 结束等待，不触发刷新或覆盖新任务状态；补齐 `stop` 事件与卸载清理。
+- 验收：[preload-cancel.test.cjs](../tests/preload-cancel.test.cjs) 18 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 - **取源。** 在重置、卸载和开始新预加载前使旧任务失效。底层支持取消时中止无其他消费者的请求。不能中止时停止后续重试，忽略迟到的结果。将有效性检查传到缓存写入前，避免已取消任务发起写入。任务 09 再处理跨任务的写入顺序。
 - **媒体下载。** 解绑本次监听器，让等待中的 Promise 明确以取消结束，取消不触发刷新或换源。对仍归预加载任务所有的元素执行 `pause()`、`removeAttribute('src')` 和 `load()`。已经交接给正式播放的元素由播放器负责释放。

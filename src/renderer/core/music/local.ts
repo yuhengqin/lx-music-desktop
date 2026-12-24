@@ -1,3 +1,4 @@
+import { checkCancelled } from './cancellation'
 import { encodePath } from '@common/utils/common'
 import { updateListMusics } from '@renderer/store/list/action'
 import { saveLyric, saveMusicUrl } from '@renderer/utils/ipc'
@@ -16,24 +17,24 @@ import {
 } from './utils'
 
 
-const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handler: (infos: LX.Music.MusicInfoOnline[]) => Promise<T>) => {
+const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handler: (infos: LX.Music.MusicInfoOnline[]) => Promise<T>, signal?: AbortSignal) => {
   let result: LX.Music.MusicInfoOnline[] = []
-  result = await getOtherSource(musicInfo)
-  if (result.length) try { return await handler(result) } catch {}
+  result = await getOtherSource(musicInfo, false, undefined, signal)
+  if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
   if (musicInfo.name.includes('-')) {
     const [name, singer] = musicInfo.name.split('-').map(val => val.trim())
     result = await getOtherSource({
       ...musicInfo,
       name,
       singer,
-    }, true)
-    if (result.length) try { return await handler(result) } catch {}
+    }, true, undefined, signal)
+    if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
     result = await getOtherSource({
       ...musicInfo,
       name: singer,
       singer: name,
-    }, true)
-    if (result.length) try { return await handler(result) } catch {}
+    }, true, undefined, signal)
+    if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
   }
   let fileName = musicInfo.meta.filePath.split(/\/|\\/).at(-1)
   if (fileName) {
@@ -45,57 +46,62 @@ const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handl
           ...musicInfo,
           name,
           singer,
-        }, true)
-        if (result.length) try { return await handler(result) } catch {}
+        }, true, undefined, signal)
+        if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
         result = await getOtherSource({
           ...musicInfo,
           name: singer,
           singer: name,
-        }, true)
+        }, true, undefined, signal)
       } else {
         result = await getOtherSource({
           ...musicInfo,
           name: fileName,
           singer: '',
-        }, true)
+        }, true, undefined, signal)
       }
-      if (result.length) try { return await handler(result) } catch {}
+      if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
     }
   }
 
   throw new Error('source not found')
 }
 
-export const getMusicUrl = async({ musicInfo, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
+export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
   musicInfo: LX.Music.MusicInfoLocal
+  signal?: AbortSignal
   isRefresh: boolean
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
 }): Promise<string> => {
+  checkCancelled(signal)
   if (!isRefresh) {
     const path = await getLocalFilePath(musicInfo)
+    checkCancelled(signal)
     if (path) return encodePath(path)
   }
 
   try {
-    return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, isRefresh).then(({ url, quality, isFromCache }) => {
-      if (!isFromCache) void saveMusicUrl(musicInfo, quality, url)
+    return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, isRefresh, signal).then(({ url, quality, isFromCache }) => {
+      if (!isFromCache && !signal?.aborted) void saveMusicUrl(musicInfo, quality, url)
       return url
     })
-  } catch {}
+  } catch {
+    checkCancelled(signal)
+  }
 
   if (!allowToggleSource) throw new Error('failed')
 
   onToggleSource()
   return getOtherSourceByLocal(musicInfo, async(otherSource) => {
-    return getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, isRefresh }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
+    return getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, isRefresh, signal }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
       // saveLyric(musicInfo, data.lyricInfo)
-      if (!isFromCache) void saveMusicUrl(targetMusicInfo, targetQuality, url)
+      if (!isFromCache && !signal?.aborted) void saveMusicUrl(targetMusicInfo, targetQuality, url)
 
       // TODO: save url ?
       return url
     })
-  })
+  }, signal)
 }
 
 export const getPicUrl = async({ musicInfo, listId, isRefresh, onToggleSource = () => {} }: {
