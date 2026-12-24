@@ -204,6 +204,7 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
       assert.ok(top.left < 120 && top.top < 32 && top.width >= 32 && top.height >= 32)
       assert.equal(await js(`getComputedStyle(${topExit}.querySelector("svg")).opacity`), '1')
       assert.ok(await js('document.querySelector("#right").inert && document.querySelector("#left").inert'))
+      assert.equal(original.x - bottom.x, 20)
       assert.ok(original.x + original.width / 2 > bottom.left && original.x + original.width / 2 < bottom.right)
       assert.ok(original.y + original.height / 2 > bottom.top && original.y + original.height / 2 < bottom.bottom)
       if (width === 740) {

@@ -32,8 +32,12 @@
     height: var(--detail-player-height);
     &:before { display: none; }
     .actions { margin: 0; gap: 8px; flex: 0 1 auto; min-width: 0; }
-    // 详情页铺满窗口，给普通播放栏左侧的导航栏留出同样的宽度。
-    .track::before { content: ''; flex: 0 0 var(--rail-size); }
+    // 左侧按钮组相对普通播放栏的封面左移 20px，原封面中心仍可点击收起。
+    .track::before {
+      content: '';
+      flex-basis: calc(var(--rail-size) - 20px);
+      flex-shrink: 0;
+    }
     @media (width < 1000px) {
       .track {
         --playback-control-size: 28px;
