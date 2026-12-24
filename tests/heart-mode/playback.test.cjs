@@ -520,19 +520,29 @@ test('资源加载超时、音频错误与缓冲超时共用连续失败计数',
   appSetting['player.autoSkipOnError'] = true
   await startHeart(track(40))
   await flush()
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     audio.at(-1).fire('loadstart')
-    t.mock.timers.tick(25001)
+    t.mock.timers.tick(25000)
     await flush()
+    assert.equal(session.value.failures, 0)
   }
+  t.mock.timers.tick(5000)
+  await flush()
   assert.equal(session.value.failures, 1)
   audio.at(-1).error = { code: 1 }
   audio.at(-1).fire('error')
   t.mock.timers.tick(5001)
   await flush()
   assert.equal(session.value.failures, 2)
-  audio.at(-1).fire('waiting')
-  t.mock.timers.tick(3001)
+  for (let i = 0; i < 3; i++) {
+    audio.at(-1).fire('waiting')
+    t.mock.timers.tick(1000)
+    t.mock.timers.tick(4000)
+    t.mock.timers.tick(5000)
+    await flush()
+    assert.equal(session.value.failures, 2)
+  }
+  t.mock.timers.tick(5000)
   await flush()
   assert.equal(session.value.failures, 3)
   assert.equal(session.value.history.length, 0)

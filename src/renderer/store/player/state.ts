@@ -78,3 +78,29 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
   info.isTempPlay || info.playSource === 'heart'
 
 export const attempts = { current: 0, played: -1 }
+
+// stalledAt 只用于判断原连接是否恢复，restorePlayTime 留给替换后的资源。
+export const recovery = {
+  paused: false,
+  stalledAt: null as number | null,
+  restorePlayTime: null as number | null,
+  refreshes: 0,
+}
+
+// 取源、加载、缓冲、最终跳过互斥。即使同一次尝试切换了阶段，旧回调也不能推进。
+let recoveryTimer: NodeJS.Timeout | null = null
+export const clearRecoveryTimer = () => {
+  if (recoveryTimer != null) clearTimeout(recoveryTimer)
+  recoveryTimer = null
+}
+
+export const scheduleRecovery = (delay: number, run: () => void) => {
+  clearRecoveryTimer()
+  const attempt = attempts.current
+  const timer = recoveryTimer = setTimeout(() => {
+    if (timer !== recoveryTimer) return
+    recoveryTimer = null
+    if (attempt !== attempts.current || recovery.paused || window.lx.isPlayedStop) return
+    run()
+  }, delay)
+}

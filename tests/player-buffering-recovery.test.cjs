@@ -1,0 +1,329 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { AppEvent } = require('@renderer/event/appEvent')
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+const flush = () => new Promise(resolve => setImmediate(resolve))
+const bus = new AppEvent()
+global.window = { lxData: {}, lx: {}, app_event: bus, i18n: { t: key => key } }
+stub('@common/utils/vueTools', { ...require('@common/utils/vueTools'), onBeforeUnmount() {} })
+global.document = { hidden: false }
+stub('@common/utils', { throttle: fn => fn })
+stub('@renderer/utils/ipc', { savePlayInfo() {} })
+stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
+stub('@renderer/store/player/recentPlays', { saveRecentSource: () => ({}) })
+stub('@renderer/store/list/action', {})
+stub('@renderer/store/list/state', {})
+stub('@renderer/core/dislikeList', {})
+stub('@renderer/utils/index', { getRandom: () => 3 })
+stub('@renderer/utils/message', { requestMsg: {} })
+const appSetting = { 'player.togglePlayMethod': 'list', 'player.isSavePlayTime': true }
+stub('@renderer/store/setting', { appSetting })
+const session = { value: null }
+stub('@renderer/store/heartMode/state', { session })
+stub('@renderer/core/player/heartMode', {
+  exitHeart() { session.value = null },
+  onHeartPlaying() {},
+  cancelPreparation() {},
+})
+stub('@renderer/core/player/heartQueue', {})
+stub('@renderer/core/player/playQueue', {
+  queueRevision: { value: 0 },
+  resetQueue() {},
+  queuePlan: () => ({ rows: [{ key: 'temp', item: { listId: null, musicInfo: songs[0], isTempPlay: true } }] }),
+})
+
+const state = require('@renderer/store/player/state')
+const { playMusicInfo, attempts, status, isPlay } = state
+const { setProgress } = require('@renderer/store/player/playProgress')
+const songs = ['a', 'b'].map(id => ({ id, source: 'wy', meta: {}, interval: '02:00' }))
+stub('@renderer/store/player/action', {
+  getList: () => songs,
+  setPlayListId() {},
+  setMusicInfo() {},
+  clearPlayedList() {},
+  clearTempPlayeList() {},
+  setAllStatus(value) { status.value = value },
+  setPlayMusicInfo(listId, musicInfo, isTempPlay = false, playSource = isTempPlay ? 'temp' : 'list') {
+    Object.assign(playMusicInfo, { listId, musicInfo, isTempPlay, playSource })
+    state.musicInfo.id = musicInfo?.id
+    setProgress(0, 0)
+    if (musicInfo) bus.musicToggled()
+  },
+})
+
+let time, duration, reads, pauses, starts, refreshes, seeks, skips
+const media = {
+  activeResourceAttemptId: null,
+  getErrorCode: () => 2,
+  getCurrentTime() { reads++; return time },
+  getDuration: () => duration,
+  setCurrentTime(value) { seeks.push(value); time = value },
+  isEmpty: () => media.activeResourceAttemptId == null,
+  setStop() { media.activeResourceAttemptId = null; time = 0 },
+  setPause() { pauses++ },
+  setPlay() {},
+  async setResource(url, attempt) { media.activeResourceAttemptId = attempt; time = 0 },
+  onVisibilityChange() {},
+}
+const events = {}
+for (const name of ['Playing', 'Pause', 'Ended', 'Error', 'Loadeddata', 'Loadstart', 'Canplay', 'Emptied', 'Waiting', 'Timeupdate']) {
+  media['on' + name] = fn => { events[name] = fn }
+}
+const fire = (name, attempt = media.activeResourceAttemptId) => events[name](attempt)
+stub('@renderer/plugins/player', media)
+const music = {
+  async getMusicUrl({ isRefresh }) {
+    if (isRefresh) refreshes++
+    return 'memory'
+  },
+  async getPicPath() { return null },
+  async getLyricInfo() { return { rawlrcInfo: {} } },
+}
+stub('@renderer/core/music', music)
+const player = require('@renderer/core/player/action')
+stub('@renderer/core/player', { ...player, async playNext(...args) { skips.push(args) } })
+for (const hook of ['usePlayerEvent', 'usePlayProgress', 'usePlayEvent']) {
+  require('@renderer/core/useApp/usePlayer/' + hook).default()
+}
+bus.on('play', () => { isPlay.value = true })
+bus.on('pause', () => { isPlay.value = false })
+bus.on('error', () => { isPlay.value = false })
+bus.on('playbackStarted', () => { starts++ })
+
+test.beforeEach(t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  time = reads = pauses = starts = refreshes = 0
+  duration = 120
+  seeks = []
+  skips = []
+  appSetting['player.autoSkipOnError'] = true
+})
+const start = async(position = 60, mode = 'list') => {
+  if (mode === 'heart') {
+    session.value = {}
+    player.playHeart({ track: { musicInfo: songs[0] }, isSeed: true })
+  } else if (mode === 'temp') player.jumpQueue('temp')
+  else player.playList('list', 0)
+  await flush()
+  assert.equal(playMusicInfo.playSource, mode)
+  fire('Playing')
+  time = position
+  fire('Timeupdate')
+  seeks.length = 0
+}
+const stall = async t => {
+  fire('Waiting')
+  t.mock.timers.tick(1000)
+  t.mock.timers.tick(4000)
+  t.mock.timers.tick(5000)
+  await flush()
+}
+
+for (const mode of ['list', 'temp', 'heart']) {
+  test(mode + ' 在 60 秒断流，延迟提示、检查进展、原位恢复且不重复记播放', async t => {
+    await start(60, mode)
+    const old = attempts.current
+    fire('Waiting')
+    t.mock.timers.tick(999)
+    assert.equal(status.value, '')
+    t.mock.timers.tick(1)
+    assert.equal(status.value, 'player__buffering')
+    fire('Waiting')
+    const before = reads
+    t.mock.timers.tick(4000)
+    assert.ok(reads > before)
+    t.mock.timers.tick(4999)
+    assert.deepEqual(seeks, [])
+    assert.equal(attempts.current, old)
+    t.mock.timers.tick(1)
+    await flush()
+    assert.equal(refreshes, 1)
+    fire('Playing', old)
+    assert.deepEqual(seeks, [])
+    fire('Loadeddata')
+    assert.deepEqual(seeks, [60])
+    fire('Canplay')
+    fire('Playing')
+    assert.deepEqual(seeks, [60])
+    assert.equal(status.value, '')
+    assert.equal(starts, 1)
+    assert.deepEqual(skips, [])
+  })
+}
+
+for (const [position, length, ready] of [[0, 120, 'Playing'], [119.9, 120, 'Canplay'], [60, 0, 'Playing'], [60, NaN, 'Loadeddata'], [60, 55, 'Canplay']]) {
+  test('恢复位置 ' + position + '，时长 ' + length + '，首次就绪事件 ' + ready, async t => {
+    await start(position)
+    await stall(t)
+    duration = length
+    fire(ready)
+    if (length && position >= length) assert.ok(time < length && time > length - 1)
+    else assert.equal(time, position)
+    const count = seeks.length
+    fire('Playing')
+    assert.equal(seeks.length, count)
+    assert.equal(refreshes, 1)
+  })
+}
+
+for (const [delay, event] of [[500, 'Playing'], [3200, 'Playing'], [2000, 'Timeupdate'], [4900, null], [9900, null]]) {
+  test(delay + 'ms 后原连接恢复，无额外定位 ' + event, async t => {
+    await start()
+    fire('Waiting')
+    if (delay >= 1000) t.mock.timers.tick(1000)
+    if (delay >= 5000) t.mock.timers.tick(4000)
+    t.mock.timers.tick(delay % 1000 + (delay >= 5000 ? 4000 : delay >= 1000 ? Math.floor(delay / 1000) * 1000 - 1000 : 0))
+    time++
+    if (event) fire(event)
+    else t.mock.timers.tick(100)
+    assert.equal(status.value, '')
+    t.mock.timers.tick(120000)
+    assert.deepEqual(seeks, [])
+    assert.equal(refreshes, 0)
+    assert.deepEqual(skips, [])
+  })
+}
+
+test('缓冲中多次拖动和重复 waiting 以最新位置为准', async t => {
+  await start()
+  fire('Waiting')
+  t.mock.timers.tick(1000)
+  t.mock.timers.tick(500)
+  bus.setProgress(95)
+  bus.setProgress(32)
+  fire('Timeupdate')
+  fire('Waiting')
+  t.mock.timers.tick(3500)
+  t.mock.timers.tick(5000)
+  await flush()
+  fire('Playing')
+  assert.deepEqual(seeks, [95, 32, 32])
+})
+
+for (const auto of [true, false]) {
+  test('连续断流最多刷新两次，自动跳过 ' + auto, async t => {
+    appSetting['player.autoSkipOnError'] = auto
+    await start()
+    for (let i = 0; i < 3; i++) {
+      await stall(t)
+      if (i < 2) {
+        fire('Loadeddata')
+        fire('Playing')
+      }
+    }
+    assert.equal(refreshes, 2)
+    assert.equal(status.value, 'player__error')
+    assert.deepEqual(seeks, [60, 60])
+    t.mock.timers.tick(4999)
+    assert.deepEqual(skips, [])
+    t.mock.timers.tick(1)
+    assert.deepEqual(skips, auto ? [[true, { errorAttempt: attempts.current }]] : [])
+    t.mock.timers.tick(120000)
+    assert.equal(skips.length, Number(auto))
+  })
+}
+
+test('加载超时、断流、媒体错误共用预算，waiting 替换加载计时器', async t => {
+  player.playList('list', 0)
+  await flush()
+  fire('Loadstart')
+  t.mock.timers.tick(25000)
+  await flush()
+  assert.equal(refreshes, 1)
+  fire('Loadstart')
+  t.mock.timers.tick(24000)
+  fire('Waiting')
+  fire('Loadstart')
+  t.mock.timers.tick(1000)
+  t.mock.timers.tick(4000)
+  t.mock.timers.tick(4999)
+  await flush()
+  assert.equal(refreshes, 1)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.equal(refreshes, 2)
+  fire('Error')
+  t.mock.timers.tick(5000)
+  await flush()
+  assert.equal(refreshes, 2)
+  assert.deepEqual(skips, [[true, { errorAttempt: attempts.current }]])
+})
+
+test('媒体错误后刷新失败不再嵌套重试', async t => {
+  await start()
+  t.mock.method(music, 'getMusicUrl', async({ isRefresh }) => {
+    assert.ok(isRefresh)
+    refreshes++
+    throw new Error('offline')
+  })
+  fire('Error')
+  await flush()
+  assert.equal(refreshes, 2)
+  t.mock.timers.tick(5000)
+  assert.deepEqual(skips, [[true, { errorAttempt: attempts.current }]])
+})
+
+for (const refreshed of [false, true]) {
+  test('用户暂停后拦截迟到的播放和错误，显式恢复 ' + refreshed, async t => {
+    await start()
+    if (refreshed) await stall(t)
+    fire('Waiting')
+    t.mock.timers.tick(1100)
+    player.pause()
+    fire('Loadeddata')
+    fire('Playing')
+    fire('Error')
+    t.mock.timers.tick(120000)
+    assert.equal(pauses, 2)
+    assert.equal(isPlay.value, false)
+    assert.equal(status.value, '')
+    assert.deepEqual(seeks, [])
+    assert.equal(refreshes, Number(refreshed))
+    assert.deepEqual(skips, [])
+    if (refreshed) player.togglePlay()
+    else player.play()
+    fire('Playing')
+    assert.equal(isPlay.value, true)
+    assert.equal(starts, 1)
+    assert.deepEqual(seeks, refreshed ? [60] : [])
+  })
+}
+
+for (const action of ['stop', 'clearPlayQueue', 'playList']) {
+  test(action + ' 中止缓冲，丢弃旧资源事件', async t => {
+    await start()
+    const old = attempts.current
+    fire('Waiting')
+    player[action]('list', 1)
+    await flush()
+    fire('Playing', old)
+    fire('Error', old)
+    t.mock.timers.tick(120000)
+    assert.equal(starts, 1)
+    assert.equal(refreshes, 0)
+    assert.deepEqual(skips, [])
+    if (action === 'playList') {
+      fire('Playing')
+      assert.equal(starts, 2)
+    }
+  })
+}
+
+test('同曲刷新换源只记一次起播，实际进展后下一次故障有独立预算', async t => {
+  await start()
+  t.mock.method(music, 'getMusicUrl', async({ onToggleSource }) => {
+    refreshes++
+    onToggleSource(songs[1])
+    return 'other'
+  })
+  for (let i = 0; i < 3; i++) {
+    fire('Error')
+    await flush()
+    fire('Playing')
+    time++
+    fire('Timeupdate')
+  }
+  assert.deepEqual(seeks, [60, 61, 62])
+  assert.equal(starts, 1)
+  assert.equal(refreshes, 3)
+})

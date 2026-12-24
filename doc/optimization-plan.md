@@ -78,7 +78,15 @@ LX Music Desktop
 
 ### 1.1 弱网缓冲恢复（01）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 [进度处理](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts)在缓冲满 3 秒后使用 [`getRandom(3, 6)`](../src/common/utils/common.ts) 向前定位 3–5 秒，上限 6 不包含在内。恢复播放时，`clearBufferTimeout()` 又会提前清空原位置。模拟中即使关闭「出错自动跳过」，第 60 秒遇到缓冲也可能跳至第 63 或 65 秒。
+
+实际实施结果：
+- 在 [state.ts](../src/renderer/store/player/state.ts) 新增 `recovery` 状态（`paused`、`stalledAt`、`restorePlayTime`、`refreshes`）与互斥定时器 `scheduleRecovery` / `clearRecoveryTimer`，统一收口 [action.ts](../src/renderer/core/player/action.ts)、[usePlayerEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)、[usePlayProgress.ts](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts) 和 [usePlayEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts)。
+- 完全移除随机前跳；缓冲满 1 秒提示、5 秒检查进展、10 秒无进展刷新地址；单次故障加载超时、媒体错误和持续断流共用 2 次刷新预算；实际播放推进后重置预算；自动跳过关闭时不切歌，开启时等待 5 秒最终延迟。
+- 区分 `waiting` 被动暂停与用户主动 `pause()` / `stop()`；用户暂停后忽略迟到的 `playing` / `error` 并再次调用 `setPause()`。
+- 验收：[player-buffering-recovery.test.cjs](../tests/player-buffering-recovery.test.cjs) 24 项通过，`npm run test:heart` 218 项通过（同步调整 [playback.test.cjs](../tests/heart-mode/playback.test.cjs) 中“资源加载超时、音频错误与缓冲超时共用连续失败计数”用例的新计时断言），主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 1. 统一检查[取源](../src/renderer/core/player/action.ts)、[媒体事件](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)、[加载超时及错误重试](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts)与进度恢复的定时器。一次故障只允许一条恢复流程推进，刷新地址产生的新播放尝试继承剩余重试预算。
 2. 收到 `waiting` 后保存播放尝试编号和最后有效进度，移除随机跳转。当前 `waiting` 也会发送 `pause` 状态通知，需单独识别用户的暂停意图，避免缓冲流程取消自身。

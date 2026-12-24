@@ -1,142 +1,103 @@
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
-import { attempts, musicInfo, playMusicInfo } from '@renderer/store/player/state'
+import { attempts, clearRecoveryTimer, musicInfo, playMusicInfo, recovery, scheduleRecovery } from '@renderer/store/player/state'
 import { setStop, isEmpty } from '@renderer/plugins/player'
 import { playNext, setMusicUrl } from '@renderer/core/player'
 import { setAllStatus } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
 
+const LOADING_TIMEOUT = 25000
+const FINAL_AUTO_SKIP_DELAY = 5000
+const MAX_FAULT_REFRESHES = 2
+
 export default () => {
   const t = useI18n()
-  let retryNum = 0
-  let prevTimeoutId: string | null = null
 
-  let loadingTimeout: NodeJS.Timeout | null = null
-  let delayNextTimeout: NodeJS.Timeout | null = null
   const startLoadingTimeout = () => {
-    // console.log('start load timeout')
-    clearLoadingTimeout()
-    const attempt = attempts.current
-    loadingTimeout = setTimeout(() => {
-      if (attempt !== attempts.current) return
-      if (window.lx.isPlayedStop) {
-        prevTimeoutId = null
+    if (recovery.stalledAt != null) return
+    scheduleRecovery(LOADING_TIMEOUT, () => {
+      if (window.lx.isPlayedStop || recovery.paused) {
         setAllStatus('')
         return
       }
-
-      // 如果加载超时，则尝试刷新URL
-      if (prevTimeoutId == musicInfo.id) {
-        prevTimeoutId = null
-        void playNext(true, { errorAttempt: attempt })
-      } else {
-        prevTimeoutId = musicInfo.id
-        if (playMusicInfo.musicInfo) setMusicUrl(playMusicInfo.musicInfo, true)
+      if (recovery.refreshes < MAX_FAULT_REFRESHES && playMusicInfo.musicInfo) {
+        recovery.refreshes++
+        setMusicUrl(playMusicInfo.musicInfo, true)
+        setAllStatus(t('player__refresh_url'))
+        return
       }
-    }, 25000)
-  }
-  const clearLoadingTimeout = () => {
-    if (!loadingTimeout) return
-    // console.log('clear load timeout')
-    clearTimeout(loadingTimeout)
-    loadingTimeout = null
+      window.app_event.playerError(undefined, attempts.current)
+    })
   }
 
-  const clearDelayNextTimeout = () => {
-    // console.log(this.delayNextTimeout)
-    if (!delayNextTimeout) return
-    clearTimeout(delayNextTimeout)
-    delayNextTimeout = null
-  }
-  const addDelayNextTimeout = () => {
-    clearDelayNextTimeout()
-    const attempt = attempts.current
-    delayNextTimeout = setTimeout(() => {
-      if (attempt !== attempts.current) return
+  const addDelayNextTimeout = (attempt: number) => {
+    scheduleRecovery(FINAL_AUTO_SKIP_DELAY, () => {
+      if (attempt !== attempts.current || recovery.paused) return
       if (window.lx.isPlayedStop) {
         setAllStatus('')
         return
       }
       void playNext(true, { errorAttempt: attempt })
-    }, 5000)
+    })
   }
 
   const handleLoadstart = () => {
-    if (window.lx.isPlayedStop) return
+    if (window.lx.isPlayedStop || recovery.paused) return
     if (appSetting['player.autoSkipOnError']) startLoadingTimeout()
-    setAllStatus(t('player__loading'))
+    if (recovery.stalledAt == null) setAllStatus(t('player__loading'))
   }
 
   const handleLoadeddata = () => {
+    if (recovery.paused) return
     setAllStatus(t('player__loading'))
   }
 
   const handlePlaying = () => {
-    clearDelayNextTimeout()
+    if (recovery.paused) return
+    clearRecoveryTimer()
     setAllStatus('')
-    clearLoadingTimeout()
   }
 
   const handleEmpied = () => {
-    clearDelayNextTimeout()
-    clearLoadingTimeout()
-  }
-
-  const handleWating = () => {
-    setAllStatus(t('player__buffering'))
+    if (recovery.stalledAt == null) clearRecoveryTimer()
   }
 
   const handleError = (errCode?: number, attempt?: number) => {
     if (attempt !== attempts.current) return
-    if (!musicInfo.id) return
-    clearLoadingTimeout()
+    if (!musicInfo.id || recovery.paused) return
+    recovery.stalledAt = null
+    clearRecoveryTimer()
     if (window.lx.isPlayedStop) return
     if (!isEmpty()) setStop()
-    if (playMusicInfo.musicInfo && errCode !== 1 && retryNum < 2) { // 若音频URL无效则尝试刷新2次URL
-      // console.log(this.retryNum)
-      retryNum++
+    if (playMusicInfo.musicInfo && errCode !== 1 && recovery.refreshes < MAX_FAULT_REFRESHES) {
+      recovery.refreshes++
       setMusicUrl(playMusicInfo.musicInfo, true)
       setAllStatus(t('player__refresh_url'))
       return
     }
 
+    setAllStatus(t('player__error'))
     if (appSetting['player.autoSkipOnError']) {
-      if (document.hidden) {
-        console.warn('error skip to next')
-        void playNext(true, { errorAttempt: attempt })
-      } else {
-        setAllStatus(t('player__error'))
-        addDelayNextTimeout()
-      }
+      addDelayNextTimeout(attempt)
     }
   }
 
   const handleSetPlayInfo = () => {
-    retryNum = 0
-    prevTimeoutId = null
-    clearDelayNextTimeout()
-    clearLoadingTimeout()
+    clearRecoveryTimer()
   }
-
-  // const handlePlayedStop = () => {
-  //   clearDelayNextTimeout()
-  //   clearLoadingTimeout()
-  // }
-
 
   window.app_event.on('playerLoadstart', handleLoadstart)
   window.app_event.on('playerLoadeddata', handleLoadeddata)
   window.app_event.on('playerPlaying', handlePlaying)
-  window.app_event.on('playerWaiting', handleWating)
   window.app_event.on('playerEmptied', handleEmpied)
   window.app_event.on('playerError', handleError)
   window.app_event.on('musicToggled', handleSetPlayInfo)
 
   onBeforeUnmount(() => {
+    clearRecoveryTimer()
     window.app_event.off('playerLoadstart', handleLoadstart)
     window.app_event.off('playerLoadeddata', handleLoadeddata)
     window.app_event.off('playerPlaying', handlePlaying)
-    window.app_event.off('playerWaiting', handleWating)
     window.app_event.off('playerEmptied', handleEmpied)
     window.app_event.off('playerError', handleError)
     window.app_event.off('musicToggled', handleSetPlayInfo)

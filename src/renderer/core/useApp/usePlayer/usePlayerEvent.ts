@@ -11,8 +11,9 @@ import {
   onEmptied,
   onWaiting,
   getErrorCode,
+  setPause,
 } from '@renderer/plugins/player'
-import { attempts, playMusicInfo } from '@renderer/store/player/state'
+import { attempts, playMusicInfo, recovery } from '@renderer/store/player/state'
 import { onHeartPlaying } from '@renderer/core/player/heartMode'
 
 export default () => {
@@ -24,6 +25,10 @@ export default () => {
   window.app_event.on('stop', reset)
   const rOnPlaying = onPlaying(attempt => {
     if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    if (recovery.paused) {
+      setPause()
+      return
+    }
     ended = -1
     attempts.played = attempt
     const music = playMusicInfo.musicInfo
@@ -45,7 +50,7 @@ export default () => {
     window.app_event.pause()
   })
   const rOnEnded = onEnded(attempt => {
-    if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    if (attempt !== attempts.current || attempt !== activeResourceAttemptId || recovery.paused) return
     if (ended === attempt) return
     ended = attempt
     reset()
@@ -53,21 +58,21 @@ export default () => {
     // window.app_event.pause()
   })
   const rOnError = onError(attempt => {
-    if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    if (attempt !== attempts.current || attempt !== activeResourceAttemptId || recovery.paused) return
     const errorCode = getErrorCode()
     window.app_event.error(errorCode)
     if (attempt === attempts.current) window.app_event.playerError(errorCode, attempt)
   })
   const rOnLoadeddata = onLoadeddata(attempt => {
-    if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    if (attempt !== attempts.current || attempt !== activeResourceAttemptId || recovery.paused) return
     window.app_event.playerLoadeddata()
   })
   const rOnLoadstart = onLoadstart(attempt => {
-    if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    if (attempt !== attempts.current || attempt !== activeResourceAttemptId || recovery.paused) return
     window.app_event.playerLoadstart()
   })
   const rOnCanplay = onCanplay(attempt => {
-    if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    if (attempt !== attempts.current || attempt !== activeResourceAttemptId || recovery.paused) return
     window.app_event.playerCanplay()
   })
   const rOnEmptied = onEmptied(attempt => {
@@ -76,7 +81,7 @@ export default () => {
     // window.app_event.stop()
   })
   const rOnWaiting = onWaiting(attempt => {
-    if (attempt !== attempts.current || attempt !== activeResourceAttemptId) return
+    if (attempt !== attempts.current || attempt !== activeResourceAttemptId || recovery.paused) return
     window.app_event.pause()
     window.app_event.playerWaiting()
   })
