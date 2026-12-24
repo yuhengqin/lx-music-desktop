@@ -1,12 +1,13 @@
 <template>
   <div
-    ref="table" :class="[$style.table, { [$style.withSource]: searchResult }]"
+    ref="table" :class="[$style.table, { [$style.withSource]: searchResult, [$style.withTime]: playedAt }]"
     :style="{ '--line': height + 'px', '--actions': (2 + Number(likes) + Number(inlineDownload)) }"
   >
     <div class="thead" :class="$style.header">
       <span>#</span><span>{{ $t('music_name') }}</span><span>{{ $t('music_singer') }}</span>
       <span>{{ $t('music_album') }}</span><span>{{ $t('music_time') }}</span>
-      <span v-if="searchResult">{{ $t('search__sources') }}</span><span>{{ likes ? $t('list__like') : '' }}</span>
+      <span v-if="searchResult">{{ $t('search__sources') }}</span>
+      <span v-if="playedAt">{{ $t('recent_time') }}</span><span>{{ likes ? $t('list__like') : '' }}</span>
     </div>
     <div v-show="!noItem" :class="$style.content">
       <base-virtualized-list
@@ -18,6 +19,7 @@
           <div :class="$style.result" @keydown.space.stop @keyup.space.stop @keydown.enter.stop @keyup.enter.stop>
             <SongRow
               :song="item" :state="rowState(item, index)" :index="index" :active="selected.has(index)"
+              :played-at="playedAt?.(index)"
               :highlighted="highlighted === index" :menu-index="target?.index"
               :more-open="target?.index === index && target?.origin === 'more'" :likes="likes" :search-result="searchResult" :inline-download="inlineDownload"
               @row-click="rowClick($event, index)" @menu="showMenu(index, $event)" @close="close"
@@ -68,6 +70,7 @@ const props = defineProps<{
   expandedIndex?: number
   expandedLines?: number
   searchResult?: boolean
+  playedAt?: (index: number) => string
 }>()
 const emit = defineEmits<{ 'show-menu': [], scroll: [], collapse: [] }>()
 const table = ref<HTMLElement>()
@@ -175,6 +178,22 @@ defineExpose({
   &.withSource {
     --song-columns: var(--song-number) minmax(0, 1fr) clamp(88px, calc(20% - 2.625rem), 20%)
       clamp(4rem, calc(35% - 11rem), 22%) var(--song-duration) var(--song-source-width) var(--action-width);
+  }
+  &.withTime {
+    --song-columns: var(--song-number) minmax(0, 1fr) 18% 17% var(--song-duration) 8rem var(--action-width);
+    container-type: inline-size;
+    @container (width < 650px) {
+      .header, :global(.list-item) {
+        --song-columns: var(--song-number) minmax(0, 1fr) 22% var(--song-duration) 8rem var(--action-width);
+        > :nth-child(4) { display: none; }
+      }
+    }
+    @container (width < 565px) {
+      .header, :global(.list-item) {
+        --song-columns: var(--song-number) minmax(0, 1fr) 22% 8rem var(--action-width);
+        > :nth-child(5) { display: none; }
+      }
+    }
   }
   overflow: hidden;
   height: 100%;

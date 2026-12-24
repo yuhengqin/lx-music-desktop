@@ -81,6 +81,8 @@ import { useRouter } from '@common/utils/vueRouter'
 import { clipboardWriteText } from '@common/utils/electron'
 import { LIST_IDS } from '@common/constants'
 import { statusText, musicInfo, isPlay, playInfo, playMusicInfo } from '@renderer/store/player/state'
+import { RECENT_VIEW } from '@renderer/store/player/recentPlays'
+import { tempListMeta } from '@renderer/store/list/state'
 import { playProgress } from '@renderer/store/player/playProgress'
 import { setMusicInfo, setShowPlayerDetail } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
@@ -105,6 +107,10 @@ const showPlayerDetail = () => {
 const handleToMusicLocation = () => {
   const { listId, musicInfo } = playMusicInfo
   if (!listId || listId == LIST_IDS.DOWNLOAD || !musicInfo || playInfo.playIndex == -1) return
+  if (listId === LIST_IDS.TEMP && tempListMeta.id === RECENT_VIEW) {
+    void router.push({ path: '/list', query: { id: RECENT_VIEW, scrollIndex: 0 } })
+    return
+  }
   void router.push({ path: '/list', query: { id: listId, scrollIndex: playInfo.playIndex } })
 }
 </script>

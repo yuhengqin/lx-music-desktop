@@ -7,6 +7,7 @@ import { getListMusics } from '@renderer/store/list/action'
 import { getDownloadList } from '@renderer/store/download/action'
 import { attempts, isPlay, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
 import { playProgress } from '@renderer/store/player/playProgress'
+import { restoreRecentSource, saveRecentSource } from '@renderer/store/player/recentPlays'
 import { appSetting } from '@renderer/store/setting'
 import { clearHeartResume, getHeartProgress, saveHeartProgress, saveHeartQueue } from '@renderer/utils/ipc'
 import { seedId, unwrapMusicInfo, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
@@ -33,6 +34,7 @@ export interface SavedHeartQueue {
   owner: string
   key: string
   original: Original
+  recentDownloads?: LX.Player.SavedPlayInfo['recentDownloads']
   seed: SavedTrack
   history: SavedTrack[]
   historyIndex: number
@@ -87,6 +89,7 @@ export const watchHeartResume = () => {
       key: key.value,
       owner: resumeKey,
       original: s.original,
+      ...saveRecentSource(s.original.listId),
       seed: saveTrack(s.seed),
       history: s.history.map(saveTrack),
       historyIndex: s.historyIndex,
@@ -166,7 +169,8 @@ const restoreQueue = async(data: SavedHeartQueue) => {
     return false
   }
   const { original, pending, currentTemp } = data
-  const downloads = original.listId === LIST_IDS.DOWNLOAD || !!data.seed.downloadId || !!currentTemp?.downloadId ||
+  const recent = original.listId === LIST_IDS.TEMP && Array.isArray(data.recentDownloads) ? data.recentDownloads : null
+  const downloads = !!recent?.length || original.listId === LIST_IDS.DOWNLOAD || !!data.seed.downloadId || !!currentTemp?.downloadId ||
     !!data.history[0]?.downloadId || !!pending?.track.downloadId || data.insertions.some(item => item.downloadId)
   const [progress, tasks] = await Promise.all([
     getHeartProgress(),
@@ -198,6 +202,7 @@ const restoreQueue = async(data: SavedHeartQueue) => {
   // 进度与队列分开写入，异常退出时不能把上一首的进度套到新歌。
   const maxTime = progress?.key === data.key && Number.isFinite(progress.maxTime) && progress.maxTime > 0 ? progress.maxTime : 0
   const time = progress && Number.isFinite(progress.time) && progress.time > 0 && progress.time < maxTime ? progress.time : 0
+  if (recent) restoreRecentSource(recent, tasks)
   restoreOriginal(original)
   deferredOwner.value = undefined
   exiting.value = null

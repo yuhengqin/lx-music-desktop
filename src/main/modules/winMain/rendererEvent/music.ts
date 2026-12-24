@@ -3,6 +3,16 @@ import { mainHandle } from '@common/mainIpc'
 
 
 export default () => {
+  mainHandle<LX.Player.PlaybackStart>(WIN_MAIN_RENDERER_EVENT_NAME.record_recent_play, async({ params }) => {
+    await global.lx.worker.dbService.recordRecentPlay(params)
+  })
+  mainHandle<LX.Player.RecentPlay[]>(WIN_MAIN_RENDERER_EVENT_NAME.get_recent_plays, async() => {
+    return global.lx.worker.dbService.getRecentPlays()
+  })
+  mainHandle<number[]>(WIN_MAIN_RENDERER_EVENT_NAME.remove_recent_plays, async({ params }) => {
+    await global.lx.worker.dbService.removeRecentPlays(params)
+  })
+
   // =========================歌词=========================
   mainHandle<string, LX.Player.LyricInfo>(WIN_MAIN_RENDERER_EVENT_NAME.get_palyer_lyric, async({ params: id }) => {
     // return (getStore(LRC_EDITED, true, false).get(id) as LX.Music.LyricInfo | undefined) ??

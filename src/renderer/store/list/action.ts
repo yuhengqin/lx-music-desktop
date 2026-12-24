@@ -76,12 +76,19 @@ export const createUserList = async({ name, id = `userlist_${Date.now()}`, list 
 }
 
 
-export const setTempList = async(id: string, list: LX.Music.MusicInfoOnline[]) => {
+export const setTempList = async(id: string, list: LX.Music.MusicInfo[], downloads = new Map<string, LX.Download.ListItem>()) => {
+  const previous = { ...tempListMeta }
   tempListMeta.id = id
-  await overwriteListMusics({
-    listId: LIST_IDS.TEMP,
-    musicInfos: list,
-  })
+  tempListMeta.downloads = downloads
+  try {
+    await overwriteListMusics({
+      listId: LIST_IDS.TEMP,
+      musicInfos: list,
+    })
+  } catch (error) {
+    if (tempListMeta.downloads === downloads) Object.assign(tempListMeta, previous)
+    throw error
+  }
 }
 
 export {

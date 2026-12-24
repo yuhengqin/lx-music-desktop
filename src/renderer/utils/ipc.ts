@@ -9,6 +9,10 @@ import { APP_EVENT_NAMES, DATA_KEYS, DEFAULT_SETTING } from '@common/constants'
 
 type RemoveListener = () => void
 
+export const recordRecentPlay = async(start: LX.Player.PlaybackStart) => rendererInvoke(WIN_MAIN_RENDERER_EVENT_NAME.record_recent_play, start)
+export const getRecentPlays = async() => rendererInvoke<LX.Player.RecentPlay[]>(WIN_MAIN_RENDERER_EVENT_NAME.get_recent_plays)
+export const removeRecentPlays = async(sequences: number[]) => rendererInvoke(WIN_MAIN_RENDERER_EVENT_NAME.remove_recent_plays, sequences)
+
 export const getSetting = async() => {
   return rendererInvoke<LX.AppSetting>(CMMON_EVENT_NAME.get_app_setting)
 }

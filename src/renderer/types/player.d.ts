@@ -53,6 +53,7 @@ declare namespace LX {
       maxTime: number
       listId: string
       index: number
+      recentDownloads?: Array<[string, string]>
     }
 
   }

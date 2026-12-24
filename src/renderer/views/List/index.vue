@@ -1,7 +1,8 @@
 <template>
   <div id="my-list" :class="$style.container" @click="handleContainerClick">
-    <MyList ref="myList" :list-id="listId" @show-menu="listId === LIKES_VIEW ? $refs.likes.hideMenu() : $refs.musicList.handleMenuClick()" />
-    <NeteaseLikes v-if="listId === LIKES_VIEW" ref="likes" @show-menu="$refs.myList.handleMenuClick()" />
+    <MyList ref="myList" :list-id="listId" @show-menu="$refs.specialList ? $refs.specialList.hideMenu() : $refs.musicList?.handleMenuClick()" />
+    <NeteaseLikes v-if="listId === LIKES_VIEW" ref="specialList" @show-menu="$refs.myList.handleMenuClick()" />
+    <RecentPlays v-else-if="listId === RECENT_VIEW" ref="specialList" @show-menu="$refs.myList.handleMenuClick()" />
     <MusicList v-else ref="musicList" :list-id="listId" @show-menu="$refs.myList.handleMenuClick()" />
   </div>
 </template>
@@ -9,10 +10,12 @@
 <script>
 import { getListPrevSelectId } from '@renderer/utils/data'
 import { LIKES_VIEW } from '@renderer/store/heartMode/likes'
+import { RECENT_VIEW } from '@renderer/store/player/recentPlays'
 
 import MyList from './MyList/index.vue'
 import MusicList from './MusicList/index.vue'
 import NeteaseLikes from './NeteaseLikes.vue'
+import RecentPlays from './RecentPlays.vue'
 
 export default {
   name: 'List',
@@ -20,6 +23,7 @@ export default {
     MyList,
     MusicList,
     NeteaseLikes,
+    RecentPlays,
   },
   async beforeRouteEnter(to, from, next) {
     let id = to.query.id
@@ -42,7 +46,8 @@ export default {
     this.listId = id
     const scrollIndex = to.query.scrollIndex
     const isAnimation = from.query.id == to.query.id
-    this.$refs.musicList?.handleRestoreScroll(scrollIndex, isAnimation)
+    if (id === RECENT_VIEW && scrollIndex != null) this.$refs.specialList?.locate?.()
+    else this.$refs.musicList?.handleRestoreScroll(scrollIndex, isAnimation)
 
     return {
       path: '/list',
@@ -55,6 +60,7 @@ export default {
   data() {
     return {
       LIKES_VIEW,
+      RECENT_VIEW,
       listId: null,
     }
   },

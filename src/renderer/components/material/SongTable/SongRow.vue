@@ -13,6 +13,7 @@
     <span class="select" :aria-label="song.meta.albumName">{{ song.meta.albumName }}</span>
     <span class="no-select" :class="$style.time">{{ song.interval || '--/--' }}</span>
     <div v-if="searchResult" :class="$style.source" @click.stop><slot name="source" /></div>
+    <span v-if="playedAt != null" :class="[$style.time, $style.playedAt]">{{ playedAt }}</span>
     <div :class="$style.actions" @click.stop>
       <div v-if="likes" :class="$style.heart">
         <common-netease-like-btn ref="like" :music="state.likeTarget ?? song" compact song-row :menu-open="menuIndex != null" />
@@ -45,6 +46,7 @@ const props = defineProps<{
   menuIndex?: number
   moreOpen: boolean
   searchResult?: boolean
+  playedAt?: string
   likes: boolean
   inlineDownload: boolean
 }>()
@@ -79,8 +81,8 @@ const more = (event: MouseEvent) => {
   height: var(--line);
   > span, .title { padding: 0 6px; min-width: 0; }
   > span, .title > span:first-child { .mixin-ellipsis-1(); }
-  // 播放音源不可用时，红心仍按网易云匹配结果独立显示。
-  &.muted > :not(.actions), &.muted .shortcuts > button { opacity: .5; }
+  // 音源不可用不影响查看播放时间和红心。
+  &.muted > :not(.actions, .playedAt), &.muted .shortcuts > button { opacity: .5; }
   &:focus-within:not(:global(.active)) { background: var(--color-primary-background-hover); }
   &:hover, &:focus-within {
     .shortcuts { opacity: 1; pointer-events: auto; }

@@ -34,12 +34,12 @@
           {{ $t(loveList.name) }}
         </span>
       </li>
-      <li class="default-list" :class="[$style.listsItem, { [$style.active]: listId === LIKES_VIEW }]">
+      <li v-for="view in views" :key="view.id" class="default-list" :class="[$style.listsItem, { [$style.active]: listId === view.id }]">
         <button
-          type="button" :class="[$style.listsLabel, $style.likes]" :aria-current="listId === LIKES_VIEW ? 'page' : undefined"
-          :aria-label="$t('likes_title')" @click="handleListToggle(LIKES_VIEW)" @keydown.space.stop @keyup.space.stop @keydown.enter.stop
+          type="button" :class="[$style.listsLabel, $style.view]" :aria-current="listId === view.id ? 'page' : undefined"
+          :aria-label="$t(view.title)" @click="handleListToggle(view.id)" @keydown.space.stop @keyup.space.stop @keydown.enter.stop
         >
-          {{ $t('likes_title') }}
+          {{ $t(view.title) }}
         </button>
       </li>
       <li
@@ -83,6 +83,7 @@ import ListUpdateModal from './components/ListUpdateModal.vue'
 import { defaultList, loveList, userLists, userListsReady, fetchingListStatus } from '@renderer/store/list/state'
 import { removeUserList } from '@renderer/store/list/action'
 import { LIKES_VIEW } from '@renderer/store/heartMode/likes'
+import { RECENT_VIEW } from '@renderer/store/player/recentPlays'
 
 import { ref, watch } from '@common/utils/vueTools'
 import { useRouter } from '@common/utils/vueRouter'
@@ -121,6 +122,7 @@ export default {
   setup(props, { emit }) {
     const router = useRouter()
     const t = useI18n()
+    const views = [{ id: LIKES_VIEW, title: 'likes_title' }, { id: RECENT_VIEW, title: 'recent_title' }]
 
     const dom_lists_list = ref(null)
     const rightClickItemIndex = ref(-10)
@@ -208,14 +210,14 @@ export default {
     // 从在线详情移除上次打开的歌单后，历史记录仍可能指向它。启动时先等列表加载完成。
     watch(() => {
       const id = props.listId
-      return userListsReady.value && id !== LIKES_VIEW && id !== defaultList.id && id !== loveList.id &&
+      return userListsReady.value && !views.some(view => view.id === id) && id !== defaultList.id && id !== loveList.id &&
         !userLists.some(list => list.id === id)
     }, missing => {
       if (missing) handleListToggle(defaultList.id)
     }, { immediate: true })
 
     return {
-      LIKES_VIEW,
+      views,
       rightClickItemIndex,
       defaultList,
       loveList,
@@ -364,7 +366,7 @@ export default {
   line-height: @lists-item-height;
   .mixin-ellipsis-1();
 }
-.likes {
+.view {
   width: 100%;
   padding-right: 4px;
   background: transparent;

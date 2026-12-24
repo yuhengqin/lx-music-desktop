@@ -7,6 +7,7 @@ import { attempts, isVirtualPlay, musicInfo, playMusicInfo, playInfo } from '@re
 import { appSetting } from '@renderer/store/setting'
 import { playNext } from '@renderer/core/player'
 import { updateListMusics } from '@renderer/store/list/action'
+import { saveRecentSource } from '@renderer/store/player/recentPlays'
 
 export default () => {
   let restorePlayTime = 0
@@ -133,6 +134,7 @@ export default () => {
       maxTime: playProgress.maxPlayTime,
       listId: playMusicInfo.listId,
       index: playInfo.playIndex,
+      ...saveRecentSource(playMusicInfo.listId),
     })
   }
   const handleSetPlayInfo = () => {

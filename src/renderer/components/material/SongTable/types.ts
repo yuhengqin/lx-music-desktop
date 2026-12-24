@@ -14,6 +14,7 @@ export interface SongActions {
   play: (index: number) => void
   playMany?: (songs: Song[], start: Song) => void
   playLater: (songs: Song[]) => void
+  removeRecent?: (songs: Song[]) => void
 }
 
 export interface ListManagement {

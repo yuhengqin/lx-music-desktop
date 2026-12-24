@@ -135,6 +135,7 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
     }
     last.push({ action: 'dislike', name: t('list__dislike'), disabled: hasDislike(song), run: () => { void handleDislikeMusic(index) } })
     if (management) last.push({ action: 'remove', name: count(t('list__remove'), songs), run: () => { void management.remove(songs) } })
+    if (actions.removeRecent) last.push({ action: 'removeRecent', name: count(t('recent_remove'), songs), run: () => { actions.removeRecent?.(songs) } })
 
     return groups.filter(group => group.length).flatMap((group, i) => {
       group[0].divider = i > 0

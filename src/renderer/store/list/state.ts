@@ -34,6 +34,7 @@ export {
 
 export const tempListMeta = {
   id: '',
+  downloads: new Map<string, LX.Download.ListItem>(),
 }
 
 

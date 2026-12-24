@@ -47,6 +47,9 @@ const modules = {
     clear_dislike_music_infos: 'clear_dislike_music_infos',
   },
   winMain: {
+    record_recent_play: 'record_recent_play',
+    get_recent_plays: 'get_recent_plays',
+    remove_recent_plays: 'remove_recent_plays',
     netease: 'netease',
     focus: 'focus',
     close: 'close',

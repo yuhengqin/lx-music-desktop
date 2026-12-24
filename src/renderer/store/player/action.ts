@@ -14,6 +14,7 @@ import {
   tempPlayList,
 } from './state'
 import { getListMusicsFromCache } from '@renderer/store/list/action'
+import { tempListMeta } from '@renderer/store/list/state'
 import { downloadList } from '@renderer/store/download/state'
 import { setProgress } from './playProgress'
 import { playNext } from '@renderer/core/player'
@@ -74,7 +75,11 @@ export const setPlayListId = (listId: string | null) => {
 }
 
 export const getList = (listId: string | null): Array<LX.Music.MusicInfo | LX.Download.ListItem> => {
-  return listId == LIST_IDS.DOWNLOAD ? downloadList : getListMusicsFromCache(listId)
+  if (listId === LIST_IDS.DOWNLOAD) return downloadList
+  const songs = getListMusicsFromCache(listId)
+  // 临时列表只持久化原曲，本次播放的快照优先使用对应的已完成下载。
+  if (listId === LIST_IDS.TEMP && tempListMeta.downloads.size) return songs.map(song => tempListMeta.downloads.get(song.id) ?? song)
+  return songs
 }
 
 /**

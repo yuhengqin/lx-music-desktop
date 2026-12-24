@@ -60,7 +60,7 @@ stub('@renderer/store/list/action', {
   addListMusics: async id => bus.myListUpdate([id]),
 })
 stub('@renderer/store/songList/action', { getListDetailAll: async() => [track(88)] })
-stub('@renderer/store/list/state', { loveList: { id: 'love' } })
+stub('@renderer/store/list/state', { loveList: { id: 'love' }, tempListMeta: { id: '', downloads: new Map() } })
 stub('@renderer/store/download/state', { downloadList: [] })
 stub('@renderer/store/download/action', { getDownloadList: async() => require('@renderer/store/download/state').downloadList })
 const { action: dislikes } = require('@renderer/store/dislikeList')
@@ -91,6 +91,44 @@ test.beforeEach(() => {
   require('@renderer/store/heartMode/account').account.value = account
   reply = normal
   fail = false
+})
+test('只有真实起播才产生一次记录，排除预览、失败、过期事件、缓冲和换源重试，重播仍发出新事件', async t => {
+  const starts = []
+  const record = row => starts.push(row)
+  bus.on('playbackStarted', record)
+  t.after(() => bus.off('playbackStarted', record))
+  playList('list', 0, { time: 20, maxTime: 90 })
+  await getNextPlayMusicInfo()
+  fail = true
+  playList('list', 1)
+  await flush()
+  fail = false
+  playList('list', 2)
+  await flush()
+  const previous = audio.at(-1)
+  playList('list', 0)
+  await flush()
+  previous.fire('playing')
+  assert.deepEqual(starts, [])
+  await playing()
+  audio.at(-1).fire('pause')
+  await playing()
+  audio.at(-1).fire('waiting')
+  await playing()
+  require('@renderer/core/player').setMusicUrl(list[0], true)
+  await playing()
+  assert.equal(starts.length, 1)
+  assert.ok(starts[0].playedAt > 0)
+  appSetting['player.togglePlayMethod'] = 'singleLoop'
+  await playNext(true)
+  await playing()
+  addTempPlayList([{ listId: 'download', musicInfo: { id: 'download_3', progress: 100, metadata: { musicInfo: list[2] } } }])
+  await playNext()
+  await playing()
+  await startHeart(track(22))
+  await playing()
+  assert.deepEqual(starts.map(row => row.musicInfo.id), ['wy_1', 'wy_1', 'wy_3', 'wy_22'])
+  assert.equal(starts[2].downloadId, 'download_3')
 })
 test('顶栏恢复登录期间开启心动模式，复用同一次账号检查', async() => {
   const { account: current, checkAccount, accountBusy } = require('@renderer/store/heartMode/account')
@@ -878,8 +916,13 @@ test('普通列表循环中仅剩一首，标记不喜欢后停止并清空', as
   assert.equal(playInfo.playerListId, null)
   assert.equal(audio.at(-1).src, '')
 })
-test('顺序播放到末尾和单曲播放结束保留当前歌曲', async() => {
+test('顺序播放到末尾和单曲播放结束保留当前歌曲，手动重播仍记一次', async t => {
+  const starts = []
+  const record = row => starts.push(row.musicInfo.id)
+  bus.on('playbackStarted', record)
+  t.after(() => bus.off('playbackStarted', record))
   for (const mode of ['list', 'none']) {
+    starts.length = 0
     appSetting['player.togglePlayMethod'] = mode
     playList('list', 3)
     await playing()
@@ -888,6 +931,8 @@ test('顺序播放到末尾和单曲播放结束保留当前歌曲', async() => 
     await flush()
     assert.equal(playMusicInfo.musicInfo.id, 'wy_4')
     assert.equal(audio.at(-1), current)
+    await playing()
+    assert.deepEqual(starts, ['wy_4', 'wy_4'])
   }
 })
 test('普通插播期间删除原列表尾曲，插播正常播完再从第一首继续', async() => {
@@ -1722,6 +1767,39 @@ test('账号验证期间的新点播优先，迟到的恢复不会覆盖普通�
   assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
   assert.equal(session.value, null)
   assert.equal(savedQueue, null)
+})
+
+test('从最近播放进入心动，重启退出后沿用下载任务，仅关联仍对应原曲的已完成下载', async t => {
+  watchResume(t)
+  const { tempListMeta } = require('@renderer/store/list/state')
+  const { RECENT_VIEW } = require('@renderer/store/player/recentPlays')
+  const downloads = require('@renderer/store/download/state').downloadList
+  const actions = require('@renderer/store/list/action')
+  t.mock.method(actions, 'getListMusicsFromCache', id => id === 'temp' ? list : [])
+  t.after(() => {
+    downloads.splice(0)
+    Object.assign(tempListMeta, { id: '', downloads: new Map() })
+  })
+  tempListMeta.id = RECENT_VIEW
+  for (const music of list.slice(1)) {
+    const task = { id: 'd_' + music.id, isComplate: true, progress: 100, metadata: { musicInfo: music } }
+    downloads.push(task)
+    tempListMeta.downloads.set(music.id, task)
+  }
+  playList('temp', 0)
+  await playing()
+  await startHeart()
+  await flush()
+  assert.equal(savedQueue.recentDownloads.length, 3)
+  Object.assign(tempListMeta, { id: '', downloads: new Map() })
+  downloads[1].isComplate = false
+  downloads[2].metadata.musicInfo = track(91)
+  assert.equal(await restartHeart(), true)
+  exitHeart()
+  assert.equal(tempListMeta.id, RECENT_VIEW)
+  assert.deepEqual(ids(), ['wy_1', 'd_wy_2', 'wy_3', 'wy_4'])
+  await playNext()
+  assert.equal(playMusicInfo.musicInfo.id, 'd_wy_2')
 })
 
 test('下载种子按任务 ID 恢复，记录不含下载地址，注销后清除心动记录', async t => {

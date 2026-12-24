@@ -1,5 +1,15 @@
 declare namespace LX {
   namespace Player {
+    interface PlaybackStart {
+      musicInfo: LX.Music.MusicInfo
+      downloadId?: string
+      playedAt: number
+    }
+
+    interface RecentPlay extends PlaybackStart {
+      sequence: number
+    }
+
     interface ProgressBarOptions {
       progress: number
       mode?: Electron.ProgressBarOptions['mode']

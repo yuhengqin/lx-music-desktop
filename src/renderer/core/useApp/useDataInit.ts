@@ -9,6 +9,7 @@ import { play, playList } from '@renderer/core/player'
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import { attempts, playMusicInfo } from '@renderer/store/player/state'
+import { restoreRecentSource } from '@renderer/store/player/recentPlays'
 import { preparing, session } from '@renderer/store/heartMode/state'
 import { restoreHeart } from '@renderer/core/player/heartResume'
 import { initDislikeInfo, registerRemoteDislikeAction } from '@renderer/core/dislikeList'
@@ -27,6 +28,11 @@ const initPrevPlayInfo = async() => {
       if (!info?.listId || info.index < 0) return
       const list = info.listId === LIST_IDS.DOWNLOAD ? await getDownloadList() : await getListMusics(info.listId)
       if (interrupted() || !list[info.index]) return
+      if (info.listId === LIST_IDS.TEMP && Array.isArray(info.recentDownloads)) {
+        const tasks = info.recentDownloads.length ? await getDownloadList() : []
+        if (interrupted()) return
+        restoreRecentSource(info.recentDownloads, tasks)
+      }
       playList(info.listId, info.index, info)
     }
     if (appSetting['player.startupAutoPlay'] && playMusicInfo.musicInfo) {

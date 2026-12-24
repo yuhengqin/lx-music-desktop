@@ -88,6 +88,11 @@ export class AppEvent extends Event {
     this.emit('playerPlaying', attempt)
   }
 
+  // 每次选曲成功起播只发一次，保留重播事件，供最近播放和后续听歌统计分别消费。
+  playbackStarted(start: LX.Player.PlaybackStart) {
+    this.emit('playbackStarted', start)
+  }
+
   playerPause() {
     this.emit('playerPause')
   }

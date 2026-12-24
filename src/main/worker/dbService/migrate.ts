@@ -40,10 +40,11 @@ export default (db: Database.Database) => {
   // console.log(db.prepare('PRAGMA user_version').get().user_version)
   // https://github.com/WiseLibs/better-sqlite3/issues/668#issuecomment-1145285728
   const version = (db.prepare<[string]>('SELECT "field_value" FROM "main"."db_info" WHERE "field_name" = ?').get('version') as { field_value: string }).field_value
-  if (version === '1' || version === '2') {
+  if (version === '1' || version === '2' || version === '3') {
     db.transaction(() => {
       if (version === '1') migrateV1(db)
-      db.exec(tables.get('my_list_source_sync')!)
+      if (version !== '3') db.exec(tables.get('my_list_source_sync')!)
+      db.exec(tables.get('recent_play')!)
       db.prepare('UPDATE "main"."db_info" SET "field_value"=@value WHERE "field_name"=@name').run({ name: 'version', value: DB_VERSION })
     })()
   }

@@ -114,6 +114,7 @@ type Tables = 'db_info'
 | 'music_url'
 | 'download_list'
 | 'dislike_list'
+| 'recent_play'
 
 const tables = new Map<Tables, string>()
 
@@ -236,6 +237,16 @@ tables.set('dislike_list', `
   );
 `)
 
+tables.set('recent_play', `
+  CREATE TABLE "recent_play" (
+    "sequence" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "musicId" TEXT NOT NULL UNIQUE,
+    "playedAt" INTEGER NOT NULL,
+    "musicInfo" TEXT NOT NULL,
+    "downloadId" TEXT
+  );
+`)
+
 export default tables
 
-export const DB_VERSION = '3'
+export const DB_VERSION = '4'
