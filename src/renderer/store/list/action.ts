@@ -3,6 +3,7 @@
 import { appSetting } from '@renderer/store/setting'
 import { fetchingListStatus, listUpdateTimes, allMusicList, userLists, tempListMeta } from './state'
 import {
+  touchListCache,
   registerListAction,
   createUserList as createUserListAction,
   addListMusics as addListMusicsAction,
@@ -11,6 +12,8 @@ import {
 } from '@renderer/store/list/listManage'
 import { toRaw } from '@common/utils/vueTools'
 import { LIST_IDS } from '@common/constants'
+
+export { setActiveDisplayListId, pinListCache, registerProtectedListIdsProvider } from './listManage'
 
 export const registerAction = (onListChanged: (listIds: string[]) => void) => {
   return registerListAction(appSetting, onListChanged)
@@ -23,7 +26,10 @@ export const registerAction = (onListChanged: (listIds: string[]) => void) => {
  */
 export const getListMusicsFromCache = (listId: string | null): LX.Music.MusicInfo[] => {
   if (!listId) return []
-  if (allMusicList.has(listId)) return allMusicList.get(listId) as LX.Music.MusicInfo[]
+  if (allMusicList.has(listId)) {
+    touchListCache(listId)
+    return allMusicList.get(listId)!
+  }
   return []
 }
 

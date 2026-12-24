@@ -8,6 +8,7 @@
 </template>
 
 <script>
+import { setActiveDisplayListId } from '@renderer/store/list/action'
 import { getListPrevSelectId } from '@renderer/utils/data'
 import { LIKES_VIEW } from '@renderer/store/heartMode/likes'
 import { RECENT_VIEW } from '@renderer/store/player/recentPlays'
@@ -44,6 +45,7 @@ export default {
     //   id = defaultList.id
     // }
     this.listId = id
+    this.releaseDisplay = setActiveDisplayListId(id)
     const scrollIndex = to.query.scrollIndex
     const isAnimation = from.query.id == to.query.id
     if (id === RECENT_VIEW && scrollIndex != null) this.$refs.specialList?.locate?.()
@@ -62,10 +64,15 @@ export default {
       LIKES_VIEW,
       RECENT_VIEW,
       listId: null,
+      releaseDisplay: null,
     }
   },
   created() {
     this.listId = this.$route.query.id
+    this.releaseDisplay = setActiveDisplayListId(this.listId)
+  },
+  beforeUnmount() {
+    this.releaseDisplay()
   },
 }
 </script>

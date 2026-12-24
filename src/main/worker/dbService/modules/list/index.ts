@@ -28,8 +28,40 @@ import {
 } from './dbHelper'
 
 let userLists: LX.DBService.UserListInfo[]
-let musicLists = new Map<string, LX.Music.MusicInfo[]>()
+const musicLists = new Map<string, LX.Music.MusicInfo[]>()
 let rawPoss = new Map<string, number>()
+
+export const DEFAULT_DB_LIST_CACHE_LIMIT = 12
+let dbListCacheLimit = DEFAULT_DB_LIST_CACHE_LIMIT
+
+export const getMusicListCacheSize = () => musicLists.size
+
+const touchDBMusicList = (listId: string) => {
+  const list = musicLists.get(listId)
+  if (!list) return
+  musicLists.delete(listId)
+  musicLists.set(listId, list)
+}
+
+const evictDBMusicLists = (protectedIds?: Iterable<string>) => {
+  if (musicLists.size <= dbListCacheLimit) return
+  const keep = new Set([LIST_IDS.DEFAULT, LIST_IDS.LOVE, ...(protectedIds ?? [])])
+  for (const id of musicLists.keys()) {
+    if (musicLists.size <= dbListCacheLimit) break
+    if (!keep.has(id)) musicLists.delete(id)
+  }
+}
+
+export const setMusicListCacheLimit = (limit: number) => {
+  dbListCacheLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : DEFAULT_DB_LIST_CACHE_LIMIT
+  evictDBMusicLists()
+}
+
+const setDBMusicList = (listId: string, list: LX.Music.MusicInfo[], protectedIds?: Iterable<string>) => {
+  musicLists.delete(listId)
+  musicLists.set(listId, list)
+  evictDBMusicLists([listId, ...(protectedIds ?? [])])
+}
 
 const toDBMusicInfo = (musicInfos: LX.Music.MusicInfo[], listId: string, offset: number = 0): LX.DBService.MusicInfo[] => {
   return musicInfos.map((info, index) => {
@@ -190,8 +222,8 @@ export const getListMusics = (listId: string): LX.Music.MusicInfo[] => {
         meta: JSON.parse(info.meta),
       }
     })
-    musicLists.set(listId, targetList)
-  }
+    setDBMusicList(listId, targetList)
+  } else touchDBMusicList(listId)
 
   return targetList
 }
@@ -391,6 +423,7 @@ export const musicsAdd = (listId: string, musicInfos: LX.Music.MusicInfo[], addM
       break
     }
   }
+  setDBMusicList(listId, targetList)
   return getSourceListEditInfo(listId, musicInfos.map(music => music.id), [])
 }
 
@@ -409,7 +442,7 @@ export const musicsRemove = (listId: string, ids: string[], remoteEdit?: LX.List
   const after = targetList.filter(mInfo => !idsSet.has(mInfo.id))
   const edit = getSourceListEditState(listId, targetList, after, 'bottom', false, remoteEdit)
   if (targetList.length || edit) writeWithSourceListSyncStates([edit], () => { removeMusicInfos(listId, ids) })
-  musicLists.set(listId, after)
+  setDBMusicList(listId, after)
   return getSourceListEditInfo(listId, [], targetList.filter(music => idsSet.has(music.id)).map(music => music.id))
 }
 
@@ -466,7 +499,9 @@ export const musicsMove = (fromId: string, toId: string, musicInfos: LX.Music.Mu
     }
   }
 
-  musicLists.set(fromId, fromAfter)
+  setDBMusicList(fromId, fromAfter, [toId])
+  setDBMusicList(toId, toList, [fromId])
+  evictDBMusicLists()
   return sourceEdits
 }
 
@@ -488,6 +523,7 @@ export const musicsUpdate = (musicInfos: LX.List.ListActionMusicUpdate) => {
     if (targetList == null) continue
     const targetMusic = targetList.find(item => item.id == musicInfo.id)
     if (!targetMusic) continue
+    touchDBMusicList(id)
     targetMusic.name = musicInfo.name
     targetMusic.singer = musicInfo.singer
     targetMusic.source = musicInfo.source
@@ -524,7 +560,8 @@ export const musicsClear = (ids: string[], remoteEdits?: LX.List.SourceListManua
     if (fullIds.length) removeMusicInfoByListId(fullIds)
     for (const [id, removedIds] of scopedRemovals) removeMusicInfos(id, removedIds)
   })
-  for (const [id, list] of afterLists) musicLists.set(id, list)
+  for (const [id, list] of afterLists) setDBMusicList(id, list, afterLists.keys())
+  evictDBMusicLists()
   return sourceEdits
 }
 
@@ -562,7 +599,7 @@ export const musicsPositionUpdate = (listId: string, position: number, ids: stri
       }
     }))
   })
-  musicLists.set(listId, newTargetList)
+  setDBMusicList(listId, newTargetList)
 }
 
 /** 服务端确认的顺序只调整已存在歌曲，保留尚未同步的本地操作。 */
@@ -592,7 +629,7 @@ export const applySourceListOrder = (order: LX.List.SourceListOrder, location: L
   writeWithSourceListSyncStates([state ? { listId, state } : undefined], () => {
     if (!unchanged) updateMusicInfoOrder(listId, musics.map((music, index) => ({ listId, musicInfoId: music.id, order: index })))
   })
-  musicLists.set(listId, musics)
+  setDBMusicList(listId, musics)
   return { musicInfos: musics, sourceSyncState: state }
 }
 
@@ -628,10 +665,11 @@ export const listDataOverwrite = (myListData: MakeOptional<LX.List.ListDataFull,
   rawPoss.clear()
   for (const list of userLists) rawPoss.set(list.id, list.position)
   musicLists.clear()
-  musicLists.set(LIST_IDS.DEFAULT, listData.defaultList)
-  musicLists.set(LIST_IDS.LOVE, listData.loveList)
-  musicLists.set(LIST_IDS.TEMP, listData.tempList)
-  for (const list of listData.userList) musicLists.set(list.id, list.list)
+  setDBMusicList(LIST_IDS.DEFAULT, listData.defaultList)
+  setDBMusicList(LIST_IDS.LOVE, listData.loveList)
+  setDBMusicList(LIST_IDS.TEMP, listData.tempList)
+  for (const list of listData.userList) setDBMusicList(list.id, list.list)
+  evictDBMusicLists()
 }
 
 /**

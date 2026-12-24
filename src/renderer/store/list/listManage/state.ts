@@ -1,6 +1,7 @@
 import { LIST_IDS } from '@common/constants'
 import { markRaw, reactive, ref } from '@common/utils/vueTools'
 
+// Map 按访问顺序保存，最近使用的歌单排在末尾。
 export const allMusicList: Map<string, LX.Music.MusicInfo[]> = markRaw(new Map())
 
 export const defaultList = markRaw<LX.List.MyDefaultListInfo>({

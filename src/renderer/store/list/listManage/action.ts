@@ -1,3 +1,4 @@
+import { evictListCache, pinListCache, touchListCache } from './cache'
 import { markRaw, markRawList, toRaw } from '@common/utils/vueTools'
 import {
   allMusicList,
@@ -20,6 +21,8 @@ export const setUserLists = (lists: LX.List.UserListInfo[]) => {
 export const setMusicList = (listId: string, musicList: LX.Music.MusicInfo[]) => {
   const list = markRawList(musicList)
   allMusicList.set(listId, list)
+  touchListCache(listId)
+  evictListCache([listId])
   return list
 }
 
@@ -33,6 +36,8 @@ const overwriteMusicList = (id: string, list: LX.Music.MusicInfo[]) => {
   } else {
     allMusicList.set(id, list)
   }
+  touchListCache(id)
+  evictListCache([id])
 }
 const removeMusicList = (id: string) => {
   allMusicList.delete(id)
@@ -144,6 +149,7 @@ export const listDataOverwrite = ({ defaultList, loveList, userList, tempList }:
   if (tempList) newIds.push(LIST_IDS.TEMP)
   void overwriteListPosition(newIds)
   void overwriteListUpdateInfo(userList.filter(list => list.source && list.sourceListId).map(list => list.id))
+  evictListCache()
   return updatedListIds
 }
 
@@ -229,6 +235,7 @@ export const listMusicAdd = (id: string, musicInfos: LX.Music.MusicInfo[], addMu
   const targetList = allMusicList.get(id)
   if (!targetList) return id == loveList.id ? [id] : []
 
+  touchListCache(id)
   const listSet = new Set<string>()
   for (const item of targetList) listSet.add(item.id)
   musicInfos = musicInfos.filter(item => {
@@ -261,6 +268,7 @@ export const listMusicRemove = (listId: string, ids: string[]): string[] => {
   let targetList = allMusicList.get(listId)
   if (!targetList) return listId == loveList.id ? [listId] : []
 
+  touchListCache(listId)
   const idsSet = new Set<string>(ids)
   const newList = targetList.filter(mInfo => !idsSet.has(mInfo.id))
   targetList.splice(0, targetList.length)
@@ -285,6 +293,7 @@ export const listMusicUpdateInfo = (musicInfos: LX.List.ListActionMusicUpdate): 
       meta: musicInfo.meta,
     })
     targetList.splice(index, 1, markRaw(info))
+    touchListCache(id)
     updateListIds.add(id)
   }
   return Array.from(updateListIds)
@@ -294,23 +303,15 @@ export const listMusicUpdatePosition = async(listId: string, position: number, i
   let targetList = allMusicList.get(listId)
   if (!targetList) return listId == loveList.id ? [listId] : []
 
-
-  // const infos = Array(ids.length)
-  // for (let i = targetList.length; i--;) {
-  //   const item = targetList[i]
-  //   const index = ids.indexOf(item.id)
-  //   if (index < 0) continue
-  //   infos.splice(index, 1, targetList.splice(i, 1)[0])
-  // }
-  // targetList.splice(Math.min(position, targetList.length - 1), 0, ...infos)
-
-  // console.time('ts')
-
-  const list = await window.lx.worker.main.createSortedList(toRaw(targetList), position, ids)
-  markRawList(list)
-  targetList.splice(0, targetList.length)
-  arrPush(targetList, list)
-
-  // console.timeEnd('ts')
-  return [listId]
+  const unpin = pinListCache(listId)
+  try {
+    const list = await window.lx.worker.main.createSortedList(toRaw(targetList), position, ids)
+    markRawList(list)
+    targetList.splice(0, targetList.length)
+    arrPush(targetList, list)
+    touchListCache(listId)
+    return [listId]
+  } finally {
+    unpin()
+  }
 }

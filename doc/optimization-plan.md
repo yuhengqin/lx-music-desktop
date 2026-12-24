@@ -435,7 +435,7 @@ interface MusicUrlCache {
 
 ### 3.1 首屏、后台资源与本地导入（12）
 
-**进行中（12a 已完成，12b 歌单 LRU 缓存待实施）**（分支 `perf/optimization-plan`）。
+**已完成（12a + 12b）**（分支 `perf/optimization-plan`）。
 
 12a 实际实施结果：
 - 首屏拆包：[router.ts](../src/renderer/router.ts) 将 7 个业务路由改为动态懒加载（保留根路径 `/` 空占位）；[components/index.js](../src/renderer/components/index.js) 将 11 个重型非首屏弹窗/浮层移出同步 `require.context` 并改为 `defineAsyncComponent`；[PlayDetail/index.vue](../src/renderer/components/layout/PlayDetail/index.vue) 将评论组件拆为异步 chunk（首次打开才加载，并通过 `commentReady` 保证首次挂载后正常触发数据请求）。
@@ -445,6 +445,12 @@ interface MusicUrlCache {
 - 本地导入：[worker/main/list.ts](../src/renderer/worker/main/list.ts) 实现默认并发 6（限 `[1, 8]`）的并发读取及 2000 条 `(path, mtimeMs, size)` LRU 元数据缓存，保持输入顺序与重复项、隔离单文件失败且不缓存失败。
   - 60 个临时 WAV 实测：冷导入 `49.82 ms` → `32.06 ms`（`-35.6%`），重复导入 `11.76 ms` → `0.19 ms`（`-98.4%`）。
 - 验收：[p2-resources-import.test.cjs](../tests/p2-resources-import.test.cjs) + `list-search.test.cjs` 13 项、`npm run test:heart` 218 项、主/渲染进程 `tsc`、`eslint` 和 `npm run build`（14.47s）通过。
+
+12b 实际实施结果：
+- 新增 [listManage/cache.ts](../src/renderer/store/list/listManage/cache.ts)，为渲染端 `allMusicList` 与数据库 Worker [dbService/modules/list/index.ts](../src/main/worker/dbService/modules/list/index.ts) 的 `musicLists` 增加默认上限 `12` 的有界 LRU 淘汰；淘汰后回读均经 IPC/SQLite 重新加载（不把未加载当作空歌单）。
+- 保护集合：渲染端始终保护 `LOVE`、`TEMP`、当前展示列表（`List/index.vue`）、`playInfo.playerListId`、`playMusicInfo.listId`、`tempPlayList` 涉及列表以及并发编辑/同步中的引用计数锁定列表；DB Worker 始终保护 `DEFAULT`、`LOVE` 与当前操作涉及列表。
+- 15 个歌单 × 5,000 首（75,000 首）实测：渲染端堆内存增量 `27.11 MB`（15 份驻留）→ `21.68 MB`（12 份封顶，`-20.0%`）。
+- 验收：[p2-list-lru-cache.test.cjs](../tests/p2-list-lru-cache.test.cjs) 及相关 DB/搜索测试 40 项、`npm run test:heart` 218 项、主/渲染进程 `tsc` 与 `eslint` 通过。
 
 | 范围 | 现状与改动 | 验收 |
 |---|---|---|

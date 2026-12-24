@@ -1,6 +1,9 @@
 import { checkUpdate, getEnvParams, getViewPrevState, sendInited } from '@renderer/utils/ipc'
 import { DEFAULT_SETTING } from '@common/constants'
 
+import { onBeforeUnmount } from '@common/utils/vueTools'
+import { registerProtectedListIdsProvider } from '@renderer/store/list/action'
+import { playInfo, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
 import { proxy, themeId } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 
@@ -19,6 +22,9 @@ import handleListAutoUpdate from './listAutoUpdate'
 
 
 export default () => {
+  registerProtectedListIdsProvider(() => [playInfo.playerListId, playMusicInfo.listId, ...tempPlayList.map(item => item.listId)])
+  onBeforeUnmount(() => { registerProtectedListIdsProvider(null) })
+
   // apiSource.value = appSetting['common.apiSource']
   proxy.enable = appSetting['network.proxy.enable']
   proxy.host = appSetting['network.proxy.host']

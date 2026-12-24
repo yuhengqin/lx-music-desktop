@@ -17,10 +17,20 @@ import {
   setUserLists,
   listMusicClear,
 } from './action'
+import { pinListCache, touchListCache } from './cache'
 import { allMusicList } from './state'
 import { createCacheWrites } from '../cacheWrites'
 
 const writes = createCacheWrites()
+
+const withPinnedLists = async<T>(ids: string[], write: () => Promise<T>) => {
+  const releases = ids.map(pinListCache)
+  try {
+    return await write()
+  } finally {
+    for (const release of releases) release()
+  }
+}
 
 /**
  * 获取用户列表
@@ -71,7 +81,10 @@ export const updateUserListPosition = async(data: LX.List.ListActionUpdatePositi
  */
 export const getListMusics = async(listId: string | null): Promise<LX.Music.MusicInfo[]> => {
   if (!listId) return []
-  if (allMusicList.has(listId)) return allMusicList.get(listId)!
+  if (allMusicList.has(listId)) {
+    touchListCache(listId)
+    return allMusicList.get(listId)!
+  }
   const list = await rendererInvoke<string, LX.Music.MusicInfo[]>(PLAYER_EVENT_NAME.list_music_get, listId)
   // 读取期间可能已收到覆盖通知或另一份读取结果，不能替换正在使用的数组。
   return allMusicList.get(listId) ?? setMusicList(listId, list)
@@ -82,7 +95,7 @@ export const getListMusics = async(listId: string | null): Promise<LX.Music.Musi
  * @param data
  */
 export const addListMusics = async(data: LX.List.ListActionMusicAdd) => {
-  await writes.invoke(PLAYER_EVENT_NAME.list_music_add, data)
+  return withPinnedLists([data.id], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_add, data))
 }
 
 /**
@@ -90,7 +103,7 @@ export const addListMusics = async(data: LX.List.ListActionMusicAdd) => {
  * @param data
  */
 export const moveListMusics = async(data: LX.List.ListActionMusicMove) => {
-  await rendererInvoke<LX.List.ListActionMusicMove>(PLAYER_EVENT_NAME.list_music_move, data)
+  return withPinnedLists([data.fromId, data.toId], async() => rendererInvoke<LX.List.ListActionMusicMove>(PLAYER_EVENT_NAME.list_music_move, data))
 }
 
 /**
@@ -98,7 +111,7 @@ export const moveListMusics = async(data: LX.List.ListActionMusicMove) => {
  * @param data
  */
 export const removeListMusics = async(data: LX.List.ListActionMusicRemove) => {
-  await writes.invoke(PLAYER_EVENT_NAME.list_music_remove, data)
+  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_remove, data))
 }
 
 /**
@@ -114,7 +127,7 @@ export const updateListMusics = async(data: LX.List.ListActionMusicUpdate) => {
  * @param data
  */
 export const updateListMusicsPosition = async(data: LX.List.ListActionMusicUpdatePosition) => {
-  await writes.invoke(PLAYER_EVENT_NAME.list_music_update_position, data)
+  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_update_position, data))
 }
 
 /**
@@ -122,15 +135,15 @@ export const updateListMusicsPosition = async(data: LX.List.ListActionMusicUpdat
  * @param data
  */
 export const overwriteListMusics = async(data: LX.List.ListActionMusicOverwrite, onApplied?: () => void) => {
-  await writes.invoke(PLAYER_EVENT_NAME.list_music_overwrite, data, onApplied)
+  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_overwrite, data, onApplied))
 }
 
 export const updateSourceListMusics = async(data: LX.List.SourceListUpdate) => {
-  return rendererInvoke<LX.List.SourceListUpdate, number>(PLAYER_EVENT_NAME.list_source_update, data)
+  return withPinnedLists([data.listId], async() => rendererInvoke<LX.List.SourceListUpdate, number>(PLAYER_EVENT_NAME.list_source_update, data))
 }
 
 export const uncollectSourceList = async(data: LX.List.SourceListUncollect) => {
-  return rendererInvoke<LX.List.SourceListUncollect, boolean>(PLAYER_EVENT_NAME.list_source_uncollect, data)
+  return withPinnedLists([data.listId], async() => rendererInvoke<LX.List.SourceListUncollect, boolean>(PLAYER_EVENT_NAME.list_source_uncollect, data))
 }
 
 export const getSourceListData = async(listId: string) => {
