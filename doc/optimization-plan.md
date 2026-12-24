@@ -1,6 +1,6 @@
 # LX Music Desktop 技术架构与性能优化方案
 
-**待实施** · 基于个人定制版 `v0.0.11` 及后续提交 `577cd4ee` · 数据库版本 `4`
+**已完成（P0–P2 全部 13 项，分支 `perf/optimization-plan`）** · 基于个人定制版 `v0.0.11`（`package.json` 版本未修改）及后续提交 `577cd4ee` · 数据库版本 `4` → `6`
 
 保留 Electron、Vue 3、TypeScript 和 SQLite，沿用现有产品定位、界面风格与操作习惯。方案分 **3 个阶段、13 项任务**，优先保证播放正确、数据可恢复，再根据测量结果决定性能改造的范围。
 
@@ -492,12 +492,18 @@ interface MusicUrlCache {
 
 ### 3.3 工程效率与持续集成（13）
 
-**进行中（13c Webpack 持久化缓存已完成，13d 统一脚本与 CI 待实施）**（分支 `perf/optimization-plan`）。
+**已完成（13c + 13d）**（分支 `perf/optimization-plan`）。
 
 13c 实际实施结果：
 - 在 [build-config/utils.js](../build-config/utils.js) 新增 `createFilesystemCache(targetName, mode, extraDeps)`，为 `main`、`renderer`、`renderer-lyric`、`renderer-scripts` 四套目标的 `dev`/`prod` 配置分别启用文件系统缓存，按 `<target>-<mode>` 隔离，并通过 `buildDependencies.config` 跟踪共享与目标配置文件。
 - [build-config/pack.js](../build-config/pack.js) 改为 `compiler.run(...)` 完成后先调用 `compiler.close(...)` 再结束 worker，确保并行构建在退出前完整落盘缓存。
 - 实测：冷构建 `15.33s` → 热构建 `1.74s`（`-88.6%`，`8.8x` 加速）；修改共享配置 `webpack-build-config.js` 后缓存正确失效重编（`15.67s`），还原后恢复热构建（`1.77s`）。四个独立缓存目录（`main-production`、`renderer-production`、`renderer-lyric-production`、`renderer-scripts-production`）互不覆盖。
+
+13d 实际实施结果：
+- 在 [package.json](../package.json) 保留全部既有脚本与版本 `0.0.11`，新增 `typecheck`、`test`、`test:electron`、`test:perf` 四个统一入口，并新增 [run-electron-tests.cjs](../tests/run-electron-tests.cjs) 与 [run-perf-benchmarks.cjs](../tests/run-perf-benchmarks.cjs)。
+- 更新 [.github/workflows/build-test.yml](../.github/workflows/build-test.yml)：PR 触发范围扩展为 `dev` 和 `master`，依次执行 `npm ci`、`npm run lint`、`npm run typecheck`、`npm test` 和 `npm run build`。
+- 适配 [needle-url.test.cjs](../tests/needle-url.test.cjs)：`renderer-scripts` 用例经本地测试代理请求公网目标以保留 URL 编码/鉴权/零 `url.parse` 验证，同时断言直连 `127.0.0.1` 被 Task 13a 拦截、非法 URL 被拒绝。
+- 最终全量验收（macOS）：`npm run lint` 通过、`npm run typecheck`（三端）通过、`npm test` **503/503** 通过、`npm run build` 热构建通过、`npm run test:perf` 通过、`npm run test:electron` **5/5 套件全部通过**（`heart-mode`、`search-songs`、`toolbar-navigation`、`source-list-device-sync`、`lyric-window-isolation`）。
 
 1. **Webpack 持久化缓存。** [生产构建](../build-config/pack.js)并行运行四套配置。分别为 [main](../build-config/main/webpack.config.base.js)、[renderer](../build-config/renderer/webpack.config.base.js)、[renderer-lyric](../build-config/renderer-lyric/webpack.config.base.js) 和 [renderer-scripts](../build-config/renderer-scripts/webpack.config.base.js) 启用文件系统缓存，以编译目标和开发或生产模式区分 `cache.name`。通过 [`cache.buildDependencies.config`](https://webpack.js.org/configuration/cache/#cachebuilddependencies) 跟踪实际配置入口、基础配置和共享构建工具。验证并行构建不互相覆盖，修改配置能使对应缓存失效，比较冷构建与二次构建耗时。
 2. **TypeScript 随改随迁。** 新增或修改核心业务时补齐类型，减少 `any`，保留现有框架版本，提供独立的类型检查入口。
