@@ -79,6 +79,8 @@ export const isVirtualPlay = (info: Pick<LX.Player.PlayMusicInfo, 'isTempPlay' |
 
 export const attempts = { current: 0, played: -1 }
 
+export const MAX_FAULT_REFRESHES = 2
+
 // stalledAt 只用于判断原连接是否恢复，restorePlayTime 留给替换后的资源。
 export const recovery = {
   paused: false,
@@ -97,10 +99,11 @@ export const clearRecoveryTimer = () => {
 export const scheduleRecovery = (delay: number, run: () => void) => {
   clearRecoveryTimer()
   const attempt = attempts.current
-  const timer = recoveryTimer = setTimeout(() => {
+  const timer = setTimeout(() => {
     if (timer !== recoveryTimer) return
     recoveryTimer = null
     if (attempt !== attempts.current || recovery.paused || window.lx.isPlayedStop) return
     run()
   }, delay)
+  recoveryTimer = timer
 }

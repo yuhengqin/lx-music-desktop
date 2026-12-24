@@ -1,7 +1,7 @@
 import { watch } from '@common/utils/vueTools'
 import { playProgress, savePlayProgress } from '@renderer/store/player/playProgress'
 import { getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
-import { attempts, clearRecoveryTimer, recovery, scheduleRecovery, isVirtualPlay, isPlay, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
+import { attempts, clearRecoveryTimer, MAX_FAULT_REFRESHES, recovery, scheduleRecovery, isVirtualPlay, isPlay, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
   getList,
   clearPlayedList,
@@ -26,40 +26,37 @@ import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { allowed, cancelPreparation, exitHeart, replenish } from './heartMode'
 import { peekNext, consumeNext, failed, previous, type Selection, type Track } from './heartQueue'
 
+const URL_TIMEOUT = 100000
 let gettingUrlId = ''
 const createGettingUrlId = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem) => {
   const tInfo = 'progress' in musicInfo ? musicInfo.metadata.musicInfo.meta.toggleMusicInfo : musicInfo.meta.toggleMusicInfo
   return `${musicInfo.id}_${tInfo?.id ?? ''}`
 }
+
 /**
  * 检查音乐信息是否已更改
  */
 const diffCurrentMusicInfo = (curMusicInfo: LX.Music.MusicInfo | LX.Download.ListItem): boolean => {
-  // return curMusicInfo !== playMusicInfo.musicInfo || isPlay.value
-  return gettingUrlId != createGettingUrlId(curMusicInfo) || curMusicInfo.id != playMusicInfo.musicInfo?.id || isPlay.value
+  return gettingUrlId != createGettingUrlId(curMusicInfo) || curMusicInfo.id != playMusicInfo.musicInfo?.id
 }
 
-const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false): Promise<string | null> => {
-  const attempt = attempts.current
-  const isCurrent = () => attempt === attempts.current && !recovery.paused && !window.lx.isPlayedStop && !diffCurrentMusicInfo(musicInfo)
-  setAllStatus(window.i18n.t('player__getting_url'))
-  let toggleMusicInfo = ('progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo).meta.toggleMusicInfo
-
-  return (toggleMusicInfo ? getMusicUrl({
-    musicInfo: toggleMusicInfo,
+const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh: boolean, isCurrent: () => boolean) => {
+  const toggleMusicInfo = ('progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo).meta.toggleMusicInfo
+  if (toggleMusicInfo) {
+    try {
+      return await getMusicUrl({ musicInfo: toggleMusicInfo, isRefresh, allowToggleSource: false })
+    } catch {
+      // 指定来源不可用时，沿用原曲的换源规则。
+      if (!isCurrent()) return null
+    }
+  }
+  return getMusicUrl({
+    musicInfo,
     isRefresh,
-    allowToggleSource: false,
-  }) : Promise.reject(new Error('not found'))).catch(async() => {
-    if (!isCurrent()) return null
-    return getMusicUrl({
-      musicInfo,
-      isRefresh,
-      onToggleSource(mInfo) {
-        if (!isCurrent()) return
-        setAllStatus(window.i18n.t('toggle_source_try'))
-      },
-    })
-  }).then(url => isCurrent() ? url : null)
+    onToggleSource() {
+      if (isCurrent()) setAllStatus(window.i18n.t('toggle_source_try'))
+    },
+  })
 }
 
 export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false) => {
@@ -75,14 +72,16 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   if (pending && playMusicInfo.playSource === 'heart') pending.attempt = attempt
   gettingUrlId = createGettingUrlId(musicInfo)
   const isCurrent = () => attempt === attempts.current && !recovery.paused && !window.lx.isPlayedStop
+  const isFetching = () => isCurrent() && !diffCurrentMusicInfo(musicInfo)
   const handleFailure = () => {
     gettingUrlId = ''
     window.app_event.error()
     window.app_event.playerError(undefined, attempt)
   }
-  if (appSetting['player.autoSkipOnError']) scheduleRecovery(100000, handleFailure)
-  void getMusicPlayUrl(musicInfo, isRefresh).then((url) => {
-    if (!isCurrent() || !gettingUrlId) return
+  setAllStatus(window.i18n.t('player__getting_url'))
+  if (appSetting['player.autoSkipOnError']) scheduleRecovery(URL_TIMEOUT, handleFailure)
+  void getMusicPlayUrl(musicInfo, isRefresh, isFetching).then((url) => {
+    if (!isFetching()) return
     gettingUrlId = ''
     clearRecoveryTimer()
     if (!url) return
@@ -93,18 +92,18 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
       window.app_event.error()
     })
   }).catch((err: any) => {
-    if (!isCurrent() || !gettingUrlId) return
+    if (!isFetching()) return
     clearRecoveryTimer()
     gettingUrlId = ''
     if (err.message == requestMsg.cancelRequest) return
-    if (err.message == requestMsg.tooManyRequests) {
+    if (err.message == requestMsg.tooManyRequests && recovery.refreshes < MAX_FAULT_REFRESHES) {
       const time = getRandom(2, 6)
       setAllStatus(window.i18n.t('player__getting_url_delay_retry', { time }))
       scheduleRecovery(time * 1000, handleFailure)
       return
     }
-    setAllStatus(session.value && err.message === 'source init failed' ? window.i18n.t('heart_noSource') : err.message)
     handleFailure()
+    if (isCurrent()) setAllStatus(session.value && err.message === 'source init failed' ? window.i18n.t('heart_noSource') : err.message)
   })
 }
 
@@ -344,15 +343,15 @@ export const play = () => {
   if (playMusicInfo.musicInfo == null) return
   recovery.paused = false
   if (isEmpty()) {
-    if (createGettingUrlId(playMusicInfo.musicInfo) != gettingUrlId) setMusicUrl(playMusicInfo.musicInfo)
+    if (createGettingUrlId(playMusicInfo.musicInfo) != gettingUrlId) {
+      recovery.refreshes = 0
+      setMusicUrl(playMusicInfo.musicInfo)
+    }
     return
   }
   setPlay()
 }
 
-/**
- * 暂停播放
- */
 const cancelRecovery = () => {
   recovery.paused = true
   recovery.stalledAt = null
@@ -363,6 +362,9 @@ const cancelRecovery = () => {
   setAllStatus('')
 }
 
+/**
+ * 暂停播放
+ */
 export const pause = () => {
   cancelRecovery()
   setPause()

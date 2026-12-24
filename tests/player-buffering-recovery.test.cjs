@@ -111,11 +111,18 @@ const start = async(position = 60, mode = 'list') => {
   fire('Timeupdate')
   seeks.length = 0
 }
+// Node 的 tick 先移动时钟，再执行到期回调。按各阶段的边界推进嵌套定时器。
+const tickBuffering = (t, elapsed) => {
+  let previous = 0
+  for (const deadline of [1000, 5000, 10000]) {
+    t.mock.timers.tick(Math.min(elapsed, deadline) - previous)
+    if (elapsed <= deadline) break
+    previous = deadline
+  }
+}
 const stall = async t => {
   fire('Waiting')
-  t.mock.timers.tick(1000)
-  t.mock.timers.tick(4000)
-  t.mock.timers.tick(5000)
+  tickBuffering(t, 10000)
   await flush()
 }
 
@@ -170,12 +177,11 @@ for (const [delay, event] of [[500, 'Playing'], [3200, 'Playing'], [2000, 'Timeu
   test(delay + 'ms 后原连接恢复，无额外定位 ' + event, async t => {
     await start()
     fire('Waiting')
-    if (delay >= 1000) t.mock.timers.tick(1000)
-    if (delay >= 5000) t.mock.timers.tick(4000)
-    t.mock.timers.tick(delay % 1000 + (delay >= 5000 ? 4000 : delay >= 1000 ? Math.floor(delay / 1000) * 1000 - 1000 : 0))
+    tickBuffering(t, delay)
     time++
     if (event) fire(event)
     else t.mock.timers.tick(100)
+    assert.equal(isPlay.value, true)
     assert.equal(status.value, '')
     t.mock.timers.tick(120000)
     assert.deepEqual(seeks, [])
@@ -187,8 +193,7 @@ for (const [delay, event] of [[500, 'Playing'], [3200, 'Playing'], [2000, 'Timeu
 test('缓冲中多次拖动和重复 waiting 以最新位置为准', async t => {
   await start()
   fire('Waiting')
-  t.mock.timers.tick(1000)
-  t.mock.timers.tick(500)
+  tickBuffering(t, 1500)
   bus.setProgress(95)
   bus.setProgress(32)
   fire('Timeupdate')
@@ -198,6 +203,12 @@ test('缓冲中多次拖动和重复 waiting 以最新位置为准', async t => 
   await flush()
   fire('Playing')
   assert.deepEqual(seeks, [95, 32, 32])
+  fire('Waiting')
+  bus.setProgress(0)
+  fire('Playing')
+  t.mock.timers.tick(10000)
+  assert.deepEqual(seeks, [95, 32, 32, 0])
+  assert.equal(refreshes, 1)
 })
 
 for (const auto of [true, false]) {
@@ -234,9 +245,7 @@ test('加载超时、断流、媒体错误共用预算，waiting 替换加载计
   t.mock.timers.tick(24000)
   fire('Waiting')
   fire('Loadstart')
-  t.mock.timers.tick(1000)
-  t.mock.timers.tick(4000)
-  t.mock.timers.tick(4999)
+  tickBuffering(t, 9999)
   await flush()
   assert.equal(refreshes, 1)
   t.mock.timers.tick(1)
@@ -308,6 +317,40 @@ for (const action of ['stop', 'clearPlayQueue', 'playList']) {
     }
   })
 }
+
+test('暂停取消在途取源，迟到的地址不能覆盖用户重新播放的资源', async t => {
+  await start()
+  const pending = Promise.withResolvers()
+  const getUrl = t.mock.method(music, 'getMusicUrl', async() => pending.promise)
+  const load = t.mock.method(media, 'setResource')
+  await stall(t)
+  assert.equal(getUrl.mock.callCount(), 1)
+  player.pause()
+  getUrl.mock.restore()
+  player.play()
+  await flush()
+  pending.resolve('stale')
+  await flush()
+  assert.equal(load.mock.callCount(), 1)
+  assert.equal(load.mock.calls[0].arguments[0], 'memory')
+  fire('Playing')
+  assert.deepEqual(seeks, [60])
+  assert.equal(starts, 1)
+})
+
+test('最终等待期间主动暂停，旧资源与跳过计时器均失效', async t => {
+  await start()
+  for (let i = 0; i < 3; i++) {
+    fire('Error')
+    await flush()
+  }
+  assert.equal(refreshes, 2)
+  assert.equal(status.value, 'player__error')
+  t.mock.timers.tick(4999)
+  player.pause()
+  t.mock.timers.tick(120000)
+  assert.deepEqual(skips, [])
+})
 
 test('同曲刷新换源只记一次起播，实际进展后下一次故障有独立预算', async t => {
   await start()
