@@ -1,12 +1,12 @@
 import { getDB } from '../../db'
+import { prepareStatement } from '../../statementCache'
 
 /**
  * 创建下载列表查询语句
  * @returns 查询语句
  */
 export const createQueryStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`
+  return prepareStatement<[]>(getDB(), `
     SELECT "id", "isComplate", "status", "statusText", "progress_downloaded", "progress_total", "url", "quality", "ext", "fileName", "filePath", "musicInfo", "position"
     FROM download_list
     ORDER BY "position" ASC
@@ -18,8 +18,7 @@ export const createQueryStatement = () => {
  * @returns 插入语句
  */
 export const createInsertStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.DownloadMusicInfo]>(`
+  return prepareStatement<[LX.DBService.DownloadMusicInfo]>(getDB(), `
     INSERT INTO "main"."download_list" ("id", "isComplate", "status", "statusText", "progress_downloaded", "progress_total", "url", "quality", "ext", "fileName", "filePath", "musicInfo", "position")
     VALUES (@id, @isComplate, @status, @statusText, @progress_downloaded, @progress_total, @url, @quality, @ext, @fileName, @filePath, @musicInfo, @position)`)
 }
@@ -29,8 +28,7 @@ export const createInsertStatement = () => {
  * @returns 清空语句
  */
 export const createClearStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`
+  return prepareStatement<[]>(getDB(), `
     DELETE FROM "main"."download_list"
   `)
 }
@@ -40,8 +38,7 @@ export const createClearStatement = () => {
  * @returns 删除语句
  */
 export const createDeleteStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     DELETE FROM "main"."download_list"
     WHERE "id"=?
   `)
@@ -52,8 +49,7 @@ export const createDeleteStatement = () => {
  * @returns 更新语句
  */
 export const createUpdateStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.DownloadMusicInfo]>(`
+  return prepareStatement<[LX.DBService.DownloadMusicInfo]>(getDB(), `
     UPDATE "main"."download_list"
     SET "isComplate"=@isComplate, "status"=@status, "statusText"=@statusText, "progress_downloaded"=@progress_downloaded, "progress_total"=@progress_total, "url"=@url, "filePath"=@filePath
     WHERE "id"=@id`)
@@ -64,8 +60,7 @@ export const createUpdateStatement = () => {
  * @returns 更新语句
  */
 export const createUpdatePositionStatement = () => {
-  const db = getDB()
-  return db.prepare<[{ id: string, position: number }]>(`
+  return prepareStatement<[{ id: string, position: number }]>(getDB(), `
     UPDATE "main"."download_list"
     SET "position"=@position
     WHERE "id"=@id`)

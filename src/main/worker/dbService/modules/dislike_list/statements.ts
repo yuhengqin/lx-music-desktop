@@ -1,12 +1,12 @@
 import { getDB } from '../../db'
+import { prepareStatement } from '../../statementCache'
 
 /**
  * 创建不喜欢列表查询语句
  * @returns 查询语句
  */
 export const createQueryStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`
+  return prepareStatement<[]>(getDB(), `
     SELECT "content"
     FROM dislike_list
     WHERE "type"='music'
@@ -18,8 +18,7 @@ export const createQueryStatement = () => {
  * @returns 插入语句
  */
 export const createInsertStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.DislikeInfo]>(`
+  return prepareStatement<[LX.DBService.DislikeInfo]>(getDB(), `
     INSERT INTO "main"."dislike_list" ("type", "content")
     VALUES ('music', @content)`)
 }
@@ -29,8 +28,7 @@ export const createInsertStatement = () => {
  * @returns 清空语句
  */
 export const createClearStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`
+  return prepareStatement<[]>(getDB(), `
     DELETE FROM "main"."dislike_list"
   `)
 }

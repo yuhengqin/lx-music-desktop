@@ -226,7 +226,15 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 ### 2.1 预编译语句复用与 SQLite 参数评估（06）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 [播放地址查询](../src/main/worker/dbService/modules/music_url/statements.ts)等路径会反复执行 `db.prepare()`。优先测量高频查询的编译次数和总耗时。对有收益的固定 SQL 按数据库连接复用 Prepared Statement，关闭或重建连接时释放缓存。通过不同库交替初始化验证不会跨连接复用。
+
+实际实施与实测结果：
+- 新增 [statementCache.ts](../src/main/worker/dbService/statementCache.ts) 按 `(dbConnection, sql)` 在 `WeakMap<Database, Map<string, Statement>>` 中缓存预编译语句，并在 [db.ts](../src/main/worker/dbService/db.ts) 关闭/重建/退出时显式清理；全部 7 个模块（`music_url`、`lyric`、`list`、`download`、`dislike_list`、`music_other_source`、`recentPlay`）已接入，兼容仅 stub `getDB()` 的测试桩。
+- 10,000 次 `music_url` 查询（内存库基准）：总耗时 `54.85 ms → 5.01 ms`（-90.9%），P50 `3.79 µs → 0.42 µs`，P95 `12.63 µs → 0.54 µs`。磁盘 WAL 库 `url10k`：`46.65 / 48.84 ms → 10.26 / 10.31 ms`；`lyric10k`：`61.71 / 74.09 ms → 38.36 / 38.86 ms`；`list200`（每页 500 行）：`48.31 / 49.84 ms → 49.34 / 49.57 ms`（行反序列化主导）。
+- 默认 PRAGMA 实测：`journal_mode=wal`、`synchronous=1`、`busy_timeout=5000`、`temp_store=0`、`cache_size=-16000`。对比实验（`list200` P50/P95，写入 3 万行，RSS）：默认 `49.88 / 50.39 ms`、`58.8 ms`、`79.5 MB`；`temp_store=MEMORY` 为 `50.55 / 51.12 ms`、`56.2 ms`、`88.5 MB`；`cache_size=-32000` 为 `49.49 / 50.60 ms`、`56.6 ms`、`88.6 MB`；`temp_store=MEMORY + cache_size=-64000` 为 `50.61 / 51.47 ms`、`56.4 ms`、`88.6 MB`。无明确收益且多占约 9 MB RSS，保留默认参数。
+- 验收：[db-statement-cache.test.cjs](../tests/db-statement-cache.test.cjs) 及全部数据库测试共 44 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 [数据库初始化](../src/main/worker/dbService/db.ts)显式启用了 WAL。当前安装的 `better-sqlite3` 默认配置已包含 WAL 下的 `synchronous=NORMAL`、5,000 ms 超时和 `cache_size=-16000`。先在实际打包版本的临时库读取 `journal_mode`、`synchronous`、`busy_timeout`、`temp_store` 和 `cache_size`，再决定是否调整。
 

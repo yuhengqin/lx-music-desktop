@@ -1,4 +1,5 @@
 import { getDB } from '../../db'
+import { prepareStatement } from '../../statementCache'
 
 const RAW_LYRIC = 'raw'
 const EDITED_LYRIC = 'edited'
@@ -8,8 +9,7 @@ const EDITED_LYRIC = 'edited'
  * @returns 查询语句
  */
 export const createLyricQueryStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     SELECT "type", "text", "source"
     FROM "main"."lyric"
     WHERE "id"=?
@@ -22,8 +22,7 @@ export const createLyricQueryStatement = () => {
  * @returns 查询语句
  */
 export const createRawLyricQueryStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     SELECT "type", "text"
     FROM "main"."lyric"
     WHERE "id"=? AND "source"='${RAW_LYRIC}'
@@ -36,8 +35,7 @@ export const createRawLyricQueryStatement = () => {
  * @returns 插入语句
  */
 export const createRawLyricInsertStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.Lyricnfo]>(`
+  return prepareStatement<[LX.DBService.Lyricnfo]>(getDB(), `
     INSERT INTO "main"."lyric" ("id", "type", "text", "source")
     VALUES (@id, @type, @text, '${RAW_LYRIC}')`)
 }
@@ -47,8 +45,7 @@ export const createRawLyricInsertStatement = () => {
  * @returns 清空语句
  */
 export const createRawLyricClearStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`
+  return prepareStatement<[]>(getDB(), `
     DELETE FROM "main"."lyric"
     WHERE "source"='${RAW_LYRIC}'
   `)
@@ -59,8 +56,7 @@ export const createRawLyricClearStatement = () => {
  * @returns 删除语句
  */
 export const createRawLyricDeleteStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     DELETE FROM "main"."lyric"
     WHERE "id"=? AND "source"='${RAW_LYRIC}'
   `)
@@ -71,8 +67,7 @@ export const createRawLyricDeleteStatement = () => {
  * @returns 删除语句
  */
 export const createRawLyricDeleteByTypeStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.Lyricnfo]>(`
+  return prepareStatement<[LX.DBService.Lyricnfo]>(getDB(), `
     DELETE FROM "main"."lyric"
     WHERE "id"=@id AND "source"='${RAW_LYRIC}' AND "type"=@type`)
 }
@@ -83,8 +78,7 @@ export const createRawLyricDeleteByTypeStatement = () => {
  * @returns 统计语句
  */
 export const createRawLyricCountStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`SELECT COUNT(*) as count FROM "main"."lyric" WHERE "source"='${RAW_LYRIC}'`)
+  return prepareStatement<[]>(getDB(), `SELECT COUNT(*) as count FROM "main"."lyric" WHERE "source"='${RAW_LYRIC}'`)
 }
 
 
@@ -93,8 +87,7 @@ export const createRawLyricCountStatement = () => {
  * @returns 查询语句
  */
 export const createEditedLyricQueryStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     SELECT "type", "text"
     FROM "main"."lyric"
     WHERE "id"=? AND "source"='${EDITED_LYRIC}'
@@ -107,8 +100,7 @@ export const createEditedLyricQueryStatement = () => {
  * @returns 插入语句
  */
 export const createEditedLyricInsertStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.Lyricnfo]>(`
+  return prepareStatement<[LX.DBService.Lyricnfo]>(getDB(), `
     INSERT INTO "main"."lyric" ("id", "type", "text", "source")
     VALUES (@id, @type, @text, '${EDITED_LYRIC}')`)
 }
@@ -118,8 +110,7 @@ export const createEditedLyricInsertStatement = () => {
  * @returns 清空语句
  */
 export const createEditedLyricClearStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`
+  return prepareStatement<[]>(getDB(), `
     DELETE FROM "main"."lyric"
     WHERE "source"='${EDITED_LYRIC}'
   `)
@@ -130,8 +121,7 @@ export const createEditedLyricClearStatement = () => {
  * @returns 删除语句
  */
 export const createEditedLyricDeleteStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     DELETE FROM "main"."lyric"
     WHERE "id"=? AND "source"='${EDITED_LYRIC}'
   `)
@@ -142,8 +132,7 @@ export const createEditedLyricDeleteStatement = () => {
  * @returns 删除语句
  */
 export const createEditedLyricDeleteByTypeStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.Lyricnfo]>(`
+  return prepareStatement<[LX.DBService.Lyricnfo]>(getDB(), `
     DELETE FROM "main"."lyric"
     WHERE "id"=@id AND "source"='${EDITED_LYRIC}' AND "type"=@type`)
 }
@@ -153,6 +142,5 @@ export const createEditedLyricDeleteByTypeStatement = () => {
  * @returns 统计语句
  */
 export const createEditedLyricCountStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`SELECT COUNT(*) as count FROM "main"."lyric" WHERE "source"='${EDITED_LYRIC}'`)
+  return prepareStatement<[]>(getDB(), `SELECT COUNT(*) as count FROM "main"."lyric" WHERE "source"='${EDITED_LYRIC}'`)
 }

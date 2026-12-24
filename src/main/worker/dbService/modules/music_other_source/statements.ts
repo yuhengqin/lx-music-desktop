@@ -1,4 +1,5 @@
 import { getDB } from '../../db'
+import { prepareStatement } from '../../statementCache'
 
 
 /**
@@ -6,8 +7,7 @@ import { getDB } from '../../db'
  * @returns 查询语句
  */
 export const createMusicInfoQueryStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     SELECT "id", "name", "singer", "source", "meta"
     FROM "main"."music_info_other_source"
     WHERE source_id=?
@@ -20,8 +20,7 @@ export const createMusicInfoQueryStatement = () => {
  * @returns 插入语句
  */
 export const createMusicInfoInsertStatement = () => {
-  const db = getDB()
-  return db.prepare<[LX.DBService.MusicInfoOtherSource]>(`
+  return prepareStatement<[LX.DBService.MusicInfoOtherSource]>(getDB(), `
     INSERT INTO "main"."music_info_other_source" ("id", "name", "singer", "source", "meta", "source_id", "order")
     VALUES (@id, @name, @singer, @source, @meta, @source_id, @order)
   `)
@@ -32,8 +31,7 @@ export const createMusicInfoInsertStatement = () => {
  * @returns 清空语句
  */
 export const createMusicInfoClearStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>(`
+  return prepareStatement<[]>(getDB(), `
     DELETE FROM "main"."music_info_other_source"
   `)
 }
@@ -43,8 +41,7 @@ export const createMusicInfoClearStatement = () => {
  * @returns 删除语句
  */
 export const createMusicInfoDeleteStatement = () => {
-  const db = getDB()
-  return db.prepare<[string]>(`
+  return prepareStatement<[string]>(getDB(), `
     DELETE FROM "main"."music_info_other_source"
     WHERE "source_id"=?
   `)
@@ -55,6 +52,5 @@ export const createMusicInfoDeleteStatement = () => {
  * @returns 统计语句
  */
 export const createCountStatement = () => {
-  const db = getDB()
-  return db.prepare<[]>('SELECT COUNT(*) as count FROM "main"."music_info_other_source"')
+  return prepareStatement<[]>(getDB(), 'SELECT COUNT(*) as count FROM "main"."music_info_other_source"')
 }

@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { existsSync } from 'fs'
 import path from 'path'
+import { clearStatementCache } from './statementCache'
 import tables, { DB_VERSION } from './tables'
 import verifyDB from './verifyDB'
 import migrateData, { getDBVersion } from './migrate'
@@ -37,10 +38,18 @@ const backupBeforeMigration = (db: Database.Database, databasePath: string, vers
   }
 }
 
+export const close = () => {
+  clearStatementCache(db)
+  if (db?.open) db.close()
+}
+
+process.once('exit', close)
+
 // 打开、初始化数据库
 export const init = (lxDataPath: string): boolean | null => {
   const databasePath = path.join(lxDataPath, 'lx.data.db')
   const dbFileExists = existsSync(databasePath)
+  close()
   db = new Database(databasePath, { fileMustExist: dbFileExists, nativeBinding })
   try {
     if (!dbFileExists) initTables(db)
@@ -55,19 +64,18 @@ export const init = (lxDataPath: string): boolean | null => {
     // https://www.sqlite.org/pragma.html#pragma_optimize
     if (dbFileExists) db.exec('PRAGMA optimize;')
     if (!verifyDB(db)) {
-      db.close()
+      close()
       return null
     }
     deduplicateLyrics(db)
   } catch (error) {
-    db.close()
+    close()
     throw error
   }
 
   // https://www.sqlite.org/lang_vacuum.html
   // db.exec('VACUUM "main"')
 
-  process.on('exit', () => db.close())
   console.log('db inited')
   // require('./test')
   return dbFileExists

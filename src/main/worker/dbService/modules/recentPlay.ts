@@ -1,4 +1,5 @@
 import { getDB } from '../db'
+import { prepareStatement } from '../statementCache'
 
 const limit = 300
 
@@ -11,14 +12,15 @@ export const recordRecentPlay = ({ musicInfo, playedAt, downloadId }: LX.Player.
   const db = getDB()
   db.transaction(() => {
     // 重播分配新序号。同毫秒内的切歌也按实际写入顺序排列，旧选区不能删掉新记录。
-    db.prepare('INSERT OR REPLACE INTO recent_play (musicId, playedAt, musicInfo, downloadId) VALUES (?, ?, ?, ?)')
+    prepareStatement(db, 'INSERT OR REPLACE INTO recent_play (musicId, playedAt, musicInfo, downloadId) VALUES (?, ?, ?, ?)')
       .run(musicInfo.id, playedAt, JSON.stringify(musicInfo), downloadId ?? null)
-    db.prepare('DELETE FROM recent_play WHERE sequence IN (SELECT sequence FROM recent_play ORDER BY sequence DESC LIMIT -1 OFFSET ?)').run(limit)
+    prepareStatement(db, 'DELETE FROM recent_play WHERE sequence IN (SELECT sequence FROM recent_play ORDER BY sequence DESC LIMIT -1 OFFSET ?)').run(limit)
   })()
 }
 
 export const getRecentPlays = (): LX.Player.RecentPlay[] => {
-  const rows = getDB().prepare<[], { sequence: number, playedAt: number, musicInfo: string, downloadId: string | null }>(
+  const rows = prepareStatement<[], { sequence: number, playedAt: number, musicInfo: string, downloadId: string | null }>(
+    getDB(),
     'SELECT sequence, playedAt, musicInfo, downloadId FROM recent_play ORDER BY sequence DESC',
   ).all()
   return rows.map(({ sequence, playedAt, musicInfo, downloadId }) => ({
@@ -29,7 +31,7 @@ export const getRecentPlays = (): LX.Player.RecentPlay[] => {
 export const removeRecentPlays = (sequences: number[]) => {
   if (!Array.isArray(sequences) || sequences.length > limit || !sequences.every(Number.isSafeInteger)) throw new Error('Invalid recent play selection')
   const db = getDB()
-  const remove = db.prepare('DELETE FROM recent_play WHERE sequence = ?')
+  const remove = prepareStatement(db, 'DELETE FROM recent_play WHERE sequence = ?')
   db.transaction(() => {
     for (const sequence of sequences) remove.run(sequence)
   })()
