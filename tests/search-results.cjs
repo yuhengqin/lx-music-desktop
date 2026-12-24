@@ -71,6 +71,7 @@ exports.setup = dir => {
   const fallbackKey = '31_' + '1'.repeat(32) + '_128k'
   const primaryKey = 'kw_1_128k'
   const standardRequests = []
+  const cacheKeys = new Map()
   const preview = key => {
     const url = pathToFileURL(file)
     url.searchParams.set('track', key)
@@ -95,12 +96,12 @@ exports.setup = dir => {
     'player.playQuality': 'flac', 'download.enable': true, 'download.maxDownloadNum': 0,
     'download.savePath': dir, 'list.actionButtonsVisible': false, 'list.addMusicLocationType': 'bottom',
   }
+  const api = (...qualitys) => ({ type: 'music', actions: ['musicUrl'], qualitys })
+  const fixtureSources = { kw: api('128k', '320k', 'flac'), wy: api('128k', '320k', 'flac', 'flac24bit'), kg: api('128k', '320k') }
   function handle(name, data, wc) {
     if (name === 'winMain_get_data' && data === 'viewPrevState') return { url: '/search', query: { text: '白日梦醒', type: 'music', source: 'all', page: '1' } }
     if (name === 'winMain_set_user_api') {
-      const api = (...qualitys) => ({ type: 'music', actions: ['musicUrl'], qualitys })
-      const sources = { kw: api('128k', '320k', 'flac'), wy: api('128k', '320k', 'flac', 'flac24bit'), kg: api('128k', '320k') }
-      wc.send('winMain_user_api_status', { status: true, apiInfo: { id: data, sources } })
+      wc.send('winMain_user_api_status', { status: true, apiInfo: { id: data, sources: fixtureSources } })
       return null
     }
     if (name === 'winMain_netease') {
@@ -116,6 +117,23 @@ exports.setup = dir => {
       // 两个平台的标准档走隔离数据库，保留实际的缓存读写。
       if (data === primaryKey || data === fallbackKey) return
       return data === failPlay ? '' : preview(data)
+    }
+    if (name === 'winMain_get_music_url_cache') {
+      const key = `${data.musicId}_${data.quality}`
+      cacheKeys.set(key, data)
+      heard.push(key)
+      // 两个平台的标准档走隔离数据库，保留实际的缓存读写。
+      if (key === primaryKey || key === fallbackKey) return
+      if (key === failPlay) return null
+      const now = Date.now()
+      return {
+        ...data,
+        url: preview(key),
+        requestSeq: 1,
+        resolvedAt: now,
+        lastUsedAt: now,
+        expiresAt: null,
+      }
     }
     if (name === 'winMain_request_user_api') {
       const { action, source, info } = data.data
@@ -397,6 +415,9 @@ exports.setup = dir => {
     await click('trigger()')
     await wait('!panel()')
     failPlay = 'kw_1_320k'
+    // 刷新自定义源版本以清理 L1 地址缓存，模拟主源失效后回退到备源。
+    wc.send('winMain_user_api_status', { status: true, apiInfo: { id: 'user_api_fixture', sources: fixtureSources } })
+    await delay(50)
     const before = heard.length
     await click('mainRow().children[1]')
     await click('mainRow().children[1]')
@@ -578,7 +599,12 @@ exports.setup = dir => {
     await click('mainRow().querySelector(".num button")')
     await playing('kw_1')
     assert.deepEqual(heard.slice(autoAttempt), ['kw_1_flac', fallbackKey])
-    const cached = key => global.lx.worker.dbService.getMusicUrl(key)
+    const cached = async key => {
+      const cacheKey = cacheKeys.get(key)
+      if (!cacheKey) return null
+      const entry = await global.lx.worker.dbService.getMusicUrlCache(cacheKey)
+      return entry?.url ?? null
+    }
     assert.equal(await cached(fallbackKey), preview(fallbackKey))
     assert.equal(await cached(primaryKey), null)
     const replay = async () => {
@@ -594,8 +620,8 @@ exports.setup = dir => {
     // 备用来源命中缓存也不能覆盖刚才手选的酷我地址。
     await click('panel().querySelector("button")')
     await replay()
-    assert.deepEqual(heard.slice(-2), ['kw_1_flac', fallbackKey])
     assert.deepEqual(standardRequests, ['kg', 'kw'])
+    assert.equal(await cached(fallbackKey), preview(fallbackKey))
     assert.equal(await cached(primaryKey), preview(primaryKey))
     console.log('PASS fresh and cached fallback URLs only belong to their actual source')
     failPlay = null

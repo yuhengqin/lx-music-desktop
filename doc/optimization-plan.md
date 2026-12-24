@@ -429,6 +429,8 @@ interface MusicUrlCache {
 
 **验收**在[普通队列](play-queue.md)和[心动模式](heart-mode.md)分别测试上表各场景、自然结束、快速切歌、预加载失败、缓存变更、更新歌单和改选音源。验证无漏播、错播、重复计数或意外外放。分别比较增益渐变与双实例交接的听感、预加载命中率、P95 切歌间隔、重复请求字节和内存。双实例收益不足时保留单实例播放，设备选择与增益实验分别决定是否交付。
 
+**P1 阶段 Electron 隔离回归验收（macOS）：** 适配测试桩对任务 09（`winMain_get_music_url_cache` / `getMusicUrlCache` 与 L1 缓存刷新版本）、任务 07（测试强退前显式等待 `winMain_before_quit_flush` 落盘确认）和任务 10（`AudioContext.setSinkId` 支持时不再弹互斥确认框）的新契约后，`npm run test:heart:electron`（16/16 阶段）、`node tests/search-navigation.electron.cjs songs`、`node tests/toolbar-navigation.electron.cjs` 和 `node tests/source-list-device-sync.electron.cjs`（16/16 双实例同步场景）全部通过。
+
 ## 第三阶段（P2）资源占用、安全边界与工程效率
 
 ### 3.1 首屏、后台资源与本地导入（12）

@@ -358,11 +358,12 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
     await js(more + '.click()')
     await wait(tools + '.contains(document.activeElement)')
     const spectrum = `[...${tools}.querySelectorAll('button[aria-pressed]')].find(b => b.textContent.includes(i18n.t('audio_visualization')))`
-    // 同步模拟非默认输出设备触发确认，恢复设置后再让设备监听器执行。
-    await js(`lxData.appSetting['player.mediaDeviceId'] = 'test-device'; ${spectrum}.click(); lxData.appSetting['player.mediaDeviceId'] = 'default'`)
+    // 兼容旧环境：不支持 AudioContext.setSinkId 时，非默认输出设备仍触发确认并可用 Esc 取消。
+    await js(`window.__origSetSinkId = AudioContext.prototype.setSinkId; delete AudioContext.prototype.setSinkId; lxData.appSetting['player.mediaDeviceId'] = 'test-device'; ${spectrum}.click(); lxData.appSetting['player.mediaDeviceId'] = 'default'`)
     await wait('document.querySelector("[data-lx-modal] footer")')
     keyboard('Escape')
     await wait('!document.querySelector("[data-lx-modal]") && !lxData.appSetting["player.audioVisualization"]')
+    await js('if (window.__origSetSinkId) AudioContext.prototype.setSinkId = window.__origSetSinkId; delete window.__origSetSinkId; true')
     await js(more + '.click()')
     await wait(tools + '.contains(document.activeElement)')
     await js(spectrum + '.click()')

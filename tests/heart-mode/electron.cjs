@@ -147,6 +147,18 @@ if (!process.versions.electron) {
       }]
     }
     if (name === 'winMain_get_music_url') return fail === 'source' ? '' : pathToFileURL(file).href
+    if (name === 'winMain_get_music_url_cache') {
+      if (fail === 'source') return null
+      const now = Date.now()
+      return {
+        ...data,
+        url: pathToFileURL(file).href,
+        requestSeq: 1,
+        resolvedAt: now,
+        lastUsedAt: now,
+        expiresAt: null,
+      }
+    }
     if (name === 'winMain_get_palyer_lyric') return { lyric: '[00:00.00]Test', tlyric: '', rlyric: '', lxlyric: '' }
     if (name === 'winMain_get_data' && data === 'viewPrevState') return { url: '/list', query: { id: 'default' } }
     if (name === 'winMain_netease' && fail === 'offline' && data.op === 'recommend') {
@@ -200,7 +212,29 @@ if (!process.versions.electron) {
     wc.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, done) => done({ cancel: true }))
     wc.on('did-finish-load', () => {
       if (!wc.getURL().includes('/index.html')) return
-      run(wc).then(() => { console.log('PASS Electron', process.argv.at(-1)); app.exit(0) }).catch(async err => {
+      run(wc).then(async() => {
+        // 测试脚本用 app.exit(0) 跳过系统托盘/退出流程，这里显式等待一次真实的退出前落盘确认，
+        // 避免异步合并写入（500ms）尚未落盘就被强退导致下一个重启阶段读到旧进度。
+        await new Promise(resolve => {
+          const token = 999999
+          const timer = setTimeout(() => {
+            ipcMain.removeListener('winMain_before_quit_flush_done', done)
+            resolve()
+          }, 1500)
+          const done = (event, reply) => {
+            if (event.sender === wc && reply?.token === token) {
+              clearTimeout(timer)
+              ipcMain.removeListener('winMain_before_quit_flush_done', done)
+              resolve()
+            }
+          }
+          if (wc.isDestroyed()) return resolve()
+          ipcMain.on('winMain_before_quit_flush_done', done)
+          wc.send('winMain_before_quit_flush', token)
+        })
+        console.log('PASS Electron', process.argv.at(-1))
+        app.exit(0)
+      }).catch(async err => {
         console.error(err)
         await capture(wc, 'failure')
         app.exit(1)
