@@ -6,8 +6,8 @@ export default () => {
   mainHandle<LX.Dislike.DislikeInfo>(DISLIKE_EVENT_NAME.get_dislike_music_infos, async() => {
     return global.lx.worker.dbService.getDislikeListInfo()
   })
-  mainHandle<LX.Dislike.DislikeMusicInfo[]>(DISLIKE_EVENT_NAME.add_dislike_music_infos, async({ params: listData }) => {
-    await global.lx.event_dislike.dislike_music_add(listData, false)
+  mainHandle<LX.Dislike.AddRequest>(DISLIKE_EVENT_NAME.add_dislike_music_infos, async({ params: { infos, requestId } }) => {
+    await global.lx.event_dislike.dislike_music_add(infos, false, requestId)
   })
   mainHandle<LX.Dislike.DislikeRules>(DISLIKE_EVENT_NAME.overwrite_dislike_music_infos, async({ params: rules }) => {
     await global.lx.event_dislike.dislike_data_overwrite(rules, false)

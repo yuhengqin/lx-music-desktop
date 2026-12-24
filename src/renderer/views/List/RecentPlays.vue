@@ -31,7 +31,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from '@common/utils/vueTools'
 import { dateFormat } from '@common/utils/common'
-import { LIST_IDS } from '@common/constants'
+import { playTempList } from '@renderer/core/player/listPlayback'
 import { useI18n } from '@renderer/plugins/i18n'
 import { dialog } from '@renderer/plugins/Dialog'
 import { getRecentPlays, removeRecentPlays } from '@renderer/utils/ipc'
@@ -39,10 +39,8 @@ import { useRefreshHandler } from '@renderer/utils/refreshView'
 import { matchRecentDownloads, RECENT_VIEW, recentRevision, recentWriteFailed } from '@renderer/store/player/recentPlays'
 import { getDownloadList } from '@renderer/store/download/action'
 import { downloadList } from '@renderer/store/download/state'
-import { setTempList } from '@renderer/store/list/action'
 import { playMusicInfo } from '@renderer/store/player/state'
 import { addTempPlayList } from '@renderer/store/player/action'
-import { playList } from '@renderer/core/player'
 import { appSetting } from '@renderer/store/setting'
 import { assertApiSupport } from '@renderer/store/utils'
 import ListActions from '@renderer/components/common/ListActions.vue'
@@ -140,8 +138,7 @@ const play = async(list: Song[], index: number) => {
       const task = downloads.value.get(song.id)
       if (task) tasks.set(song.id, task)
     }
-    await setTempList(RECENT_VIEW, [...list], tasks)
-    playList(LIST_IDS.TEMP, index)
+    await playTempList({ id: RECENT_VIEW, list, index, downloads: tasks })
   } catch (error) {
     console.error('Failed to start recent plays', error)
     void dialog(t('recent_play_failed'))

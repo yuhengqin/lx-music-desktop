@@ -23,6 +23,7 @@ declare namespace LX {
       singer: string
     }
 
+    type AddRequest = LX.List.RendererWrite<{ infos: DislikeMusicInfo[] }>
     type DislikeRules = string
 
     interface DislikeInfo {

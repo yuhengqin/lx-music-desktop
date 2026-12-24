@@ -77,7 +77,7 @@ stub('@renderer/store/leaderboard/action', {
     return loadSongs(id, undefined, refresh)
   },
 })
-stub('@renderer/core/player/action', {})
+stub('@renderer/core/player/listPlayback', {})
 stub('@renderer/utils', { toMD5 })
 
 const collect = require('@renderer/views/songList/Detail/action').addSongListDetail

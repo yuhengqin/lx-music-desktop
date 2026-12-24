@@ -1,9 +1,6 @@
-import { tempListMeta } from '@renderer/store/list/state'
+import { playTempList } from '@renderer/core/player/listPlayback'
 import { collectSourceList } from '@renderer/store/list/collectSourceList'
 import { getListDetail, getListDetailAll } from '@renderer/store/leaderboard/action'
-import { setTempList } from '@renderer/store/list/action'
-import { playList } from '@renderer/core/player/action'
-import { LIST_IDS } from '@common/constants'
 import { toMD5 } from '@renderer/utils'
 
 export const getBoardListId = (id: string) => `board__${id}`
@@ -19,23 +16,10 @@ export const addSongListDetail = async(id: string, name: string, source: LX.Onli
 }
 
 export const playSongListDetail = async(id: string, list?: LX.Music.MusicInfoOnline[], index: number = 0) => {
-  let isPlayingList = false
-  // console.log(list)
-  const listId = getBoardListId(id)
-  if (!list?.length) list = (await getListDetail(id, 1)).list
-  if (list?.length) {
-    await setTempList(listId, [...list])
-    playList(LIST_IDS.TEMP, index)
-    isPlayingList = true
-  }
-  const fullList = await getListDetailAll(id)
-  if (!fullList.length) return
-  if (isPlayingList) {
-    if (tempListMeta.id == listId) {
-      await setTempList(listId, [...fullList])
-    }
-  } else {
-    await setTempList(listId, [...fullList])
-    playList(LIST_IDS.TEMP, index)
-  }
+  await playTempList({
+    id: getBoardListId(id),
+    list: list?.length ? list : getListDetail(id, 1).then(result => result.list),
+    index,
+    loadAll: async() => getListDetailAll(id),
+  })
 }

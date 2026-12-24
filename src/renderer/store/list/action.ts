@@ -76,18 +76,21 @@ export const createUserList = async({ name, id = `userlist_${Date.now()}`, list 
 }
 
 
+// 全部点播入口共用一个临时列表，前一次写入的通知不能在新队列之后生效。
+let tempWrite = Promise.resolve()
 export const setTempList = async(id: string, list: LX.Music.MusicInfo[], downloads = new Map<string, LX.Download.ListItem>()) => {
-  const previous = { ...tempListMeta }
-  tempListMeta.id = id
-  tempListMeta.downloads = downloads
+  const previous = tempWrite
+  const lock = Promise.withResolvers<undefined>()
+  tempWrite = lock.promise
+  await previous
   try {
-    await overwriteListMusics({
-      listId: LIST_IDS.TEMP,
-      musicInfos: list,
+    await overwriteListMusics({ listId: LIST_IDS.TEMP, musicInfos: list }, () => {
+      // 歌曲和下载映射一起切换，写入失败时继续使用原队列。
+      tempListMeta.id = id
+      tempListMeta.downloads = downloads
     })
-  } catch (error) {
-    if (tempListMeta.downloads === downloads) Object.assign(tempListMeta, previous)
-    throw error
+  } finally {
+    lock.resolve(undefined)
   }
 }
 

@@ -2,6 +2,9 @@
 import { DISLIKE_EVENT_NAME } from '@common/ipcNames'
 import { rendererInvoke, rendererOff, rendererOn } from '@common/rendererIpc'
 import { action } from '@renderer/store/dislikeList'
+import { createCacheWrites } from '@renderer/store/list/cacheWrites'
+
+const writes = createCacheWrites()
 
 
 export const initDislikeInfo = async() => {
@@ -14,7 +17,7 @@ export const hasDislike = (info: LX.Music.MusicInfo | LX.Download.ListItem | nul
 }
 
 export const addDislikeInfo = async(infos: LX.Dislike.DislikeMusicInfo[]) => {
-  await rendererInvoke<LX.Dislike.DislikeMusicInfo[]>(DISLIKE_EVENT_NAME.add_dislike_music_infos, infos)
+  await writes.invoke(DISLIKE_EVENT_NAME.add_dislike_music_infos, { infos })
 }
 
 export const overwirteDislikeInfo = async(rules: string) => {
@@ -29,8 +32,8 @@ export const clearDislikeInfo = async() => {
 const noop = () => {}
 
 export const registerRemoteDislikeAction = (onListChanged: (listIds: string[]) => void = noop) => {
-  const add_dislike_music_infos = ({ params: datas }: LX.IpcRendererEventParams<LX.Dislike.DislikeMusicInfo[]>) => {
-    action.addDislikeInfo(datas)
+  const add_dislike_music_infos = ({ params }: LX.IpcRendererEventParams<LX.Dislike.AddRequest>) => {
+    void writes.apply(params.requestId, () => action.addDislikeInfo(params.infos))
   }
   const overwrite_dislike_music_infos = ({ params: datas }: LX.IpcRendererEventParams<LX.Dislike.DislikeRules>) => {
     action.overwirteDislikeInfo(datas)
@@ -44,6 +47,7 @@ export const registerRemoteDislikeAction = (onListChanged: (listIds: string[]) =
   rendererOn(DISLIKE_EVENT_NAME.clear_dislike_music_infos, clear_dislike_music_infos)
 
   return () => {
+    writes.close()
     rendererOff(DISLIKE_EVENT_NAME.add_dislike_music_infos, add_dislike_music_infos)
     rendererOff(DISLIKE_EVENT_NAME.overwrite_dislike_music_infos, overwrite_dislike_music_infos)
     rendererOff(DISLIKE_EVENT_NAME.clear_dislike_music_infos, clear_dislike_music_infos)

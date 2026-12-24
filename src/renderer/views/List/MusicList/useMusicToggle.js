@@ -20,11 +20,12 @@ export default (props, list) => {
   }
 
   const toggleSource = async(toggleMusicInfo) => {
+    const { listId } = props
     const oldId = musicInfo.value.id
     let oldIdx = list.value.findIndex(m => m.id == oldId)
     if (oldIdx < 0) {
       isShowMusicToggleModal.value = false
-      await addListMusics(props.listId, [toggleMusicInfo])
+      await addListMusics(listId, [toggleMusicInfo])
       return
     }
     const id = toggleMusicInfo.id
@@ -39,12 +40,12 @@ export default (props, list) => {
       removeIds.push(id)
     }
     isShowMusicToggleModal.value = false
-    await removeListMusics({ listId: props.listId, ids: removeIds })
-    await addListMusics(props.listId, [toggleMusicInfo], 'bottom')
+    await removeListMusics({ listId, ids: removeIds })
+    await addListMusics(listId, [toggleMusicInfo], 'bottom')
     if (index != -1 && index < oldIdx) oldIdx--
-    await updateListMusicsPosition({ listId: props.listId, ids: [id], position: oldIdx })
-    if (playMusicInfo.listId == props.listId && playMusicInfo.musicInfo?.id == oldId) {
-      playListById(props.listId, toggleMusicInfo.id)
+    await updateListMusicsPosition({ listId, ids: [id], position: oldIdx })
+    if (playMusicInfo.listId == listId && playMusicInfo.musicInfo?.id == oldId) {
+      playListById(listId, toggleMusicInfo.id)
     }
   }
 

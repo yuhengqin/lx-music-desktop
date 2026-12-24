@@ -18,6 +18,9 @@ import {
   listMusicClear,
 } from './action'
 import { allMusicList } from './state'
+import { createCacheWrites } from '../cacheWrites'
+
+const writes = createCacheWrites()
 
 /**
  * 获取用户列表
@@ -70,7 +73,8 @@ export const getListMusics = async(listId: string | null): Promise<LX.Music.Musi
   if (!listId) return []
   if (allMusicList.has(listId)) return allMusicList.get(listId)!
   const list = await rendererInvoke<string, LX.Music.MusicInfo[]>(PLAYER_EVENT_NAME.list_music_get, listId)
-  return setMusicList(listId, list)
+  // 读取期间可能已收到覆盖通知或另一份读取结果，不能替换正在使用的数组。
+  return allMusicList.get(listId) ?? setMusicList(listId, list)
 }
 
 /**
@@ -78,7 +82,7 @@ export const getListMusics = async(listId: string | null): Promise<LX.Music.Musi
  * @param data
  */
 export const addListMusics = async(data: LX.List.ListActionMusicAdd) => {
-  await rendererInvoke<LX.List.ListActionMusicAdd>(PLAYER_EVENT_NAME.list_music_add, data)
+  await writes.invoke(PLAYER_EVENT_NAME.list_music_add, data)
 }
 
 /**
@@ -94,7 +98,7 @@ export const moveListMusics = async(data: LX.List.ListActionMusicMove) => {
  * @param data
  */
 export const removeListMusics = async(data: LX.List.ListActionMusicRemove) => {
-  await rendererInvoke<LX.List.ListActionMusicRemove>(PLAYER_EVENT_NAME.list_music_remove, data)
+  await writes.invoke(PLAYER_EVENT_NAME.list_music_remove, data)
 }
 
 /**
@@ -110,15 +114,15 @@ export const updateListMusics = async(data: LX.List.ListActionMusicUpdate) => {
  * @param data
  */
 export const updateListMusicsPosition = async(data: LX.List.ListActionMusicUpdatePosition) => {
-  await rendererInvoke<LX.List.ListActionMusicUpdatePosition>(PLAYER_EVENT_NAME.list_music_update_position, data)
+  await writes.invoke(PLAYER_EVENT_NAME.list_music_update_position, data)
 }
 
 /**
  * 覆盖列表内的歌曲
  * @param data
  */
-export const overwriteListMusics = async(data: LX.List.ListActionMusicOverwrite) => {
-  await rendererInvoke<LX.List.ListActionMusicOverwrite>(PLAYER_EVENT_NAME.list_music_overwrite, data)
+export const overwriteListMusics = async(data: LX.List.ListActionMusicOverwrite, onApplied?: () => void) => {
+  await writes.invoke(PLAYER_EVENT_NAME.list_music_overwrite, data, onApplied)
 }
 
 export const updateSourceListMusics = async(data: LX.List.SourceListUpdate) => {
@@ -187,9 +191,11 @@ const noop = () => {}
 
 
 export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (listIds: string[]) => void = noop) => {
+  const notify = (ids: string[]) => {
+    if (ids.length) onListChanged(ids)
+  }
   const list_data_overwrite = ({ params: datas }: LX.IpcRendererEventParams<LX.List.ListActionDataOverwrite>) => {
-    const updatedListIds = listDataOverwrite(datas)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+    notify(listDataOverwrite(datas))
   }
   const list_create = ({ params: { position, listInfos } }: LX.IpcRendererEventParams<LX.List.ListActionAdd>) => {
     for (const list of listInfos) {
@@ -197,8 +203,7 @@ export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (li
     }
   }
   const list_remove = ({ params: ids }: LX.IpcRendererEventParams<LX.List.ListActionRemove>) => {
-    const updatedListIds = userListsRemove(ids)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+    notify(userListsRemove(ids))
   }
   const list_update = ({ params: listInfos }: LX.IpcRendererEventParams<LX.List.ListActionUpdate>) => {
     userListsUpdate(listInfos)
@@ -206,37 +211,28 @@ export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (li
   const list_update_position = ({ params: { position, ids } }: LX.IpcRendererEventParams<LX.List.ListActionUpdatePosition>) => {
     userListsUpdatePosition(position, ids)
   }
-  const list_music_add = ({ params: { id, musicInfos, addMusicLocationType } }: LX.IpcRendererEventParams<LX.List.ListActionMusicAdd>) => {
-    addMusicLocationType ??= appSetting['list.addMusicLocationType']
-    const updatedListIds = listMusicAdd(id, musicInfos, addMusicLocationType)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+  const list_music_add = ({ params }: LX.IpcRendererEventParams<LX.List.RendererWrite<LX.List.ListActionMusicAdd>>) => {
+    const { id, musicInfos, addMusicLocationType } = params
+    void writes.apply(params.requestId, () => listMusicAdd(id, musicInfos, addMusicLocationType ?? appSetting['list.addMusicLocationType']), notify)
   }
   const list_music_move = ({ params: { fromId, toId, musicInfos, addMusicLocationType } }: LX.IpcRendererEventParams<LX.List.ListActionMusicMove>) => {
     addMusicLocationType ??= appSetting['list.addMusicLocationType']
-    const updatedListIds = listMusicMove(fromId, toId, musicInfos, addMusicLocationType)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+    notify(listMusicMove(fromId, toId, musicInfos, addMusicLocationType))
   }
-  const list_music_remove = ({ params: { listId, ids } }: LX.IpcRendererEventParams<LX.List.ListActionMusicRemove>) => {
-    // console.log(listId, ids)
-    const updatedListIds = listMusicRemove(listId, ids)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+  const list_music_remove = ({ params }: LX.IpcRendererEventParams<LX.List.RendererWrite<LX.List.ListActionMusicRemove>>) => {
+    void writes.apply(params.requestId, () => listMusicRemove(params.listId, params.ids), notify)
   }
   const list_music_update = ({ params: musicInfos }: LX.IpcRendererEventParams<LX.List.ListActionMusicUpdate>) => {
-    const updatedListIds = listMusicUpdateInfo(musicInfos)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+    notify(listMusicUpdateInfo(musicInfos))
   }
-  const list_music_update_position = ({ params: { listId, position, ids } }: LX.IpcRendererEventParams<LX.List.ListActionMusicUpdatePosition>) => {
-    void listMusicUpdatePosition(listId, position, ids).then(updatedListIds => {
-      if (updatedListIds.length) onListChanged(updatedListIds)
-    })
+  const list_music_update_position = ({ params }: LX.IpcRendererEventParams<LX.List.RendererWrite<LX.List.ListActionMusicUpdatePosition>>) => {
+    void writes.apply(params.requestId, async() => listMusicUpdatePosition(params.listId, params.position, params.ids), notify)
   }
-  const list_music_overwrite = ({ params: { listId, musicInfos } }: LX.IpcRendererEventParams<LX.List.ListActionMusicOverwrite>) => {
-    const updatedListIds = listMusicOverwrite(listId, musicInfos)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+  const list_music_overwrite = ({ params }: LX.IpcRendererEventParams<LX.List.RendererWrite<LX.List.ListActionMusicOverwrite>>) => {
+    void writes.apply(params.requestId, () => listMusicOverwrite(params.listId, params.musicInfos), notify)
   }
   const list_music_clear = ({ params: ids }: LX.IpcRendererEventParams<LX.List.ListActionMusicClear>) => {
-    const updatedListIds = listMusicClear(ids)
-    if (updatedListIds.length) onListChanged(updatedListIds)
+    notify(listMusicClear(ids))
   }
 
   rendererOn(PLAYER_EVENT_NAME.list_data_overwire, list_data_overwrite)
@@ -253,6 +249,7 @@ export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (li
   rendererOn(PLAYER_EVENT_NAME.list_music_clear, list_music_clear)
 
   return () => {
+    writes.close()
     rendererOff(PLAYER_EVENT_NAME.list_data_overwire, list_data_overwrite)
     rendererOff(PLAYER_EVENT_NAME.list_add, list_create)
     rendererOff(PLAYER_EVENT_NAME.list_remove, list_remove)

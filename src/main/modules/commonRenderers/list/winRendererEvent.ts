@@ -18,23 +18,23 @@ export const registerRendererEvents = (sendEvent: <T = any>(name: string, params
   const list_update_position = async(position: number, ids: string[]) => {
     sendEvent<LX.List.ListActionUpdatePosition>(PLAYER_EVENT_NAME.list_update_position, { position, ids })
   }
-  const list_music_add = async(id: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType) => {
-    sendEvent<LX.List.ListActionMusicAdd>(PLAYER_EVENT_NAME.list_music_add, { id, musicInfos, addMusicLocationType })
+  const list_music_add: typeof global.lx.event_list.list_music_add = async(id, musicInfos, addMusicLocationType, _remote, _edit, requestId) => {
+    sendEvent<LX.List.RendererWrite<LX.List.ListActionMusicAdd>>(PLAYER_EVENT_NAME.list_music_add, { id, musicInfos, addMusicLocationType, requestId })
   }
   const list_music_move = async(fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType) => {
     sendEvent<LX.List.ListActionMusicMove>(PLAYER_EVENT_NAME.list_music_move, { fromId, toId, musicInfos, addMusicLocationType })
   }
-  const list_music_remove = async(listId: string, ids: string[]) => {
-    sendEvent<LX.List.ListActionMusicRemove>(PLAYER_EVENT_NAME.list_music_remove, { listId, ids })
+  const list_music_remove: typeof global.lx.event_list.list_music_remove = async(listId, ids, _remote, _edit, requestId) => {
+    sendEvent<LX.List.RendererWrite<LX.List.ListActionMusicRemove>>(PLAYER_EVENT_NAME.list_music_remove, { listId, ids, requestId })
   }
   const list_music_update = async(musicInfos: LX.List.ListActionMusicUpdate) => {
     sendEvent<LX.List.ListActionMusicUpdate>(PLAYER_EVENT_NAME.list_music_update, musicInfos)
   }
-  const list_music_update_position = async(listId: string, position: number, ids: string[]) => {
-    sendEvent<LX.List.ListActionMusicUpdatePosition>(PLAYER_EVENT_NAME.list_music_update_position, { listId, position, ids })
+  const list_music_update_position: typeof global.lx.event_list.list_music_update_position = async(listId, position, ids, _remote, requestId) => {
+    sendEvent<LX.List.RendererWrite<LX.List.ListActionMusicUpdatePosition>>(PLAYER_EVENT_NAME.list_music_update_position, { listId, position, ids, requestId })
   }
-  const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[]) => {
-    sendEvent<LX.List.ListActionMusicOverwrite>(PLAYER_EVENT_NAME.list_music_overwrite, { listId, musicInfos })
+  const list_music_overwrite: typeof global.lx.event_list.list_music_overwrite = async(listId, musicInfos, _remote, _state, _merge, requestId) => {
+    sendEvent<LX.List.RendererWrite<LX.List.ListActionMusicOverwrite>>(PLAYER_EVENT_NAME.list_music_overwrite, { listId, musicInfos, requestId })
   }
   const list_music_clear = async(ids: string[]) => {
     sendEvent<LX.List.ListActionMusicClear>(PLAYER_EVENT_NAME.list_music_clear, ids)

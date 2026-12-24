@@ -5,6 +5,7 @@ import { appSetting } from '@renderer/store/setting'
 import { playbackForRelease, type SourceGroup } from '@renderer/store/search/music/groups'
 import { withPlaybackSources } from '@renderer/core/music/playbackSources'
 import { playList } from '@renderer/core/player'
+import { beginListPlayback } from '@renderer/core/player/listPlayback'
 import { LIST_IDS } from '@common/constants'
 import type { Song, SongActions } from '../SongTable/types'
 
@@ -13,8 +14,10 @@ export default function usePlay(props: { list: Song[], sourceGroups?: Map<string
     const group = props.sourceGroups?.get(start.id)
     const playback = group && release ? playbackForRelease(group, release) : group?.playback
     if (group && !playback?.[0].quality) return
+    const isCurrent = beginListPlayback()
     const list = await getListMusics(defaultList.id)
     await addListMusics(defaultList.id, songs)
+    if (!isCurrent()) return
     const index = list.findIndex(song => song.id === start.id)
     if (index >= 0) playList(defaultList.id, index, undefined, playback)
   }

@@ -24,11 +24,11 @@ export class Event extends EventEmitter {
    * @param addMusicLocationType 添加在到列表的位置
    * @param isRemote 是否属于远程操作
    */
-  async dislike_music_add(musicInfo: LX.Dislike.DislikeMusicInfo[], isRemote: boolean = false) {
+  async dislike_music_add(musicInfo: LX.Dislike.DislikeMusicInfo[], isRemote: boolean = false, requestId?: string) {
     // const changedIds =
     await global.lx.worker.dbService.dislikeInfoAdd(musicInfo)
     // await checkUpdateDislike(changedIds)
-    this.emit('dislike_music_add', musicInfo, isRemote)
+    this.emit('dislike_music_add', musicInfo, isRemote, requestId)
     this.dislike_changed()
   }
 

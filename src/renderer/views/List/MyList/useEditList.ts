@@ -30,7 +30,7 @@ export default ({ dom_lists_list }: {
     if (dom_target.dataset.index == null) return
     const targetList = userLists[parseInt(dom_target.dataset.index)]
     if (name.length) await updateUserList([{ ...targetList, name }])
-    dom_input.value = targetList.name
+    dom_input.value = name || targetList.name
     dom_target.classList.remove(styles.editing)
   }
 

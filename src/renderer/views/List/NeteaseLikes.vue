@@ -18,14 +18,12 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from '@common/utils/vueTools'
-import { LIST_IDS } from '@common/constants'
+import { playTempList } from '@renderer/core/player/listPlayback'
 import { useI18n } from '@renderer/plugins/i18n'
 import { account, accountBusy, accountError, checkAccount, openLogin } from '@renderer/store/heartMode/account'
 import { cachedLikes, likedIds, likedSongs, likesError, LIKES_VIEW, loadingLikes, loadLikes, offline, savingLike, viewingLikes } from '@renderer/store/heartMode/likes'
 import ListActions from '@renderer/components/common/ListActions.vue'
 import { startHeart } from '@renderer/core/player/heartMode'
-import { playList } from '@renderer/core/player/action'
-import { setTempList } from '@renderer/store/list/action'
 import { useRefreshHandler } from '@renderer/utils/refreshView'
 
 defineEmits(['show-menu'])
@@ -62,8 +60,12 @@ const play = async index => {
   const songs = likedSongs.value
   if (!account.value.ready || !songs?.[index]) return
   const revision = account.value.revision
-  await setTempList(LIKES_VIEW, [...songs])
-  if (account.value.ready && account.value.revision === revision) playList(LIST_IDS.TEMP, index)
+  await playTempList({
+    id: LIKES_VIEW,
+    list: songs,
+    index,
+    canPlay: () => account.value.ready && account.value.revision === revision,
+  })
 }
 </script>
 

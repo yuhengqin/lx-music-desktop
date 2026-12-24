@@ -97,6 +97,9 @@ declare namespace LX {
       position: number
     }
 
+    // 只在本机 IPC 中关联写入与对应的缓存更新，不写入数据库或同步协议。
+    type RendererWrite<T> = T & { requestId?: string }
+
     interface ListActionMusicAdd {
       id: string
       musicInfos: LX.Music.MusicInfo[]

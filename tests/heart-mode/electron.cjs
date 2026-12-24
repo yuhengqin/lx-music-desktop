@@ -506,6 +506,35 @@ if (!process.versions.electron) {
       await wait('findText("播放全部")')
       await js('findText("播放全部").click()')
       await wait('songId() === "wy_3" && !mode().ariaLabel.includes("心动模式")')
+      // 刷新后同一行已经换歌。扣住列表通知，等 invoke 确实返回后再放行。
+      likes.shift()
+      await js('document.querySelector("#toolbar [role=group] > button:nth-child(3)").click()')
+      await wait('cloudRows()[0]?.innerText.includes("测试歌曲 4")')
+      const send = wc.send
+      let release
+      wc.send = function(name, ...args) {
+        if (name !== 'player_list_music_overwrite') return send.call(this, name, ...args)
+        release = () => send.call(this, name, ...args)
+      }
+      await js(`(() => {
+        const ipc = require('electron').ipcRenderer
+        const invoke = ipc.invoke
+        ipc.invoke = function(name, ...args) {
+          const result = invoke.call(this, name, ...args)
+          if (name === 'player_list_music_overwrite') {
+            ipc.invoke = invoke
+            result.then(() => { window.listWriteReturned = true })
+          }
+          return result
+        }
+        cloudRows()[2].querySelector('.num button').click()
+      })()`)
+      await wait('window.listWriteReturned')
+      assert.equal(await js('songId()'), 'wy_3')
+      wc.send = send
+      release()
+      await wait('songId() === "wy_6" && lxData.playMusicInfo.listId === "temp" && navigator.mediaSession.playbackState === "playing"')
+      console.log('PASS likes playback after delayed list notification')
       assert.deepEqual(await js('loveSongs()'), [])
       await js('accountButton().click()')
       await wait('findText("退出登录")')
