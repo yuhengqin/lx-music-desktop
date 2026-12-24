@@ -117,7 +117,8 @@ export const applyElectronEnvParams = () => {
   // https://github.com/electron/electron/issues/22691
   app.commandLine.appendSwitch('wm-window-animations-disabled')
 
-  app.commandLine.appendSwitch('--disable-gpu-sandbox')
+  // 仅在 Linux 兼容场景保留禁用 GPU 沙盒；macOS/Windows 默认启用（支持显式命令行覆写）。
+  if (process.platform == 'linux') app.commandLine.appendSwitch('disable-gpu-sandbox')
 
   // proxy
   if (global.envParams.cmdParams['proxy-server']) {

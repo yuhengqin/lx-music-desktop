@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { needleRequest } from '@common/utils/needleRequest'
+import { MAX_RESPONSE_BYTES, validateUserApiUrl, normalizeRequestTimeout, isValidUpdateAlertUrl, createResponseSizeGuard } from './requestGuard'
 import zlib from 'zlib'
 import { createCipheriv, publicEncrypt, constants, randomBytes, createHash } from 'crypto'
 import USER_API_RENDERER_EVENT_NAME from '../rendererEvent/name'
@@ -75,7 +76,7 @@ const handleRequest = (context, { requestKey, data }) => {
       }
       switch (data.action) {
         case 'musicUrl':
-          if (typeof response != 'string' || response.length > 2048 || !/^https?:/.test(response)) throw new Error('failed')
+          if (typeof response != 'string' || response.length > 2048 || !validateUserApiUrl(response).ok) throw new Error('Invalid response URL')
           sendData.result = {
             source: data.source,
             action: data.action,
@@ -93,7 +94,7 @@ const handleRequest = (context, { requestKey, data }) => {
           }
           break
         case 'pic':
-          if (typeof response != 'string' || response.length > 2048 || !/^https?:/.test(response)) throw new Error('failed')
+          if (typeof response != 'string' || response.length > 2048 || !validateUserApiUrl(response).ok) throw new Error('Invalid response URL')
           sendData.result = {
             source: data.source,
             action: data.action,
@@ -169,7 +170,7 @@ const handleInit = (context, info) => {
 const handleShowUpdateAlert = (data, resolve, reject) => {
   if (!data || typeof data != 'object') return reject(new Error('parameter format error.'))
   if (!data.log || typeof data.log != 'string') return reject(new Error('log is required.'))
-  if (data.updateUrl && !/^https?:\/\/[^\s$.?#].[^\s]*$/.test(data.updateUrl) && data.updateUrl.length > 1024) delete data.updateUrl
+  if (data.updateUrl && !isValidUpdateAlertUrl(data.updateUrl)) delete data.updateUrl
   if (data.log.length > 1024) data.log = data.log.substring(0, 1024) + '...'
   sendMessage(USER_API_RENDERER_EVENT_NAME.showUpdateAlert, {
     log: data.log,
@@ -191,52 +192,85 @@ const initEnv = (userApi) => {
 
   contextBridge.exposeInMainWorld('lx', {
     EVENT_NAMES,
-    request(url, { method = 'get', timeout, headers, body, form, formData }, callback) {
-      let options = {
-        headers,
-        agent: getRequestAgent(url),
-      }
-      let data
-      if (body) {
-        data = body
-      } else if (form) {
-        data = form
-        // data.content_type = 'application/x-www-form-urlencoded'
-        options.json = false
-      } else if (formData) {
-        data = formData
-        // data.content_type = 'multipart/form-data'
-        options.json = false
-      }
-      options.response_timeout = typeof timeout == 'number' && timeout > 0 ? Math.min(timeout, 60_000) : 60_000
-
-      let request = needleRequest(method, url, data, options, (err, resp, body) => {
-        // console.log(err, resp, body)
+    request(url, options, callback) {
+      let settled = false
+      const failOnce = (err) => {
+        if (settled) return
+        settled = true
         try {
-          if (err) {
-            callback.call(this, err, null, null)
-          } else {
-            body = resp.body = resp.raw.toString()
-            try {
-              resp.body = JSON.parse(resp.body)
-            } catch (_) {}
-            body = resp.body
-            callback.call(this, err, {
-              statusCode: resp.statusCode,
-              statusMessage: resp.statusMessage,
-              headers: resp.headers,
-              bytes: resp.bytes,
-              raw: resp.raw,
-              body,
-            }, body)
+          callback.call(this, err, null, null)
+        } catch (cbErr) {
+          onError(cbErr.message)
+        }
+      }
+      const check = validateUserApiUrl(url)
+      if (!check.ok) {
+        queueMicrotask(() => failOnce(new Error(check.reason)))
+        return () => {}
+      }
+
+      const { method = 'get', timeout, headers, body, form, formData } = options ?? {}
+      const effectiveTimeout = normalizeRequestTimeout(timeout)
+      const requestOptions = {
+        headers,
+        agent: getRequestAgent(check.url.href),
+        response_timeout: effectiveTimeout,
+        read_timeout: effectiveTimeout,
+        follow_max: 0,
+      }
+      const data = body || form || formData
+      if (!body && (form || formData)) requestOptions.json = false
+
+      const sizeGuard = createResponseSizeGuard(MAX_RESPONSE_BYTES)
+      let request = needleRequest(method, check.url.href, data, requestOptions, (err, resp) => {
+        if (settled) return
+        if (err) return failOnce(err)
+        if (resp?.raw?.length > MAX_RESPONSE_BYTES) return failOnce(new Error('Response body size exceeded limit'))
+        settled = true
+        try {
+          const text = resp.raw.toString()
+          let result
+          try {
+            result = JSON.parse(text)
+          } catch (parseError) {
+            if (!(parseError instanceof SyntaxError)) throw parseError
+            result = text
           }
+          callback.call(this, err, {
+            statusCode: resp.statusCode,
+            statusMessage: resp.statusMessage,
+            headers: resp.headers,
+            bytes: resp.bytes,
+            raw: resp.raw,
+            body: result,
+          }, result)
         } catch (err) {
           onError(err.message)
         }
       })
 
+      if (request && typeof request.on == 'function') {
+        const req = request
+        const stopOversizedResponse = (error) => {
+          // 销毁请求也可能触发回调，先确定超限错误。
+          failOnce(error)
+          if (typeof req.destroy == 'function') req.destroy(error)
+          else req.abort()
+        }
+        req.on('response', res => {
+          if (settled) return
+          const resCheck = sizeGuard.checkContentLength(res.headers)
+          if (!resCheck.ok) return stopOversizedResponse(resCheck.error)
+          res.on('data', chunk => {
+            if (settled) return
+            const chunkCheck = sizeGuard.addChunk(chunk)
+            if (!chunkCheck.ok) stopOversizedResponse(chunkCheck.error)
+          })
+        })
+      }
+
       return () => {
-        if (request && !request.aborted) request.abort()
+        if (request && !request.aborted && !request.destroyed) request.abort()
         request = null
       }
     },

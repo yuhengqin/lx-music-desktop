@@ -467,6 +467,14 @@ interface MusicUrlCache {
 
 ### 3.2 安全边界（13）
 
+**进行中（13a 已完成，13b 桌面歌词窗口隔离待实施）**（分支 `perf/optimization-plan`）。
+
+13a 实际实施结果：
+- 新增纯校验模块 [requestGuard.js](../src/main/modules/userApi/renderer/requestGuard.js) 并接入 [userApi preload.js](../src/main/modules/userApi/renderer/preload.js)：仅允许 `http:`/`https:`，拦截 `localhost`、`*.local`、loopback、RFC1918、CGNAT、link-local、组播/保留 IPv4、混淆 IPv4、私有/保留 IPv6 与 IPv4 映射 IPv6（注：不含 DNS 解析后的地址检查）；超时取整并限制为 60 秒；响应上限 5 MiB（同时校验 `content-length`、流式分块字节和 `resp.raw` 长度）；禁止自动重定向（`follow_max: 0`）；修复 `handleShowUpdateAlert` 原逻辑缺陷。
+- 沙盒评估：自定义源 `preload.js` 当前仍依赖 Node.js `crypto`、`zlib`、`Buffer` 与 `needleRequest`/`tunnel`，故暂保持 `sandbox: false`；全量沙盒化需先将网络与加密能力迁至主进程或 utilityProcess 代理。
+- GPU 沙盒：[main/app.ts](../src/main/app.ts) 仅在 `process.platform == 'linux'` 时自动追加 `disable-gpu-sandbox`，macOS/Windows 默认启用（仍保留显式命令行覆写）；macOS Electron（`search-navigation.electron.cjs songs`）已验证正常启动通过。
+- 验收：[user-api-security.test.cjs](../tests/user-api-security.test.cjs) 14 项、主进程 `tsc`、`eslint`、`npm run build`（13.74s）及 macOS Electron 冒烟通过。Windows/Linux GPU 沙盒行为待实机核验。
+
 [自定义音源窗口](../src/main/modules/userApi/main.ts)执行第三方脚本，当前 `sandbox: false`，[Preload](../src/main/modules/userApi/renderer/preload.js) 依赖 Node.js 模块。[主进程](../src/main/app.ts)还追加了 `--disable-gpu-sandbox`。[主窗口](../src/main/modules/winMain/main.ts)和[桌面歌词窗口](../src/main/modules/winLyric/main.ts)均启用了 Node.js 集成，关闭了上下文隔离、Web 安全策略和沙盒。
 
 1. 优先审查自定义源请求的超时、响应体积和本地及内网访问边界，评估沙盒兼容性。按平台复核 GPU 沙盒参数，只在有实证的兼容场景保留例外。
