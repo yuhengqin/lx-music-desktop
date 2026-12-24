@@ -4,6 +4,7 @@ import music from '@renderer/utils/musicSdk'
 // import { deduplicationList } from '@common/utils/renderer'
 
 export declare interface ListInfo {
+  queryToken?: number
   list: LX.Music.MusicInfo[]
   groups?: Map<string, LX.Music.MusicInfoOnline[]>
   total: number

@@ -24,8 +24,60 @@ export interface SearchOutcome {
 export interface SearchRequestOptions {
   force?: boolean
   signal?: AbortSignal
+  mergeWindowMs?: number
+  onProgress?: (outcome: SearchOutcome) => void
 }
 
+
+// 歌曲和歌单共用首批窗口。按平台顺序收集，避免响应顺序影响排序和分组。
+export const mergePlatforms = async<T extends { list: unknown[] }, R>(
+  platforms: LX.OnlineSource[],
+  load: (source: LX.OnlineSource) => Promise<T>,
+  signal: AbortSignal,
+  mergeWindowMs: number = 500,
+  apply: (results: T[], failed: LX.OnlineSource[], first: boolean) => R,
+  fail: () => R,
+  stale: () => R,
+): Promise<R> => {
+  const results = new Map<LX.OnlineSource, T>()
+  const failed = new Set<LX.OnlineSource>()
+  let first = true
+  let windowElapsed = false
+  let hasResults = false
+  const publish = () => {
+    const outcome = apply(platforms.filter(id => results.has(id)).map(id => results.get(id)!), platforms.filter(id => failed.has(id)), first)
+    first = false
+    return outcome
+  }
+  const windowEnd = Promise.withResolvers<boolean>()
+  const timer = setTimeout(() => { windowEnd.resolve(true) }, mergeWindowMs)
+  try {
+    const done = Promise.all(platforms.map(async source => {
+      let data: T
+      try {
+        data = await load(source)
+      } catch (error) {
+        if (!signal.aborted) console.log(error)
+        failed.add(source)
+        return
+      }
+      results.set(source, data)
+      if (!data.list.length) return
+      hasResults = true
+      if (windowElapsed && !signal.aborted && results.size + failed.size < platforms.length) publish()
+    }))
+    if (await Promise.race([done, windowEnd.promise]) === true) {
+      windowElapsed = true
+      if (!signal.aborted && hasResults && results.size + failed.size < platforms.length) publish()
+      await done
+    }
+    if (signal.aborted) return stale()
+    if (failed.size && !hasResults) return fail()
+    return publish()
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 // 只保留当前聚合查询的分页上限。首次恢复到中间页或来源请求失败时，页数未知。
 let pagination: { text: string, limit: number, maxPages: Map<LX.OnlineSource, number> } | undefined
@@ -69,6 +121,7 @@ const setList = (datas: SearchResult, page: number, text: string): ListInfoItem[
 
 const cache = new PlatformLruCache<SearchResult>(600_000, 50)
 let aggregateText = ''
+let queryToken = 0
 const active = new Map<LX.OnlineSource | 'all', AbortController>()
 
 export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
@@ -76,6 +129,7 @@ export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
   active.delete(sourceId)
   let listInfo = listInfos[sourceId]
   if (!listInfo) return []
+  listInfo.queryToken = ++queryToken
   if (sourceId === 'all') {
     pagination = undefined
     aggregateText = ''
@@ -118,7 +172,9 @@ export const searchWithOutcome = async(
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
   const previousLabel = listInfo.noItemLabel
   const stale = (): SearchOutcome => {
-    if (active.get(sourceId) === controller) listInfo.noItemLabel = previousLabel
+    if (active.get(sourceId) === controller && !force && listInfo.noItemLabel === window.i18n.t('list__loading')) {
+      listInfo.noItemLabel = previousLabel
+    }
     return { status: 'stale', list: [] }
   }
   // 切换到同一关键词的单平台时，沿用聚合页大小和偏移量。
@@ -140,8 +196,7 @@ export const searchWithOutcome = async(
       ? pagination.maxPages
       : undefined
     const maxPages = new Map<LX.OnlineSource, number>()
-    interface SourceTask { source: LX.OnlineSource, ok: boolean, data?: SearchResult }
-    const task: Array<Promise<SourceTask>> = []
+    const platforms: LX.OnlineSource[] = []
     for (const source of sources) {
       if (source == 'all') continue
       const lastPage = knownPages?.get(source)
@@ -149,30 +204,22 @@ export const searchWithOutcome = async(
         maxPages.set(source, lastPage)
         continue
       }
-      task.push((async(): Promise<SourceTask> => {
-        try {
-          return { source, ok: true, data: await load(source) }
-        } catch (error) {
-          if (!signal.aborted) console.log(error)
-          return { source, ok: false }
-        }
-      })())
+      platforms.push(source)
     }
-    const results = await Promise.all(task)
-    if (signal.aborted) return stale()
-    const success = results.filter(item => item.ok).map(item => item.data!)
-    const failedSources = results.filter(item => !item.ok).map(item => item.source)
-    const hasResult = success.some(item => item.list.length > 0)
-    if (failedSources.length && !hasResult) return failRequest(sourceId, force)
-    const list = setLists(success, page, text, maxPages)
-    listInfo.key = key
-    if (failedSources.length) return { status: 'partial', list, failedSources }
-    return { status: 'success', list }
+    return mergePlatforms(platforms, load, signal, options.mergeWindowMs, (results, failedSources, first) => {
+      if (first) listInfo.queryToken = ++queryToken
+      const list = setLists(results, page, text, maxPages)
+      listInfo.key = key
+      const outcome: SearchOutcome = failedSources.length ? { status: 'partial', list, failedSources } : { status: 'success', list }
+      options.onProgress?.(outcome)
+      return outcome
+    }, () => failRequest(sourceId, force), stale)
   } else {
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
     try {
       const data = await load(sourceId)
       if (signal.aborted) return stale()
+      listInfo.queryToken = ++queryToken
       const list = setList(data, page, text)
       listInfo.key = key
       return { status: 'success', list }

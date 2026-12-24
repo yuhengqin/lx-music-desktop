@@ -311,7 +311,16 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 ### 2.4 聚合搜索分阶段展示（08）
 
+**已完成核心逻辑**（分支 `perf/optimization-plan`；`SongTable` 多选/菜单跨增量更新保留待后续补齐）。
+
 现有聚合逻辑等待 `Promise.all` 结束。隔离模拟中，四个平台已成功、第五个平台仍等待时，首次搜索仍显示零行。
+
+实际实施结果：
+- 歌曲与歌单聚合搜索（[search/music/action.ts](../src/renderer/store/search/music/action.ts)、[search/songlist/action.ts](../src/renderer/store/search/songlist/action.ts)）引入默认 `500 ms` 首批合并窗口（支持 `mergeWindowMs` 与 `onProgress`）：窗口内全部返回则一次性展示；到期已有非空有效结果则先行展示并增量合并慢源；到期仍无非空结果则等待首批非空或全部结束。
+- `ListInfo` / `SearchListInfo` 增加 `queryToken` 区分新查询与同查询增量更新；强制刷新保持旧列表直至有效新结果到达，四种语义（`success`/`partial`/`failed`/`stale`）完整保留。
+- [Search/MusicList/useList.ts](../src/renderer/views/Search/MusicList/useList.ts) 与 [Search/SongListList/useList.ts](../src/renderer/views/Search/SongListList/useList.ts) 在首批到达即清除 loading；用户已操作后保留原行序并将慢源新增项追加至末尾，按成员 ID 重映射手选发行/音质、红心目标及展开行位置。
+- 验收：[search-staged-display.test.cjs](../tests/search-staged-display.test.cjs) 10 项及全部搜索回归测试共 74 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
+- 待跟进：`SongTable/useSelection.ts` 与 `useSongMenu.ts` 仍监听 `props.list` 变化清空多选和关闭菜单，拟在下一批补齐。
 
 建议从发起搜索开始设置 400–600 ms 首批合并窗口。平台全部提前完成时立即显示。窗口结束时若已有有效结果，先展示这些结果。仍无有效结果则继续等待首批非空返回或全部结束。
 

@@ -1,0 +1,230 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { setImmediate: flush } = require('node:timers/promises')
+const { effectScope } = require('vue')
+
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { loaded: true, exports } }
+const sources = ['kw', 'kg', 'tx', 'wy', 'mg']
+const sdk = { sources: sources.map(id => ({ id })) }
+for (const id of sources) sdk[id] = { musicSearch: {}, songList: { search() {} } }
+stub('@renderer/utils/musicSdk', sdk)
+stub('@renderer/utils', { ...require('@common/utils/tools'), deduplicationList: list => list })
+stub('@renderer/store', { qualityList: { value: Object.fromEntries(sources.map(id => [id, ['128k', '320k']])) } })
+stub('@renderer/store/setting', { appSetting: { 'player.playQuality': '320k' } })
+stub('@renderer/utils/compositions/useSearchReturn', { createSearchReturn: () => () => undefined })
+stub('@common/utils/vueTools', { ...require('@common/utils/vueTools'), onBeforeUnmount() {} })
+global.window = { i18n: { t: key => key } }
+
+for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['songlist', 'songList', 'SongListList']]) {
+  const { searchWithOutcome, listInfos } = require('@renderer/store/search/' + kind)
+  const useList = require('@renderer/views/Search/' + view + '/useList').default
+  const info = listInfos.all
+  const music = kind === 'music'
+  const setup = t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    t.mock.method(console, 'log', () => {})
+    const delays = [200, 40, 30, 20, 10]
+    const empty = new Set()
+    const failed = new Set()
+    const events = []
+    const calls = []
+    sources.forEach((source, index) => {
+      sdk[source][adapter].search = async(text, page, limit) => {
+        calls.push(source)
+        await new Promise(resolve => setTimeout(resolve, delays[index]))
+        if (failed.has(source)) throw new Error('offline')
+        const item = (name, id) => ({
+          source, name, id: source + id, songmid: id, singer: '歌手', interval: '03:30',
+          albumName: '专辑', types: [], _types: { '128k': {}, '320k': {} },
+        })
+        const list = [item(['kw', 'tx', 'wy'].includes(source) ? '同一首歌' : source, 1)]
+        if (!index) list.push(item(text, 2), { ...item('同一首歌', 3), versionHints: ['Live'] })
+        return { source, limit, total: index ? 60 : 120, allPage: index ? 2 : 4, list: empty.has(source) ? [] : list }
+      }
+    })
+    const tick = async ms => {
+      t.mock.timers.tick(ms)
+      await flush()
+    }
+    const search = (text, page = 1, force = false) => searchWithOutcome(text, page, 'all', {
+      mergeWindowMs: 80, force, onProgress: outcome => events.push(outcome),
+    })
+    const scope = effectScope()
+    t.after(() => scope.stop())
+    return { delays, empty, failed, events, calls, tick, search, mount: () => scope.run(useList) }
+  }
+
+  test(kind + ' 首批可用，慢源补齐后与缓存一次性聚合完全一致', async t => {
+    const { search, tick, events, calls } = setup(t)
+    const pending = search('首批', 2)
+    assert.deepEqual(calls, sources)
+    await tick(79)
+    assert.equal(events.length, 0)
+    await tick(1)
+    assert.equal(events.length, 1)
+    assert.equal(info.noItemLabel, '')
+    assert.equal(info.list, events[0].list)
+    assert.equal(info.list.length, music ? 3 : 4)
+    assert.equal(info.total, 60)
+    const token = info.queryToken
+    await tick(120)
+    const final = await pending
+    assert.equal(final.status, 'success')
+    assert.equal(events.length, 2)
+    assert.equal(info.queryToken, token)
+    assert.equal(info.list.length, music ? 5 : 7)
+    assert.equal(info.total, 120)
+    if (music) assert.equal(info.groups.get('kw_1').length, 3)
+    const snapshot = () => [info.list, info.groups, info.page, info.total, info.maxPage, info.limit]
+    const staged = snapshot()
+    await search('首批', 2)
+    assert.equal(calls.length, 5)
+    assert.equal(events.length, 3)
+    assert.deepEqual(snapshot(), staged)
+    assert.equal(info.queryToken, token + 1)
+  })
+
+  test(kind + ' 窗口内全部完成只提交一次，空首批等待后续有效结果', async t => {
+    const { delays, empty, search, tick, events } = setup(t)
+    delays[0] = 50
+    const fast = search('快')
+    await tick(50)
+    assert.equal((await fast).status, 'success')
+    await tick(30)
+    assert.equal(events.length, 1)
+    delays.splice(0, 3, 220, 160, 100)
+    empty.add('wy').add('mg')
+    const pending = search('空首批')
+    await tick(40)
+    await tick(40)
+    assert.equal(info.noItemLabel, 'list__loading')
+    assert.equal(events.length, 1)
+    for (const count of [2, 3, 4]) {
+      await tick(count === 2 ? 20 : 60)
+      assert.equal(events.length, count)
+    }
+    assert.equal((await pending).status, 'success')
+    for (const source of sources) empty.add(source)
+    const none = search('全空')
+    await tick(80)
+    assert.equal(events.length, 4)
+    await tick(140)
+    assert.deepEqual(await none, { status: 'success', list: [] })
+    assert.equal(info.noItemLabel, 'no_item')
+  })
+
+  test(kind + ' 强制刷新首批前保留旧页，部分失败补齐，失败且无有效结果保留原页', async t => {
+    const { search, tick, failed, empty } = setup(t)
+    const initial = search('刷新')
+    await tick(200)
+    await initial
+    const old = info.list
+    const token = info.queryToken
+    failed.add('kw')
+    const refresh = search('刷新', 1, true)
+    await tick(40)
+    assert.equal(info.list, old)
+    await tick(40)
+    assert.notEqual(info.list, old)
+    assert.equal(info.queryToken, token + 1)
+    await tick(120)
+    assert.equal((await refresh).status, 'partial')
+    const fresh = info.list
+    for (const source of sources) empty.add(source)
+    for (const allFailed of [false, true]) {
+      if (allFailed) for (const source of sources) failed.add(source)
+      const pending = search('刷新', 1, true)
+      await tick(200)
+      assert.equal((await pending).status, 'failed')
+      assert.equal(info.list, fresh)
+      assert.equal(info.queryToken, token + 1)
+    }
+  })
+
+  test(kind + ' 切词与翻页分别取消首批和尾批', async t => {
+    const { search, tick, events } = setup(t)
+    const first = search('过期')
+    await tick(40)
+    const second = search('翻页')
+    await tick(40)
+    assert.deepEqual(await first, { status: 'stale', list: [] })
+    assert.equal(events.length, 0)
+    await tick(40)
+    assert.equal(events.length, 1)
+    const third = search('翻页', 2)
+    await tick(40)
+    assert.deepEqual(await second, { status: 'stale', list: [] })
+    await tick(40)
+    const token = info.queryToken
+    await tick(120)
+    assert.equal((await third).status, 'success')
+    assert.equal(info.page, 2)
+    assert.equal(info.queryToken, token)
+    assert.equal(events.length, 3)
+  })
+
+  test(kind + ' 视图首批解锁，增量保留滚动和手选，切换平台取消尾批', async t => {
+    const { mount, tick, delays } = setup(t)
+    delays[0] = 700
+    const ui = mount()
+    const scrolls = []
+    let clears = 0
+    const scroll = position => scrolls.push(position)
+    ui.listRef.value = {
+      getScrollTop: () => 90, getRowPosition: () => 3, scrollTo: scroll, scrollToTop: scroll, scrollToRowPosition: scroll,
+      removeAllSelect() { clears++ }, handleMenuClick() { clears++ },
+    }
+    const pending = ui.search('同一首歌视图', 'all', 1)
+    await tick(40)
+    await tick(459)
+    assert.equal(ui.loading.value, true)
+    await tick(1)
+    assert.equal(ui.loading.value, false)
+    assert.equal(scrolls.length, 1)
+    const resets = clears
+    let index
+    if (music) {
+      const group = ui.results.value.sourceGroups.get('wy_1')
+      assert.equal(group.id, 'tx_1')
+      index = ui.results.value.list.findIndex(song => song.id === 'wy_1')
+      assert.ok(index >= 0)
+      ui.expandedIndex.value = index
+      ui.selectSource(group.id, 'wy:128k')
+    }
+    await tick(200)
+    assert.equal(await pending, true)
+    assert.equal(scrolls.length, 1)
+    assert.equal(clears, resets)
+    if (music) {
+      const group = ui.results.value.sourceGroups.get('wy_1')
+      assert.equal(group.id, 'kw_1')
+      assert.equal(group.choice, 'wy:128k')
+      assert.equal(group.selected.quality, '128k')
+      assert.equal(group.netease.id, 'wy_1')
+      assert.equal(ui.expandedIndex.value, index)
+      assert.equal(ui.results.value.list[index].id, 'wy_1')
+      assert.notEqual(info.list[index].id, 'kw_1')
+    }
+    const refresh = ui.refresh('同一首歌视图', 'all', 1)
+    await tick(40)
+    await tick(460)
+    if (music) {
+      assert.equal(ui.expandedIndex.value, -1)
+      assert.equal(ui.results.value.sourceGroups.get('wy_1').choice, '')
+      assert.equal(clears, resets + 2)
+    }
+    await tick(200)
+    await refresh
+    assert.equal(scrolls.length, 2)
+    const old = ui.search('切平台', 'all', 1)
+    await tick(40)
+    await tick(460)
+    const batch = info.list
+    const single = ui.search('切平台', 'wy', 1)
+    await tick(200)
+    assert.equal(await old, false)
+    assert.equal(await single, true)
+    assert.equal(info.list, batch)
+    assert.equal(ui.listInfo.value, listInfos.wy)
+  })
+}
