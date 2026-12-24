@@ -262,6 +262,15 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 ### 2.3 网络请求与分平台缓存（08）
 
+**已完成**（分支 `perf/optimization-plan`）。保持 `needle` + `tunnel` + `needleUrlPlugin` 链路，Undici 迁移待代理/编码兼容性独立验证后再评估。
+
+实际实施结果：
+- [request.js](../src/renderer/utils/request.js) 的 `httpFetch` 支持 `AbortSignal`（提前取消不发请求、进行中调用 `abort`、结算后清理监听器）。
+- 收口 `kw`、`kg`、`tx`、`wy`、`mg` 五平台 `musicSearch` / `songList` / `leaderboard` 的内部递归重试并逐层透传 `signal`；网易云空结果补查复用同一信号与总超时预算，取消后不再补查；保持 `searchForLike` 和心动限流逻辑不变。
+- 新增 [platformCache.ts](../src/renderer/store/search/platformCache.ts)（分类型 TTL 与 LRU 上限、总超时预算、瞬时读错误最多 1 次重试、引用计数进行中去重、`force` 代次防旧覆盖），并接入 [search/music/action.ts](../src/renderer/store/search/music/action.ts)、[search/songlist/action.ts](../src/renderer/store/search/songlist/action.ts)、[leaderboard/action.ts](../src/renderer/store/leaderboard/action.ts) 和 [songList/action.ts](../src/renderer/store/songList/action.ts)。
+- 聚合与单平台共享同一份分平台缓存：两次相同的五平台查询仅调用 5 次平台适配器（原 10 次），聚合切单平台直接复用缓存（同步更新 [search.test.cjs](../tests/heart-mode/search.test.cjs) 中 2 处旧调用次数断言）；部分失败非强刷重试仅补请求缺失来源，全部刷新失败保留旧列表。
+- 验收：[search-request-cache.test.cjs](../tests/search-request-cache.test.cjs) 15 项、[toolbar-refresh.test.cjs](../tests/toolbar-refresh.test.cjs) 18 项、[needle-url.test.cjs](../tests/needle-url.test.cjs) 2 项、候选/热搜 6 项、`npm run test:heart` 218 项、主/渲染进程 `tsc` 与修改文件 `eslint` 全部通过。
+
 **现状**
 
 1. 多个平台在搜索适配器内部递归重试，调用方拿不到完整的取消句柄。按首次请求之后的额外尝试计数，[tx](../src/renderer/utils/musicSdk/tx/musicSearch.js) 最多重试 5 次（共 6 次请求），[kg](../src/renderer/utils/musicSdk/kg/musicSearch.js)、[mg](../src/renderer/utils/musicSdk/mg/musicSearch.js) 和 [kw](../src/renderer/utils/musicSdk/kw/musicSearch.js) 最多各重试 2 次（共 3 次请求）。

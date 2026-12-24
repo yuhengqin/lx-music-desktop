@@ -1,3 +1,4 @@
+import { requestMsg } from '../../message'
 import { httpFetch } from '../../request'
 import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import infSign from '@renderer/utils/musicSdk/kg/vendors/infSign.min'
@@ -15,15 +16,7 @@ const handleSignature = (id, page, limit) => new Promise((resolve, reject) => {
 })
 
 export default {
-  _requestObj_tags: null,
-  _requestObj_listInfo: null,
-  _requestObj_list: null,
-  _requestObj_listRecommend: null,
   listDetailLimit: 10000,
-  currentTagInfo: {
-    id: undefined,
-    info: undefined,
-  },
   sortList: [
     {
       name: '推荐',
@@ -88,12 +81,11 @@ export default {
   //     }
   //   })
   // },
-  async getSongListDetailByGlobalSpecialId(id, page, limit = 100, retry = 0) {
-    if (++retry > 2) throw new Error('failed')
+  async getSongListDetailByGlobalSpecialId(id, page, limit = 100) {
     // console.log(id)
     const params = `specialid=0&need_sort=1&module=CloudMusic&clientver=11409&pagesize=${limit}&global_collection_id=${id}&userid=0&page=${page}&type=1&area_code=1&appid=1005`
-    return httpFetch(`http://pubsongscdn.tx.kugou.com/v2/get_other_list_file?${params}&signature=${signatureParams(params)}`).promise.then(({ body }) => {
-      if (body.data?.info == null) return this.getSongListDetailByGlobalSpecialId(id, page, limit, retry)
+    return httpFetch(`http://pubsongscdn.tx.kugou.com/v2/get_other_list_file?${params}&signature=${signatureParams(params)}`, { signal: this.signal }).promise.then(({ body }) => {
+      if (body.data?.info == null) throw new Error('酷狗歌单详情缺失')
       return body.data.info
     })
   },
@@ -106,13 +98,11 @@ export default {
     if (index < 0) return null
     return decodeName(afterStr.substring(0, index))
   },
-  async getListDetailBySpecialId(id, page, tryNum = 0) {
-    if (tryNum > 2) throw new Error('try max num')
-
-    const { body } = await httpFetch(this.getSongListDetailUrl(id)).promise
+  async getListDetailBySpecialId(id, page) {
+    const { body } = await httpFetch(this.getSongListDetailUrl(id), { signal: this.signal }).promise
     let listData = body.match(this.regExps.listData)
     let listInfo = body.match(this.regExps.listInfo)
-    if (!listData) return this.getListDetailBySpecialId(id, page, ++tryNum)
+    if (!listData) throw new Error('歌单请求失败')
     const rawList = JSON.parse(listData[1])
     let list = await this.getMusicInfos(rawList)
     // listData = this.filterData(JSON.parse(listData[1]))
@@ -203,23 +193,21 @@ export default {
     return result
   },
 
-  getSongList(sortId, tagId, page, tryNum = 0) {
-    if (this._requestObj_list) this._requestObj_list.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_list = httpFetch(
+  getSongList(sortId, tagId, page, options) {
+    const request = httpFetch(
       this.getSongListUrl(sortId, tagId, page),
+      { signal: options?.signal },
     )
-    return this._requestObj_list.promise.then(({ body }) => {
-      if (!body || body.status !== 1) return this.getSongList(sortId, tagId, page, ++tryNum)
+    return request.promise.then(({ body }) => {
+      if (!body || body.status !== 1) throw new Error('歌单请求失败')
       return this.filterList(body.special_db)
     })
   },
-  getSongListRecommend(tryNum = 0) {
-    if (this._requestObj_listRecommend) this._requestObj_listRecommend.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_listRecommend = httpFetch(
+  getSongListRecommend(options) {
+    const request = httpFetch(
       'http://everydayrec.service.kugou.com/guess_special_recommend',
       {
+        signal: options?.signal,
         method: 'post',
         headers: {
           'User-Agent': 'KuGou2012-8275-web_browser_event_handler',
@@ -237,8 +225,8 @@ export default {
         },
       },
     )
-    return this._requestObj_listRecommend.promise.then(({ body }) => {
-      if (body.status !== 1) return this.getSongListRecommend(++tryNum)
+    return request.promise.then(({ body }) => {
+      if (body.status !== 1) throw new Error('歌单请求失败')
       return this.filterList(body.data.special_list)
     })
   },
@@ -257,15 +245,8 @@ export default {
     }))
   },
 
-  async createHttp(url, options, retryNum = 0) {
-    if (retryNum > 2) throw new Error('try max num')
-    let result
-    try {
-      result = await httpFetch(url, options).promise
-    } catch (err) {
-      console.log(err)
-      return this.createHttp(url, options, ++retryNum)
-    }
+  async createHttp(url, options) {
+    const result = await httpFetch(url, { ...options, signal: this.signal }).promise
     // console.log(result.statusCode, result.body)
     if (result.statusCode !== 200 ||
       (
@@ -275,7 +256,7 @@ export default {
             ? result.body.errcode
             : result.body.err_code
         ) !== 0)
-    ) return this.createHttp(url, options, ++retryNum)
+    ) throw new Error('酷狗歌单请求失败')
     if (result.body.data) return result.body.data
     if (Array.isArray(result.body.info)) return result.body
     return result.body.info
@@ -365,7 +346,7 @@ export default {
     return {
       list,
       page: 1,
-      limit: info.count,
+      limit: info.count || this.listDetailLimit,
       total: info.count ?? this.deDuplication(songList || songInfo.list).length,
       source: 'kg',
       info: {
@@ -387,8 +368,15 @@ export default {
     if (!songInfo.list) {
       if (songInfo.global_collection_id) {
         return this.getListDetailByGcidChain(songInfo.global_collection_id, chain)
-          .catch(() => this.getUserListDetail2(songInfo.global_collection_id))
-      } else return this.getUserListDetail4(songInfo, chain, page).catch(() => this.getUserListDetail5(chain))
+          .catch(error => {
+            if (this.signal?.aborted || error.message === requestMsg.cancelRequest) throw error
+            return this.getUserListDetail2(songInfo.global_collection_id)
+          })
+      }
+      return this.getUserListDetail4(songInfo, chain, page).catch(error => {
+        if (this.signal?.aborted || error.message === requestMsg.cancelRequest) throw error
+        return this.getUserListDetail5(chain)
+      })
     }
     let list = await this.getMusicInfos(songInfo.list)
     // console.log(info, songInfo)
@@ -566,6 +554,7 @@ export default {
   async getListInfoByChain(chain) {
     if (this.cache.has(chain)) return this.cache.get(chain)
     const { body } = await httpFetch(`https://m.kugou.com/share/?chain=${chain}&id=${chain}`, {
+      signal: this.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1',
       },
@@ -580,6 +569,7 @@ export default {
     let key = `${chain}_pc_list`
     if (this.cache.has(key)) return this.cache.get(key)
     const { body } = await httpFetch(`http://www.kugou.com/share/${chain}.html`, {
+      signal: this.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36',
       },
@@ -653,8 +643,8 @@ export default {
     return result
   },
 
-  async getUserListDetail(link, page, retryNum = 0) {
-    if (retryNum > 3) return Promise.reject(new Error('link try max num'))
+  async getUserListDetail(link, page, redirects = 0) {
+    if (redirects > 1) return Promise.reject(new Error('link try max num'))
     if (link.includes('#')) link = link.replace(/#.*$/, '')
     if (link.includes('global_collection_id') && link.includes('chain')) {
       return this.getListDetailByGcidChain(link.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'))
@@ -680,6 +670,7 @@ export default {
     if (link.includes('global_collection_id')) return this.getUserListDetail2(link.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'))
 
     const requestObj_listDetailLink = httpFetch(link, {
+      signal: this.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B143 Safari/601.1',
         Referer: link,
@@ -687,7 +678,7 @@ export default {
     })
     const { headers: { location }, statusCode, body } = await requestObj_listDetailLink.promise
     // console.log(body, location)
-    if (statusCode > 400) return this.getUserListDetail(link, page, ++retryNum)
+    if (statusCode > 400) throw new Error('歌单请求失败')
     if (location) {
       if (location.includes('global_collection_id') && location.includes('chain')) {
         return this.getListDetailByGcidChain(location.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), location.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'))
@@ -709,12 +700,12 @@ export default {
           } else {
             link += `&pagesize=${this.listDetailLimit}&page=${page}`
           }
-          return this.getUserListDetail(link, page, ++retryNum)
+          return this.getUserListDetail(link, page, redirects + 1)
         } else return this.getUserListDetail3(location.replace(/.+\/(\w+).html(?:\?.*|&.*$|#.*$|$)/, '$1'), page)
       }
       if (location.includes('global_collection_id')) return this.getUserListDetail2(location.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'))
       // console.log('location', location)
-      return this.getUserListDetail(location, page, ++retryNum)
+      return this.getUserListDetail(location, page, redirects + 1)
     }
     if (typeof body == 'string') {
       let global_collection_id = body.match(/"global_collection_id":"(\w+)"/)?.[1]
@@ -726,11 +717,17 @@ export default {
       if (!global_collection_id) throw new Error('get list error')
       return this.getUserListDetail2(global_collection_id)
     }
-    if (body.errcode !== 0) return this.getUserListDetail(link, page, ++retryNum)
+    if (body.errcode !== 0) throw new Error('歌单请求失败')
     return this.getUserListDetailByLink(body, link)
   },
 
-  async getListDetail(id, page) { // 获取歌曲列表内的音乐
+  async getListDetail(id, page, options) {
+    // 分享链接、分页和批量歌曲详情共用本次请求的信号，避免写入 SDK 单例。
+    const context = Object.create(this)
+    context.signal = options?.signal
+    return context.loadDetail(id, page)
+  },
+  async loadDetail(id, page) { // 获取歌曲列表内的音乐
     id = id.toString()
     if (id.includes('special/single/')) {
       id = id.replace(this.regExps.listDetailLink, '$1')
@@ -929,12 +926,10 @@ export default {
   },
 
   // 获取列表信息
-  getListInfo(tagId, tryNum = 0) {
-    if (this._requestObj_listInfo) this._requestObj_listInfo.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_listInfo = httpFetch(this.getInfoUrl(tagId))
-    return this._requestObj_listInfo.promise.then(({ body }) => {
-      if (body.status !== 1) return this.getListInfo(tagId, ++tryNum)
+  getListInfo(tagId, options) {
+    const request = httpFetch(this.getInfoUrl(tagId), { signal: options?.signal })
+    return request.promise.then(({ body }) => {
+      if (body.status !== 1) throw new Error('歌单请求失败')
       return {
         limit: body.data.params.pagesize,
         page: body.data.params.p,
@@ -945,18 +940,9 @@ export default {
   },
 
   // 获取列表数据
-  getList(sortId, tagId, page) {
-    let tasks = [this.getSongList(sortId, tagId, page)]
-    tasks.push(
-      this.currentTagInfo.id === tagId
-        ? Promise.resolve(this.currentTagInfo.info)
-        : this.getListInfo(tagId).then(info => {
-          this.currentTagInfo.id = tagId
-          this.currentTagInfo.info = Object.assign({}, info)
-          return info
-        }),
-    )
-    if (!tagId && page === 1 && sortId === this.sortList[0].id) tasks.push(this.getSongListRecommend()) // 如果是所有类别，则顺便获取推荐列表
+  getList(sortId, tagId, page, options) {
+    const tasks = [this.getSongList(sortId, tagId, page, options), this.getListInfo(tagId, options)]
+    if (!tagId && page === 1 && sortId === this.sortList[0].id) tasks.push(this.getSongListRecommend(options)) // 如果是所有类别，则顺便获取推荐列表
     return Promise.all(tasks).then(([list, info, recommendList]) => {
       if (recommendList) list.unshift(...recommendList)
       return {
@@ -967,12 +953,10 @@ export default {
   },
 
   // 获取标签
-  getTags(tryNum = 0) {
-    if (this._requestObj_tags) this._requestObj_tags.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_tags = httpFetch(this.getInfoUrl())
-    return this._requestObj_tags.promise.then(({ body }) => {
-      if (body.status !== 1) return this.getTags(++tryNum)
+  getTags(options) {
+    const request = httpFetch(this.getInfoUrl(), { signal: options?.signal })
+    return request.promise.then(({ body }) => {
+      if (body.status !== 1) throw new Error('歌单请求失败')
       return {
         hotTag: this.filterInfoHotTag(body.data.hotTag),
         tags: this.filterTagInfo(body.data.tagids),
@@ -989,10 +973,10 @@ export default {
     return `https://www.kugou.com/yy/special/single/${id}.html`
   },
 
-  search(text, page, limit = 20) {
+  search(text, page, limit = 20, options) {
     // http://msearchretry.kugou.com/api/v3/search/special?version=9209&keyword=%E5%91%A8%E6%9D%B0%E4%BC%A6&pagesize=20&filter=0&page=1&sver=2&with_res_tag=0
     // return httpFetch(`http://ioscdn.kugou.com/api/v3/search/special?keyword=${encodeURIComponent(text)}&page=${page}&pagesize=${limit}&showtype=10&plat=2&version=7910&correct=1&sver=5`)
-    return httpFetch(`http://msearchretry.kugou.com/api/v3/search/special?keyword=${encodeURIComponent(text)}&page=${page}&pagesize=${limit}&showtype=10&filter=0&version=7910&sver=2`)
+    return httpFetch(`http://msearchretry.kugou.com/api/v3/search/special?keyword=${encodeURIComponent(text)}&page=${page}&pagesize=${limit}&showtype=10&filter=0&version=7910&sver=2`, { signal: options?.signal })
       .promise.then(({ body }) => {
         if (body.errcode != 0) throw new Error('filed')
         // console.log(body.data.info)

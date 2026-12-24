@@ -100,8 +100,8 @@ export default {
     this._requestBoardsObj = httpFetch('http://qukudata.kuwo.cn/q.k?op=query&cont=tree&node=2&pn=0&rn=1000&fmt=json&level=2')
     return this._requestBoardsObj.promise
   },
-  getData(url) {
-    const requestDataObj = httpFetch(url)
+  getData(url, options) {
+    const requestDataObj = httpFetch(url, { signal: options?.signal })
     return requestDataObj.promise
   },
   filterData(rawList) {
@@ -197,18 +197,16 @@ export default {
     }
   },
 
-  getList(id, page, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
-
+  getList(id, page, options) {
     const requestBody = { uid: '', devId: '', sFrom: 'kuwo_sdk', user_type: 'AP', carSource: 'kwplayercar_ar_6.0.1.0_apk_keluze.apk', id, pn: page - 1, rn: this.limit }
     const requestUrl = `https://wbd.kuwo.cn/api/bd/bang/bang_info?${wbdCrypto.buildParam(requestBody)}`
-    const request = httpFetch(requestUrl).promise
+    const request = httpFetch(requestUrl, { signal: options?.signal }).promise
 
     return request.then(({ statusCode, body }) => {
       const rawData = wbdCrypto.decodeData(body)
       // console.log(rawData)
       const data = rawData.data
-      if (statusCode !== 200 || rawData.code != 200 || !data.musiclist) return this.getList(id, page, retryNum)
+      if (statusCode !== 200 || rawData.code != 200 || !data.musiclist) throw new Error('获取排行榜失败')
 
       const total = parseInt(data.total)
       const list = this.filterData(data.musiclist)

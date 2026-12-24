@@ -8,8 +8,8 @@ export default {
   total: 0,
   page: 0,
   allPage: 1,
-  musicSearch(str, page, limit) {
-    const searchRequest = httpFetch(`http://songsearch.kugou.com/song_search_v2?platform=AndroidFilter&iscorrection=1&keyword=${encodeURIComponent(str)}&hifiquality=0&pagesize=${limit}&PrivilegeFilter=0&page=${page}`)
+  musicSearch(str, page, limit, options) {
+    const searchRequest = httpFetch(`http://songsearch.kugou.com/song_search_v2?platform=AndroidFilter&iscorrection=1&keyword=${encodeURIComponent(str)}&hifiquality=0&pagesize=${limit}&PrivilegeFilter=0&page=${page}`, { signal: options?.signal })
     return searchRequest.promise.then(({ body }) => body)
   },
   filterData(rawData) {
@@ -85,15 +85,14 @@ export default {
     })
     return list
   },
-  search(str, page = 1, limit, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
+  search(str, page = 1, limit, options) {
     if (limit == null) limit = this.limit
     // http://newlyric.kuwo.cn/newlyric.lrc?62355680
-    return this.musicSearch(str, page, limit).then(result => {
-      if (!result || result.error_code !== 0) return this.search(str, page, limit, retryNum)
+    return this.musicSearch(str, page, limit, options).then(result => {
+      if (!result || result.error_code !== 0) throw new Error('搜索失败')
       let list = this.handleResult(result.data.lists)
 
-      if (list == null) return this.search(str, page, limit, retryNum)
+      if (list == null) throw new Error('搜索失败')
 
       this.total = result.data.total
       this.page = page

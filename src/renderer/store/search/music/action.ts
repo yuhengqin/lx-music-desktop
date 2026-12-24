@@ -1,6 +1,6 @@
 import { markRaw } from '@common/utils/vueTools'
 import music from '@renderer/utils/musicSdk'
-import { restoreCachedList } from '@renderer/store/listCache'
+import { PlatformLruCache, runDedupedRequest, validatePage } from '../platformCache'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import { sortInsert, similar } from '@common/utils/common'
 
@@ -34,6 +34,7 @@ export interface SearchOutcome {
 export interface SearchRequestOptions {
   /** 强制刷新：不使用同条件缓存，也不在开始时覆盖可见列表。 */
   force?: boolean
+  signal?: AbortSignal
 }
 
 
@@ -110,7 +111,12 @@ const setList = (datas: SearchResult, page: number, text: string): LX.Music.Musi
   return listInfo.list
 }
 
+const cache = new PlatformLruCache<SearchResult>(300_000, 100)
+const active = new Map<LX.OnlineSource | 'all', AbortController>()
+
 export const resetListInfo = (sourceId: LX.OnlineSource | 'all'): [] => {
+  active.get(sourceId)?.abort()
+  active.delete(sourceId)
   let listInfo = listInfos[sourceId]
   if (!listInfo) return []
   listInfo.groups = undefined
@@ -138,9 +144,6 @@ const failRequest = (sourceId: LX.OnlineSource | 'all', force: boolean): SearchO
   return { status: 'failed', list: [], failedSources: [sourceId as LX.OnlineSource] }
 }
 
-let requestSequence = 0
-const latestRequest: Partial<Record<LX.OnlineSource | 'all', number>> = {}
-
 export const searchWithOutcome = async(
   text: string,
   page: number,
@@ -148,11 +151,31 @@ export const searchWithOutcome = async(
   options: SearchRequestOptions = {},
 ): Promise<SearchOutcome> => {
   const listInfo = listInfos[sourceId]!
-  const requestId = ++requestSequence
-  latestRequest[sourceId] = requestId
   if (!text) return { status: 'success', list: resetListInfo(sourceId) }
   const key = `${page}__${text}`
+  if (options.signal?.aborted) return { status: 'stale', list: [] }
   const force = !!options.force
+  active.get(sourceId)?.abort()
+  const controller = new AbortController()
+  active.set(sourceId, controller)
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
+  const previousLabel = listInfo.noItemLabel
+  const stale = (): SearchOutcome => {
+    if (active.get(sourceId) === controller) listInfo.noItemLabel = previousLabel
+    return { status: 'stale', list: [] }
+  }
+  const limit = listInfo.limit
+  const load = async(source: LX.OnlineSource) => runDedupedRequest(
+    JSON.stringify(['music', source, text, page, limit]),
+    async signal => {
+      const data: SearchResult = await music[source].musicSearch.search(text, page, limit, { signal })
+      validatePage(data)
+      if (data.list.some(item => item.songmid == null || typeof item.name !== 'string')) throw new Error('invalid song')
+      if (!Number.isSafeInteger(data.allPage) || data.allPage < 0) throw new Error('invalid search page count')
+      return { ...data, source }
+    },
+    { cache, force, signal, canCommit: data => data.limit === limit },
+  )
   if (sourceId == 'all') {
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
     interface SourceTask { source: LX.OnlineSource, ok: boolean, data?: SearchResult }
@@ -161,17 +184,15 @@ export const searchWithOutcome = async(
       if (source == 'all') continue
       task.push((async(): Promise<SourceTask> => {
         try {
-          const data = await music[source]?.musicSearch.search(text, page, listInfo.limit)
-          if (!data || !Array.isArray(data.list)) throw new Error('invalid search result: ' + source)
-          return { source, ok: true, data: { ...data, source } }
+          return { source, ok: true, data: await load(source) }
         } catch (error) {
-          console.log(error)
+          if (!signal.aborted) console.log(error)
           return { source, ok: false }
         }
       })())
     }
     const results = await Promise.all(task)
-    if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
+    if (signal.aborted) return stale()
     const success = results.filter(item => item.ok).map(item => item.data!)
     const failedSources = results.filter(item => !item.ok).map(item => item.source)
     const hasResult = success.some(item => item.list.length > 0)
@@ -181,17 +202,15 @@ export const searchWithOutcome = async(
     if (failedSources.length) return { status: 'partial', list, failedSources }
     return { status: 'success', list }
   } else {
-    if (!force && restoreCachedList(listInfo, key)) return { status: 'success', list: listInfo.list }
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
     try {
-      const data = await music[sourceId].musicSearch.search(text, page, listInfo.limit)
-      if (!data || !Array.isArray(data.list)) throw new Error('invalid search result: ' + sourceId)
-      if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
-      const list = setList({ ...data, source: sourceId }, page, text)
+      const data = await load(sourceId)
+      if (signal.aborted) return stale()
+      const list = setList(data, page, text)
       listInfo.key = key
       return { status: 'success', list }
     } catch (error) {
-      if (latestRequest[sourceId] !== requestId) return { status: 'stale', list: [] }
+      if (signal.aborted) return stale()
       console.log(error)
       return failRequest(sourceId, force)
     }

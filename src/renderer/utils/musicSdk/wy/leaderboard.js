@@ -1,6 +1,6 @@
 import { weapi } from './utils/crypto'
 import { httpFetch } from '../../request'
-import musicDetailApi from './musicDetail'
+import { getTrackDetails } from './utils/index'
 
 const topList = [{ id: 'wy__19723756', name: '飙升榜', bangid: '19723756' },
   { id: 'wy__3779629', name: '新歌榜', bangid: '3779629' },
@@ -115,8 +115,9 @@ export default {
     })
     return this._requestBoardsObj.promise
   },
-  getData(id) {
+  getData(id, options) {
     const requestBoardsDetailObj = httpFetch('https://music.163.com/weapi/v3/playlist/detail', {
+      signal: options?.signal,
       method: 'post',
       form: weapi({
         id,
@@ -165,33 +166,10 @@ export default {
       source: 'wy',
     }
   },
-  async getList(bangid, page, retryNum = 0) {
-    if (++retryNum > 6) return Promise.reject(new Error('try max num'))
-    // console.log(bangid)
-    let resp
-    try {
-      resp = await this.getData(bangid)
-    } catch (err) {
-      if (err.message == 'try max num') {
-        throw err
-      } else {
-        return this.getList(bangid, page, retryNum)
-      }
-    }
-    if (resp.statusCode !== 200 || resp.body.code !== 200) return this.getList(bangid, page, retryNum)
-    // console.log(resp.body)
-    let musicDetail
-    try {
-      musicDetail = await musicDetailApi.getList(resp.body.playlist.trackIds.map(trackId => trackId.id))
-    } catch (err) {
-      console.log(err)
-      if (err.message == 'try max num') {
-        throw err
-      } else {
-        return this.getList(bangid, page, retryNum)
-      }
-    }
-    // console.log(musicDetail)
+  async getList(bangid, page, options) {
+    const resp = await this.getData(bangid, options)
+    if (resp.statusCode !== 200 || resp.body.code !== 200) throw new Error('获取排行榜失败')
+    const musicDetail = await getTrackDetails(resp.body.playlist.trackIds.map(trackId => trackId.id), options)
     return {
       total: resp.body.playlist.trackIds.length,
       list: musicDetail.list,

@@ -63,9 +63,10 @@ export default {
       bangid: 128,
     },
   ],
-  listDetailRequest(id, period, limit) {
+  listDetailRequest(id, period, limit, options) {
     // console.log(id, period, limit)
     return httpFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+      signal: options?.signal,
       method: 'post',
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)',
@@ -101,8 +102,8 @@ export default {
     this._requestBoardsObj = httpFetch('https://c.y.qq.com/v8/fcg-bin/fcg_myqq_toplist.fcg?g_tk=1928093487&inCharset=utf-8&outCharset=utf-8&notice=0&format=json&uin=0&needNewCode=1&platform=h5')
     return this._requestBoardsObj.promise
   },
-  getData(url) {
-    const requestDataObj = httpFetch(url)
+  getData(url, options) {
+    const requestDataObj = httpFetch(url, { signal: options?.signal })
     return requestDataObj.promise
   },
   filterData(rawList) {
@@ -161,8 +162,8 @@ export default {
       }
     })
   },
-  getPeriods(bangid) {
-    return this.getData(this.periodUrl).then(({ body: html }) => {
+  getPeriods(bangid, options) {
+    return this.getData(this.periodUrl, options).then(({ body: html }) => {
       let result = html.match(this.regExps.periodList)
       if (!result) return Promise.reject(new Error('get data failed'))
       result.forEach(item => {
@@ -221,14 +222,13 @@ export default {
       source: 'tx',
     }
   },
-  getList(bangid, page, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
+  getList(bangid, page, options) {
     bangid = parseInt(bangid)
     let info = this.periods[bangid]
-    let p = info ? Promise.resolve(info.period) : this.getPeriods(bangid)
+    let p = info ? Promise.resolve(info.period) : this.getPeriods(bangid, options)
     return p.then(period => {
-      return this.listDetailRequest(bangid, period, this.limit).then(resp => {
-        if (resp.body.code !== 0) return this.getList(bangid, page, retryNum)
+      return this.listDetailRequest(bangid, period, this.limit, options).then(resp => {
+        if (resp.body.code !== 0) throw new Error('获取排行榜失败')
         return {
           total: resp.body.toplist.data.songInfoList.length,
           list: this.filterData(resp.body.toplist.data.songInfoList),

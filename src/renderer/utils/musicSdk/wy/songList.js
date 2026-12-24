@@ -6,14 +6,10 @@
 import { weapi } from './utils/crypto'
 import { httpFetch } from '../../request'
 import { formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
-import musicDetailApi from './musicDetail'
-import { eapiRequest } from './utils/index'
+import { eapiRequest, getTrackDetails } from './utils/index'
 import { formatSingerName, playlistPlayCount } from '../utils'
 
 export default {
-  _requestObj_tags: null,
-  _requestObj_hotTags: null,
-  _requestObj_list: null,
   limit_list: 30,
   limit_song: 100000,
   successCode: 200,
@@ -33,20 +29,18 @@ export default {
     listDetailLink2: /^.+\/playlist\/(\d+)\/\d+\/.+$/,
   },
 
-  async handleParseId(link, retryNum = 0) {
-    if (retryNum > 2) throw new Error('link try max num')
-
-    const requestObj_listDetailLink = httpFetch(link)
+  async handleParseId(link, options) {
+    const requestObj_listDetailLink = httpFetch(link, { signal: options?.signal })
     const { headers: { location }, statusCode } = await requestObj_listDetailLink.promise
     // console.log(headers)
-    if (statusCode > 400) return this.handleParseId(link, ++retryNum)
+    if (statusCode > 400) throw new Error('歌单请求失败')
     const url = location == null ? link : location
     return this.regExps.listDetailLink.test(url)
       ? url.replace(this.regExps.listDetailLink, '$1')
       : url.replace(this.regExps.listDetailLink2, '$1')
   },
 
-  async getListId(id) {
+  async getListId(id, options) {
     let cookie
     if (/###/.test(id)) {
       const [url, token] = id.split('###')
@@ -59,25 +53,22 @@ export default {
       } else if (this.regExps.listDetailLink2.test(id)) {
         id = id.replace(this.regExps.listDetailLink2, '$1')
       } else {
-        id = await this.handleParseId(id)
+        id = await this.handleParseId(id, options)
       }
       // console.log(id)
     }
     return { id, cookie }
   },
-  async getListDetail(rawId, page, tryNum = 0) { // 获取歌曲列表内的音乐
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-
-    const { id, cookie } = await this.getListId(rawId)
-    if (cookie) this.cookie = cookie
+  async getListDetail(rawId, page, options) { // 获取歌曲列表内的音乐
+    const { id, cookie } = await this.getListId(rawId, options)
 
     const requestObj_listDetail = eapiRequest('/api/v3/playlist/detail', {
       id,
       n: this.limit_song,
       s: 8,
-    }, this.cookie)
+    }, cookie ?? this.cookie, options)
     const { statusCode, body } = await requestObj_listDetail.promise
-    if (statusCode !== 200 || body.code !== this.successCode) return this.getListDetail(id, page, ++tryNum)
+    if (statusCode !== 200 || body.code !== this.successCode) throw new Error('歌单请求失败')
     let limit = 1000
     let rangeStart = (page - 1) * limit
     // console.log(body)
@@ -85,16 +76,8 @@ export default {
     if (body.playlist.trackIds.length == body.privileges.length) {
       list = this.filterListDetail(body)
     } else {
-      try {
-        list = (await musicDetailApi.getList(body.playlist.trackIds.slice(rangeStart, limit * page).map(trackId => trackId.id))).list
-      } catch (err) {
-        console.log(err)
-        if (err.message == 'try max num') {
-          throw err
-        } else {
-          return this.getListDetail(id, page, ++tryNum)
-        }
-      }
+      const ids = body.playlist.trackIds.slice(rangeStart, limit * page).map(trackId => trackId.id)
+      list = (await getTrackDetails(ids, options)).list
     }
     // console.log(list)
     return {
@@ -192,10 +175,9 @@ export default {
   },
 
   // 获取列表数据
-  getList(sortId, tagId, page, tryNum = 0) {
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    if (this._requestObj_list) this._requestObj_list.cancelHttp()
-    this._requestObj_list = httpFetch('https://music.163.com/weapi/playlist/list', {
+  getList(sortId, tagId, page, options) {
+    const request = httpFetch('https://music.163.com/weapi/playlist/list', {
+      signal: options?.signal,
       method: 'post',
       form: weapi({
         cat: tagId || '全部', // 全部,华语,欧美,日语,韩语,粤语,小语种,流行,摇滚,民谣,电子,舞曲,说唱,轻音乐,爵士,乡村,R&B/Soul,古典,民族,英伦,金属,朋克,蓝调,雷鬼,世界音乐,拉丁,另类/独立,New Age,古风,后摇,Bossa Nova,清晨,夜晚,学习,工作,午休,下午茶,地铁,驾车,运动,旅行,散步,酒吧,怀旧,清新,浪漫,性感,伤感,治愈,放松,孤独,感动,兴奋,快乐,安静,思念,影视原声,ACG,儿童,校园,游戏,70后,80后,90后,网络歌曲,KTV,经典,翻唱,吉他,钢琴,器乐,榜单,00后
@@ -205,9 +187,9 @@ export default {
         total: true,
       }),
     })
-    return this._requestObj_list.promise.then(({ body }) => {
+    return request.promise.then(({ body }) => {
       // console.log(body)
-      if (body.code !== this.successCode) return this.getList(sortId, tagId, page, ++tryNum)
+      if (body.code !== this.successCode) throw new Error('歌单请求失败')
       return {
         list: this.filterList(body.playlists),
         total: parseInt(body.total),
@@ -234,16 +216,15 @@ export default {
   },
 
   // 获取标签
-  getTag(tryNum = 0) {
-    if (this._requestObj_tags) this._requestObj_tags.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_tags = httpFetch('https://music.163.com/weapi/playlist/catalogue', {
+  getTag(options) {
+    const request = httpFetch('https://music.163.com/weapi/playlist/catalogue', {
+      signal: options?.signal,
       method: 'post',
       form: weapi({}),
     })
-    return this._requestObj_tags.promise.then(({ body }) => {
+    return request.promise.then(({ body }) => {
       // console.log(JSON.stringify(body))
-      if (body.code !== this.successCode) return this.getTag(++tryNum)
+      if (body.code !== this.successCode) throw new Error('歌单请求失败')
       return this.filterTagInfo(body)
     })
   },
@@ -272,16 +253,15 @@ export default {
   },
 
   // 获取热门标签
-  getHotTag(tryNum = 0) {
-    if (this._requestObj_hotTags) this._requestObj_hotTags.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_hotTags = httpFetch('https://music.163.com/weapi/playlist/hottags', {
+  getHotTag(options) {
+    const request = httpFetch('https://music.163.com/weapi/playlist/hottags', {
+      signal: options?.signal,
       method: 'post',
       form: weapi({}),
     })
-    return this._requestObj_hotTags.promise.then(({ body }) => {
+    return request.promise.then(({ body }) => {
       // console.log(JSON.stringify(body))
-      if (body.code !== this.successCode) return this.getTag(++tryNum)
+      if (body.code !== this.successCode) throw new Error('歌单请求失败')
       return this.filterHotTagInfo(body.tags)
     })
   },
@@ -293,8 +273,8 @@ export default {
     }))
   },
 
-  getTags() {
-    return Promise.all([this.getTag(), this.getHotTag()]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'wy' }))
+  getTags(options) {
+    return Promise.all([this.getTag(options), this.getHotTag(options)]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'wy' }))
   },
 
   async getDetailPageUrl(rawId) {
@@ -302,14 +282,14 @@ export default {
     return `https://music.163.com/#/playlist?id=${id}`
   },
 
-  search(text, page, limit = 20) {
+  search(text, page, limit = 20, options) {
     return eapiRequest('/api/cloudsearch/pc', {
       s: text,
       type: 1000, // 1: 单曲, 10: 专辑, 100: 歌手, 1000: 歌单, 1002: 用户, 1004: MV, 1006: 歌词, 1009: 电台, 1014: 视频
       limit,
       total: page == 1,
       offset: limit * (page - 1),
-    })
+    }, undefined, options)
       .promise.then(({ body }) => {
         if (body.code != this.successCode) throw new Error('filed')
         // console.log(body)

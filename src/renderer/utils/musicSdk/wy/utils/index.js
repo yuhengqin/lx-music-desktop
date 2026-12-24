@@ -1,7 +1,8 @@
+import musicDetail from '../musicDetail'
 import { httpFetch } from '../../../request'
-import { eapi } from './crypto'
+import { eapi, weapi } from './crypto'
 
-export const eapiRequest = (url, data, cookie) => {
+export const eapiRequest = (url, data, cookie, options) => {
   const headers = {
     'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
     origin: 'https://music.163.com',
@@ -9,6 +10,7 @@ export const eapiRequest = (url, data, cookie) => {
   }
   if (cookie) headers.cookie = cookie
   return httpFetch('http://interface.music.163.com/eapi/batch', {
+    signal: options?.signal,
     method: 'post',
     headers,
     form: eapi(url, data),
@@ -21,4 +23,20 @@ export const eapiRequest = (url, data, cookie) => {
   //   return body
   // })
   // return requestObj
+}
+
+// musicDetail.getList 不支持取消，受预算管理的请求复用其解析逻辑。
+export const getTrackDetails = async(ids, options) => {
+  if (!options?.signal) return musicDetail.getList(ids)
+  const { body, statusCode } = await httpFetch('https://music.163.com/weapi/v3/song/detail', {
+    signal: options.signal,
+    method: 'post',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
+      origin: 'https://music.163.com',
+    },
+    form: weapi({ c: JSON.stringify(ids.map(id => ({ id }))), ids: JSON.stringify(ids) }),
+  }).promise
+  if (statusCode !== 200 || body.code !== 200) throw new Error('获取歌曲详情失败')
+  return { list: musicDetail.filterList(body) }
 }

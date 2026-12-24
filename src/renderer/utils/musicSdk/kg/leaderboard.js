@@ -78,8 +78,8 @@ export default {
     this._requestBoardsObj = httpFetch('http://mobilecdnbj.kugou.com/api/v5/rank/list?version=9108&plat=0&showtype=2&parentid=0&apiver=6&area_code=1&withsong=1')
     return this._requestBoardsObj.promise
   },
-  getData(url) {
-    const requestDataObj = httpFetch(url)
+  getData(url, options) {
+    const requestDataObj = httpFetch(url, { signal: options?.signal })
     return requestDataObj.promise
   },
   getSinger(singers) {
@@ -183,11 +183,10 @@ export default {
       source: 'kg',
     }
   },
-  async getList(bangid, page, retryNum = 0) {
-    if (++retryNum > 3) throw new Error('try max num')
-    const { body } = await this.getData(this.getUrl(page, bangid, this.listDetailLimit))
+  async getList(bangid, page, options) {
+    const { body } = await this.getData(this.getUrl(page, bangid, this.listDetailLimit), options)
 
-    if (body.errcode != 0) return this.getList(bangid, page, retryNum)
+    if (body.errcode != 0) throw new Error('获取排行榜失败')
 
     // console.log(body)
     let total = body.data.total

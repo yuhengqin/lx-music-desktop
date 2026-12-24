@@ -3,9 +3,6 @@ import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } 
 import { formatSingerName, playlistPlayCount } from '../utils'
 
 export default {
-  _requestObj_tags: null,
-  _requestObj_hotTags: null,
-  _requestObj_list: null,
   limit_list: 36,
   limit_song: 100000,
   successCode: 0,
@@ -66,22 +63,18 @@ export default {
 
   // http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=2849349915&pn=0&rn=100&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1
   // 获取标签
-  getTag(tryNum = 0) {
-    if (this._requestObj_tags) this._requestObj_tags.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_tags = httpFetch(this.tagsUrl)
-    return this._requestObj_tags.promise.then(({ body }) => {
-      if (body.code !== this.successCode) return this.getTag(++tryNum)
+  getTag(options) {
+    const request = httpFetch(this.tagsUrl, { signal: options?.signal })
+    return request.promise.then(({ body }) => {
+      if (body.code !== this.successCode) throw new Error('歌单请求失败')
       return this.filterTagInfo(body.tags.data.v_group)
     })
   },
   // 获取标签
-  getHotTag(tryNum = 0) {
-    if (this._requestObj_hotTags) this._requestObj_hotTags.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_hotTags = httpFetch(this.hotTagUrl)
-    return this._requestObj_hotTags.promise.then(({ statusCode, body }) => {
-      if (statusCode !== 200) return this.getHotTag(++tryNum)
+  getHotTag(options) {
+    const request = httpFetch(this.hotTagUrl, { signal: options?.signal })
+    return request.promise.then(({ statusCode, body }) => {
+      if (statusCode !== 200) throw new Error('歌单请求失败')
       return this.filterInfoHotTag(body)
     })
   },
@@ -114,7 +107,7 @@ export default {
     }))
   },
 
-  async getRecommendList(page) {
+  async getRecommendList(page, options) {
     const { body } = await httpFetch(
     `https://u.y.qq.com/cgi-bin/musicu.fcg?loginUin=0&hostUin=0&format=json&inCharset=utf-8&outCharset=utf-8&notice=0&platform=wk_v15.json&needNewCode=0&data=${encodeURIComponent(
       JSON.stringify({
@@ -132,6 +125,7 @@ export default {
         },
       }),
     )}`,
+    { signal: options?.signal },
     ).promise
     if (body.code !== this.successCode) throw new Error('tx getRecommendList failed')
     return {
@@ -155,19 +149,18 @@ export default {
   },
 
   // 获取列表数据
-  getList(sortId, tagId, page, tryNum = 0) {
-    if (this._requestObj_list) this._requestObj_list.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
+  getList(sortId, tagId, page, options) {
     if (!tagId) {
-      if (!tagId && sortId == -1) return this.getRecommendList(page)
+      if (!tagId && sortId == -1) return this.getRecommendList(page, options)
       tagId = sortId
     }
-    this._requestObj_list = httpFetch(
+    const request = httpFetch(
       this.getListUrl(tagId, page),
+      { signal: options?.signal },
     )
     // console.log(this.getListUrl(sortId, tagId, page))
-    return this._requestObj_list.promise.then(({ body }) => {
-      if (body.code !== this.successCode) return this.getList(sortId, tagId, page, ++tryNum)
+    return request.promise.then(({ body }) => {
+      if (body.code !== this.successCode) throw new Error('歌单请求失败')
       return this.filterList(body.playlist.data, page)
     })
   },
@@ -213,20 +206,18 @@ export default {
     }
   },
 
-  async handleParseId(link, retryNum = 0) {
-    if (retryNum > 2) return Promise.reject(new Error('link try max num'))
-
-    const requestObj_listDetailLink = httpFetch(link)
+  async handleParseId(link, options) {
+    const requestObj_listDetailLink = httpFetch(link, { signal: options?.signal })
     const { headers: { location }, statusCode } = await requestObj_listDetailLink.promise
     // console.log(headers)
-    if (statusCode > 400) return this.handleParseId(link, ++retryNum)
+    if (statusCode > 400) throw new Error('歌单请求失败')
     return location == null ? link : location
   },
 
-  async getListId(id) {
+  async getListId(id, options) {
     if ((/[?&:/]/.test(id))) {
       if (!this.regExps.listDetailLink.test(id)) {
-        id = await this.handleParseId(id)
+        id = await this.handleParseId(id, options)
       }
       let result = this.regExps.listDetailLink.exec(id)
       if (!result) {
@@ -239,10 +230,9 @@ export default {
     return id
   },
   // 获取歌曲列表内的音乐
-  async getListDetail2(id, tryNum = 0) {
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-
+  async getListDetail2(id, options) {
     const requestObj_listDetail = httpFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+      signal: options?.signal,
       method: 'post',
       headers: {
         Origin: 'https://y.qq.com',
@@ -277,7 +267,7 @@ export default {
     })
     const { body } = await requestObj_listDetail.promise
     // console.log(body)
-    if (body.code !== this.successCode) return this.getListDetail2(id, ++tryNum)
+    if (body.code !== this.successCode) throw new Error('歌单请求失败')
     if (body.req_1.code !== this.successCode) throw new Error('failed')
 
     const result = body.req_1.data
@@ -298,12 +288,11 @@ export default {
     }
   },
   // 获取歌曲列表内的音乐
-  async getListDetail(id, tryNum = 0) {
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-
-    id = await this.getListId(id)
+  async getListDetail(id, page, options = page) {
+    id = await this.getListId(id, options)
 
     const requestObj_listDetail = httpFetch(this.getListDetailUrl(id), {
+      signal: options?.signal,
       headers: {
         Origin: 'https://y.qq.com',
         Referer: `https://y.qq.com/n/yqq/playsquare/${id}.html`,
@@ -312,8 +301,8 @@ export default {
     const { body } = await requestObj_listDetail.promise
 
     // console.log(body)
-    if (body.code !== this.successCode) return this.getListDetail(id, ++tryNum)
-    if (body.subcode !== this.successCode || !body.cdlist) return this.getListDetail2(id)
+    if (body.code !== this.successCode) throw new Error('歌单请求失败')
+    if (body.subcode !== this.successCode || !body.cdlist) return this.getListDetail2(id, options)
     const cdlist = body.cdlist[0]
     return {
       list: this.filterListDetail(cdlist.songlist),
@@ -386,8 +375,8 @@ export default {
       }
     })
   },
-  getTags() {
-    return Promise.all([this.getTag(), this.getHotTag()]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'tx' }))
+  getTags(options) {
+    return Promise.all([this.getTag(options), this.getHotTag(options)]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'tx' }))
   },
 
   async getDetailPageUrl(id) {
@@ -396,16 +385,16 @@ export default {
     return `https://y.qq.com/n/ryqq/playlist/${id}`
   },
 
-  search(text, page, limit = 20, retryNum = 0) {
-    if (retryNum > 5) throw new Error('max retry')
+  search(text, page, limit = 20, options) {
     return httpFetch(`http://c.y.qq.com/soso/fcgi-bin/client_music_search_songlist?page_no=${page - 1}&num_per_page=${limit}&format=json&query=${encodeURIComponent(text)}&remoteplace=txt.yqq.playlist&inCharset=utf8&outCharset=utf-8`, {
+      signal: options?.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)',
         Referer: 'http://y.qq.com/portal/search.html',
       },
     })
       .promise.then(({ body }) => {
-        if (body.code != 0) return this.search(text, page, limit, ++retryNum)
+        if (body.code != 0) throw new Error('歌单请求失败')
         // console.log(body.data.list)
         return {
           list: body.data.list.map(item => {

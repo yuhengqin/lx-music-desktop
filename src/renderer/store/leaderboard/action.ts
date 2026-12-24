@@ -1,12 +1,12 @@
 // import { getLeaderboardSetting } from '@renderer/utils/data'
 import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
 import musicSdk from '@renderer/utils/musicSdk'
-import { restoreCachedList } from '@renderer/store/listCache'
+import { PlatformLruCache, runDedupedRequest, validatePage } from '@renderer/store/search/platformCache'
 import { loadCompleteSourceList } from '@renderer/store/list/loadCompleteSourceList'
 import { markRaw, markRawList } from '@common/utils/vueTools'
 import { boards, type Board, listDetailInfo, type ListDetailInfo } from './state'
 
-const cache = new Map<string, any>()
+const cache = new PlatformLruCache<ListDetailInfo>(600_000, 50)
 
 export const setBoard = (board: Board, source: LX.OnlineSource) => {
   boards[source] = markRaw(board)
@@ -26,6 +26,7 @@ export const setListDetail = (result: ListDetailInfo, id: string, page: number) 
   else listDetailInfo.noItemLabel = window.i18n.t('no_item')
 }
 export const clearListDetail = () => {
+  detailRequest?.abort()
   listDetailInfo.list = []
   listDetailInfo.id = ''
   listDetailInfo.source = null
@@ -52,20 +53,19 @@ export const getListDetail = async(
   page: number,
   isRefresh = false,
   canCommit: () => boolean = () => true,
+  signal?: AbortSignal,
 ): Promise<ListDetailInfo> => {
   // let [source, bangId] = tabId.split('__')
   // if (!bangId) return
   let key = `${id}__${page}`
 
-  if (!isRefresh && cache.has(key)) return cache.get(key)
-
   const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
-
-  return musicSdk[source]?.leaderboard?.getList(bangId, page).then((result: ListDetailInfo) => {
-    result.list = markRawList(deduplicationList(result.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
-    if (canCommit()) cache.set(key, result)
-    return result
-  })
+  return runDedupedRequest(key, async signal => {
+    const result: ListDetailInfo = await musicSdk[source].leaderboard.getList(bangId, page, { signal })
+    validatePage(result)
+    const list = markRawList(deduplicationList(result.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
+    return { ...result, list }
+  }, { cache, force: isRefresh, canCommit, signal, timeoutMs: 10_000 })
 }
 
 
@@ -77,37 +77,30 @@ export const getListDetail = async(
  */
 export const getListDetailAll = async(id: string, isRefresh = false, requireComplete = false): Promise<LX.Music.MusicInfoOnline[]> => {
   const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
-  if (requireComplete) return loadCompleteSourceList(async page => musicSdk[source]?.leaderboard.getList(bangId, page) ?? Promise.reject(new Error('source not found: ' + source)))
-  // console.log(source, id)
-  // eslint-disable-next-line @typescript-eslint/promise-function-async
-  const loadData = async(id: string, page: number): Promise<ListDetailInfo> => {
-    let key = `${source}__${id}__${page}`
-    if (!isRefresh && cache.has(key)) return cache.get(key)
-
-    return musicSdk[source]?.leaderboard.getList(id, page).then((result: ListDetailInfo) => {
-      result.list = markRawList(deduplicationList(result.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
-      cache.set(key, result)
-      return result
-    }) ?? Promise.reject(new Error('source not found' + source))
+  if (requireComplete) {
+    return runDedupedRequest(JSON.stringify(['complete-board', id]), async signal =>
+      loadCompleteSourceList(async page => musicSdk[source].leaderboard.getList(bangId, page, { signal })),
+    { force: isRefresh, timeoutMs: 10_000 })
   }
+  const loadData = async(page: number) => getListDetail(id, page, isRefresh)
   // eslint-disable-next-line @typescript-eslint/promise-function-async
-  return loadData(bangId, 1).then((result: ListDetailInfo) => {
+  return loadData(1).then((result: ListDetailInfo) => {
     if (result.total <= result.limit) return result.list
 
     let maxPage = Math.ceil(result.total / result.limit)
     // eslint-disable-next-line @typescript-eslint/promise-function-async
     const loadDetail = (loadPage = 2): Promise<ListDetailInfo['list']> => {
       return loadPage == maxPage
-        ? loadData(bangId, loadPage).then((result: ListDetailInfo) => result.list)
+        ? loadData(loadPage).then((result: ListDetailInfo) => result.list)
         // eslint-disable-next-line @typescript-eslint/promise-function-async
-        : loadData(bangId, loadPage).then((result1: ListDetailInfo) => loadDetail(++loadPage).then((result2: ListDetailInfo['list']) => [...result1.list, ...result2]))
+        : loadData(loadPage).then((result1: ListDetailInfo) => loadDetail(++loadPage).then((result2: ListDetailInfo['list']) => [...result1.list, ...result2]))
     }
     return loadDetail().then(result2 => [...result.list, ...result2])
   }).then((list: ListDetailInfo['list']) => deduplicationList(list))
 }
 
 
-let detailRequestSequence = 0
+let detailRequest: AbortController | undefined
 
 /**
  * 获取并设置排行榜内单页歌曲
@@ -116,22 +109,19 @@ let detailRequestSequence = 0
  * @returns
  */
 export const getAndSetListDetail = async(id: string, page: number, isRefresh = false) => {
-  // let [source, bangId] = tabId.split('__')
-  // if (!bangId) return
-  let key = `${id}__${page}`
-  const requestId = ++detailRequestSequence
-
-  if (!isRefresh && restoreCachedList(listDetailInfo, key)) return true
+  detailRequest?.abort()
+  const controller = new AbortController()
+  detailRequest = controller
 
   if (!isRefresh) listDetailInfo.noItemLabel = window.i18n.t('list__loading')
 
   try {
-    const result = await getListDetail(id, page, isRefresh, () => requestId == detailRequestSequence)
-    if (requestId != detailRequestSequence) return false
+    const result = await getListDetail(id, page, isRefresh, undefined, controller.signal)
+    if (controller.signal.aborted) return false
     setListDetail(result, id, page)
     return true
   } catch (error) {
-    if (requestId != detailRequestSequence) return false
+    if (controller.signal.aborted) return false
     console.log(error)
     if (isRefresh) {
       if (!listDetailInfo.list.length) listDetailInfo.noItemLabel = window.i18n.t('list__load_failed')

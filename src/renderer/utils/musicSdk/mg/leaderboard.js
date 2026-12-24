@@ -155,8 +155,8 @@ export default {
     })
     return this.requestBoardsObj.promise
   },
-  getData(url) {
-    const requestObj = httpFetch(url)
+  getData(url, options) {
+    const requestObj = httpFetch(url, { signal: options?.signal })
     return requestObj.promise
   },
   // filterBoardsData(listData, list = [], ids = new Set()) {
@@ -215,11 +215,10 @@ export default {
       source: 'mg',
     }
   },
-  getList(bangid, page, retryNum = 0) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
-    return this.getData(this.getUrl(bangid, page)).then(({ statusCode, body }) => {
+  getList(bangid, page, options) {
+    return this.getData(this.getUrl(bangid, page), options).then(({ statusCode, body }) => {
       // console.log(body)
-      if (statusCode !== 200 || body.code !== this.successCode) return this.getList(bangid, page, retryNum)
+      if (statusCode !== 200 || body.code !== this.successCode) throw new Error('获取排行榜失败')
       const list = filterMusicInfoList(body.columnInfo.contents.map(m => m.objectInfo))
       return {
         total: body.columnInfo.contents.length,

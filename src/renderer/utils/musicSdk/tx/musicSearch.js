@@ -8,8 +8,7 @@ export default {
   page: 0,
   allPage: 1,
   successCode: 0,
-  musicSearch(str, page, limit, retryNum = 0) {
-    if (retryNum > 5) return Promise.reject(new Error('搜索失败'))
+  musicSearch(str, page, limit, options) {
     const searchRequest = signRequest({
       comm: {
         _channelid: '0',
@@ -40,12 +39,12 @@ export default {
           searchid: this.getSearchId(),
         },
       },
-    })
+    }, options)
     return searchRequest.then(({ body }) => {
       // console.log(body)
       const req = body?.['music.search.SearchCgiService'] ?? body?.req
       if (!req || body.code != this.successCode || req.code != this.successCode) {
-        return this.musicSearch(str, page, limit, ++retryNum)
+        throw new Error('搜索失败')
       }
       return req.data
     })
@@ -129,9 +128,9 @@ export default {
     // console.log(list)
     return list
   },
-  search(str, page = 1, limit) {
+  search(str, page = 1, limit, options) {
     if (limit == null) limit = this.limit
-    return this.musicSearch(str, page, limit).then(({ body, meta }) => {
+    return this.musicSearch(str, page, limit, options).then(({ body, meta }) => {
       let list = this.handleResult(body.song.list)
 
       this.total = meta.sum

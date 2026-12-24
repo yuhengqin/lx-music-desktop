@@ -1,29 +1,10 @@
 import { httpFetch } from '../../../request'
+import { requestMsg } from '../../../message'
 
-/**
- * 创建一个适用于MG的Http请求
- * @param {*} url
- * @param {*} options
- * @param {*} retryNum
- */
-export const createHttpFetch = async(url, options, retryNum = 0) => {
-  if (retryNum > 2) throw new Error('try max num')
-  let result
-  try {
-    result = await httpFetch(url, options).promise
-  } catch (err) {
-    console.log(err)
-    return createHttpFetch(url, options, ++retryNum)
-  }
-  if (result.statusCode !== 200 ||
-    (
-      (result.body.code !== undefined
-        ? result.body.code
-        : result.body.returnCode !== undefined
-          ? result.body.returnCode
-          : result.body.code
-      ) !== '000000')
-  ) return createHttpFetch(url, options, ++retryNum)
-  if (result.body.data) return result.body.data
-  return result.body
+export const createHttpFetch = async(url, options) => {
+  if (options?.signal?.aborted) throw new Error(requestMsg.cancelRequest)
+  const { body, statusCode } = await httpFetch(url, options).promise
+  if (options?.signal?.aborted) throw new Error(requestMsg.cancelRequest)
+  if (statusCode !== 200 || (body.code ?? body.returnCode) !== '000000') throw new Error('咪咕请求失败')
+  return body.data || body
 }

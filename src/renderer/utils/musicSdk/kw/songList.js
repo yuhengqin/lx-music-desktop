@@ -5,9 +5,6 @@ import { playlistPlayCount } from '../utils'
 import album from './album'
 
 export default {
-  _requestObj_tags: null,
-  _requestObj_hotTags: null,
-  _requestObj_list: null,
   limit_list: 36,
   limit_song: 1000,
   successCode: 200,
@@ -45,22 +42,18 @@ export default {
 
   // http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=2849349915&pn=0&rn=100&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1
   // 获取标签
-  getTag(tryNum = 0) {
-    if (this._requestObj_tags) this._requestObj_tags.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_tags = httpFetch(this.tagsUrl)
-    return this._requestObj_tags.promise.then(({ body }) => {
-      if (body.code !== this.successCode) return this.getTag(++tryNum)
+  getTag(options) {
+    const request = httpFetch(this.tagsUrl, { signal: options?.signal })
+    return request.promise.then(({ body }) => {
+      if (body.code !== this.successCode) throw new Error('歌单请求失败')
       return this.filterTagInfo(body.data)
     })
   },
   // 获取标签
-  getHotTag(tryNum = 0) {
-    if (this._requestObj_hotTags) this._requestObj_hotTags.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    this._requestObj_hotTags = httpFetch(this.hotTagUrl)
-    return this._requestObj_hotTags.promise.then(({ body }) => {
-      if (body.code !== this.successCode) return this.getHotTag(++tryNum)
+  getHotTag(options) {
+    const request = httpFetch(this.hotTagUrl, { signal: options?.signal })
+    return request.promise.then(({ body }) => {
+      if (body.code !== this.successCode) throw new Error('歌单请求失败')
       return this.filterInfoHotTag(body.data[0].data)
     })
   },
@@ -85,9 +78,7 @@ export default {
   },
 
   // 获取列表数据
-  getList(sortId, tagId, page, tryNum = 0) {
-    if (this._requestObj_list) this._requestObj_list.cancelHttp()
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
+  getList(sortId, tagId, page, options) {
     let id
     let type
     if (tagId) {
@@ -97,10 +88,10 @@ export default {
     } else {
       id = null
     }
-    this._requestObj_list = httpFetch(this.getListUrl({ sortId, id, type, page }))
-    return this._requestObj_list.promise.then(({ body }) => {
+    const request = httpFetch(this.getListUrl({ sortId, id, type, page }), { signal: options?.signal })
+    return request.promise.then(({ body }) => {
       if (!id || type == '10000') {
-        if (body.code !== this.successCode) return this.getList(sortId, tagId, page, ++tryNum)
+        if (body.code !== this.successCode) throw new Error('歌单请求失败')
         return {
           list: this.filterList(body.data.data),
           total: body.data.total,
@@ -109,7 +100,7 @@ export default {
           source: 'kw',
         }
       } else if (!body.length) {
-        return this.getList(sortId, tagId, page, ++tryNum)
+        throw new Error('歌单请求失败')
       }
       return {
         list: this.filterList2(body),
@@ -169,12 +160,27 @@ export default {
     return list
   },
 
-  getListDetailDigest8(id, page, tryNum = 0) {
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-
-    const requestObj = httpFetch(this.getListDetailUrl(id, page))
+  // 专辑入口只接受重试次数，歌单请求在这里传递取消信号并复用专辑解析。
+  async getAlbumPage(id, page, options) {
+    const limit = album.limit_song
+    const url = `http://search.kuwo.cn/r.s?pn=${page - 1}&rn=${limit}&stype=albuminfo&albumid=${id}&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0`
+    const { statusCode, body } = await httpFetch(url, { signal: options?.signal }).promise
+    if (statusCode !== 200) throw new Error('专辑请求失败')
+    const data = objStr2JSON(body)
+    const name = decodeName(data.name)
+    return {
+      list: album.filterListDetail(data.musiclist, name, data.albumid),
+      page,
+      limit,
+      total: parseInt(data.songnum),
+      source: 'kw',
+      info: { name, img: data.img || data.hts_img, desc: decodeName(data.info), author: decodeName(data.artist) },
+    }
+  },
+  getListDetailDigest8(id, page, options) {
+    const requestObj = httpFetch(this.getListDetailUrl(id, page), { signal: options?.signal })
     return requestObj.promise.then(({ body }) => {
-      if (body.result !== 'ok') return this.getListDetail(id, page, ++tryNum)
+      if (body.result !== 'ok') throw new Error('歌单请求失败')
       return {
         list: this.filterListDetail(body.musiclist),
         page,
@@ -191,21 +197,19 @@ export default {
       }
     })
   },
-  getListDetailDigest5Info(id, tryNum = 0) {
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    const requestObj = httpFetch(`http://qukudata.kuwo.cn/q.k?op=query&cont=ninfo&node=${id}&pn=0&rn=1&fmt=json&src=mbox&level=2`)
+  getListDetailDigest5Info(id, options) {
+    const requestObj = httpFetch(`http://qukudata.kuwo.cn/q.k?op=query&cont=ninfo&node=${id}&pn=0&rn=1&fmt=json&src=mbox&level=2`, { signal: options?.signal })
     return requestObj.promise.then(({ statusCode, body }) => {
-      if (statusCode != 200 || !body.child) return this.getListDetail(id, ++tryNum)
+      if (statusCode != 200 || !body.child) throw new Error('歌单请求失败')
       // console.log(body)
       return body.child.length ? body.child[0].sourceid : null
     })
   },
-  getListDetailDigest5Music(id, page, tryNum = 0) {
-    if (tryNum > 2) return Promise.reject(new Error('try max num'))
-    const requestObj = httpFetch(`http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=${id}&pn=${page - 1}}&rn=${this.limit_song}&encode=utf-8&keyset=pl2012&identity=kuwo&pcmp4=1`)
+  getListDetailDigest5Music(id, page, options) {
+    const requestObj = httpFetch(`http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=${id}&pn=${page - 1}}&rn=${this.limit_song}&encode=utf-8&keyset=pl2012&identity=kuwo&pcmp4=1`, { signal: options?.signal })
     return requestObj.promise.then(({ body }) => {
       // console.log(body)
-      if (body.result !== 'ok') return this.getListDetail(id, page, ++tryNum)
+      if (body.result !== 'ok') throw new Error('歌单请求失败')
       return {
         list: this.filterListDetail(body.musiclist),
         page,
@@ -222,9 +226,9 @@ export default {
       }
     })
   },
-  async getListDetailDigest5(id, page, retryNum) {
-    const detailId = await this.getListDetailDigest5Info(id, retryNum)
-    return this.getListDetailDigest5Music(detailId, page, retryNum)
+  async getListDetailDigest5(id, page, options) {
+    const detailId = await this.getListDetailDigest5Info(id, options)
+    return this.getListDetailDigest5Music(detailId, page, options)
   },
 
   filterBDListDetail(rawList) {
@@ -286,13 +290,14 @@ export default {
     }
     return t() + t() + t() + t() + t() + t() + t() + t()
   },
-  async getListDetailMusicListByBDListInfo(id, source) {
+  async getListDetailMusicListByBDListInfo(id, source, options) {
     const { body: infoData } = await httpFetch(`https://bd-api.kuwo.cn/api/service/playlist/info/${id}?reqId=${this.getReqId()}&source=${source}`, {
+      signal: options?.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36',
         plat: 'h5',
       },
-    }).promise.catch(() => ({ code: 0 }))
+    }).promise
 
     if (infoData.code != 200) return null
 
@@ -304,13 +309,14 @@ export default {
       play_count: infoData.data.playNum,
     }
   },
-  async getListDetailMusicListByBDUserPub(id) {
+  async getListDetailMusicListByBDUserPub(id, options) {
     const { body: infoData } = await httpFetch(`https://bd-api.kuwo.cn/api/ucenter/users/pub/${id}?reqId=${this.getReqId()}`, {
+      signal: options?.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36',
         plat: 'h5',
       },
-    }).promise.catch(() => ({ code: 0 }))
+    }).promise
 
     if (infoData.code != 200) return null
 
@@ -323,16 +329,14 @@ export default {
       play_count: '',
     }
   },
-  async getListDetailMusicListByBDList(id, source, page, tryNum = 0) {
+  async getListDetailMusicListByBDList(id, source, page, options) {
     const { body: listData } = await httpFetch(`https://bd-api.kuwo.cn/api/service/playlist/${id}/musicList?reqId=${this.getReqId()}&source=${source}&pn=${page}&rn=${this.limit_song}`, {
+      signal: options?.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36',
         plat: 'h5',
       },
-    }).promise.catch(() => {
-      if (tryNum > 2) return Promise.reject(new Error('try max num'))
-      return this.getListDetailMusicListByBDList(id, source, page, ++tryNum)
-    })
+    }).promise
 
     if (listData.code !== 200) return Promise.reject(new Error('failed'))
 
@@ -344,19 +348,19 @@ export default {
       source: 'kw',
     }
   },
-  async getListDetailMusicListByBD(id, page) {
+  async getListDetailMusicListByBD(id, page, options) {
     const uid = /uid=(\d+)/.exec(id)?.[1]
     const listId = /playlistId=(\d+)/.exec(id)?.[1]
     const source = /source=(\d+)/.exec(id)?.[1]
     if (!listId) return Promise.reject(new Error('failed'))
 
-    const task = [this.getListDetailMusicListByBDList(listId, source, page)]
+    const task = [this.getListDetailMusicListByBDList(listId, source, page, options)]
     switch (source) {
       case '4':
-        task.push(this.getListDetailMusicListByBDListInfo(listId, source))
+        task.push(this.getListDetailMusicListByBDListInfo(listId, source, options))
         break
       case '5':
-        task.push(this.getListDetailMusicListByBDUserPub(uid ?? listId))
+        task.push(this.getListDetailMusicListByBDUserPub(uid ?? listId, options))
         break
     }
     const [listData, info] = await Promise.all(task)
@@ -372,11 +376,11 @@ export default {
   },
 
   // 获取歌曲列表内的音乐
-  getListDetail(id, page, retryNum = 0) {
+  getListDetail(id, page, options) {
     // console.log(id)
     // https://h5app.kuwo.cn/m/bodian/collection.html?uid=000&playlistId=000&source=5&ownerId=000
     // https://h5app.kuwo.cn/m/bodian/collection.html?uid=000&playlistId=000&source=4&ownerId=
-    if (/\/bodian\//.test(id)) return this.getListDetailMusicListByBD(id, page)
+    if (/\/bodian\//.test(id)) return this.getListDetailMusicListByBD(id, page, options)
     if ((/[?&:/]/.test(id))) id = id.replace(this.regExps.listDetailLink, '$1')
     else if (/^digest-/.test(id)) {
       let [digest, _id] = id.split('__')
@@ -385,12 +389,12 @@ export default {
       switch (digest) {
         case '8':
           break
-        case '13': return album.getAlbumListDetail(id, page, retryNum)
+        case '13': return this.getAlbumPage(id, page, options)
         case '5':
-        default: return this.getListDetailDigest5(id, page, retryNum)
+        default: return this.getListDetailDigest5(id, page, options)
       }
     }
-    return this.getListDetailDigest8(id, page, retryNum)
+    return this.getListDetailDigest8(id, page, options)
   },
   filterListDetail(rawData) {
     // console.log(rawData)
@@ -448,8 +452,8 @@ export default {
       }
     })
   },
-  getTags() {
-    return Promise.all([this.getTag(), this.getHotTag()]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'kw' }))
+  getTags(options) {
+    return Promise.all([this.getTag(options), this.getHotTag(options)]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'kw' }))
   },
   getDetailPageUrl(id) {
     if ((/[?&:/]/.test(id))) id = id.replace(this.regExps.listDetailLink, '$1')
@@ -460,8 +464,8 @@ export default {
     return `http://www.kuwo.cn/playlist_detail/${id}`
   },
 
-  search(text, page, limit = 20) {
-    return httpFetch(`http://search.kuwo.cn/r.s?all=${encodeURIComponent(text)}&pn=${page - 1}&rn=${limit}&rformat=json&encoding=utf8&ver=mbox&vipver=MUSIC_8.7.7.0_BCS37&plat=pc&devid=28156413&ft=playlist&pay=0&needliveshow=0`)
+  search(text, page, limit = 20, options) {
+    return httpFetch(`http://search.kuwo.cn/r.s?all=${encodeURIComponent(text)}&pn=${page - 1}&rn=${limit}&rformat=json&encoding=utf8&ver=mbox&vipver=MUSIC_8.7.7.0_BCS37&plat=pc&devid=28156413&ft=playlist&pay=0&needliveshow=0`, { signal: options?.signal })
       .promise.then(({ body }) => {
         body = objStr2JSON(body)
         // console.log(body)

@@ -73,12 +73,12 @@ const buildHttpPromose = (url, options) => {
   let obj = {
     isCancelled: false,
     cancelHttp: () => {
-      if (!obj.requestObj) return obj.isCancelled = true
-      cancelHttp(obj.requestObj)
-      obj.requestObj = null
-      obj.promise = obj.cancelHttp = null
+      if (!obj.cancelFn) return
+      obj.isCancelled = true
       obj.cancelFn(new Error(requestMsg.cancelRequest))
       obj.cancelFn = null
+      cancelHttp(obj.requestObj)
+      obj.requestObj = null
     },
   }
   obj.promise = new Promise((resolve, reject) => {
@@ -93,20 +93,26 @@ const buildHttpPromose = (url, options) => {
       if (err) return reject(err)
       resolve(resp)
     }).then(ro => {
-      obj.requestObj = ro
-      if (obj.isCancelled) obj.cancelHttp()
-    })
+      if (obj.isCancelled) cancelHttp(ro)
+      else if (obj.cancelFn) obj.requestObj = ro
+    }, reject)
   })
   return obj
 }
 
 /**
- * 请求超时自动重试
+ * 支持取消的 HTTP 请求
  * @param {*} url
  * @param {*} options
  */
 export const httpFetch = (url, options = { method: 'get' }) => {
-  const requestObj = buildHttpPromose(url, options)
+  const { signal, ...requestOptions } = options
+  if (signal?.aborted) {
+    return { promise: Promise.reject(new Error(requestMsg.cancelRequest)), cancelHttp() {} }
+  }
+  const requestObj = buildHttpPromose(url, requestOptions)
+  const abort = () => requestObj.cancelHttp()
+  signal?.addEventListener('abort', abort, { once: true })
   requestObj.promise = requestObj.promise.catch(err => {
     // console.log('出错', err)
     if (err.message === 'socket hang up') {
@@ -123,6 +129,7 @@ export const httpFetch = (url, options = { method: 'get' }) => {
         return Promise.reject(err)
     }
   })
+  if (signal) requestObj.promise = requestObj.promise.finally(() => { signal.removeEventListener('abort', abort) })
   return requestObj
 }
 

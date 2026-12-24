@@ -1,3 +1,4 @@
+import { requestMsg } from '../../message'
 import { heartId } from '@common/utils/heartId'
 import musicDetail from './musicDetail'
 import { eapiRequest } from './utils/index'
@@ -14,9 +15,9 @@ const toList = (items) => {
   return list
 }
 
-const cloudRequest = (str, page, limit) => eapiRequest('/api/cloudsearch/pc', {
+const cloudRequest = (str, page, limit, options) => eapiRequest('/api/cloudsearch/pc', {
   s: str, type: 1, limit, total: true, offset: (page - 1) * limit,
-}).promise
+}, undefined, options).promise
 
 const cloudResults = cloud => {
   if (cloud?.code !== 200) return null
@@ -35,7 +36,7 @@ export default {
   total: 0,
   page: 0,
   allPage: 1,
-  musicSearch(str, page, limit) {
+  musicSearch(str, page, limit, options) {
     const searchRequest = eapiRequest('/api/search/song/list/page', {
       keyword: str,
       needCorrect: '1',
@@ -44,11 +45,11 @@ export default {
       scene: 'normal',
       total: true,
       limit,
-    })
+    }, undefined, options)
     return searchRequest.promise.then(({ body }) => body)
   },
-  async cloudSearch(str, page, limit) {
-    return (await cloudRequest(str, page, limit)).body
+  async cloudSearch(str, page, limit, options) {
+    return (await cloudRequest(str, page, limit, options)).body
   },
   // 红心只查一次云搜索，保留 HTTP 状态供队列暂停，不改变普通搜索和播放换源。
   async searchForLike(str) {
@@ -62,8 +63,8 @@ export default {
     }
     return statusCode === 200 ? cloudResults(body) : null
   },
-  async loadPage(str, page, limit) {
-    const result = await this.musicSearch(str, page, limit)
+  async loadPage(str, page, limit, options) {
+    const result = await this.musicSearch(str, page, limit, options)
     const resources = result?.data?.resources
     if (result?.code === 200 && Array.isArray(resources) && resources.length) {
       return { list: toList(resources.map(item => item?.baseInfo?.simpleSongData)), total: result.data.totalCount }
@@ -73,14 +74,15 @@ export default {
     const empty = result?.code === 200 && (Array.isArray(resources) || (resources == null && result.data?.totalCount === 0))
     const noResults = result?.code === 400 && typeof result.message === 'string' && result.message.includes('搜索结果空')
     if (!empty && !noResults) return null
-    return cloudResults(await this.cloudSearch(str, page, limit))
+    if (options?.signal?.aborted) throw new Error(requestMsg.cancelRequest)
+    return cloudResults(await (options ? this.cloudSearch(str, page, limit, options) : this.cloudSearch(str, page, limit)))
   },
   async searchForMatch(str, limit) {
     const result = await this.loadPage(str, 1, limit)
     return result && { list: result.list }
   },
-  async search(str, page = 1, limit = this.limit) {
-    const result = await this.loadPage(str, page, limit)
+  async search(str, page = 1, limit = this.limit, options) {
+    const result = await this.loadPage(str, page, limit, options)
     if (!result) throw new Error('网易云歌曲搜索失败')
     const { list, total } = result
     if (!Number.isSafeInteger(total) || total < 0) throw new Error('网易云歌曲搜索缺少有效的结果总数')
