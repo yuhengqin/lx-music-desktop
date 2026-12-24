@@ -1,10 +1,10 @@
-import { onProvideMainWindowChannel } from '@lyric/utils/ipc'
+import { readyForMainWindowChannel } from '@lyric/utils/ipc'
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { setMusicInfo, setIsPlay } from '../store/action'
 import { pause, play, setLyric, setLyricOffset, setPlaybackRate, stop } from './lyric'
 import { lyrics } from '@lyric/store/lyric'
 
-let mainWindowPort: Electron.IpcRendererEvent['ports'][0] | null = null
+let mainWindowPort: MessagePort | null = null
 export const sendDesktopLyricInfo = (info: LX.DesktopLyric.WinMainActions) => {
   if (mainWindowPort == null) return
   mainWindowPort.postMessage({ action: info })
@@ -27,9 +27,9 @@ const handleDesktopLyricMessage = (event: LX.DesktopLyric.LyricActions) => {
       lyrics.lxlyric = event.data.lxlrc
       setLyric()
       if (event.data.isPlay) {
-        setImmediate(() => {
+        setTimeout(() => {
           getStatus()
-        })
+        }, 0)
       }
       break
     case 'set_lyric':
@@ -70,24 +70,20 @@ const handleDesktopLyricMessage = (event: LX.DesktopLyric.LyricActions) => {
   }
 }
 
+const handleWindowMessage = (event: MessageEvent) => {
+  if (event.source !== window || event.data?.type !== '__lx_lyric_main_window_port__') return
+  const port = event.ports?.[0]
+  if (!port) return
+  mainWindowPort?.close()
+  mainWindowPort = port
+  port.onmessage = ({ data }) => { handleDesktopLyricMessage(data) }
+  port.onmessageerror = (event) => { console.error('onmessageerror', event) }
+  getInfo()
+}
+
 export const init = () => {
-  onProvideMainWindowChannel(({ event }) => {
-    const [port] = event.ports
-    mainWindowPort = port
-
-    // ... register a handler to receive results ...
-    port.onmessage = ({ data }) => {
-      handleDesktopLyricMessage(data)
-      // console.log('received result:', data)
-    }
-    // ... and start sending it work!
-
-    port.onmessageerror = (event) => {
-      console.log('onmessageerror', event)
-    }
-
-    getInfo()
-  })
+  window.addEventListener('message', handleWindowMessage)
+  readyForMainWindowChannel()
 }
 
 export const useEvent = (listener: (event: LX.DesktopLyric.LyricActions) => void) => {

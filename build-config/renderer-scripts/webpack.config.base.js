@@ -5,13 +5,11 @@ const { needleUrlPlugin } = require('../utils')
 module.exports = {
   target: 'electron-renderer',
   entry: {
+    'lyric-preload': path.join(__dirname, '../../src/main/modules/winLyric/preload.ts'),
     'user-api-preload': path.join(__dirname, '../../src/main/modules/userApi/renderer/preload.js'),
   },
   output: {
     filename: '[name].js',
-    library: {
-      type: 'commonjs2',
-    },
     path: path.join(__dirname, '../../dist'),
     publicPath: '',
   },

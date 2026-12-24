@@ -467,13 +467,20 @@ interface MusicUrlCache {
 
 ### 3.2 安全边界（13）
 
-**进行中（13a 已完成，13b 桌面歌词窗口隔离待实施）**（分支 `perf/optimization-plan`）。
+**已完成（13a + 13b）**（分支 `perf/optimization-plan`）。
 
 13a 实际实施结果：
 - 新增纯校验模块 [requestGuard.js](../src/main/modules/userApi/renderer/requestGuard.js) 并接入 [userApi preload.js](../src/main/modules/userApi/renderer/preload.js)：仅允许 `http:`/`https:`，拦截 `localhost`、`*.local`、loopback、RFC1918、CGNAT、link-local、组播/保留 IPv4、混淆 IPv4、私有/保留 IPv6 与 IPv4 映射 IPv6（注：不含 DNS 解析后的地址检查）；超时取整并限制为 60 秒；响应上限 5 MiB（同时校验 `content-length`、流式分块字节和 `resp.raw` 长度）；禁止自动重定向（`follow_max: 0`）；修复 `handleShowUpdateAlert` 原逻辑缺陷。
 - 沙盒评估：自定义源 `preload.js` 当前仍依赖 Node.js `crypto`、`zlib`、`Buffer` 与 `needleRequest`/`tunnel`，故暂保持 `sandbox: false`；全量沙盒化需先将网络与加密能力迁至主进程或 utilityProcess 代理。
 - GPU 沙盒：[main/app.ts](../src/main/app.ts) 仅在 `process.platform == 'linux'` 时自动追加 `disable-gpu-sandbox`，macOS/Windows 默认启用（仍保留显式命令行覆写）；macOS Electron（`search-navigation.electron.cjs songs`）已验证正常启动通过。
 - 验收：[user-api-security.test.cjs](../tests/user-api-security.test.cjs) 14 项、主进程 `tsc`、`eslint`、`npm run build`（13.74s）及 macOS Electron 冒烟通过。Windows/Linux GPU 沙盒行为待实机核验。
+
+13b 实际实施结果：
+- 新增类型化沙盒预加载桥 [winLyric/preload.ts](../src/main/modules/winLyric/preload.ts)（仅依赖 `electron` 与 `@common/ipcNames`），通过 `contextBridge.exposeInMainWorld('lxLyric', ...)` 仅暴露固定操作，支持 `MessagePort` 就绪前缓冲/替换与就绪后立即转发。
+- [renderer-scripts/webpack.config.base.js](../build-config/renderer-scripts/webpack.config.base.js) 增加 `lyric-preload` 入口；[renderer-lyric/webpack.config.base.js](../build-config/renderer-lyric/webpack.config.base.js) 切换为 `target: 'web'` 并移除 `commonjs2`。
+- [src/renderer-lyric](../src/renderer-lyric) 移除 `@root/common/error`、`@common/rendererIpc`、`process.env`、`setImmediate` 和 `@common/utils` `isWin`，全部经 `window.lxLyric` 与浏览器 API 运行；[winLyric/main.ts](../src/main/modules/winLyric/main.ts) 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`。
+- 产物检查：`dist/renderer-lyric.js` 从 `472 KiB` 降至 `340 KiB`（`-28.0%`），零 `require(`/ `process.` / `setImmediate`；`dist/lyric-preload.js` 仅外部引用 `require("electron")`。
+- 验收：[lyric-window-isolation.test.cjs](../tests/lyric-window-isolation.test.cjs) 5 项、隔离 Electron 测试 [lyric-window-isolation.electron.cjs](../tests/lyric-window-isolation.electron.cjs)（验证沙盒下 `require`/`process` 不可用及真实 `MessagePort` 歌词/频谱往返）、三端 `tsc`、`eslint` 和 `npm run build`（12.85s）全部通过。
 
 [自定义音源窗口](../src/main/modules/userApi/main.ts)执行第三方脚本，当前 `sandbox: false`，[Preload](../src/main/modules/userApi/renderer/preload.js) 依赖 Node.js 模块。[主进程](../src/main/app.ts)还追加了 `--disable-gpu-sandbox`。[主窗口](../src/main/modules/winMain/main.ts)和[桌面歌词窗口](../src/main/modules/winLyric/main.ts)均启用了 Node.js 集成，关闭了上下文隔离、Web 安全策略和沙盒。
 

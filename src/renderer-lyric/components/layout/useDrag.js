@@ -1,6 +1,7 @@
 import { onMounted, onBeforeUnmount } from '@common/utils/vueTools'
 import { setWindowBounds, setWindowResizeable } from '@lyric/utils/ipc'
-import { isWin } from '@common/utils'
+
+const isWin = window.lxLyric?.platform === 'win32'
 
 export default () => {
   const winEvent = {

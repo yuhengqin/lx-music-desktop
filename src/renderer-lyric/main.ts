@@ -6,12 +6,16 @@ import mountComponents from './components'
 
 import App from './App.vue'
 
-import '@root/common/error'
 import { getSetting, onMainWindowInited, onSettingChanged, sendConnectMainWindowEvent } from './utils/ipc'
 import { initSetting, mergeSetting } from './store/action'
 import { init as initMainWindowChannel } from './core/mainWindowChannel'
 
-window.ELECTRON_DISABLE_SECURITY_WARNINGS = process.env.ELECTRON_DISABLE_SECURITY_WARNINGS
+window.addEventListener('error', (event) => {
+  console.error(event.error ?? event.message)
+})
+window.addEventListener('unhandledrejection', (event) => {
+  console.error(event.reason)
+})
 
 void getSetting().then((setting) => {
   // window.lx.appSetting = setting

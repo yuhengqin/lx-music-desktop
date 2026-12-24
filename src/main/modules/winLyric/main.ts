@@ -5,8 +5,9 @@ import { initWindowSize, minHeight, minWidth } from './utils'
 import { mainSend } from '@common/mainIpc'
 import { encodePath } from '@common/utils/electron'
 
-// require('./event')
-// require('./rendererEvent')
+const preloadUrl = process.env.NODE_ENV !== 'production'
+  ? path.join(__dirname, '../dist/lyric-preload.js')
+  : path.join(__dirname, 'lyric-preload.js')
 
 let browserWindow: Electron.BrowserWindow | null = null
 let isWinBoundsUpdateing = false
@@ -155,14 +156,15 @@ export const createWindow = () => {
     alwaysOnTop: isAlwaysOnTop,
     skipTaskbar: !isShowTaskbar,
     webPreferences: {
-      contextIsolation: false,
-      webSecurity: false,
-      sandbox: false,
-      nodeIntegration: true,
+      contextIsolation: true,
+      webSecurity: true,
+      sandbox: true,
+      nodeIntegration: false,
       enableWebSQL: false,
       webgl: false,
       spellcheck: false, // 禁用拼写检查器
       backgroundThrottling: false,
+      preload: preloadUrl,
     },
   })
 
