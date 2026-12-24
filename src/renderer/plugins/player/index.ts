@@ -125,7 +125,11 @@ const initGain = () => {
 const initAdvancedAudioFeatures = () => {
   if (audioContext) return
   if (!audio) throw new Error('audio not defined')
-  audioContext = new window.AudioContext({ latencyHint: 'playback' })
+  const custom = outputDevice.id && outputDevice.id !== 'default'
+  if (custom && !canAudioContextSetSinkId()) throw new Error('AudioContext.setSinkId is not supported')
+  const options: AudioContextOptions & { sinkId?: string } = { latencyHint: 'playback' }
+  if (canAudioContextSetSinkId()) options.sinkId = normalizeContextSinkId(outputDevice.id)
+  audioContext = new window.AudioContext(options)
   defaultChannelCount = audioContext.destination.channelCount
 
   initAnalyser()
@@ -401,28 +405,48 @@ export let activeResourceAttemptId: number | null = null
 const listeners = new Map<string, Set<(attempt: number) => void>>()
 let outputDevice: { id: string, applied?: Promise<void> } = { id: '' }
 
+let lastValidDeviceId = ''
+export const getActiveMediaDeviceId = (): string => lastValidDeviceId || 'default'
+export const canAudioContextSetSinkId = (): boolean => typeof (window.AudioContext?.prototype as { setSinkId?: unknown } | undefined)?.setSinkId === 'function'
+const normalizeContextSinkId = (id: string) => id === 'default' ? '' : id
+
+let onOutputFailure: (() => void) | undefined
+export const initMediaDevice = (id: string, onFailure: () => void) => {
+  // 枚举完成前，音效初始化和第一首歌也必须使用已保存的设备。
+  outputDevice = { id }
+  onOutputFailure = onFailure
+  return () => { onOutputFailure = undefined }
+}
+
+type SinkContext = AudioContext & { sinkId: string, setSinkId: (id: string) => Promise<void> }
 const applyOutputDevice = async(element: HTMLAudioElementChrome, isCurrentResource?: () => boolean): Promise<void> => {
   const target = outputDevice
-  // 新元素继承已选设备时允许重试一次。重试也属于同一次选择，供等待中的旧元素核对。
-  const request = target.applied = element.setSinkId(target.id).catch(async(err) => {
-    if (target !== outputDevice || !isCurrentResource?.()) throw err
-    await element.setSinkId(target.id)
+  const context = audioContext && canAudioContextSetSinkId() ? audioContext as SinkContext : null
+  const sink = context ?? element
+  const id = context ? normalizeContextSinkId(target.id) : target.id
+  // 仅新媒体元素继承设备时重试一次。
+  const request = target.applied = sink.setSinkId(id).catch(async(err) => {
+    if (context !== null || target !== outputDevice || !isCurrentResource?.()) throw err
+    await sink.setSinkId(id)
   })
   try {
     await request
   } catch (err) {
-    // 切歌会在新元素上重新应用同一选择，旧元素的成败不能决定设置是否回退。
-    if (target.applied !== request) return target.applied
+    if (target === outputDevice && target.applied !== request) return target.applied
     if (target === outputDevice) {
-      if (element === audio && !isCurrentResource) outputDevice = { id: element.sinkId }
+      if (!isCurrentResource && lastValidDeviceId) outputDevice = { id: lastValidDeviceId }
       throw err
     }
   }
-  if (target.applied !== request) return target.applied
-  // 无论旧切换成功还是失败，都要等待用户最新的选择，并纠正迟到的输出变化。
+  if (target === outputDevice && target.applied !== request) return target.applied
+  if (target === outputDevice) {
+    lastValidDeviceId = target.id
+    return
+  }
+  // 旧请求可能在新选择之后改变同一输出端，等待最新请求后纠正实际设备。
   let latest = target
   while (latest !== outputDevice) {
-    if (element !== audio) return
+    if (!context && element !== audio) return
     latest = outputDevice
     try {
       await latest.applied
@@ -430,7 +454,12 @@ const applyOutputDevice = async(element: HTMLAudioElementChrome, isCurrentResour
       if (latest === outputDevice) throw err
     }
   }
-  if (element === audio && latest !== target && element.sinkId !== latest.id) await applyOutputDevice(element, isCurrentResource)
+  const expected = context ? normalizeContextSinkId(latest.id) : latest.id
+  if (audio && (context !== null || element === audio) && sink.sinkId !== expected) await applyOutputDevice(audio, isCurrentResource)
+}
+
+export const ensureAdvancedAudioOutput = async(): Promise<void> => {
+  if (audio && audioContext && canAudioContextSetSinkId()) await applyOutputDevice(audio, () => true)
 }
 
 export const setResource = async(src: string, attempt: number, isCurrent: () => boolean = () => true) => {
@@ -467,21 +496,61 @@ export const setResource = async(src: string, attempt: number, isCurrent: () => 
     } catch (err) {
       if (!valid()) return
       activeResourceAttemptId = null
+      onOutputFailure?.()
       throw err
     }
   }
   if (valid()) element.src = src
 }
 
+const ANTI_POP_RAMP_SECONDS = 0.02
+let pauseRampTimer: ReturnType<typeof setTimeout> | undefined
+let rampGeneration = 0
+
+const cancelPauseRamp = () => {
+  rampGeneration++
+  clearTimeout(pauseRampTimer)
+  pauseRampTimer = undefined
+  if (gainNode) {
+    const value = gainNode.gain.value
+    gainNode.gain.cancelScheduledValues(audioContext.currentTime)
+    gainNode.gain.value = value
+  }
+}
+
+const rampGain = (value: number) => {
+  const now = audioContext.currentTime
+  gainNode.gain.setValueAtTime(gainNode.gain.value, now)
+  gainNode.gain.linearRampToValueAtTime(value, now + ANTI_POP_RAMP_SECONDS)
+}
+
 export const setPlay = () => {
+  cancelPauseRamp()
+  if (audioContext && gainNode) rampGain(1)
   void audio?.play()
 }
 
-export const setPause = () => {
-  audio?.pause()
+export const setPause = (immediate = false) => {
+  if (!audio) return
+  cancelPauseRamp()
+  if (immediate || audio.paused || !audioContext || !gainNode || audioContext.state !== 'running') {
+    if (gainNode) gainNode.gain.value = 1
+    audio.pause()
+    return
+  }
+  const element = audio
+  const generation = rampGeneration
+  rampGain(0)
+  pauseRampTimer = setTimeout(() => {
+    if (generation !== rampGeneration || element !== audio) return
+    pauseRampTimer = undefined
+    element.pause()
+  }, ANTI_POP_RAMP_SECONDS * 1000)
 }
 
 export const setStop = () => {
+  cancelPauseRamp()
+  if (gainNode) gainNode.gain.value = 1
   activeResourceAttemptId = null
   if (audio) {
     audio.removeEventListener('playing', connectNode)
@@ -532,6 +601,9 @@ export const setCurrentTime = (time: number) => {
 
 export const setMediaDeviceId = async(mediaDeviceId: string): Promise<void> => {
   if (!audio) return
+  if (audioContext && !canAudioContextSetSinkId() && mediaDeviceId !== 'default') {
+    throw new Error('AudioContext.setSinkId is not supported')
+  }
   // 切歌会创建新元素，必须在异步切换完成前就能继承目标设备。
   outputDevice = { id: mediaDeviceId }
   await applyOutputDevice(audio)

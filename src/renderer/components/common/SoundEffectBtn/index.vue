@@ -20,7 +20,8 @@
 </template>
 
 <script setup>
-import { ref, watch } from '@common/utils/vueTools'
+import { canAudioContextSetSinkId } from '@renderer/plugins/player'
+import { ref, computed } from '@common/utils/vueTools'
 import BiquadFilter from './BiquadFilter.vue'
 import AudioPanner from './AudioPanner.vue'
 import AudioConvolution from './AudioConvolution.vue'
@@ -36,13 +37,7 @@ defineProps({
 
 const visible = ref(false)
 
-const showTip = ref(false)
-
-watch(visible, (visible) => {
-  if (visible) showTip.value = appSetting['player.mediaDeviceId'] != 'default'
-})
-
-
+const showTip = computed(() => appSetting['player.mediaDeviceId'] != 'default' && !canAudioContextSetSinkId())
 </script>
 
 <style lang="less" module>

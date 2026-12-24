@@ -25,17 +25,17 @@
 
 <script setup>
 import { onMounted, ref } from '@common/utils/vueTools'
-import { freqs, freqsPreset, setMediaDeviceId } from '@renderer/plugins/player'
-import { appSetting, saveMediaDeviceId, updateSetting } from '@renderer/store/setting'
+import { freqs, freqsPreset, canAudioContextSetSinkId } from '@renderer/plugins/player'
+import { resetOutputForLegacyAudio } from '@renderer/core/useApp/usePlayer/useMediaDevice'
+import { appSetting, updateSetting } from '@renderer/store/setting'
 import AddEQPresetBtn from './AddEQPresetBtn.vue'
 import { getUserEQPresetList, removeUserEQPreset } from '@renderer/store/soundEffect'
 
 const labels = freqs.map(num => num < 1000 ? num : `${num / 1000}k`)
 
 const handleUpdate = async(key, value) => {
-  if (appSetting['player.mediaDeviceId'] != 'default') {
-    await setMediaDeviceId('default').catch(_ => _)
-    saveMediaDeviceId('default')
+  if (appSetting['player.mediaDeviceId'] != 'default' && !canAudioContextSetSinkId()) {
+    if (!await resetOutputForLegacyAudio()) return
   }
 
   value = Math.round(value)

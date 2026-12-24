@@ -23,8 +23,9 @@
 
 <script setup>
 import { computed } from '@common/utils/vueTools'
-import { setMediaDeviceId } from '@renderer/plugins/player'
-import { appSetting, saveMediaDeviceId, updateSetting } from '@renderer/store/setting'
+import { canAudioContextSetSinkId } from '@renderer/plugins/player'
+import { resetOutputForLegacyAudio } from '@renderer/core/useApp/usePlayer/useMediaDevice'
+import { appSetting, updateSetting } from '@renderer/store/setting'
 // import AddPitchShifterPresetBtn from './AddPitchShifterPresetBtn.vue'
 // import { getUserPitchShifterPresetList, removeUserPitchShifterPreset } from '@renderer/store/soundEffect'
 // import { semitones } from '@renderer/plugins/player'
@@ -39,9 +40,8 @@ import { appSetting, saveMediaDeviceId, updateSetting } from '@renderer/store/se
 const playbackRate = computed(() => appSetting['player.soundEffect.pitchShifter.playbackRate'])
 
 const handleSetPreset = async(value) => {
-  if (appSetting['player.mediaDeviceId'] != 'default') {
-    await setMediaDeviceId('default').catch(_ => _)
-    saveMediaDeviceId('default')
+  if (appSetting['player.mediaDeviceId'] != 'default' && !canAudioContextSetSinkId()) {
+    if (!await resetOutputForLegacyAudio()) return
   }
   updateSetting({ 'player.soundEffect.pitchShifter.playbackRate': value })
 }

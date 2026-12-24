@@ -60,11 +60,12 @@ import { nextTick, ref } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
 import { usePopupEscape } from '@renderer/utils/compositions/usePopupEscape'
 import { dialog } from '@renderer/plugins/Dialog'
-import { setMediaDeviceId } from '@renderer/plugins/player'
+import { canAudioContextSetSinkId } from '@renderer/plugins/player'
 import { isShowLrcSelectContent } from '@renderer/store/player/state'
 import { setShowPlayLrcSelectContentLrc } from '@renderer/store/player/action'
 import { playbackRate } from '@renderer/store/player/playbackRate'
-import { appSetting, saveMediaDeviceId, setEnableAudioVisualization, updateSetting } from '@renderer/store/setting'
+import { resetOutputForLegacyAudio } from '@renderer/core/useApp/usePlayer/useMediaDevice'
+import { appSetting, setEnableAudioVisualization, updateSetting } from '@renderer/store/setting'
 
 defineProps({ toolClass: { type: String, required: true } })
 const ratePresets = ['0.5', '0.75', '1.0', '1.25', '1.5', '1.75', '2.0'].map(label => ({ label, rate: Number(label) }))
@@ -102,20 +103,13 @@ const toggleLyrics = () => {
 const toggleVisualization = async() => {
   close()
   const enable = !appSetting['player.audioVisualization']
-  if (enable && appSetting['player.mediaDeviceId'] !== 'default') {
+  if (enable && appSetting['player.mediaDeviceId'] !== 'default' && !canAudioContextSetSinkId()) {
     const confirm = await dialog.confirm({
       message: t('setting__player_audio_visualization_tip'),
       cancelButtonText: t('cancel_button_text'),
       confirmButtonText: t('confirm_button_text'),
     })
-    if (!confirm) return
-    try {
-      await setMediaDeviceId('default')
-    } catch {
-      void dialog(t('media_device__output_failed'))
-      return
-    }
-    saveMediaDeviceId('default')
+    if (!confirm || !await resetOutputForLegacyAudio()) return
   }
   setEnableAudioVisualization(enable)
 }

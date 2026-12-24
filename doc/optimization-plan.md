@@ -381,7 +381,15 @@ interface MusicUrlCache {
 
 #### 输出设备与音效共存（10）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 当前[播放设置](../src/renderer/views/Setting/components/SettingPlay.vue)、[均衡器](../src/renderer/components/common/SoundEffectBtn/BiquadFilter.vue)和[卷积混响](../src/renderer/components/common/SoundEffectBtn/AudioConvolution.vue)等入口对高级音频功能与自定义输出设备有互斥限制。调整时同步核对[设备冲突提示](../src/lang/zh-cn.json)及其他语言版本。
+
+实际实施结果：
+- [plugins/player/index.ts](../src/renderer/plugins/player/index.ts) 新增 `canAudioContextSetSinkId()`、`getActiveMediaDeviceId()` 和 `ensureAdvancedAudioOutput()`；支持 `AudioContext.setSinkId()` 时（将 `'default'` 归一化为 `''`）自定义输出设备可与均衡器、混响、声像、变调、可视化和最大声道数共存，不支持时保留原重置确认与提示。
+- [useMediaDevice.ts](../src/renderer/core/useApp/usePlayer/useMediaDevice.ts) 落实安全失败策略：手动切换失败保留原有效设备并提示（绝不静默回退并保存 `'default'`）；切歌继承或启动缺设备时保留选择、暂停并提示；设备移除按 `player.isMediaDeviceRemovedStopPlay` 决定立即暂停或允许切换；连续切换仅提交最后一次有效选择。
+- 防爆音增益渐变实验：普通播放绝不创建 `AudioContext`；仅在 Web Audio 已启用且运行中时，软暂停先执行 20 ms 线性淡出再暂停，快速恢复/停止/设备移除立即取消渐变（设备移除与停止零延迟）。真实耳机插拔波形与听感待实机复测。
+- 验收：[media-device-sound-effect.test.cjs](../tests/media-device-sound-effect.test.cjs) 9 项、[audio.test.cjs](../tests/heart-mode/audio.test.cjs) 6 项及 `npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 普通播放继续使用媒体元素的 `setSinkId()`。启用 Web Audio 时先检测 [AudioContext.setSinkId()](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/setSinkId) 的可用性及设备权限，等待目标输出就绪后再接通音频。分别验证首次创建音效链、已有音效链切换设备和关闭音效后的实际输出。仅在验证通过的路径移除强制重置和对应提示。
 

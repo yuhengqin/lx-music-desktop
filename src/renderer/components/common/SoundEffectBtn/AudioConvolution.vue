@@ -36,15 +36,15 @@
 
 <script setup>
 import { ref, onMounted, computed } from '@common/utils/vueTools'
-import { appSetting, saveMediaDeviceId, updateSetting } from '@renderer/store/setting'
-import { convolutions, setMediaDeviceId } from '@renderer/plugins/player'
+import { resetOutputForLegacyAudio } from '@renderer/core/useApp/usePlayer/useMediaDevice'
+import { appSetting, updateSetting } from '@renderer/store/setting'
+import { convolutions, canAudioContextSetSinkId } from '@renderer/plugins/player'
 import AddConvolutionPresetBtn from './AddConvolutionPresetBtn.vue'
 import { getUserConvolutionPresetList, removeUserConvolutionPreset } from '@renderer/store/soundEffect'
 
 const updateConvolution = async val => {
-  if (appSetting['player.mediaDeviceId'] != 'default') {
-    await setMediaDeviceId('default').catch(_ => _)
-    saveMediaDeviceId('default')
+  if (appSetting['player.mediaDeviceId'] != 'default' && !canAudioContextSetSinkId()) {
+    if (!await resetOutputForLegacyAudio()) return
   }
   const target = convolutions.find(c => c.source == val)
   const setting = {
@@ -64,8 +64,10 @@ const handleUpdateSendGain = (value) => {
   updateSetting({ 'player.soundEffect.convolution.sendGain': Math.round(value) })
 }
 
-const handleSetPreset = (item) => {
-  if (appSetting['player.mediaDeviceId'] != 'default') saveMediaDeviceId('default')
+const handleSetPreset = async(item) => {
+  if (appSetting['player.mediaDeviceId'] != 'default' && !canAudioContextSetSinkId()) {
+    if (!await resetOutputForLegacyAudio()) return
+  }
   updateSetting({
     'player.soundEffect.convolution.fileName': item.source,
     'player.soundEffect.convolution.mainGain': item.mainGain,

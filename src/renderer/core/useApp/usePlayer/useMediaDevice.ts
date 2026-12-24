@@ -1,92 +1,113 @@
-import {
-  onBeforeUnmount,
-  watch,
-} from '@common/utils/vueTools'
+import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import { pause } from '@renderer/core/player/action'
 import { dialog } from '@renderer/plugins/Dialog'
-import { setMediaDeviceId } from '@renderer/plugins/player'
-import { isPlay } from '@renderer/store/player/state'
+import { getActiveMediaDeviceId, initMediaDevice, setMediaDeviceId, setPause } from '@renderer/plugins/player'
 import { appSetting, saveMediaDeviceId } from '@renderer/store/setting'
 
-const getDevices = async() => {
-  const devices = await navigator.mediaDevices.enumerateDevices()
-  return devices.filter(({ kind }) => kind == 'audiooutput')
+let isShowingTipAlert = false
+export const notifyOutputFailure = () => {
+  if (isShowingTipAlert) return
+  isShowingTipAlert = true
+  void dialog({
+    message: window.i18n.t('media_device__output_failed'),
+    confirmButtonText: window.i18n.t('ok'),
+  }).finally(() => {
+    isShowingTipAlert = false
+  })
 }
 
-let isShowingTipAlert = false
+export const resetOutputForLegacyAudio = async() => {
+  try {
+    await setMediaDeviceId('default')
+  } catch {
+    notifyOutputFailure()
+    return false
+  }
+  if (getActiveMediaDeviceId() !== 'default') return false
+  saveMediaDeviceId('default')
+  return true
+}
+
+const pauseImmediately = () => {
+  // 先立即静音，再由播放动作取消待处理的加载和重试。
+  setPause(true)
+  pause()
+}
 
 export default () => {
   let prevDeviceLabel: string | null = null
   let prevDeviceId: string | null = null
   let selection = 0
+  const dispose = initMediaDevice(appSetting['player.mediaDeviceId'], () => {
+    pauseImmediately()
+    notifyOutputFailure()
+  })
 
-  const getMediaDevice = async(deviceId: string) => {
-    const devices = await getDevices()
-    let device = devices.find(device => device.deviceId === deviceId)
-    if (!device) {
-      deviceId = 'default'
-      device = devices.find(device => device.deviceId === deviceId)
-    }
-
-    if (!device && !devices.length && !isShowingTipAlert) {
-      isShowingTipAlert = true
-      void dialog({
-        message: window.i18n.t('media_device__empty_device_tip'),
-        confirmButtonText: window.i18n.t('ok'),
-      }).finally(() => {
-        isShowingTipAlert = false
-      })
-    }
-    return device ? { label: device.label, deviceId: device.deviceId } : { label: '', deviceId: '' }
-  }
-  const handleDeviceChange = (label: string) => {
-    // console.log(device)
-    // console.log(appSetting['player.isMediaDeviceRemovedStopPlay'], isPlay.value, label, prevDeviceLabel)
-    if (label != prevDeviceLabel) {
-      window.app_event.playerDeviceChanged()
-
-      if (appSetting['player.isMediaDeviceRemovedStopPlay'] && isPlay.value) {
-        window.lx.isPlayedStop = true
-        pause()
-      }
-    }
+  // 内部回写只同步选择框，不能再次发起手动切换。
+  let syncedId: string | undefined
+  const syncSelection = (id: string) => {
+    if (appSetting['player.mediaDeviceId'] === id) return
+    syncedId = id
+    appSetting['player.mediaDeviceId'] = id
   }
 
-  const saveSelection = (request: number, id: string) => {
+  const saveSelection = (request: number, device: MediaDeviceInfo) => {
     if (request !== selection) return
-    prevDeviceId = id
-    saveMediaDeviceId(id)
-  }
-  const selectDevice = async(requestedId: string, devicesChanged = false) => {
-    const request = ++selection
-    const device = await getMediaDevice(requestedId)
-    if (request !== selection) return
-    if (devicesChanged) handleDeviceChange(device.label)
     prevDeviceLabel = device.label
-    if (device.deviceId === prevDeviceId && requestedId === prevDeviceId) return
+    prevDeviceId = device.deviceId
+    syncSelection(device.deviceId)
+    saveMediaDeviceId(device.deviceId)
+  }
 
-    // 枚举设备和切换音频输出都可能晚于下一次选择完成。
-    prevDeviceId = null
-    let id = device.deviceId
+  const selectDevice = async(requestedId: string, devicesChanged = false, manual = false) => {
+    const request = ++selection
+    let devices: MediaDeviceInfo[] = []
     try {
-      await setMediaDeviceId(id)
+      devices = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === 'audiooutput')
+      if (request !== selection) return
+      let device = devices.find(device => device.deviceId === requestedId)
+      if (devicesChanged && device?.label !== prevDeviceLabel) {
+        if (appSetting['player.isMediaDeviceRemovedStopPlay']) {
+          window.lx.isPlayedStop = true
+          pauseImmediately()
+        } else {
+          device ??= devices.find(device => device.deviceId === 'default') ?? devices[0]
+        }
+        window.app_event.playerDeviceChanged()
+        if (!device && appSetting['player.isMediaDeviceRemovedStopPlay']) {
+          notifyOutputFailure()
+          return
+        }
+      }
+      if (!device) throw new Error('Audio output device unavailable')
+      if (!manual && device.deviceId === prevDeviceId && device.label === prevDeviceLabel) return
+      await setMediaDeviceId(device.deviceId)
+      saveSelection(request, device)
     } catch (err) {
       if (request !== selection) return
       console.warn(err)
-      if (id === 'default') return
-      id = 'default'
-      try {
-        await setMediaDeviceId(id)
-      } catch (fallbackError) {
-        console.warn(fallbackError)
-        return
+      if (manual && prevDeviceId) {
+        syncSelection(prevDeviceId)
+        if (devices.some(device => device.deviceId === prevDeviceId)) {
+          try {
+            await setMediaDeviceId(prevDeviceId)
+            if (request === selection) notifyOutputFailure()
+            return
+          } catch (restoreError) {
+            if (request !== selection) return
+            console.warn(restoreError)
+          }
+        }
       }
+      pauseImmediately()
+      notifyOutputFailure()
     }
-    saveSelection(request, id)
   }
 
-  watch(() => appSetting['player.mediaDeviceId'], (id) => {
-    void selectDevice(id)
+  watch(() => appSetting['player.mediaDeviceId'], (id, oldId) => {
+    const synced = id === syncedId
+    syncedId = undefined
+    if (!synced) void selectDevice(id, false, oldId !== undefined)
   }, { immediate: true })
 
   const handleMediaListChange = () => { void selectDevice(appSetting['player.mediaDeviceId'], true) }
@@ -94,6 +115,7 @@ export default () => {
 
   onBeforeUnmount(() => {
     selection++
+    dispose()
     navigator.mediaDevices.removeEventListener('devicechange', handleMediaListChange)
   })
 }

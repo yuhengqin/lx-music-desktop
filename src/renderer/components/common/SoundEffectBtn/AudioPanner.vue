@@ -27,8 +27,9 @@
 
 <script setup>
 // import { reactive } from '@common/utils/vueTools'
-import { setMediaDeviceId } from '@renderer/plugins/player'
-import { appSetting, saveMediaDeviceId, updateSetting } from '@renderer/store/setting'
+import { canAudioContextSetSinkId } from '@renderer/plugins/player'
+import { resetOutputForLegacyAudio } from '@renderer/core/useApp/usePlayer/useMediaDevice'
+import { appSetting, updateSetting } from '@renderer/store/setting'
 
 // const setting = reactive({
 //   enabled: false,
@@ -38,9 +39,8 @@ import { appSetting, saveMediaDeviceId, updateSetting } from '@renderer/store/se
 
 const updateEnabled = async(enabled) => {
   // console.log(enabled)
-  if (appSetting['player.mediaDeviceId'] != 'default') {
-    await setMediaDeviceId('default').catch(_ => _)
-    saveMediaDeviceId('default')
+  if (appSetting['player.mediaDeviceId'] != 'default' && !canAudioContextSetSinkId()) {
+    if (!await resetOutputForLegacyAudio()) return
   }
   updateSetting({ 'player.soundEffect.panner.enable': enabled })
 }
