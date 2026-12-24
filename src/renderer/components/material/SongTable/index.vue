@@ -69,6 +69,7 @@ const props = defineProps<{
   highlighted?: number
   expandedIndex?: number
   expandedLines?: number
+  queryToken?: number
   searchResult?: boolean
   playedAt?: (index: number) => string
 }>()

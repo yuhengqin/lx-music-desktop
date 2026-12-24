@@ -8,6 +8,7 @@
       :total="listInfo.total"
       :list="results.list"
       :source-groups="results.sourceGroups"
+      :query-token="listInfo.queryToken"
       :no-item="listInfo.noItemLabel"
       @select-source="selectSource"
       @toggle-page="handleTogglePage"

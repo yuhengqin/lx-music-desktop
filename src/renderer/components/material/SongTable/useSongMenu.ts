@@ -18,24 +18,45 @@ interface Command {
 
 interface MenuProps {
   list: Song[]
+  rowKey?: (song: Song) => string
   rowState: (song: Song, index: number) => SongRowState
   actions: SongActions
   management?: ListManagement
+  queryToken?: number
 }
 
 export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>, clear: () => void, inlineDownload: Ref<boolean>) {
   const t = useI18n()
   const { handleSearch, handleCopyName, handleOpenMusicDetail, handleDislikeMusic } = useMusicActions({ props })
   const target = shallowRef<MenuRequest & { index: number }>()
+  let targetKey: string | null = null
   const location = ref({ x: 0, y: 0 })
   const visible = ref(false)
   const close = () => {
     visible.value = false
     target.value = undefined
+    targetKey = null
   }
-  watch(() => props.list, close, { flush: 'sync' })
+  watch(() => props.queryToken, (next, previous) => {
+    if (next == null || next === previous) return
+    close()
+  }, { flush: 'sync' })
+  watch(() => props.list, (next) => {
+    if (props.queryToken == null) {
+      close()
+      return
+    }
+    if (!target.value || targetKey == null) return
+    const keyOf = props.rowKey ?? ((song: Song) => song.id)
+    const mapped = next.findIndex(song => keyOf(song) === targetKey)
+    if (mapped < 0) close()
+    else if (mapped !== target.value.index) target.value = { ...target.value, index: mapped }
+  }, { flush: 'sync' })
   const open = async(index: number, request: MenuRequest) => {
     visible.value = false
+    const song = props.list[index]
+    const keyOf = props.rowKey ?? ((item: Song) => item.id)
+    targetKey = song ? keyOf(song) : null
     const next = { ...request, index }
     target.value = next
     // 先渲染当前行的菜单项，再按真实尺寸定位和聚焦。

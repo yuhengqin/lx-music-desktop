@@ -1,6 +1,6 @@
 <template>
   <SongTable
-    ref="table" :list="list" :row-key="rowKey" :row-state="rowState" :actions="actions"
+    ref="table" :list="list" :row-key="rowKey" :row-state="rowState" :actions="actions" :query-token="queryToken"
     :no-item="noItem" :search-result="!!sourceGroups" :expanded-index="expandedIndex" :expanded-lines="expandedLines"
     @collapse="$emit('update:expandedIndex', -1)" @show-menu="$emit('show-menu')"
   >
@@ -45,6 +45,7 @@ const props = defineProps<{
   total: number
   sourceGroups?: Map<string, SourceGroup>
   expandedIndex?: number
+  queryToken?: number
   noItem?: string
 }>()
 const emit = defineEmits<{
