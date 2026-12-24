@@ -1,6 +1,8 @@
 import { getFontSizeWithScreen } from '@renderer/utils'
 import {
   minWindow,
+  onBeforeQuitFlush,
+  sendBeforeQuitFlushDone,
   onFocus,
   onSettingChanged,
   onThemeChange,
@@ -31,6 +33,8 @@ import { applyTheme, getThemes } from '@renderer/store/utils'
 import { clearDownKeys } from '@renderer/event'
 import { isShowPlayerDetail, isShowPlayComment } from '@renderer/store/player/state'
 import { setShowPlayerDetail, setShowPlayComment } from '@renderer/store/player/action'
+import { flushPlayProgress } from '@renderer/store/player/playProgress'
+import { flushHeartProgress } from '@renderer/core/player/heartResume'
 import { closeLastPopup } from '@renderer/utils/compositions/usePopupEscape'
 
 const handle_key_down = ({ event, type, key }: LX.KeyDownEevent) => {
@@ -110,6 +114,12 @@ export default () => {
     immediate: true,
   })
 
+  const removeQuitFlush = onBeforeQuitFlush(token => {
+    void Promise.all([flushPlayProgress(), flushHeartProgress()]).then(results => {
+      sendBeforeQuitFlushDone({ token, ok: results.every(Boolean) })
+    })
+  })
+
   const rSetConfig = onSettingChanged(({ params: setting }) => {
     // console.log(config)
     mergeSetting(setting)
@@ -154,6 +164,7 @@ export default () => {
     window.key_event.off('key_f11_down', handle_fullscreen)
     window.key_event.off('key_mod+a_down', handle_selection)
     document.body.removeEventListener('click', handleBodyClick)
+    removeQuitFlush()
     rSetConfig()
     rFocus()
     rThemeChange()

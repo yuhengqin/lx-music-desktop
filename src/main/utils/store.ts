@@ -1,4 +1,3 @@
-// import { writeFileSync } from 'atomically'
 import { dialog, shell } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -7,6 +6,7 @@ import { log } from '@common/utils'
 type Stores = Record<string, Store>
 
 const stores: Stores = {}
+const instances = new Set<Store>()
 
 
 class Store {
@@ -14,17 +14,91 @@ class Store {
   private readonly dirPath: string
   private store: Record<string, any>
 
+  private dirty = false
+  private writing?: Promise<void>
+  private wake?: () => void
+  private syncRevision = 0
+  private renaming?: string
+
+  private tempPath() {
+    return this.filePath + '.' + Math.random().toString().substring(2, 10) + '.temp'
+  }
+
   private writeFile() {
-    const tempPath = this.filePath + '.' + Math.random().toString().substring(2, 10) + '.temp'
+    const tempPath = this.tempPath()
     try {
+      if (!fs.existsSync(this.dirPath)) fs.mkdirSync(this.dirPath, { recursive: true })
       fs.writeFileSync(tempPath, JSON.stringify(this.store, null, '\t'), 'utf8')
-    } catch (err: any) {
-      if (err.code === 'ENOENT') {
-        fs.mkdirSync(this.dirPath, { recursive: true })
-        fs.writeFileSync(tempPath, JSON.stringify(this.store, null, '\t'), 'utf8')
-      } else throw err
+      // 已提交给线程池的 rename 可能尚未执行，先撤掉它的源文件。
+      if (this.renaming) fs.rmSync(this.renaming, { force: true })
+      fs.renameSync(tempPath, this.filePath)
+      this.syncRevision++
+      this.dirty = false
+      this.wake?.()
+    } catch (err) {
+      fs.rmSync(tempPath, { force: true })
+      throw err
     }
-    fs.renameSync(tempPath, this.filePath)
+  }
+
+  private async writeSnapshot() {
+    const revision = this.syncRevision
+    const tempPath = this.tempPath()
+    try {
+      const data = JSON.stringify(this.store, null, '\t')
+      await fs.promises.mkdir(this.dirPath, { recursive: true })
+      await fs.promises.writeFile(tempPath, data, 'utf8')
+      if (revision !== this.syncRevision) {
+        await fs.promises.rm(tempPath, { force: true })
+        return
+      }
+      this.renaming = tempPath
+      await fs.promises.rename(tempPath, this.filePath)
+    } catch (err: any) {
+      if (this.renaming && revision !== this.syncRevision && err.code === 'ENOENT') return
+      await fs.promises.rm(tempPath, { force: true })
+      throw err
+    } finally {
+      this.renaming = undefined
+    }
+  }
+
+  private async drain(delay: number) {
+    try {
+      if (delay > 0) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, delay)
+          this.wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        this.wake = undefined
+      }
+      while (this.dirty) {
+        this.dirty = false
+        await this.writeSnapshot()
+      }
+    } catch (err) {
+      this.dirty = true
+      throw err
+    } finally {
+      this.writing = undefined
+    }
+  }
+
+  async setAsync(key: string, value: any, { immediate = false, maxWaitMs = 500 }: { immediate?: boolean, maxWaitMs?: number } = {}): Promise<void> {
+    this.store[key] = value
+    this.dirty = true
+    if (immediate) return this.flush()
+    return this.writing ??= this.drain(Math.min(maxWaitMs, 500))
+  }
+
+  async flush(): Promise<void> {
+    this.wake?.()
+    if (this.writing) return this.writing
+    if (!this.dirty) return
+    return this.writing = this.drain(0)
   }
 
   constructor(filePath: string, clearInvalidConfig: boolean = false) {
@@ -47,6 +121,7 @@ class Store {
       else throw new Error('parse data error: ' + String(store))
     }
     this.store = store
+    instances.add(this)
   }
 
   get<Value>(key: string): Value {
@@ -100,11 +175,18 @@ export default (name: string, isIgnoredError = true, isShowErrorAlert = true): S
     }
 
 
-    store = new Store(storePath, true)
+    store = stores[name] = new Store(storePath, true)
   }
   return store
 }
 
 export {
   Store,
+}
+
+export const flushAllStores = async(): Promise<void> => {
+  const results = await Promise.allSettled(Array.from(instances, async store => store.flush()))
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+  }
 }

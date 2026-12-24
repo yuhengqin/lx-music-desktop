@@ -1,6 +1,7 @@
 import { DATA_KEYS, STORE_NAMES } from '@common/constants'
 import { WIN_MAIN_RENDERER_EVENT_NAME } from '@common/ipcNames'
 import { mainOn, mainHandle } from '@common/mainIpc'
+import { log } from '@common/utils'
 import getStore from '@main/utils/store'
 
 // 队列可能包含数百首歌曲。进度等小字段更新时无需重写整份队列。
@@ -17,6 +18,13 @@ export default () => {
     path: string
     data: any
   }>(WIN_MAIN_RENDERER_EVENT_NAME.save_data, ({ params: { path, data } }) => {
-    dataStore(path).set(path, data)
+    if (path === DATA_KEYS.playInfo || path === DATA_KEYS.heartProgress) {
+      void dataStore(path).setAsync(path, data, { immediate: data == null }).catch(err => { log.error('保存播放进度失败', err) })
+    } else dataStore(path).set(path, data)
+  })
+
+  mainHandle<{ path: string, data: any }, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_data_commit, async({ params: { path, data } }) => {
+    await dataStore(path).setAsync(path, data, { immediate: true })
+    return true
   })
 }

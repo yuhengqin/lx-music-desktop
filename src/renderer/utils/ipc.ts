@@ -1,3 +1,4 @@
+import { ipcRenderer } from 'electron'
 import type { Command, Reply } from '@common/types/heartMode'
 import type { SavedHeartQueue, SavedHeartProgress } from '@renderer/core/player/heartResume'
 import { rendererSend, rendererInvoke, rendererOn, rendererOff } from '@common/rendererIpc'
@@ -197,6 +198,22 @@ export const saveLastStartInfo = (version: string) => {
 export const getLastStartInfo = async() => {
   return rendererInvoke<string, string | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_data, DATA_KEYS.lastStartInfo)
 }
+
+export const onBeforeQuitFlush = (listener: (token: number) => void): RemoveListener => {
+  const handle = (_event: Electron.IpcRendererEvent, token: number) => { listener(token) }
+  ipcRenderer.on(WIN_MAIN_RENDERER_EVENT_NAME.before_quit_flush, handle)
+  return () => { ipcRenderer.removeListener(WIN_MAIN_RENDERER_EVENT_NAME.before_quit_flush, handle) }
+}
+
+export const sendBeforeQuitFlushDone = (result: { token: number, ok: boolean }) => {
+  rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.before_quit_flush_done, result)
+}
+
+const commitProgress = async(path: string, data: LX.Player.SavedPlayInfo | SavedHeartProgress | null) =>
+  rendererInvoke<{ path: string, data: typeof data }, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_data_commit, { path, data })
+
+export const commitPlayInfo = async(data: LX.Player.SavedPlayInfo | null) => commitProgress(DATA_KEYS.playInfo, data)
+export const commitHeartProgress = async(data: SavedHeartProgress | null) => commitProgress(DATA_KEYS.heartProgress, data)
 
 export const savePlayInfo = (playInfo: LX.Player.SavedPlayInfo | null) => {
   rendererSend(WIN_MAIN_RENDERER_EVENT_NAME.save_data, {

@@ -1,3 +1,4 @@
+import { quitApp } from '@main/app'
 import { autoUpdater } from 'electron-updater'
 import { log, isWin } from '@common/utils'
 import { mainOn } from '@common/mainIpc'
@@ -115,11 +116,7 @@ export default () => {
   })
 
   mainOn(WIN_MAIN_RENDERER_EVENT_NAME.quit_update, () => {
-    global.lx.isSkipTrayQuit = true
-
-    setTimeout(() => {
-      autoUpdater.quitAndInstall(true, true)
-    }, 1000)
+    quitApp(() => { autoUpdater.quitAndInstall(true, true) })
   })
 }
 

@@ -1,3 +1,4 @@
+import { flushBeforeQuit, quitFlushCompleted } from '@main/app'
 import { app, BrowserWindow, dialog, screen, session } from 'electron'
 import path from 'node:path'
 import { createTaskBarButtons, getWindowBounds } from './utils'
@@ -15,9 +16,23 @@ export const getMainWindowSession = () => session.fromPartition('persist:win-mai
 const winEvent = () => {
   if (!browserWindow) return
 
+  const win = browserWindow
+  let closing = false
+  let closeFlushed = false
   browserWindow.on('close', event => {
     if (global.lx.isSkipTrayQuit || !global.lx.appSetting['tray.enable']) {
-      browserWindow!.setProgressBar(-1)
+      if (!quitFlushCompleted && !closeFlushed) {
+        event.preventDefault()
+        if (closing) return
+        closing = true
+        void flushBeforeQuit().then(() => {
+          if (win.isDestroyed() || quitFlushCompleted) return
+          closeFlushed = true
+          win.close()
+        })
+        return
+      }
+      win.setProgressBar(-1)
       // global.lx.mainWindowClosed = true
       global.lx.event_app.main_window_close()
       return
@@ -43,7 +58,6 @@ const winEvent = () => {
   browserWindow.on('blur', () => {
     global.lx.event_app.main_window_blur()
   })
-  const win = browserWindow
   // 先建立普通窗口，再走与 F11 相同的切换流程。隐藏启动时等到第一次显示。
   if (global.lx.appSetting['common.startInFullscreen']) {
     win.once('show', () => {

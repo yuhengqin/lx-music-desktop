@@ -242,7 +242,16 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 ### 2.2 进度写盘与退出保存（07）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 [渲染端进度](../src/renderer/store/player/playProgress.ts)通过两秒节流合并更新。[主进程接收端](../src/main/modules/winMain/rendererEvent/data.ts)收到 `save_data` 后调用 [Store](../src/main/utils/store.ts) 同步序列化、写临时文件并重命名。模拟中，第 62 秒退出前主进程只收到第 61 秒进度。仅在主进程刷盘无法补回尚未发送的值。
+
+实际实施与实测结果：
+- [store.ts](../src/main/utils/store.ts) 新增 `setAsync`（合并写入 + 有上限等待 + 单并发串行原子写临时文件重命名 + `immediate` 立即落盘 + 失败删临时文件保留完整旧文件）、`flush` 与 `flushAllStores`；同步 `set()`/`override()` 与在途异步写入安全协调。
+- 50 次连续进度更新的事件循环延迟实测：同步写入 `5.39 ms`（基线 `5.63 ms`）→ 异步合并写入 `0.04 ms`。
+- [playProgress.ts](../src/renderer/store/player/playProgress.ts) 与 [heartResume.ts](../src/renderer/core/player/heartResume.ts) 均支持可取消定时器与退出立即提交；主动清空立即删除并阻断旧定时器回写；其他低频配置保留原同步保存语义。
+- [app.ts](../src/main/app.ts)、[winMain/main.ts](../src/main/modules/winMain/main.ts) 与 [autoUpdate.ts](../src/main/modules/winMain/autoUpdate.ts) 统一接入幂等 `flushBeforeQuit(timeoutMs=2000)`，覆盖普通退出、关闭最后一个窗口和更新重启，隐藏到托盘不触发；超时或写盘失败记录警告并放行退出。
+- 验收：[play-progress-persistence.test.cjs](../tests/play-progress-persistence.test.cjs) 17 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 1. **先测写盘成本。** 开启保存进度，区分序列化、文件写入和主进程事件循环延迟。优先改造高频进度路径，保留其他设置和账号数据原有的保存语义。
 2. **合并并串行写入。** 对同一文件只保留最新待写快照，限制最长等待时间。按顺序写临时文件后原子替换。主动清空播放记录时使旧任务失效，并确认清空结果已持久化，避免旧写入覆盖新状态。

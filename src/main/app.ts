@@ -1,11 +1,13 @@
 import path from 'node:path'
 import { existsSync, mkdirSync, renameSync } from 'fs'
-import { app, shell, screen, nativeTheme, dialog } from 'electron'
+import { app, ipcMain, shell, screen, nativeTheme, dialog } from 'electron'
+import { flushAllStores } from './utils/store'
+import { WIN_MAIN_RENDERER_EVENT_NAME } from '@common/ipcNames'
 import { URL_SCHEME_RXP } from '@common/constants'
 import { getProxy, getTheme, initHotKey, initSetting, parseEnvParams } from './utils'
 import { navigationUrlWhiteList } from '@common/config'
 import defaultSetting from '@common/defaultSetting'
-import { isExistWindow as isExistMainWindow, showWindow as showMainWindow } from './modules/winMain'
+import { getWebContents, isExistWindow as isExistMainWindow, showWindow as showMainWindow } from './modules/winMain'
 import { createAppEvent, createDislikeEvent, createListEvent } from '@main/event'
 import { isMac, log } from '@common/utils'
 import createWorkers from './worker'
@@ -213,8 +215,10 @@ export const listenerAppEvent = (startApp: () => void) => {
     }
   })
 
-  app.on('before-quit', () => {
-    global.lx.isSkipTrayQuit = true
+  app.on('before-quit', event => {
+    if (quitFlushCompleted) return
+    event.preventDefault()
+    quitApp()
   })
   app.on('window-all-closed', () => {
     if (isMac) return
@@ -338,7 +342,73 @@ export const initAppSetting = async() => {
   isInitialized ||= true
 }
 
-export const quitApp = () => {
+let flushToken = 0
+let flushing: Promise<boolean> | undefined
+
+// async 会包装返回值，重复退出请求需要复用同一个 Promise。
+// eslint-disable-next-line @typescript-eslint/promise-function-async
+export const flushBeforeQuit = (timeoutMs = 2000): Promise<boolean> => {
+  if (flushing) return flushing
+  const token = ++flushToken
+  let cleanup = () => {}
+  let timer: NodeJS.Timeout
+  const timeout = new Promise<never>((resolve, reject) => {
+    timer = setTimeout(() => { reject(new Error('等待保存超时')) }, timeoutMs)
+  })
+  const request = async() => {
+    if (!isExistMainWindow()) return true
+    const contents = getWebContents()
+    if (contents.isDestroyed()) return false
+    return new Promise<boolean>(resolve => {
+      const channel = WIN_MAIN_RENDERER_EVENT_NAME.before_quit_flush_done
+      const done = (event: Electron.IpcMainEvent, reply: { token: number, ok: unknown }) => {
+        if (event.sender === contents && reply?.token === token) resolve(reply.ok === true)
+      }
+      const gone = () => { resolve(false) }
+      cleanup = () => {
+        ipcMain.removeListener(channel, done)
+        contents.removeListener('destroyed', gone)
+        contents.removeListener('render-process-gone', gone)
+      }
+      ipcMain.on(channel, done)
+      contents.once('destroyed', gone)
+      contents.once('render-process-gone', gone)
+      contents.send(WIN_MAIN_RENDERER_EVENT_NAME.before_quit_flush, token)
+    })
+  }
+
+  flushing = Promise.resolve().then(async() => {
+    let ok: boolean
+    try {
+      ok = await Promise.race([request(), timeout])
+    } finally {
+      cleanup()
+      await Promise.race([flushAllStores(), timeout])
+    }
+    if (!ok) throw new Error('渲染进程未确认保存')
+    return true
+  }).catch(err => {
+    log.warn('退出前保存失败，最新播放进度可能未保存', err)
+    return false
+  }).finally(() => {
+    clearTimeout(timer)
+    flushing = undefined
+  })
+  return flushing
+}
+
+export let quitFlushCompleted = false
+let quitRequested = false
+let installUpdate: (() => void) | undefined
+
+export const quitApp = (install?: () => void) => {
   global.lx.isSkipTrayQuit = true
-  app.quit()
+  if (install) installUpdate = install
+  if (quitRequested) return
+  quitRequested = true
+  void flushBeforeQuit().then(() => {
+    quitFlushCompleted = true
+    if (installUpdate) installUpdate()
+    else app.quit()
+  })
 }

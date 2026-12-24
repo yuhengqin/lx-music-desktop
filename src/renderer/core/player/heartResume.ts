@@ -9,7 +9,7 @@ import { attempts, isPlay, playMusicInfo, tempPlayList } from '@renderer/store/p
 import { playProgress } from '@renderer/store/player/playProgress'
 import { restoreRecentSource, saveRecentSource } from '@renderer/store/player/recentPlays'
 import { appSetting } from '@renderer/store/setting'
-import { clearHeartResume, getHeartProgress, saveHeartProgress, saveHeartQueue } from '@renderer/utils/ipc'
+import { clearHeartResume, commitHeartProgress, getHeartProgress, saveHeartProgress, saveHeartQueue } from '@renderer/utils/ipc'
 import { seedId, unwrapMusicInfo, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
 import { restoreHeartMusic } from './action'
 import { createQueue, type Original, type Track } from './heartQueue'
@@ -57,12 +57,28 @@ const saveMusic = (music: Music): SavedMusic => ({
 })
 const saveTrack = ({ musicInfo, ...track }: Track): SavedTrack => ({ ...track, ...saveMusic(musicInfo) })
 
+const key = ref('')
+const currentProgress = () => {
+  if (!key.value || !session.value) return
+  const time = appSetting['player.isSavePlayTime'] ? playProgress.nowPlayTime : 0
+  return { key: key.value, time, maxTime: playProgress.maxPlayTime }
+}
+
+export const flushHeartProgress = async(): Promise<boolean> => {
+  const progress = currentProgress()
+  if (!progress) return true
+  try {
+    return await commitHeartProgress(progress)
+  } catch (err) {
+    console.error('退出前提交心动进度失败', err)
+    return false
+  }
+}
+
 export const watchHeartResume = () => {
-  const key = ref('')
   const saveProgress = () => {
-    if (!key.value || !session.value) return
-    const time = appSetting['player.isSavePlayTime'] ? playProgress.nowPlayTime : 0
-    saveHeartProgress({ key: key.value, time, maxTime: playProgress.maxPlayTime })
+    const progress = currentProgress()
+    if (progress) saveHeartProgress(progress)
   }
   // 等本次切歌、历史提交和插播调整全部完成，再一次性保存。请求、播放编号和失败计数只在本进程有效。
   const stopQueue = watch([
@@ -111,6 +127,7 @@ export const watchHeartResume = () => {
   return () => {
     stopQueue()
     stopProgress()
+    key.value = ''
   }
 }
 
