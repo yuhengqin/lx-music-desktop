@@ -1,19 +1,36 @@
+import type Database from 'better-sqlite3'
 import { getDB } from '../../db'
 import {
   createLyricQueryStatement,
   createRawLyricQueryStatement,
   createRawLyricInsertStatement,
   createRawLyricDeleteStatement,
-  createRawLyricUpdateStatement,
+  createRawLyricDeleteByTypeStatement,
   createRawLyricClearStatement,
   createEditedLyricQueryStatement,
   createEditedLyricInsertStatement,
   createEditedLyricDeleteStatement,
-  createEditedLyricUpdateStatement,
+  createEditedLyricDeleteByTypeStatement,
   createEditedLyricClearStatement,
   createEditedLyricCountStatement,
   createRawLyricCountStatement,
 } from './statements'
+
+export const deduplicateLyrics = (db: Database.Database): number => {
+  const duplicate = db.prepare(`
+    SELECT 1 FROM "main"."lyric"
+    GROUP BY "id", "source", "type" HAVING COUNT(*) > 1 LIMIT 1
+  `).get()
+  if (!duplicate) return 0
+
+  return db.transaction(() => db.prepare(`
+    DELETE FROM "main"."lyric"
+    WHERE rowid NOT IN (
+      SELECT MAX(rowid) FROM "main"."lyric"
+      GROUP BY "id", "source", "type"
+    )
+  `).run().changes)()
+}
 
 /**
  * 查询原始歌词
@@ -35,16 +52,17 @@ export const queryRawLyric = (id: string) => {
   return rawLyricQueryStatement.all(id) as LX.DBService.Lyricnfo[]
 }
 
-/**
- * 批量插入原始歌词
- * @param lyrics 列表
- */
-export const insertRawLyric = (lyrics: LX.DBService.Lyricnfo[]) => {
+export const replaceRawLyric = (lyrics: LX.DBService.Lyricnfo[]) => {
+  if (!lyrics.length) return
   const db = getDB()
-  const rawLyricInsertStatement = createRawLyricInsertStatement()
-  db.transaction((lyrics: LX.DBService.Lyricnfo[]) => {
-    for (const lyric of lyrics) rawLyricInsertStatement.run(lyric)
-  })(lyrics)
+  const deleteByType = createRawLyricDeleteByTypeStatement()
+  const insert = createRawLyricInsertStatement()
+  db.transaction(() => {
+    for (const lyric of lyrics) {
+      deleteByType.run(lyric)
+      insert.run(lyric)
+    }
+  })()
 }
 
 /**
@@ -57,18 +75,6 @@ export const deleteRawLyric = (ids: string[]) => {
   db.transaction((ids: string[]) => {
     for (const id of ids) rawLyricDeleteStatement.run(id)
   })(ids)
-}
-
-/**
- * 批量更新原始歌词
- * @param lyrics 列表
- */
-export const updateRawLyric = (lyrics: LX.DBService.Lyricnfo[]) => {
-  const db = getDB()
-  const rawLyricUpdateStatement = createRawLyricUpdateStatement()
-  db.transaction((lyrics: LX.DBService.Lyricnfo[]) => {
-    for (const lyric of lyrics) rawLyricUpdateStatement.run(lyric)
-  })(lyrics)
 }
 
 /**
@@ -98,16 +104,17 @@ export const queryEditedLyric = (id: string) => {
   return rawLyricQueryStatement.all(id) as LX.DBService.Lyricnfo[]
 }
 
-/**
- * 批量插入已编辑歌词
- * @param lyrics 列表
- */
-export const insertEditedLyric = (lyrics: LX.DBService.Lyricnfo[]) => {
+export const replaceEditedLyric = (lyrics: LX.DBService.Lyricnfo[]) => {
+  if (!lyrics.length) return
   const db = getDB()
-  const rawLyricInsertStatement = createEditedLyricInsertStatement()
-  db.transaction((lyrics: LX.DBService.Lyricnfo[]) => {
-    for (const lyric of lyrics) rawLyricInsertStatement.run(lyric)
-  })(lyrics)
+  const deleteByType = createEditedLyricDeleteByTypeStatement()
+  const insert = createEditedLyricInsertStatement()
+  db.transaction(() => {
+    for (const lyric of lyrics) {
+      deleteByType.run(lyric)
+      insert.run(lyric)
+    }
+  })()
 }
 
 /**
@@ -120,18 +127,6 @@ export const deleteEditedLyric = (ids: string[]) => {
   db.transaction((ids: string[]) => {
     for (const id of ids) rawLyricDeleteStatement.run(id)
   })(ids)
-}
-
-/**
- * 批量更新已编辑歌词
- * @param lyrics 列表
- */
-export const updateEditedLyric = (lyrics: LX.DBService.Lyricnfo[]) => {
-  const db = getDB()
-  const rawLyricUpdateStatement = createEditedLyricUpdateStatement()
-  db.transaction((lyrics: LX.DBService.Lyricnfo[]) => {
-    for (const lyric of lyrics) rawLyricUpdateStatement.run(lyric)
-  })(lyrics)
 }
 
 /**

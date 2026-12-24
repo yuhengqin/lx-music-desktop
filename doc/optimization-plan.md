@@ -168,7 +168,15 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 ### 1.4 歌词去重与写入（04）
 
+**已完成**（分支 `perf/optimization-plan`）。
+
 [原始歌词保存](../src/main/worker/dbService/modules/lyric/index.ts)直接插入新行，[在线歌词刷新](../src/renderer/core/music/utils.ts)可能反复写入相同类型。已有编辑记录时，按类型执行 `UPDATE` 可能因新增翻译或罗马音尚无对应行而更新零行。
+
+实际实施结果：
+- 保持 `lyric` 表非唯一索引 `idx_lyric_lookup` 不变，兼容旧版 v4 重复写入。
+- 在 [dbHelper.ts](../src/main/worker/dbService/modules/lyric/dbHelper.ts) 实现幂等事务去重 `deduplicateLyrics(db)`（仅在检测到重复键时按 `(id, source, type)` 保留最大 `rowid`），并于 [db.ts](../src/main/worker/dbService/db.ts) 初始化校验通过后调用（升级与旧版回写后重开均自动去重）。
+- [statements.ts](../src/main/worker/dbService/modules/lyric/statements.ts) 增加按类型删除语句并给查询加上 `ORDER BY rowid ASC`；`rawLyricAdd/Update` 和 `editedLyricAdd/Update/UpdateAddAndUpdate` 均改为单事务内按本次传入类型（含显式空字符串）先删后插，未传字段保持原样，修复编辑歌词无法新增翻译/罗马音/逐字歌词的缺陷。
+- 验收：[lyric-db.test.cjs](../tests/lyric-db.test.cjs) 5 项及全部数据库用例共 40 项通过（覆盖事务回滚、幂等去重、编辑重置回退及 v4 重复写入后重开 v5 去重），主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 **采用普通索引和事务内按类型替换。** 内存库验证了两个限制。普通索引无法支持以三列为冲突目标的 [SQLite UPSERT](https://www.sqlite.org/lang_upsert.html)。改建唯一索引虽然能通过旧版结构校验，却会使[旧版原始歌词插入](../src/main/worker/dbService/modules/lyric/statements.ts)在重复写入时违反唯一约束。
 

@@ -13,6 +13,7 @@ export const createLyricQueryStatement = () => {
     SELECT "type", "text", "source"
     FROM "main"."lyric"
     WHERE "id"=?
+    ORDER BY rowid ASC
     `)
 }
 
@@ -26,6 +27,7 @@ export const createRawLyricQueryStatement = () => {
     SELECT "type", "text"
     FROM "main"."lyric"
     WHERE "id"=? AND "source"='${RAW_LYRIC}'
+    ORDER BY rowid ASC
     `)
 }
 
@@ -65,14 +67,13 @@ export const createRawLyricDeleteStatement = () => {
 }
 
 /**
- * 创建原始歌词更新语句
- * @returns 更新语句
+ * 创建原始歌词按类型删除语句
+ * @returns 删除语句
  */
-export const createRawLyricUpdateStatement = () => {
+export const createRawLyricDeleteByTypeStatement = () => {
   const db = getDB()
   return db.prepare<[LX.DBService.Lyricnfo]>(`
-    UPDATE "main"."lyric"
-    SET "text"=@text
+    DELETE FROM "main"."lyric"
     WHERE "id"=@id AND "source"='${RAW_LYRIC}' AND "type"=@type`)
 }
 
@@ -97,6 +98,7 @@ export const createEditedLyricQueryStatement = () => {
     SELECT "type", "text"
     FROM "main"."lyric"
     WHERE "id"=? AND "source"='${EDITED_LYRIC}'
+    ORDER BY rowid ASC
     `)
 }
 
@@ -136,14 +138,13 @@ export const createEditedLyricDeleteStatement = () => {
 }
 
 /**
- * 创建已编辑歌词更新语句
- * @returns 更新语句
+ * 创建已编辑歌词按类型删除语句
+ * @returns 删除语句
  */
-export const createEditedLyricUpdateStatement = () => {
+export const createEditedLyricDeleteByTypeStatement = () => {
   const db = getDB()
   return db.prepare<[LX.DBService.Lyricnfo]>(`
-    UPDATE "main"."lyric"
-    SET "text"=@text
+    DELETE FROM "main"."lyric"
     WHERE "id"=@id AND "source"='${EDITED_LYRIC}' AND "type"=@type`)
 }
 

@@ -1,14 +1,12 @@
 import {
   queryLyric,
   queryRawLyric,
-  insertRawLyric,
+  replaceRawLyric,
   deleteRawLyric,
-  updateRawLyric,
   clearRawLyric,
   queryEditedLyric,
-  insertEditedLyric,
+  replaceEditedLyric,
   deleteEditedLyric,
-  updateEditedLyric,
   clearEditedLyric,
   countEditedLyric,
   countRawLyric,
@@ -90,7 +88,7 @@ export const getRawLyric = (id: string): LX.Music.LyricInfo => {
  * @param lyricInfo 歌词信息
  */
 export const rawLyricAdd = (id: string, lyricInfo: LX.Music.LyricInfo) => {
-  insertRawLyric(toDBLyric(id, 'raw', lyricInfo))
+  replaceRawLyric(toDBLyric(id, 'raw', lyricInfo))
 }
 
 /**
@@ -107,7 +105,7 @@ export const rawLyricRemove = (ids: string[]) => {
  * @param lyricInfo 歌词信息
  */
 export const rawLyricUpdate = (id: string, lyricInfo: LX.Music.LyricInfo) => {
-  updateRawLyric(toDBLyric(id, 'raw', lyricInfo))
+  replaceRawLyric(toDBLyric(id, 'raw', lyricInfo))
 }
 
 /**
@@ -150,7 +148,7 @@ export const getEditedLyric = (id: string): LX.Music.LyricInfo => {
  * @param lyricInfo 歌词信息
  */
 export const editedLyricAdd = (id: string, lyricInfo: LX.Music.LyricInfo) => {
-  insertEditedLyric(toDBLyric(id, 'edited', lyricInfo))
+  replaceEditedLyric(toDBLyric(id, 'edited', lyricInfo))
 }
 
 /**
@@ -167,7 +165,7 @@ export const editedLyricRemove = (ids: string[]) => {
  * @param lyricInfo 歌词信息
  */
 export const editedLyricUpdate = (id: string, lyricInfo: LX.Music.LyricInfo) => {
-  updateEditedLyric(toDBLyric(id, 'edited', lyricInfo))
+  replaceEditedLyric(toDBLyric(id, 'edited', lyricInfo))
 }
 
 /**
@@ -183,9 +181,7 @@ export const editedLyricClear = () => {
  * @param lyricInfo 歌词信息
  */
 export const editedLyricUpdateAddAndUpdate = (id: string, lyricInfo: LX.Music.LyricInfo) => {
-  const lyrics = queryEditedLyric(id)
-  if (lyrics.length) updateEditedLyric(toDBLyric(id, 'edited', lyricInfo))
-  else insertEditedLyric(toDBLyric(id, 'edited', lyricInfo))
+  replaceEditedLyric(toDBLyric(id, 'edited', lyricInfo))
 }
 
 /**

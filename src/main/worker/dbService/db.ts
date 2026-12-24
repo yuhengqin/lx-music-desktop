@@ -4,6 +4,7 @@ import path from 'path'
 import tables, { DB_VERSION } from './tables'
 import verifyDB from './verifyDB'
 import migrateData, { getDBVersion } from './migrate'
+import { deduplicateLyrics } from './modules/lyric/dbHelper'
 
 const nativeBinding = process.versions.electron
   ? path.join(__dirname, '../node_modules/better-sqlite3/build/Release/better_sqlite3.node')
@@ -57,6 +58,7 @@ export const init = (lxDataPath: string): boolean | null => {
       db.close()
       return null
     }
+    deduplicateLyrics(db)
   } catch (error) {
     db.close()
     throw error
