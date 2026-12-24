@@ -31,21 +31,10 @@
     flex: none;
     height: var(--detail-player-height);
     &:before { display: none; }
-    .actions { margin: 0; gap: 8px; flex: 0 1 auto; min-width: 0; }
-    // 左侧按钮组相对普通播放栏的封面左移 20px，原封面中心仍可点击收起。
-    .track::before {
-      content: '';
-      flex-basis: calc(var(--rail-size) - 20px);
-      flex-shrink: 0;
-    }
+    .actions { gap: 8px; flex: 0 1 auto; min-width: 0; }
     @media (width < 1000px) {
-      .track {
-        --playback-control-size: 28px;
-        position: relative;
-        padding-right: 0;
-        &::before { flex-shrink: 1; }
-      }
-      .actions { gap: 2px; flex: none; }
+      .track { position: relative; padding-right: 0; }
+      .actions { --playback-control-size: 28px; gap: 2px; flex: none; }
       .collapse { height: 32px; }
     }
   }
@@ -67,7 +56,7 @@
 }
 
 .collapse {
-  flex: 0 0 var(--player-cover);
+  flex: 0 0 var(--playback-control-size);
   height: 40px;
   max-height: calc(var(--detail-player-height) - 2 * var(--seek-height) - 4px);
   display: grid;

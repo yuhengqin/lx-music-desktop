@@ -200,13 +200,14 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
       const area = await rect(footer)
       const top = await rect(topExit)
       const bottom = await rect(bottomExit)
-      const original = await rect(cover)
+      const moreButton = await rect(more)
       assert.ok(top.left < 120 && top.top < 32 && top.width >= 32 && top.height >= 32)
       assert.equal(await js(`getComputedStyle(${topExit}.querySelector("svg")).opacity`), '1')
       assert.ok(await js('document.querySelector("#right").inert && document.querySelector("#left").inert'))
-      assert.equal(original.x - bottom.x, 20)
-      assert.ok(original.x + original.width / 2 > bottom.left && original.x + original.width / 2 < bottom.right)
-      assert.ok(original.y + original.height / 2 > bottom.top && original.y + original.height / 2 < bottom.bottom)
+      const leftInset = bottom.left + bottom.width / 2
+      assert.equal(leftInset, width - moreButton.right + moreButton.width / 2, '收起和更多按钮到窗口边缘应等距')
+      assert.equal(bottom.y + bottom.height / 2, moreButton.y + moreButton.height / 2)
+      if (width === 1280) assert.equal(leftInset, 40)
       if (width === 740) {
         await js('lxData.status.value = "正在加载播放链接…".repeat(3)')
         const status = await rect(footer + '.querySelector("[role=status]")')
@@ -402,28 +403,25 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
     keyboard('Escape')
     await wait('!document.querySelector("[data-lx-modal]")')
 
-    for (const side of ['right', 'left']) {
-      await js(`lxData.appSetting["common.controlBtnPosition"] = "${side}"`)
-      await delay(150)
-      const r = await rect(topExit)
+    const clickExit = async(target, shot) => {
+      const r = await rect(target)
       const x = r.left + r.width / 2
       const y = r.top + r.height / 2
       await move(x, y)
       await delay(600)
       assert.equal(await js('visibleTip()'), '')
-      await capture(wc, 'detail-exit-' + side)
+      await capture(wc, shot)
       await clickPoint(x, y)
       await closed()
+    }
+    for (const side of ['right', 'left']) {
+      await js(`lxData.appSetting["common.controlBtnPosition"] = "${side}"`)
+      await delay(150)
+      await clickExit(topExit, 'detail-exit-' + side)
       const c = await rect(cover)
-      const cx = c.left + c.width / 2
-      const cy = c.top + c.height / 2
-      await clickPoint(cx, cy)
+      await clickPoint(c.left + c.width / 2, c.top + c.height / 2)
       await wait(footer + ' && getComputedStyle(' + footer + ').opacity === "1"')
-      await delay(600)
-      assert.equal(await js('visibleTip()'), '')
-      await capture(wc, 'detail-origin')
-      await clickPoint(cx, cy)
-      await closed()
+      await clickExit(bottomExit, 'detail-exit-bottom-' + side)
       await openDetail()
     }
     await js(`rightClick(${topExit}.closest("header")); rightClick(${topExit}.closest("header"))`)
