@@ -15,7 +15,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, nextTick } from '@common/utils/vueTools'
+import { computed, ref, shallowRef, nextTick, watch } from '@common/utils/vueTools'
 import { assertApiSupport } from '@renderer/store/utils'
 import { playList, playListById } from '@renderer/core/player'
 import { addTempPlayList } from '@renderer/store/player/action'
@@ -72,15 +72,30 @@ const { isShowSearchBar, handleMusicSearchAction } = useSearch({
 
 const showSort = ref(false)
 const sorting = shallowRef<Song[]>([])
+let sortingListId: string | undefined
+const canSort = () => {
+  if (!sortingListId || sortingListId !== props.listId) return false
+  const ids = new Set(list.value.map((song: Song) => song.id))
+  return sorting.value.every(song => ids.has(song.id))
+}
+watch([() => props.listId, list], () => {
+  if (showSort.value && !canSort()) {
+    sortingListId = undefined
+    showSort.value = false
+  }
+}, { flush: 'sync' })
 const sortMusic = (num: number) => {
+  if (!sortingListId || !canSort()) return
   void updateListMusicsPosition({
-    listId: props.listId, position: Math.min(num, list.value.length) - 1, ids: sorting.value.map(song => song.id),
+    listId: sortingListId, position: Math.min(num, list.value.length) - 1, ids: sorting.value.map(song => song.id),
   })
+  sortingListId = undefined
   listRef.value.clear()
 }
 const management = computed<ListManagement>(() => ({
   listId: props.listId,
   sort(songs) {
+    sortingListId = props.listId
     sorting.value = songs
     showSort.value = true
   },

@@ -106,6 +106,10 @@ export const moveListMusics = async(data: LX.List.ListActionMusicMove) => {
   return withPinnedLists([data.fromId, data.toId], async() => rendererInvoke<LX.List.ListActionMusicMove>(PLAYER_EVENT_NAME.list_music_move, data))
 }
 
+export const replaceListMusic = async(data: LX.List.ListActionMusicReplace) => {
+  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_replace, { ...data, musicInfo: toRaw(data.musicInfo) }))
+}
+
 /**
  * 批量删除列表内歌曲
  * @param data
@@ -239,7 +243,7 @@ export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (li
     notify(listMusicUpdateInfo(musicInfos))
   }
   const list_music_update_position = ({ params }: LX.IpcRendererEventParams<LX.List.RendererWrite<LX.List.ListActionMusicUpdatePosition>>) => {
-    void writes.apply(params.requestId, async() => listMusicUpdatePosition(params.listId, params.position, params.ids), notify)
+    void writes.apply(params.requestId, () => listMusicUpdatePosition(params.listId, params.position, params.ids), notify)
   }
   const list_music_overwrite = ({ params }: LX.IpcRendererEventParams<LX.List.RendererWrite<LX.List.ListActionMusicOverwrite>>) => {
     void writes.apply(params.requestId, () => listMusicOverwrite(params.listId, params.musicInfos), notify)

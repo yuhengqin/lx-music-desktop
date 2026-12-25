@@ -17,7 +17,7 @@ export default ({
   handleUpdateSourceList,
   handleRemove,
 }) => {
-  let heartListId
+  const rightClickItemId = ref(null)
   const menuControl = reactive({
     rename: true,
     duplicate: true,
@@ -100,7 +100,9 @@ export default ({
   }
 
   const showMenu = (event, index) => {
-    heartListId = getListInfo(index)?.id
+    const target = getListInfo(index)
+    if (!target) return
+    rightClickItemId.value = target.id
     let source
     switch (index) {
       case -1:
@@ -125,12 +127,8 @@ export default ({
     if (isShowMenu.value) return
     emit('show-menu')
     nextTick(() => {
-      isShowMenu.value = true
+      if (rightClickItemId.value === target.id) isShowMenu.value = true
     })
-  }
-
-  const hideMenu = () => {
-    isShowMenu.value = false
   }
 
   const getListInfo = (index) => {
@@ -150,14 +148,17 @@ export default ({
     return list
   }
 
-  const menuClick = (action, index) => {
-    // console.log(action)
-    hideMenu()
-    if (!action) return
+  const menuClick = (action) => {
+    const id = rightClickItemId.value
+    rightClickItemId.value = null
+    isShowMenu.value = false
+    if (!id || !action) return
+    const index = id === defaultList.id ? -2 : id === loveList.id ? -1 : userLists.findIndex(list => list.id === id)
     const listInfo = getListInfo(index)
+    if (listInfo?.id !== id) return
     switch (action.action) {
       case 'heart':
-        if (heartListId) startHeart({ local: heartListId })
+        startHeart({ local: id })
         break
       case 'rename':
         handleRename(index)
@@ -190,6 +191,7 @@ export default ({
   }
 
   return {
+    rightClickItemId,
     menus,
     menuLocation,
     isShowMenu,

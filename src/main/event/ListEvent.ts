@@ -172,6 +172,16 @@ export class Event extends EventEmitter {
     this.list_changed()
   }
 
+  async list_music_replace(data: LX.List.ListActionMusicReplace, requestId?: string) {
+    const { listId, musicInfo } = data
+    const { position, removeIds, removeEdit, addEdit } = await global.lx.worker.dbService.musicReplace(data)
+    // 本地只写一次，提交后沿用旧设备可识别的增删与定位事件。最后一条确认缓存就绪。
+    this.emit('list_music_remove', listId, removeIds, false, removeEdit)
+    this.emit('list_music_add', listId, [musicInfo], 'bottom', false, addEdit)
+    this.emit('list_music_update_position', listId, position, [musicInfo.id], false, requestId)
+    this.list_changed()
+  }
+
   /**
    * 批量移除歌曲
    * @param listId

@@ -44,6 +44,7 @@ const modules = {
     list_music_get: 'list_music_get',
     list_music_add: 'list_music_add',
     list_music_move: 'list_music_move',
+    list_music_replace: 'list_music_replace',
     list_music_remove: 'list_music_remove',
     list_music_update: 'list_music_update',
     list_music_update_position: 'list_music_update_position',

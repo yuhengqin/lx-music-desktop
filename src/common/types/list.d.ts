@@ -113,6 +113,13 @@ declare namespace LX {
       addMusicLocationType: LX.AddMusicLocationType
     }
 
+    interface ListActionMusicReplace {
+      listId: string
+      oldId: string
+      musicInfo: LX.Music.MusicInfo
+      replaceDuplicate: boolean
+    }
+
     interface ListActionCheckMusicExistList {
       listId: string
       musicInfoId: string

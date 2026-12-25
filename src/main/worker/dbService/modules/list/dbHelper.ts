@@ -1,3 +1,4 @@
+import { LIST_IDS } from '@common/constants'
 import { getDB } from '../../db'
 import {
   createListQueryStatement,
@@ -213,13 +214,32 @@ export const queryMusicInfoByListId = (listId: string) => {
   return musicInfoQueryStatement.all({ listId }) as LX.DBService.MusicInfo[]
 }
 
+// 内置歌单没有 my_list 记录。其他目标必须在删除原曲的同一事务内核对。
+const assertListExists = (listId: string) => {
+  if (listId === LIST_IDS.DEFAULT || listId === LIST_IDS.LOVE || listId === LIST_IDS.TEMP) return
+  if (!getDB().prepare<[string]>('SELECT 1 FROM my_list WHERE id=?').get(listId)) throw new Error('list no longer exists: ' + listId)
+}
+
+export const replaceMusicInfo = (music: LX.DBService.MusicInfo, oldId: string, replaceDuplicate: boolean, order: LX.DBService.MusicInfoOrder[]) => {
+  const { listId } = music
+  getDB().transaction(() => {
+    assertListExists(listId)
+    const remove = createMusicInfoDeleteStatement()
+    if (!remove.run({ listId, id: oldId }).changes) throw new Error('list music changed: ' + oldId)
+    if (replaceDuplicate) remove.run({ listId, id: music.id })
+    createMusicInfoInsertStatement().run(music)
+    updateMusicInfoOrder(listId, order)
+  })()
+}
+
 /**
  * 批量移动歌曲
  * @param fromId 源列表Id
  * @param ids 要移动的歌曲
+ * @param toId 目标列表Id，即使全部歌曲都已收录也必须核对
  * @param musicInfos 音乐信息
  */
-export const moveMusicInfo = (fromId: string, ids: string[], musicInfos: LX.DBService.MusicInfo[]) => {
+export const moveMusicInfo = (fromId: string, ids: string[], toId: string, musicInfos: LX.DBService.MusicInfo[]) => {
   const musicInfoInsertStatement = createMusicInfoInsertStatement()
   const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
   const musicInfoDeleteStatement = createMusicInfoDeleteStatement()
@@ -228,7 +248,7 @@ export const moveMusicInfo = (fromId: string, ids: string[], musicInfos: LX.DBSe
 
   const db = getDB()
   db.transaction((fromId: string, ids: string[], musicInfos: LX.DBService.MusicInfo[]) => {
-    // musicInfoOrderDeleteByListIdStatement.run(fromId)
+    assertListExists(toId)
     for (const id of ids) {
       musicInfoDeleteStatement.run({ listId: fromId, id })
       musicInfoOrderDeleteStatement.run({ listId: fromId, id })
@@ -260,6 +280,7 @@ export const moveMusicInfoAndRefreshOrder = (fromId: string, ids: string[], toId
 
   const db = getDB()
   db.transaction((fromId: string, ids: string[], musicInfos: LX.DBService.MusicInfo[], toListAll: LX.DBService.MusicInfo[]) => {
+    assertListExists(toId)
     for (const id of ids) {
       musicInfoDeleteStatement.run({ listId: fromId, id })
       musicInfoOrderDeleteStatement.run({ listId: fromId, id })

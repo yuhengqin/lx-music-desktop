@@ -57,7 +57,8 @@ stub('@common/utils/vueTools', {
 })
 const playMusicInfo = {}
 stub('@renderer/store/player/state', { attempts: { current: 0 }, playMusicInfo })
-stub('@renderer/plugins/Dialog', {})
+const dialog = () => assert.fail('未预期的错误提示')
+stub('@renderer/plugins/Dialog', { dialog })
 stub('@renderer/plugins/i18n', { useI18n: () => key => key })
 stub('@renderer/store/setting', { appSetting: settings })
 stub('@renderer/utils/data', {})
@@ -196,11 +197,14 @@ test('首次读取的旧数据晚于列表覆盖通知时，保留更新后的�
   assert.deepEqual(queue, songs('new'))
 })
 
-test('换源的移除、追加、排序分别等待缓存和排序任务完成', async() => {
+test('换源只写入一次，等待最后一条缓存通知再播放，跳转不改变已提交的歌单', async() => {
   const queue = songs('old', 'b')
   allMusicList.set('user', queue)
-  const sorted = Promise.withResolvers()
-  window.lx.worker.main.createSortedList = async() => sorted.promise
+  const replaced = []
+  db.musicReplace = async data => {
+    replaced.push(data)
+    return { position: 0, removeIds: [data.oldId] }
+  }
   playMusicInfo.listId = 'user'
   playMusicInfo.musicInfo = queue[0]
   const props = { listId: 'user' }
@@ -208,18 +212,45 @@ test('换源的移除、追加、排序分别等待缓存和排序任务完成',
   toggle.handleShowMusicToggleModal(queue[0])
   const replacing = toggle.toggleSource(songs('new')[0])
   props.listId = 'other'
-  for (const name of [names.list_music_remove, names.list_music_add, names.list_music_update_position]) {
-    await flush()
-    assert.equal(notifications.length, 1)
-    deliver(name)
-  }
+  await flush()
+  assert.deepEqual(replaced, [{ listId: 'user', oldId: 'old', musicInfo: songs('new')[0], replaceDuplicate: false }])
+  deliver(names.list_music_remove)
+  deliver(names.list_music_add)
   await flush()
   assert.deepEqual(plays, [])
-  sorted.resolve(songs('new', 'b'))
+  deliver(names.list_music_update_position)
   await replacing
   assert.deepEqual(queue, songs('new', 'b'))
   assert.deepEqual(plays, ['new'])
   assert.deepEqual(changes, ['user', 'user', 'user'])
+})
+
+test('换源提交前原曲已删、歌单跳转或等待重复项确认时跳转，取消写入', async() => {
+  const { reactive, ref } = require('vue')
+  const props = reactive({ listId: 'user' })
+  const queue = ref(songs('old', 'duplicate'))
+  const toggle = useToggle(props, queue)
+  db.musicReplace = assert.fail
+  toggle.handleShowMusicToggleModal(queue.value[0])
+  props.listId = 'other'
+  assert.equal(toggle.isShowMusicToggleModal.value, false)
+  await toggle.toggleSource(songs('new')[0])
+  toggle.handleShowMusicToggleModal(queue.value[0])
+  queue.value = songs('another')
+  assert.equal(toggle.isShowMusicToggleModal.value, false)
+  await toggle.toggleSource(songs('new')[0])
+  queue.value = songs('old', 'duplicate')
+  toggle.handleShowMusicToggleModal(queue.value[0])
+  const confirm = Promise.withResolvers()
+  dialog.confirm = () => confirm.promise
+  const replacing = toggle.toggleSource(queue.value[1])
+  props.listId = 'new-page'
+  props.listId = 'other'
+  toggle.handleShowMusicToggleModal(queue.value[0])
+  confirm.resolve(true)
+  await replacing
+  assert.equal(toggle.isShowMusicToggleModal.value, true)
+  assert.deepEqual(notifications, [])
 })
 
 test('标记不喜欢后立即判断是否切歌，能读到刚添加的规则', async() => {

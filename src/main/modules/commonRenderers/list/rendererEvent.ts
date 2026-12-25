@@ -30,6 +30,9 @@ export default () => {
   mainHandle<LX.List.ListActionMusicMove>(PLAYER_EVENT_NAME.list_music_move, async({ params: { fromId, toId, musicInfos, addMusicLocationType } }) => {
     await global.lx.event_list.list_music_move(fromId, toId, musicInfos, addMusicLocationType, false)
   })
+  mainHandle<LX.List.RendererWrite<LX.List.ListActionMusicReplace>>(PLAYER_EVENT_NAME.list_music_replace, async({ params: { requestId, ...data } }) => {
+    await global.lx.event_list.list_music_replace(data, requestId)
+  })
   mainHandle<LX.List.RendererWrite<LX.List.ListActionMusicRemove>>(PLAYER_EVENT_NAME.list_music_remove, async({ params: { listId, ids, requestId } }) => {
     await global.lx.event_list.list_music_remove(listId, ids, false, undefined, requestId)
   })

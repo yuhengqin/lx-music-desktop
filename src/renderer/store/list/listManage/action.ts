@@ -1,5 +1,5 @@
-import { evictListCache, pinListCache, touchListCache } from './cache'
-import { markRaw, markRawList, toRaw } from '@common/utils/vueTools'
+import { evictListCache, touchListCache } from './cache'
+import { markRaw, markRawList } from '@common/utils/vueTools'
 import {
   allMusicList,
   defaultList,
@@ -11,6 +11,7 @@ import {
 import { overwriteListPosition, overwriteListUpdateInfo, removeListPosition, removeListUpdateInfo } from '@renderer/utils/data'
 import { LIST_IDS } from '@common/constants'
 import { arrPush, arrUnshift } from '@common/utils/common'
+import { moveListItems } from '@common/utils/listOrder'
 
 export const setUserLists = (lists: LX.List.UserListInfo[]) => {
   userLists.splice(0, userLists.length, ...lists)
@@ -299,19 +300,14 @@ export const listMusicUpdateInfo = (musicInfos: LX.List.ListActionMusicUpdate): 
   return Array.from(updateListIds)
 }
 
-export const listMusicUpdatePosition = async(listId: string, position: number, ids: string[]): Promise<string[]> => {
-  let targetList = allMusicList.get(listId)
+export const listMusicUpdatePosition = (listId: string, position: number, ids: string[]): string[] => {
+  const targetList = allMusicList.get(listId)
   if (!targetList) return listId == loveList.id ? [listId] : []
 
-  const unpin = pinListCache(listId)
-  try {
-    const list = await window.lx.worker.main.createSortedList(toRaw(targetList), position, ids)
-    markRawList(list)
-    targetList.splice(0, targetList.length)
-    arrPush(targetList, list)
-    touchListCache(listId)
-    return [listId]
-  } finally {
-    unpin()
-  }
+  // 排序规则已由数据库确定。按通知顺序同步移动引用，避免异步整表回写覆盖后续增删。
+  const list = moveListItems(targetList, position, ids)
+  targetList.length = 0
+  arrPush(targetList, list)
+  touchListCache(listId)
+  return [listId]
 }

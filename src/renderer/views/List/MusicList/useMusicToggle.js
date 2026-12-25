@@ -1,50 +1,55 @@
-// import { updateListMusicsPosition } from '@renderer/store/list/action'
-import { ref, nextTick } from '@common/utils/vueTools'
-import { removeListMusics } from '@renderer/store/list/listManage'
+import { ref, shallowRef, watch, onBeforeUnmount } from '@common/utils/vueTools'
 import { playListById } from '@renderer/core/player'
-import { addListMusics, updateListMusicsPosition } from '@renderer/store/list/action'
+import { replaceListMusic } from '@renderer/store/list/action'
 import { playMusicInfo } from '@renderer/store/player/state'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
 
 export default (props, list) => {
   const isShowMusicToggleModal = ref(false)
-  const musicInfo = ref(null)
+  const musicInfo = shallowRef(null)
   const t = useI18n()
+  let target
 
   const handleShowMusicToggleModal = (song) => {
+    target = { listId: props.listId, oldId: song.id }
     musicInfo.value = song
-    nextTick(() => {
-      isShowMusicToggleModal.value = true
-    })
+    isShowMusicToggleModal.value = true
   }
 
+  const close = () => {
+    target = null
+    isShowMusicToggleModal.value = false
+  }
+  const isCurrent = selection => selection && selection === target && isShowMusicToggleModal.value &&
+    props.listId === selection.listId && list.value.some(song => song.id === selection.oldId)
+  watch(() => [props.listId, list.value], () => {
+    if (target && !isCurrent(target)) close()
+  }, { flush: 'sync' })
+  onBeforeUnmount(close)
+
   const toggleSource = async(toggleMusicInfo) => {
-    const { listId } = props
-    const oldId = musicInfo.value.id
-    let oldIdx = list.value.findIndex(m => m.id == oldId)
-    if (oldIdx < 0) {
-      isShowMusicToggleModal.value = false
-      await addListMusics(listId, [toggleMusicInfo])
-      return
-    }
-    const id = toggleMusicInfo.id
-    const index = list.value.findIndex(m => m.id == id)
-    const removeIds = [oldId]
-    if (index > -1) {
+    const selection = target
+    if (!isCurrent(selection)) return close()
+    const { listId, oldId } = selection
+    const replaceDuplicate = list.value.some(song => song.id === toggleMusicInfo.id)
+    if (replaceDuplicate) {
       if (!await dialog.confirm({
         message: t('music_toggle_duplicate_tip'),
         cancelButtonText: t('cancel_button_text'),
         confirmButtonText: t('confirm_button_text'),
       })) return
-      removeIds.push(id)
+      if (!isCurrent(selection)) return
     }
-    isShowMusicToggleModal.value = false
-    await removeListMusics({ listId, ids: removeIds })
-    await addListMusics(listId, [toggleMusicInfo], 'bottom')
-    if (index != -1 && index < oldIdx) oldIdx--
-    await updateListMusicsPosition({ listId, ids: [id], position: oldIdx })
-    if (playMusicInfo.listId == listId && playMusicInfo.musicInfo?.id == oldId) {
+    close()
+    try {
+      await replaceListMusic({ listId, oldId, musicInfo: toggleMusicInfo, replaceDuplicate })
+    } catch (error) {
+      console.warn('歌单换源失败', error)
+      await dialog(t('toggle_source_failed'))
+      return
+    }
+    if (playMusicInfo.listId === listId && playMusicInfo.musicInfo?.id === oldId) {
       playListById(listId, toggleMusicInfo.id)
     }
   }

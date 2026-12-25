@@ -1,6 +1,7 @@
 import { LIST_IDS } from '@common/constants'
 import { LIST_SYNC_CHANGED } from '@common/constants_sync'
-import { arrPush, arrPushByPosition, arrUnshift } from '@common/utils/common'
+import { arrPush, arrUnshift } from '@common/utils/common'
+import { moveListItems } from '@common/utils/listOrder'
 import { accountSourceListEdits, buildUserListInfoFull, hasSourceListSnapshot, isSourceListSyncState, mergeSourceList, mergeSourceListReplicas } from '@common/utils/listSync'
 import { createHash, randomUUID } from 'node:crypto'
 import {
@@ -20,6 +21,7 @@ import {
   queryMusicInfoByMusicInfoId,
   removeMusicInfoByListId,
   removeMusicInfos,
+  replaceMusicInfo,
   updateMusicInfoOrder,
   updateMusicInfos,
   updateUserLists as updateUserListsFromDB,
@@ -462,6 +464,7 @@ export const musicsMove = (fromId: string, toId: string, musicInfos: LX.Music.Mu
   const toEdit = remoteEdits?.find(edit => edit.listId === toId)
   const validFromEdit = fromEdit && matchesSourceEdit(fromEdit) ? fromEdit : undefined
   const validToEdit = toEdit && matchesSourceEdit(toEdit) ? toEdit : undefined
+  if (toEdit && !validToEdit) throw new Error('source list changed: ' + toId)
   const ids = fromEdit ? validFromEdit?.removedIds ?? [] : musicInfos.map(musicInfo => musicInfo.id)
   if (toEdit) {
     const addedIds = new Set(validToEdit?.addedIds)
@@ -493,7 +496,7 @@ export const musicsMove = (fromId: string, toId: string, musicInfos: LX.Music.Mu
       // 如果是添加到最后，那么取最后一个歌曲的原始位置 + 1 作为新歌曲的原始位置，否则新歌曲的原始位置为 position
       // 因为原始 pos 可能比 targetList.length 大，所以不能直接用 targetList.length 作为新歌曲的原始位置
       const order = toList.length ? (getMusicInfoOrder(toId, toList.at(-1)!.id)?.order ?? toList.length) + 1 : 0
-      writeWithSourceListSyncStates(edits, () => { moveMusicInfo(fromId, ids, toDBMusicInfo(musicInfos, toId, order)) })
+      writeWithSourceListSyncStates(edits, () => { moveMusicInfo(fromId, ids, toId, toDBMusicInfo(musicInfos, toId, order)) })
       arrPush(toList, musicInfos)
       break
     }
@@ -503,6 +506,29 @@ export const musicsMove = (fromId: string, toId: string, musicInfos: LX.Music.Mu
   setDBMusicList(toId, toList, [fromId])
   evictDBMusicLists()
   return sourceEdits
+}
+
+/** 换源以提交时的原曲位置为准，不能删除等待确认时新出现的重复项。 */
+export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.List.ListActionMusicReplace) => {
+  const before = getListMusics(listId)
+  const oldIndex = before.findIndex(music => music.id === oldId)
+  const duplicate = before.findIndex(music => music.id === musicInfo.id)
+  if (oldIndex < 0 || musicInfo.id === oldId || (duplicate >= 0 && !replaceDuplicate)) throw new Error('list music changed: ' + oldId)
+  const removeIds = duplicate >= 0 ? [oldId, musicInfo.id] : [oldId]
+  const position = duplicate >= 0 && duplicate < oldIndex ? oldIndex - 1 : oldIndex
+  const after = before.filter(music => !removeIds.includes(music.id))
+  // 与对端的移除再加入语义一致。重复项重新加入时也要记为手动添加。
+  const edit = getSourceListEditState(listId, before, after, 'bottom')
+  after.splice(position, 0, musicInfo)
+  if (edit) edit.state = accountSourceListEdits(edit.state, after.map(music => music.id), 'bottom')
+  const removeEdit = getSourceListEditInfo(listId, [], removeIds)
+  const addEdit = getSourceListEditInfo(listId, [musicInfo.id], [])
+  writeWithSourceListSyncStates([edit], () => {
+    replaceMusicInfo(toDBMusicInfo([musicInfo], listId, position)[0], oldId, duplicate >= 0,
+      after.map(({ id }, order) => ({ listId, musicInfoId: id, order })))
+  })
+  setDBMusicList(listId, after)
+  return { position, removeIds, removeEdit, addEdit }
 }
 
 /**
@@ -575,19 +601,7 @@ export const musicsPositionUpdate = (listId: string, position: number, ids: stri
   let targetList = getListMusics(listId)
   if (!targetList.length) return
 
-  let newTargetList = [...targetList]
-
-  const infos: LX.Music.MusicInfo[] = []
-  const map = new Map<string, LX.Music.MusicInfo>()
-  for (const item of newTargetList) map.set(item.id, item)
-  for (const id of ids) {
-    const musicInfo = map.get(id)
-    if (!musicInfo) continue
-    infos.push(musicInfo)
-    map.delete(id)
-  }
-  newTargetList = newTargetList.filter(mInfo => map.has(mInfo.id))
-  arrPushByPosition(newTargetList, infos, Math.min(position, newTargetList.length))
+  const newTargetList = moveListItems(targetList, position, ids)
 
   const edit = getSourceListEditState(listId, targetList, newTargetList, 'bottom', true)
   writeWithSourceListSyncStates([edit], () => {

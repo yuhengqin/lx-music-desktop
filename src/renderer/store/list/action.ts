@@ -111,6 +111,7 @@ export {
   updateUserList,
   updateUserListPosition,
   getListMusics,
+  replaceListMusic,
   removeListMusics,
   updateListMusics,
   updateListMusicsPosition,

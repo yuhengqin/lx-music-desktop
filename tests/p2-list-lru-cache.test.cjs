@@ -32,7 +32,6 @@ const { playInfo, playMusicInfo, tempPlayList } = require('@renderer/store/playe
 const cache = require('@renderer/store/list/listManage')
 const { allMusicList, getListMusics } = cache
 const { getListMusicsFromCache } = require('@renderer/store/list/action')
-const { listMusicUpdatePosition } = require('@renderer/store/list/listManage/action')
 
 test.beforeEach(() => {
   allMusicList.clear()
@@ -93,14 +92,25 @@ test('同一歌单并发排序和同步，重复释放及同步失败不会提�
   cache.setListCacheLimit(2)
   const list = await getListMusics('edit')
   const sort = Promise.withResolvers()
-  window.lx = { worker: { main: { createSortedList: () => sort.promise } } }
+  const listeners = new Map()
+  ipc.rendererOn = (name, fn) => listeners.set(name, fn)
+  ipc.rendererOff = name => listeners.delete(name)
+  t.after(cache.registerListAction({}))
   const sync = Promise.withResolvers()
   const secondSync = Promise.withResolvers()
   const pending = [sync, secondSync]
   const read = ipc.rendererInvoke
-  t.mock.method(ipc, 'rendererInvoke', (name, data) => name === PLAYER_EVENT_NAME.list_source_update ? pending.shift().promise : read(name, data))
+  t.mock.method(ipc, 'rendererInvoke', async(name, data) => {
+    if (name === PLAYER_EVENT_NAME.list_source_update) return pending.shift().promise
+    if (name === PLAYER_EVENT_NAME.list_music_update_position) {
+      await sort.promise
+      listeners.get(name)({ params: data })
+      return
+    }
+    return read(name, data)
+  })
   const unpin = cache.pinListCache('edit')
-  const sorting = listMusicUpdatePosition('edit', 0, ['edit-3'])
+  const sorting = cache.updateListMusicsPosition({ listId: 'edit', position: 0, ids: ['edit-3', 'edit-2'] })
   const syncing = cache.updateSourceListMusics({ listId: 'edit' })
   const secondWrite = cache.updateSourceListMusics({ listId: 'edit' })
   unpin()
@@ -109,7 +119,7 @@ test('同一歌单并发排序和同步，重复释放及同步失败不会提�
   await assert.rejects(syncing, /同步失败/)
   for (const id of ids) await getListMusics(id)
   assert.equal(allMusicList.get('edit'), list)
-  sort.resolve([...list].reverse())
+  sort.resolve()
   await sorting
   assert.deepEqual(list, tracks('edit').reverse())
   await getListMusics('other')

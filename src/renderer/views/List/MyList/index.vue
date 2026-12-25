@@ -17,7 +17,7 @@
     </div>
     <ul ref="dom_lists_list" class="scroll" :class="[$style.listsContent, { [$style.sortable]: isModDown }]">
       <li
-        class="default-list" :class="[$style.listsItem, {[$style.active]: defaultList.id == listId}, {[$style.clicked]: rightClickItemIndex == -2}, {[$style.fetching]: fetchingListStatus[defaultList.id]}]"
+        class="default-list" :class="[$style.listsItem, {[$style.active]: defaultList.id == listId}, {[$style.clicked]: rightClickItemId === defaultList.id}, {[$style.fetching]: fetchingListStatus[defaultList.id]}]"
         :aria-label="$t(defaultList.name)" :aria-selected="defaultList.id == listId"
         @contextmenu="handleListsItemRigthClick($event, -2)" @click="handleListToggle(defaultList.id)"
       >
@@ -26,7 +26,7 @@
         </span>
       </li>
       <li
-        class="default-list" :class="[$style.listsItem, {[$style.active]: loveList.id == listId}, {[$style.clicked]: rightClickItemIndex == -1}, {[$style.fetching]: fetchingListStatus[loveList.id]}]"
+        class="default-list" :class="[$style.listsItem, {[$style.active]: loveList.id == listId}, {[$style.clicked]: rightClickItemId === loveList.id}, {[$style.fetching]: fetchingListStatus[loveList.id]}]"
         :aria-label="$t(loveList.name)" :aria-selected="loveList.id == listId"
         @contextmenu="handleListsItemRigthClick($event, -1)" @click="handleListToggle(loveList.id)"
       >
@@ -45,7 +45,7 @@
       <li
         v-for="(item, index) in userLists"
         :key="item.id" class="user-list"
-        :class="[$style.listsItem, {[$style.active]: item.id == listId}, {[$style.clicked]: rightClickItemIndex == index}, {[$style.fetching]: fetchingListStatus[item.id]}]"
+        :class="[$style.listsItem, {[$style.active]: item.id == listId}, {[$style.clicked]: rightClickItemId === item.id}, {[$style.fetching]: fetchingListStatus[item.id]}]"
         :data-index="index" :aria-label="item.name" :aria-selected="defaultList.id == listId" @contextmenu="handleListsItemRigthClick($event, index)"
       >
         <span :class="$style.listsLabel" @click="handleListToggle(item.id)">
@@ -125,7 +125,6 @@ export default {
     const views = [{ id: LIKES_VIEW, title: 'likes_title' }, { id: RECENT_VIEW, title: 'recent_title' }]
 
     const dom_lists_list = ref(null)
-    const rightClickItemIndex = ref(-10)
 
     const { handleImportList, handleExportList } = useShare()
     const { isShowListUpdateModal, handleUpdateSourceList } = useListUpdate()
@@ -165,8 +164,9 @@ export default {
       menus,
       menuLocation,
       isShowMenu,
-      showMenu,
-      menuClick,
+      rightClickItemId,
+      showMenu: handleListsItemRigthClick,
+      menuClick: handleMenuClick,
     } = useMenu({
       emit,
 
@@ -180,24 +180,12 @@ export default {
       handleRemove,
     })
 
-    const handleListsItemRigthClick = (event, index) => {
-      rightClickItemIndex.value = index
-      showMenu(event, index)
-    }
-
     const handleListToggle = (id) => {
       if (id == props.listId) return
       router.replace({
         path: '/list',
         query: { id },
       }).catch(_ => _)
-    }
-
-    const handleMenuClick = (action) => {
-      if (rightClickItemIndex.value < -2) return
-      let index = rightClickItemIndex.value
-      rightClickItemIndex.value = -10
-      menuClick(action, index)
     }
 
     const { isModDown } = useDarg({ dom_lists_list, handleMenuClick, handleSaveListName })
@@ -218,7 +206,7 @@ export default {
 
     return {
       views,
-      rightClickItemIndex,
+      rightClickItemId,
       defaultList,
       loveList,
       userLists,
