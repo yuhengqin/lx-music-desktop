@@ -19,14 +19,15 @@ const winEvent = () => {
   const win = browserWindow
   let closing = false
   let closeFlushed = false
-  browserWindow.on('close', event => {
+  win.on('close', event => {
+    if (browserWindow !== win) return
     if (global.lx.isSkipTrayQuit || !global.lx.appSetting['tray.enable']) {
       if (!quitFlushCompleted && !closeFlushed) {
         event.preventDefault()
         if (closing) return
         closing = true
         void flushBeforeQuit().then(() => {
-          if (win.isDestroyed() || quitFlushCompleted) return
+          if (browserWindow !== win || win.isDestroyed() || quitFlushCompleted) return
           closeFlushed = true
           win.close()
         })
@@ -39,12 +40,11 @@ const winEvent = () => {
     }
 
     event.preventDefault()
-    browserWindow!.hide()
+    win.hide()
   })
 
-  browserWindow.on('closed', () => {
-    // global.lx.mainWindowClosed = true
-    browserWindow = null
+  win.on('closed', () => {
+    if (browserWindow === win) browserWindow = null
   })
 
   // browserWindow.on('restore', () => {
@@ -108,7 +108,7 @@ const winEvent = () => {
 
 
 export const createWindow = () => {
-  closeWindow()
+  if (isExistWindow()) return
 
   const { shouldUseDarkColors, theme } = global.lx.theme
   const ses = getMainWindowSession()
@@ -158,7 +158,7 @@ export const createWindow = () => {
   global.lx.event_app.main_window_created(browserWindow)
 }
 
-export const isExistWindow = (): boolean => !!browserWindow
+export const isExistWindow = (): boolean => !!browserWindow && !browserWindow.isDestroyed()
 export const isShowWindow = (): boolean => {
   if (!browserWindow) return false
   return browserWindow.isVisible() && (isWin ? true : browserWindow.isFocused())

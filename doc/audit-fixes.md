@@ -25,8 +25,8 @@
 | SE | 无 | 已验收 | 搜索 24 酷我、QQ 声称有结果却缺列表时失败且不缓存，合法空页保留。25 502/503/504 在统一预算内重试，尊重 Retry-After 和取消。C 慢源合组换代表后右键红心不可写旧目标。入口 musicSearch、platformCache、SongTable。 |
 | ON | 无 | 进行中 | 在线内容 26 评论翻页及切歌隔离迟到成功/失败与游标。27 刷新中换平台目录失败不写回旧榜。28 QQ 刷新重新取期次。A QQ 歌单及排行截断响应不作为完整快照。B 酷狗分享 91、181 首固定分页，修复元数据缓存键混用与强刷。入口 MusicComment、Leaderboard、musicSdk 的歌单榜单及评论适配器。 |
 | LY | 无 | 进行中 | 歌词 30 禁用时改锁再启用可解锁。31 简繁转换保留原始歌词偏移。32 同路径替换文件或解析失败后可重新读取封面/歌词。37 鼠标离开、窗口关闭终止轮询。D 全屏时启用遵循自动隐藏。入口 winLyric、renderer/core/music/utils、renderer/utils/music。 |
-| LC | 无 | 进行中 | 生命周期 22 渲染定时已发 A，主进程等待 rename 时切 B，退出应保存 B。40 Electron 退出握手拒绝 false、超时、窗口销毁。F 冷启重复激活合并初始化，旧窗口回调不清空新窗口。入口 main/app、main/index、winMain/main、player/playProgress 和 tests/heart-mode/electron。 |
-| CT | 无 | 待办 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
+| LC | 无 | 已验收 | 生命周期 22 渲染定时已发 A，主进程等待 rename 时切 B，退出应保存 B。40 Electron 退出握手拒绝 false、超时、窗口销毁。F 冷启重复激活合并初始化，旧窗口回调不清空新窗口。入口 main/app、main/index、winMain/main、player/playProgress 和 tests/heart-mode/electron。 |
+| CT | 无 | 进行中 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
 | CI | 无 | 进行中 | 39 typecheck 覆盖 Vue 单文件组件脚本及模板，加入错误验证。G 打包 SQLite 按目标平台架构选择，核对 Linux 构建 Windows 情形和缺失产物报错。入口 package、tsconfig、build-config。 |
 | QA | 全部 | 待办 | 集成回归，单独复测耗时断言。检查遗漏、新旧协议与文档、提交及工作区。 |
 
@@ -57,3 +57,5 @@
 - [PL] 11–13、21、38 已修复点播交接、续播 ID、取源取消、随机历史和启动暂停。独立会话通过 234 项、渲染端 tsc 和改动 ESLint。 主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/list-playback.test.cjs tests/heart-mode/playback.test.cjs 共 130 项通过。
 
 - [AU] 17、23、36 已修复输出纠正、旧环境音效及 URL 缓存序号释放。独立会话 175 项、类型和改动 ESLint 通过。仅用模拟设备与临时 SQLite。 主仓串行复测 tests/media-device-sound-effect.test.cjs tests/music-url-cache.test.cjs tests/user-api-lifecycle.test.cjs tests/heart-mode/audio.test.cjs 共 39 项通过。
+
+- [LC] 22、40、F 已修复冷启激活、进度交接和退出握手。独立会话通过 28 项、类型、ESLint、隔离构建及心动 Electron 17 阶段，额外注入拒绝、销毁和超时。 主仓串行复测 tests/app-lifecycle.test.cjs tests/heart-mode/quit-flush.test.cjs tests/play-progress-persistence.test.cjs 共 28 项通过。

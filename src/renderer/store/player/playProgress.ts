@@ -3,7 +3,7 @@ import { reactive } from '@common/utils/vueTools'
 import { formatPlayTime2 } from '@common/utils/common'
 
 // 普通播放进度合并写入。主动清空时立即删除恢复记录，旧定时器不能再写回上一首。
-// undefined 表示已提交，null 表示需要确认已清空。
+// 定时发送不代表写盘完成。保留快照直到退出提交得到确认，null 表示需要确认已清空。
 let pending: LX.Player.SavedPlayInfo | null | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -22,7 +22,6 @@ export const savePlayProgress = (info: LX.Player.SavedPlayInfo | null) => {
   timer ??= setTimeout(() => {
     timer = undefined
     if (pending) savePlayInfo(pending)
-    pending = undefined
   }, 2000)
 }
 

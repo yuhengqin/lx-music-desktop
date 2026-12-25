@@ -222,6 +222,22 @@ test('主动清空取消旧定时器，退出后不恢复旧进度', async t => 
   assert.equal(read('data').playInfo, null)
 })
 
+test('定时器已发送 A，退出等待主进程重命名期间切到 B，确认后磁盘上是 B', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const hold = gate(t, 'rename')
+  const first = { listId: 'A', index: 1, time: 60 }
+  const latest = { listId: 'B', index: 0, time: 1 }
+  savePlayProgress(first)
+  t.mock.timers.tick(2000)
+  assert.deepEqual(data.get(DATA_KEYS.playInfo), first)
+  const quitting = main.flushBeforeQuit()
+  await hold.entered
+  savePlayProgress(latest)
+  hold.release()
+  assert.equal(await quitting, true)
+  assert.deepEqual(read('data').playInfo, latest)
+})
+
 for (const clearFirst of [false, true]) {
   test('退出等待写盘期间切歌，确认时已保存最新歌曲，先清空 ' + clearFirst, async t => {
     const hold = gate(t, 'rename')
@@ -300,6 +316,18 @@ test('错误 token 和其他窗口回复无效，超时或渲染进程退出后�
   assert.equal(contents.listenerCount('render-process-gone'), 0)
 })
 
+test('退出收到否定回复或窗口销毁时报告失败并释放监听', async t => {
+  const send = t.mock.method(contents, 'send', (name, token) => {
+    ipcRenderer.send(channels.before_quit_flush_done, { token, ok: false })
+  })
+  assert.equal(await main.flushBeforeQuit(), false)
+  send.mock.mockImplementation(() => contents.emit('destroyed'))
+  assert.equal(await main.flushBeforeQuit(), false)
+  assert.equal(ipcMain.listenerCount(channels.before_quit_flush_done), 0)
+  assert.equal(contents.listenerCount('destroyed'), 0)
+  assert.equal(contents.listenerCount('render-process-gone'), 0)
+})
+
 test('主进程写盘卡住时也受同一退出时限约束', async t => {
   const hold = gate(t, 'rename')
   const saving = data.setAsync('time', 1, { immediate: true })
@@ -350,6 +378,21 @@ test('隐藏到托盘不提交，关闭窗口等待写盘后再关闭', async t 
   await closed
   assert.equal(send.mock.callCount(), 1)
   assert.equal(read('data').playInfo.time, 95)
+})
+
+test('旧窗口的 closed 回调迟到，仍可操作新窗口', () => {
+  windows.createWindow()
+  const old = win
+  windows.createWindow()
+  assert.equal(win, old)
+  old.closed = true
+  assert.equal(windows.isExistWindow(), false)
+  windows.createWindow()
+  assert.notEqual(win, old)
+  old.emit('closed')
+  assert.equal(windows.isExistWindow(), true)
+  windows.hideWindow()
+  assert.equal(win.hidden, true)
 })
 
 test('安装同步失败和延迟失败均能重新安装、恢复托盘并再次正常退出', async t => {

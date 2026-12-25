@@ -82,7 +82,7 @@ export const initGlobalData = () => {
       : path.join(__dirname, 'static')
 }
 
-export const initSingleInstanceHandle = () => {
+export const initSingleInstanceHandle = (startApp: () => void) => {
   // 单例应用程序
   if (!app.requestSingleInstanceLock()) {
     app.quit()
@@ -90,19 +90,11 @@ export const initSingleInstanceHandle = () => {
   }
 
   app.on('second-instance', (event, argv, cwd) => {
-    if (isExistMainWindow()) {
-      const envParams = parseEnvParams(argv)
-      if (envParams.deeplink) {
-        global.envParams.deeplink = envParams.deeplink
-        global.lx.event_app.deeplink(global.envParams.deeplink)
-        return
-      }
-      if (envParams.cmdParams.hidden !== true) {
-        showMainWindow()
-      }
-    } else {
-      app.quit()
-    }
+    const { deeplink, cmdParams } = parseEnvParams(argv)
+    if (deeplink) global.envParams.deeplink = deeplink
+    if (!isExistMainWindow()) startApp()
+    else if (deeplink) global.lx.event_app.deeplink(deeplink)
+    else if (cmdParams.hidden !== true) showMainWindow()
   })
 }
 
@@ -160,12 +152,8 @@ export const registerDeeplink = (startApp: () => void) => {
     if (!URL_SCHEME_RXP.test(url)) return
     event.preventDefault()
     global.envParams.deeplink = url
-    if (isExistMainWindow()) {
-      if (global.envParams.deeplink) global.lx.event_app.deeplink(global.envParams.deeplink)
-      else showMainWindow()
-    } else {
-      startApp()
-    }
+    if (isExistMainWindow()) global.lx.event_app.deeplink(url)
+    else startApp()
   })
 }
 

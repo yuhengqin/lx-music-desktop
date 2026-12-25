@@ -4,6 +4,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const { pathToFileURL } = require('node:url')
 const { setTimeout: delay } = require('node:timers/promises')
+const waitForQuitFlush = require('./quit-flush.cjs')
 
 if (!process.versions.electron) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-heart-'))
@@ -215,29 +216,16 @@ if (!process.versions.electron) {
       run(wc).then(async() => {
         // 测试脚本用 app.exit(0) 跳过系统托盘/退出流程，这里显式等待一次真实的退出前落盘确认，
         // 避免异步合并写入（500ms）尚未落盘就被强退导致下一个重启阶段读到旧进度。
-        await new Promise(resolve => {
-          const token = 999999
-          const timer = setTimeout(() => {
-            ipcMain.removeListener('winMain_before_quit_flush_done', done)
-            resolve()
-          }, 1500)
-          const done = (event, reply) => {
-            if (event.sender === wc && reply?.token === token) {
-              clearTimeout(timer)
-              ipcMain.removeListener('winMain_before_quit_flush_done', done)
-              resolve()
-            }
-          }
-          if (wc.isDestroyed()) return resolve()
-          ipcMain.on('winMain_before_quit_flush_done', done)
-          wc.send('winMain_before_quit_flush', token)
-        })
+        await waitForQuitFlush(ipcMain, wc)
         console.log('PASS Electron', process.argv.at(-1))
         app.exit(0)
       }).catch(async err => {
         console.error(err)
-        await capture(wc, 'failure')
-        app.exit(1)
+        try {
+          if (!wc.isDestroyed()) await capture(wc, 'failure')
+        } finally {
+          app.exit(1)
+        }
       })
     })
   })
