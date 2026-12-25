@@ -1,235 +1,152 @@
-// import { SYNC_CLOSE_CODE } from '../../../../constants'
 import { removeSelectModeListener, sendCloseSelectMode, sendSelectMode } from '@main/modules/winMain'
 import { getUserSpace } from '../../../user'
 import { getLocalDislikeData, setLocalDislikeData } from '@main/modules/sync/dislikeEvent'
-import { SYNC_CLOSE_CODE } from '@common/constants_sync'
+import { DISLIKE_SYNC_CHANGED, SYNC_CLOSE_CODE } from '@common/constants_sync'
+import { toMD5 } from '@common/utils/nodejs'
 import { filterRules } from '../utils'
-// import { LIST_IDS } from '@common/constants'
 
-// type ListInfoType = LX.Dislike.UserListInfoFull | LX.Dislike.MyDefaultListInfoFull | LX.Dislike.MyLoveListInfoFull
+type Socket = LX.Sync.Server.Socket
+const version = (rules: string) => toMD5(rules.trim())
+const guarded = (socket: Socket) => socket.feature.dislike && socket.feature.dislike.guarded
+const changed = (err: unknown) => String(err).includes(DISLIKE_SYNC_CHANGED)
+let syncing: Socket | null = null
 
-// let wss: LX.Sync.Server.SocketServer | null
-let syncingId: string | null = null
-const wait = async(time = 1000) => await new Promise((resolve, reject) => setTimeout(resolve, time))
-
-
-const getRemoteListData = async(socket: LX.Sync.Server.Socket): Promise<LX.Dislike.DislikeRules> => {
-  console.log('getRemoteListData')
-  return (await socket.remoteQueueDislike.dislike_sync_get_list_data()) ?? ''
-}
-
-const getRemoteDataMD5 = async(socket: LX.Sync.Server.Socket): Promise<string> => {
-  return socket.remoteQueueDislike.dislike_sync_get_md5()
-}
-
-// const getLocalDislikeData  async(socket: LX.Sync.Server.Socket): Promise<LX.Sync.Dislike.ListData> => {
-//   return getUserSpace(socket.userInfo.name).dislikeManage.getListData()
-// }
-const getSyncMode = async(socket: LX.Sync.Server.Socket): Promise<LX.Sync.Dislike.SyncMode> => new Promise((resolve, reject) => {
-  const handleDisconnect = (err: Error) => {
+const getSyncMode = async(socket: Socket) => new Promise<LX.Sync.Dislike.SyncMode>((resolve, reject) => {
+  const remove = socket.onClose(err => {
+    reject(err)
     sendCloseSelectMode()
     removeSelectModeListener()
-    reject(err)
-  }
-  let removeEventClose = socket.onClose(handleDisconnect)
-  sendSelectMode(socket.keyInfo.deviceName, 'dislike', (mode) => {
-    if (mode == null) {
-      reject(new Error('cancel'))
-      return
-    }
-    resolve(mode)
-    removeSelectModeListener()
-    removeEventClose()
+  })
+  sendSelectMode(socket.keyInfo.deviceName, 'dislike', mode => {
+    remove()
+    if (mode == null) reject(new Error('cancel'))
+    else resolve(mode)
   })
 })
-// const getSyncMode = async(socket: LX.Sync.Server.Socket): Promise<LX.Sync.Dislike.SyncMode> => {
-//   return socket.remoteQueueDislike.list_sync_get_sync_mode()
-// }
 
-const finishedSync = async(socket: LX.Sync.Server.Socket) => {
-  await socket.remoteQueueDislike.dislike_sync_finished()
+// 只应用两端在各自基线上做出的增删。若仅有一端写入成功，下次重试从该端的新版本计算差量。
+const merge = (target: string, local: string, remote: string, previousLocal: string, previousRemote: string) => {
+  const result = filterRules(target)
+  for (const [before, after] of [[previousLocal, local], [previousRemote, remote]]) {
+    const old = filterRules(before)
+    const next = filterRules(after)
+    for (const rule of old) if (!next.has(rule)) result.delete(rule)
+    for (const rule of next) if (!old.has(rule)) result.add(rule)
+  }
+  return [...result].join('\n')
 }
 
-
-const setLocalList = async(socket: LX.Sync.Server.Socket, listData: LX.Dislike.DislikeRules) => {
-  await setLocalDislikeData(listData)
-  const userSpace = getUserSpace(socket.userInfo.name)
-  return userSpace.dislikeManage.createSnapshot()
-}
-
-const overwriteRemoteListData = async(socket: LX.Sync.Server.Socket, listData: LX.Dislike.DislikeRules, key: string, excludeIds: string[] = []) => {
-  const action = { action: 'dislike_data_overwrite', data: listData } as const
+const broadcast = async(socket: Socket, data: string) => {
+  const { dislikeManage } = getUserSpace(socket.userInfo.name)
+  const send = async(client: Socket) => {
+    if (guarded(client)) {
+      const expected = await dislikeManage.getDeviceCurrentSnapshotKey(client.keyInfo.clientId)
+      if (!expected) throw new Error(DISLIKE_SYNC_CHANGED)
+      if (await client.remoteQueueDislike.dislike_sync_set_list_data(data, expected) === false) throw new Error(DISLIKE_SYNC_CHANGED)
+    } else await client.remoteQueueDislike.onDislikeSyncAction({ action: 'dislike_data_overwrite', data })
+    await dislikeManage.confirmDeviceSnapshot(client)
+  }
   const tasks: Array<Promise<void>> = []
-  const userSpace = getUserSpace(socket.userInfo.name)
-  socket.broadcast((client) => {
-    if (excludeIds.includes(client.keyInfo.clientId) || client.userInfo?.name != socket.userInfo.name || !client.moduleReadys?.dislike) return
-    tasks.push(client.remoteQueueDislike.onDislikeSyncAction(action).then(async() => {
-      return userSpace.dislikeManage.updateDeviceSnapshotKey(client.keyInfo.clientId, key)
-    }).catch(err => {
-      // TODO send status
-      client.close(SYNC_CLOSE_CODE.failed)
-      // client.moduleReadys.list = false
-      console.log(err.message)
+  socket.broadcast(client => {
+    if (socket.keyInfo.clientId === client.keyInfo.clientId || !client.moduleReadys?.dislike || client.userInfo.name !== socket.userInfo.name) return
+    tasks.push(send(client).catch(error => {
+      client.close(changed(error) ? SYNC_CLOSE_CODE.listChanged : SYNC_CLOSE_CODE.failed)
     }))
   })
-  if (!tasks.length) return
   await Promise.all(tasks)
 }
-const setRemotelList = async(socket: LX.Sync.Server.Socket, listData: LX.Dislike.DislikeRules, key: string): Promise<void> => {
-  await socket.remoteQueueDislike.dislike_sync_set_list_data(listData)
-  const userSpace = getUserSpace(socket.userInfo.name)
-  await userSpace.dislikeManage.updateDeviceSnapshotKey(socket.keyInfo.clientId, key)
-}
 
-
-const mergeList = (socket: LX.Sync.Server.Socket, sourceListData: LX.Dislike.DislikeRules, targetListData: LX.Dislike.DislikeRules): LX.Dislike.DislikeRules => {
-  return Array.from(filterRules(sourceListData + '\n' + targetListData)).join('\n')
-}
-
-const handleMergeListData = async(socket: LX.Sync.Server.Socket): Promise<[LX.Dislike.DislikeRules, boolean, boolean]> => {
-  const mode: LX.Sync.Dislike.SyncMode = await getSyncMode(socket)
-
-  if (mode == 'cancel') throw new Error('cancel')
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalDislikeData()])
-  console.log('handleMergeListData', 'remoteListData, localListData')
-  let listData: LX.Dislike.DislikeRules
-  let requiredUpdateLocalListData = true
-  let requiredUpdateRemoteListData = true
-  switch (mode) {
-    case 'merge_local_remote':
-      listData = mergeList(socket, localListData, remoteListData)
-      break
-    case 'merge_remote_local':
-      listData = mergeList(socket, remoteListData, localListData)
-      break
-    case 'overwrite_local_remote':
-      listData = localListData
-      requiredUpdateLocalListData = false
-      break
-    case 'overwrite_remote_local':
-      listData = remoteListData
-      requiredUpdateRemoteListData = false
-      break
-    // case 'none': return null
-    // case 'cancel':
-    default: throw new Error('cancel')
-  }
-  return [listData, requiredUpdateLocalListData, requiredUpdateRemoteListData]
-}
-
-const handleSyncList = async(socket: LX.Sync.Server.Socket) => {
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalDislikeData()])
-  console.log('handleSyncList', 'remoteListData, localListData')
-  console.log('localListData', localListData.length)
-  console.log('remoteListData', remoteListData.length)
-  const userSpace = getUserSpace(socket.userInfo.name)
-  const clientId = socket.keyInfo.clientId
-  if (localListData.length) {
-    if (remoteListData.length) {
-      const [mergedList, requiredUpdateLocalListData, requiredUpdateRemoteListData] = await handleMergeListData(socket)
-      console.log('handleMergeListData', 'mergedList', requiredUpdateLocalListData, requiredUpdateRemoteListData)
-      let key
-      if (requiredUpdateLocalListData) {
-        key = await setLocalList(socket, mergedList)
-        await overwriteRemoteListData(socket, mergedList, key, [clientId])
-        if (!requiredUpdateRemoteListData) await userSpace.dislikeManage.updateDeviceSnapshotKey(clientId, key)
-      }
-      if (requiredUpdateRemoteListData) {
-        if (!key) key = await userSpace.dislikeManage.getCurrentListInfoKey()
-        await setRemotelList(socket, mergedList, key)
-      }
-    } else {
-      await setRemotelList(socket, localListData, await userSpace.dislikeManage.getCurrentListInfoKey())
-    }
-  } else {
-    let key: string
-    if (remoteListData.length) {
-      key = await setLocalList(socket, remoteListData)
-      await overwriteRemoteListData(socket, remoteListData, key, [clientId])
-    }
-    key ??= await userSpace.dislikeManage.getCurrentListInfoKey()
-    await userSpace.dislikeManage.updateDeviceSnapshotKey(clientId, key)
-  }
-}
-
-const mergeDataFromSnapshot = (
-  sourceList: LX.Dislike.DislikeRules,
-  targetList: LX.Dislike.DislikeRules,
-  snapshotList: LX.Dislike.DislikeRules,
-): LX.Dislike.DislikeRules => {
-  const removedRules = new Set<string>()
-  const sourceRules = filterRules(sourceList)
-  const targetRules = filterRules(targetList)
-
-  if (snapshotList) {
-    const snapshotRules = filterRules(snapshotList)
-    for (const m of snapshotRules.values()) {
-      if (!sourceRules.has(m) || !targetRules.has(m)) removedRules.add(m)
-    }
-  }
-  return Array.from(new Set(Array.from([...sourceRules, ...targetRules]).filter((rule) => {
-    return !removedRules.has(rule)
-  }))).join('\n')
-}
-const checkListLatest = async(socket: LX.Sync.Server.Socket) => {
-  const remoteListMD5 = await getRemoteDataMD5(socket)
-  const userSpace = getUserSpace(socket.userInfo.name)
-  const userCurrentListInfoKey = await userSpace.dislikeManage.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId)
-  const currentListInfoKey = await userSpace.dislikeManage.getCurrentListInfoKey()
-  const latest = remoteListMD5 == currentListInfoKey
-  if (latest && userCurrentListInfoKey != currentListInfoKey) await userSpace.dislikeManage.updateDeviceSnapshotKey(socket.keyInfo.clientId, currentListInfoKey)
-  return latest
-}
-
-const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, snapshot: LX.Dislike.DislikeRules) => {
-  if (await checkListLatest(socket)) return
-
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalDislikeData()])
-  const newDislikeData = mergeDataFromSnapshot(localListData, remoteListData, snapshot)
-
-  const key = await setLocalList(socket, newDislikeData)
-  const err = await setRemotelList(socket, newDislikeData, key).catch(err => err)
-  await overwriteRemoteListData(socket, newDislikeData, key, [socket.keyInfo.clientId])
-  if (err) throw err
-}
-
-const syncDislike = async(socket: LX.Sync.Server.Socket) => {
-  // socket.data.snapshotFilePath = getSnapshotFilePath(socket.keyInfo)
-  // console.log(socket.keyInfo)
+const reconcile = async(socket: Socket, checkConnection: () => void) => {
   if (!socket.feature.dislike) throw new Error('dislike feature options not available')
-  if (!socket.feature.dislike.skipSnapshot) {
-    const user = getUserSpace(socket.userInfo.name)
-    const userCurrentDislikeInfoKey = await user.dislikeManage.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId)
-    if (userCurrentDislikeInfoKey) {
-      const listData = await user.dislikeManage.snapshotDataManage.getSnapshot(userCurrentDislikeInfoKey)
-      if (listData) {
-        console.log('handleMergeDislikeDataFromSnapshot')
-        await handleMergeListDataFromSnapshot(socket, listData)
-        return
+  const { dislikeManage } = getUserSpace(socket.userInfo.name)
+  const clientId = socket.keyInfo.clientId
+  const baseKey = !socket.feature.dislike.skipSnapshot && await dislikeManage.getDeviceCurrentSnapshotKey(clientId)
+  const base = baseKey ? await dislikeManage.snapshotDataManage.getSnapshot(baseKey) : null
+  if (baseKey && (base == null || version(base) !== baseKey)) throw new Error('Invalid dislike snapshot')
+  const peer = socket.remoteQueueDislike
+  let target = base ?? ''
+  let previousLocal = target
+  let previousRemote = target
+  let overwrite = false
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    checkConnection()
+    const [remote, local] = await Promise.all([peer.dislike_sync_get_list_data(), getLocalDislikeData()])
+    if (typeof remote !== 'string') throw new Error('Missing remote dislike rules')
+    checkConnection()
+    if (!attempt && base === null && local && remote && local !== remote) {
+      const mode = await getSyncMode(socket)
+      switch (mode) {
+        case 'merge_local_remote': target = merge('', local, remote, '', ''); break
+        case 'merge_remote_local': target = merge('', remote, local, '', ''); break
+        case 'overwrite_local_remote': target = local; overwrite = true; break
+        case 'overwrite_remote_local': target = remote; overwrite = true; break
+        case 'cancel': throw new Error('cancel')
+        default: throw new Error('Invalid dislike sync mode')
       }
+    } else target = merge(target, local, remote, previousLocal, previousRemote)
+    previousLocal = local
+    previousRemote = remote
+    checkConnection()
+    const key = version(target)
+    try {
+      if (remote !== target) {
+        if (guarded(socket)) {
+          if (await peer.dislike_sync_set_list_data(target, version(remote)) === false) throw new Error(DISLIKE_SYNC_CHANGED)
+        } else {
+          if (await peer.dislike_sync_get_md5() !== version(remote)) throw new Error(DISLIKE_SYNC_CHANGED)
+          await peer.dislike_sync_set_list_data(target)
+        }
+        previousRemote = target
+      }
+      checkConnection()
+      if (local !== target) {
+        await setLocalDislikeData(target, version(local))
+        previousLocal = target
+        // 即使发起重连的设备在最后确认前掉线，也要把已落库的变更送到其他在线端。
+        await broadcast(socket, target)
+      }
+      if (await dislikeManage.createSnapshot() !== key || await peer.dislike_sync_get_md5() !== key) throw new Error(DISLIKE_SYNC_CHANGED)
+      checkConnection()
+      if (guarded(socket)) {
+        if (await peer.dislike_sync_finished(key) === false) throw new Error(DISLIKE_SYNC_CHANGED)
+      } else await peer.dislike_sync_finished()
+    } catch (error) {
+      if (!changed(error) || overwrite) throw error
+      if (attempt === 2) {
+        socket.close(SYNC_CLOSE_CODE.listChanged)
+        throw error
+      }
+      continue
     }
+    checkConnection()
+    socket.moduleReadys.dislike = true
+    if (await dislikeManage.createSnapshot() !== key) {
+      socket.close(SYNC_CLOSE_CODE.listChanged)
+      throw new Error(DISLIKE_SYNC_CHANGED)
+    }
+    await dislikeManage.updateDeviceSnapshotKey(clientId, key)
+    return
   }
-  await handleSyncList(socket)
 }
 
-export const sync = async(socket: LX.Sync.Server.Socket) => {
+export const sync = async(socket: Socket) => {
   let disconnected = false
-  socket.onClose(() => {
-    disconnected = true
-    if (syncingId == socket.keyInfo.clientId) syncingId = null
-  })
-
-  while (true) {
+  const checkConnection = () => {
     if (disconnected) throw new Error('disconnected')
-    if (!syncingId) break
-    await wait()
   }
-
-  syncingId = socket.keyInfo.clientId
-  await syncDislike(socket).then(async() => {
-    await finishedSync(socket)
-    socket.moduleReadys.dislike = true
-  }).finally(() => {
-    syncingId = null
-  })
+  const remove = socket.onClose(() => { disconnected = true })
+  try {
+    while (true) {
+      if (!syncing) break
+      checkConnection()
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+    checkConnection()
+    syncing = socket
+    await reconcile(socket, checkConnection)
+  } finally {
+    remove()
+    if (syncing === socket) syncing = null
+  }
 }

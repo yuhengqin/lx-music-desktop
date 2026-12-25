@@ -1,0 +1,197 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const Database = require('better-sqlite3')
+const tables = require('@main/worker/dbService/tables').default
+const { toMD5 } = require('@common/utils/nodejs')
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+let db, manager, selected
+stub('@main/worker/dbService/db', { getDB: () => db })
+stub('@main/modules/winMain', { sendSelectMode(name, type, fn) { fn(selected) }, removeSelectModeListener() {} })
+stub('@main/modules/sync/server/user', { getUserSpace: () => ({ dislikeManage: manager }) })
+stub('@main/modules/sync/log', { info() {} })
+stub('@main/modules/sync/server/user/data', { getUserConfig: () => ({ maxSnapshotNum: 2 }) })
+const { DislikeManage } = require('@main/modules/sync/server/modules/dislike/manage')
+const { mkdtempSync, rmSync, renameSync, readFileSync, mkdirSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const path = require('node:path')
+function temporaryManager(t) {
+  const userDir = mkdtempSync(path.join(tmpdir(), 'lx-rule-'))
+  t.after(() => rmSync(userDir, { recursive: true, force: true }))
+  return new DislikeManage({ userDir, userName: 'test' })
+}
+const service = require('@main/worker/dbService/modules/dislike_list')
+const { Event } = require('@main/event/DislikeEvent')
+const { sync } = require('@main/modules/sync/server/modules/dislike/sync/sync')
+const handler = require('@main/modules/sync/client/modules/dislike/handler').default
+const rules = () => service.getDislikeListInfo().rules
+const key = rules => toMD5(rules.trim())
+
+test.beforeEach(() => {
+  db = new Database(':memory:')
+  for (const schema of tables.values()) db.exec(schema)
+  global.lx = { event_dislike: new Event(), worker: { dbService: service } }
+  selected = 'merge_local_remote'
+})
+test.afterEach(() => { db.close() })
+
+function peer(remote, base) {
+  let last = base == null ? null : key(base)
+  manager = {
+    getDeviceCurrentSnapshotKey: async() => last,
+    snapshotDataManage: { getSnapshot: async() => base },
+    createSnapshot: async() => key(rules()),
+    getCurrentListInfoKey: async() => key(rules()),
+    async updateDeviceSnapshotKey(id, current) { last = current },
+  }
+  const socket = {
+    feature: { dislike: { guarded: true } }, keyInfo: { clientId: 'a' }, userInfo: { name: 'test' },
+    moduleReadys: {}, onClose: () => () => {}, broadcast() {}, close(code) { this.code = code },
+    remoteQueueDislike: {
+      dislike_sync_get_md5: async() => key(remote),
+      dislike_sync_get_list_data: async() => remote,
+      async dislike_sync_set_list_data(data, expected) {
+        if (this.before) this.before()
+        if (expected !== undefined && expected !== key(remote)) return false
+        remote = data
+      },
+      async dislike_sync_finished() { socket.finished = true },
+    },
+  }
+  return { socket, remote: () => remote, edit(value) { remote = value }, last: () => last }
+}
+
+test('读取后并发改变规则，客户端写入在数据库内拒绝覆盖', async() => {
+  const socket = {}
+  const initial = await handler.dislike_sync_get_list_data(socket)
+  await service.dislikeInfoOverwrite('during')
+  assert.equal(await handler.dislike_sync_set_list_data(socket, 'remote', key(initial)), false)
+  await assert.rejects(handler.dislike_sync_set_list_data(socket, 'remote'), /dislike changed/)
+  assert.equal(rules(), 'during')
+  await handler.dislike_sync_set_list_data(socket, 'ok', key('during'))
+  assert.equal(rules(), 'ok')
+})
+
+test('共同基线可为空，重试合并保留并发新增和移除', async() => {
+  await service.dislikeInfoOverwrite('local')
+  const p = peer('drop', '')
+  const rpc = p.socket.remoteQueueDislike
+  rpc.before = () => { p.edit('during'); delete rpc.before }
+  await sync(p.socket)
+  assert.deepEqual(new Set(rules().split('\n')), new Set(['local', 'during']))
+  assert.equal(p.remote(), rules())
+  assert.equal(p.last(), key(rules()))
+  assert.equal(p.socket.finished, true)
+})
+
+test('同步覆盖前服务端有本地编辑时重算差量', async() => {
+  await service.dislikeInfoOverwrite('base\nleft')
+  const p = peer('base\nright', 'base')
+  const event = global.lx.event_dislike
+  const write = event.dislike_data_overwrite.bind(event)
+  let inject = true
+  event.dislike_data_overwrite = async(...args) => {
+    if (inject) {
+      inject = false
+      await service.dislikeInfoOverwrite('base\nduring')
+    }
+    return write(...args)
+  }
+  await sync(p.socket)
+  assert.deepEqual(new Set(rules().split('\n')), new Set(['base', 'right', 'during']))
+  assert.equal(p.remote(), rules())
+})
+
+test('持续冲突限次重试，不更新快照或错误确认完成', async() => {
+  await service.dislikeInfoOverwrite('local')
+  const p = peer('a', 'base')
+  let attempts = 0
+  p.socket.remoteQueueDislike.before = () => p.edit('change-' + ++attempts)
+  await assert.rejects(sync(p.socket), /dislike changed/)
+  assert.equal(attempts, 3)
+  assert.equal(p.last(), key('base'))
+  assert.equal(p.socket.finished, undefined)
+})
+
+test('旧端保留单参数，首次合并与显式覆盖按选择方向执行', async() => {
+  for (const [mode, expected] of [['merge_local_remote', 'a\nb'], ['merge_remote_local', 'b\na'], ['overwrite_local_remote', 'a'], ['overwrite_remote_local', 'b']]) {
+    selected = mode
+    await service.dislikeInfoOverwrite('a')
+    const p = peer('b', null)
+    p.socket.feature.dislike = { skipSnapshot: false }
+    const rpc = p.socket.remoteQueueDislike
+    const write = rpc.dislike_sync_set_list_data.bind(rpc)
+    rpc.dislike_sync_set_list_data = (...args) => { assert.equal(args.length, 1); return write(...args) }
+    await sync(p.socket)
+    assert.equal(rules(), expected)
+    assert.equal(p.remote(), expected)
+  }
+})
+
+test('第三端能收到服务端已提交但发起端未确认的规则', async t => {
+  const b = peer('', '').socket
+  b.keyInfo.clientId = 'b'
+  b.moduleReadys.dislike = true
+  const a = peer('x', '').socket
+  manager = temporaryManager(t)
+  await manager.updateDeviceSnapshotKey('b', await manager.createSnapshot())
+  a.broadcast = fn => fn(b)
+  a.remoteQueueDislike.dislike_sync_finished = async() => { throw new Error('disconnected') }
+  await assert.rejects(sync(a), /disconnected/)
+  assert.equal(await b.remoteQueueDislike.dislike_sync_get_list_data(), 'x')
+  assert.equal(await manager.getDeviceCurrentSnapshotKey('b'), key('x'))
+})
+
+test('实时并发新增顺序不同时重新对账，再离线删除不会复活', async t => {
+  const p = peer('y\nx', '')
+  manager = temporaryManager(t)
+  await manager.updateDeviceSnapshotKey('a', await manager.createSnapshot())
+  await service.dislikeInfoOverwrite('x\ny')
+  p.socket.moduleReadys.dislike = true
+  await manager.confirmDeviceSnapshot(p.socket)
+  assert.equal(p.socket.code, 4101)
+  await sync(p.socket)
+  assert.equal(await manager.getDeviceCurrentSnapshotKey('a'), key('x\ny'))
+  p.edit('y')
+  await sync(p.socket)
+  assert.equal(rules(), 'y')
+})
+
+test('索引替换失败时保留已确认版本和原文件，恢复后可以重试', async t => {
+  manager = temporaryManager(t)
+  const file = manager.snapshotDataManage.snapshotInfoFilePath
+  await manager.updateDeviceSnapshotKey('a', 'old')
+  renameSync(file, file + '.bak')
+  mkdirSync(file)
+  await assert.rejects(manager.updateDeviceSnapshotKey('a', 'new'))
+  assert.equal(await manager.getDeviceCurrentSnapshotKey('a'), 'old')
+  assert.equal(JSON.parse(readFileSync(file + '.bak')).clients.a.snapshotKey, 'old')
+  rmSync(file, { recursive: true })
+  await Promise.all([manager.updateDeviceSnapshotKey('a', 'new'), manager.updateDeviceSnapshotKey('b', 'other')])
+  const saved = JSON.parse(readFileSync(file)).clients
+  assert.equal(saved.a.snapshotKey, 'new')
+  assert.equal(saved.b.snapshotKey, 'other')
+})
+
+test('模块失败不能触发整体完成，主动取消只跳过相应模块', async() => {
+  let failure, completed, other
+  stub('@main/modules/sync/server/modules', { featureVersion: {}, modules: {
+    list: { sync: async() => { throw new Error(failure) } },
+    dislike: { sync: async() => { other = true } },
+  } })
+  const startup = require('@main/modules/sync/server/server/sync/sync').sync
+  const feature = require('@main/modules/sync/server/server/sync/handler').default
+  const socket = {
+    feature: {}, moduleReadys: {}, onClose() {}, close(code) { this.code = code },
+    remote: { getEnabledFeatures: async() => ({ list: {}, dislike: {} }), finished: async() => { completed = true } },
+  }
+  failure = 'disk full'
+  await assert.rejects(startup(socket), /disk full/)
+  assert.equal(completed, undefined)
+  await assert.rejects(feature.onFeatureChanged(socket, { list: {} }), /disk full/)
+  assert.equal(socket.code, 4100)
+  failure = 'cancel'
+  await startup(socket)
+  assert.equal(other, true)
+  assert.equal(completed, true)
+  assert.equal(socket.feature.list, false)
+})

@@ -78,8 +78,8 @@ const handleConnection = async(socket: LX.Sync.Server.Socket, request: IncomingM
   try {
     await sync(socket)
   } catch (err) {
-    // console.log(err)
     log.warn(err)
+    socket.close(SYNC_CLOSE_CODE.failed)
     return
   }
   status.devices.push(keyInfo)

@@ -9,13 +9,10 @@ let unregisterLocalListAction: (() => void) | null
 const sendListAction = async(wss: LX.Sync.Server.SocketServer, action: LX.Sync.Dislike.ActionList) => {
   // console.log('sendListAction', action.action)
   const userSpace = getUserSpace()
-  let key = ''
   for (const client of wss.clients) {
     if (!client.moduleReadys?.dislike) continue
-    // eslint-disable-next-line require-atomic-updates
-    if (!key) key = await userSpace.dislikeManage.createSnapshot()
     void client.remoteQueueDislike.onDislikeSyncAction(action).then(async() => {
-      return userSpace.dislikeManage.updateDeviceSnapshotKey(client.keyInfo.clientId, key)
+      await userSpace.dislikeManage.confirmDeviceSnapshot(client)
     }).catch(err => {
       // TODO send status
       client.close(SYNC_CLOSE_CODE.failed)
@@ -33,7 +30,12 @@ export const registerEvent = (wss: LX.Sync.Server.SocketServer) => {
   // })
   unregisterEvent()
   unregisterLocalListAction = registerDislikeActionEvent((action) => {
-    void sendListAction(wss, action)
+    void sendListAction(wss, action).catch(error => {
+      console.error('不喜欢列表同步失败', error)
+      for (const client of wss.clients) {
+        if (client.moduleReadys?.dislike) client.close(SYNC_CLOSE_CODE.failed)
+      }
+    })
   })
 }
 

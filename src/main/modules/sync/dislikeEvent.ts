@@ -3,8 +3,8 @@ export const getLocalDislikeData = async(): Promise<LX.Dislike.DislikeRules> => 
   return (await global.lx.worker.dbService.getDislikeListInfo()).rules
 }
 
-export const setLocalDislikeData = async(listData: LX.Dislike.DislikeRules) => {
-  await global.lx.event_dislike.dislike_data_overwrite(listData, true)
+export const setLocalDislikeData = async(listData: LX.Dislike.DislikeRules, expected?: string) => {
+  await global.lx.event_dislike.dislike_data_overwrite(listData, true, expected)
 }
 
 export const registerDislikeActionEvent = (sendDislikeAction: (action: LX.Sync.Dislike.ActionList) => (void | Promise<void>)) => {

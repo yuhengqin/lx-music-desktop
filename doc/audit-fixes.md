@@ -14,16 +14,16 @@
 | 批号 | 依赖 | 状态 | 所有权、复现场景与验收条件 |
 |---|---|---|---|
 | DL | 无 | 进行中 | 下载文件与调度。01 切换目录续传遇同名文件、416、尾块不符不得删除已有文件，任务应有独占临时文件。02 移除完成项不能中断其他下载或清除部分文件。03 两个同名任务各 4096 字节并发不可拼接，检查冲突、暂停及失败清理。入口 renderer/store/download、worker/download、common/utils/download。 |
-| DR | DL | 待办 | 29 下载持久化。dbService/modules/download 保存分组来源和续传路径，兼容旧库。重启后 60% 不为 0，未完成不显示 100%，顶部批量新增顺序不变。 |
+| DR | DL | 进行中 | 29 下载持久化。dbService/modules/download 保存分组来源和续传路径，兼容旧库。重启后 60% 不为 0，未完成不显示 100%，顶部批量新增顺序不变。 |
 | LS | 无 | 进行中 | 歌单操作。04 SQLite 移动前校验目标仍存在，支持内置表。05 换源删加排序同一事务，注入失败原曲保留。14 慢排序后删除不能复活缓存项。15 调整位置、换源弹窗遇同步删除或跳转不得写其他歌单。16 右键 B 后删除 A 不误操作 C。35 本地导入 201 首和万首保持选择顺序且避免每 200 首重写整表。入口 dbService/modules/list、ListEvent、renderer/store/list 和 views/List。 |
 | SY | LS | 待办 | 歌单同步 07 移动时间戳跨端一致，共同快照不可停滞，在线加 X、离线删 X、重连不复活。34 默认缓存下 11 个用户歌单重复快照不全表重读，保留并发校验。验证新旧端兼容、双实例回环。 |
-| DS | 无 | 进行中 | 同步服务 06 不喜欢规则重连覆盖前并发增删须保留，两端一致。08 模块写盘或同步失败不得报告整体成功，支持取消及恢复。入口 main/modules/sync 的 dislike 和 server/server/sync、DB 对应模块。 |
-| BK | 无 | 待办 | 备份 09 导出必须等到写盘成功，失败可见、保留原文件。10 无效备份或坏条目不可部分覆盖，旧格式仍可读，分文件导出避免同名覆盖及 CSV 错行。入口 SettingBackup、useShare、common/utils/nodejs、renderer/worker/main/list。 |
+| DS | 无 | 已验收 | 同步服务 06 不喜欢规则重连覆盖前并发增删须保留，两端一致。08 模块写盘或同步失败不得报告整体成功，支持取消及恢复。入口 main/modules/sync 的 dislike 和 server/server/sync、DB 对应模块。 |
+| BK | 无 | 进行中 | 备份 09 导出必须等到写盘成功，失败可见、保留原文件。10 无效备份或坏条目不可部分覆盖，旧格式仍可读，分文件导出避免同名覆盖及 CSV 错行。入口 SettingBackup、useShare、common/utils/nodejs、renderer/worker/main/list。 |
 | PL | 无 | 进行中 | 普通播放 11 延迟临时列表写入回复超过 100ms，指定曲不被自动下一首抢走。12 暂停 B 删 A 后重启仍为 B，兼容旧进度。13 取源中切换自定义源恢复或明确失败。21 临时歌单随机模式不继承另一列表历史。38 冷启播放歌单未加载完时暂停协议有效。入口 core/player、useApp/usePlayer、useDataInit、useDeeplink 和 store/player。 |
-| HM | PL | 待办 | 心动模式 18 迟到歌单不退出新会话。19 历史 A B C，快速两次上一首到 A，保留新候选失败回退。20 登录过期停补，扫码过程中不取消轮询。入口 heartMode、heartQueue 及账户。 |
+| HM | PL | 进行中 | 心动模式 18 迟到歌单不退出新会话。19 历史 A B C，快速两次上一首到 A，保留新候选失败回退。20 登录过期停补，扫码过程中不取消轮询。入口 heartMode、heartQueue 及账户。 |
 | AU | 无 | 进行中 | 音频与缓存 17 蓝牙迟到后纠正 USB 失败需暂停提示，保留用户目标。23 无 AudioContext.setSinkId 环境恢复自选输出与音效组合，启动继续且不误外放。36 URL 写入序号随会话或缓存释放且旧写不能覆盖新写。入口 plugins/player、useMediaDevice、音效、dbService/modules/music_url。 |
 | SE | 无 | 进行中 | 搜索 24 酷我、QQ 声称有结果却缺列表时失败且不缓存，合法空页保留。25 502/503/504 在统一预算内重试，尊重 Retry-After 和取消。C 慢源合组换代表后右键红心不可写旧目标。入口 musicSearch、platformCache、SongTable。 |
-| ON | 无 | 待办 | 在线内容 26 评论翻页及切歌隔离迟到成功/失败与游标。27 刷新中换平台目录失败不写回旧榜。28 QQ 刷新重新取期次。A QQ 歌单及排行截断响应不作为完整快照。B 酷狗分享 91、181 首固定分页，修复元数据缓存键混用与强刷。入口 MusicComment、Leaderboard、musicSdk 的歌单榜单及评论适配器。 |
+| ON | 无 | 进行中 | 在线内容 26 评论翻页及切歌隔离迟到成功/失败与游标。27 刷新中换平台目录失败不写回旧榜。28 QQ 刷新重新取期次。A QQ 歌单及排行截断响应不作为完整快照。B 酷狗分享 91、181 首固定分页，修复元数据缓存键混用与强刷。入口 MusicComment、Leaderboard、musicSdk 的歌单榜单及评论适配器。 |
 | LY | 无 | 进行中 | 歌词 30 禁用时改锁再启用可解锁。31 简繁转换保留原始歌词偏移。32 同路径替换文件或解析失败后可重新读取封面/歌词。37 鼠标离开、窗口关闭终止轮询。D 全屏时启用遵循自动隐藏。入口 winLyric、renderer/core/music/utils、renderer/utils/music。 |
 | LC | 无 | 进行中 | 生命周期 22 渲染定时已发 A，主进程等待 rename 时切 B，退出应保存 B。40 Electron 退出握手拒绝 false、超时、窗口销毁。F 冷启重复激活合并初始化，旧窗口回调不清空新窗口。入口 main/app、main/index、winMain/main、player/playProgress 和 tests/heart-mode/electron。 |
 | CT | 无 | 待办 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
@@ -47,3 +47,5 @@
 | AU LY | 507c | 01a2af99-ad8f-7a11-8fef-f42e7cd2822d |
 | CI | 6800 | 01a2af99-ae2d-7393-a014-0026807d0f8a |
 | LC | f4e1 | 01a2af99-ada5-7db3-a606-94c92f4cf2e5 |
+
+- [DS] 06、08 已落库条件校验、可重试冲突响应、三端广播和同步失败传播。两类快照索引串行原子替换，失败不推进共同基线。dislike-reconnect 和 source-list 两组测试合计 40 项、主进程 tsc、改动 ESLint、隔离构建与 source-list-device-sync.electron.cjs 17 个场景通过。旧端不支持条件写入时仅在调用前复核版本，无法消除旧端接收至落库间的并发窗口。

@@ -42,6 +42,7 @@ export const SYNC_CLOSE_CODE = {
   listChanged: 4101,
 } as const
 
+export const DISLIKE_SYNC_CHANGED = 'dislike changed during sync'
 export const LIST_SYNC_CHANGED = 'list changed during sync'
 
 export const TRANS_MODE: Readonly<Record<LX.Sync.List.SyncMode, LX.Sync.List.SyncMode>> = {

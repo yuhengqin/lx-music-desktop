@@ -14,14 +14,12 @@ const handler: LX.Sync.ServerSyncHandlerDislikeActions<LX.Sync.Server.Socket> = 
     if (!socket.moduleReadys.dislike) return
     await handleRemoteDislikeAction(action)
     const userSpace = getUserSpace(socket.userInfo.name)
-    const key = await userSpace.dislikeManage.createSnapshot()
-    userSpace.dislikeManage.updateDeviceSnapshotKey(socket.keyInfo.clientId, key)
     const currentUserName = socket.userInfo.name
     const currentId = socket.keyInfo.clientId
     socket.broadcast((client) => {
       if (client.keyInfo.clientId == currentId || !client.moduleReadys?.dislike || client.userInfo.name != currentUserName) return
       void client.remoteQueueDislike.onDislikeSyncAction(action).then(async() => {
-        return userSpace.dislikeManage.updateDeviceSnapshotKey(client.keyInfo.clientId, key)
+        await userSpace.dislikeManage.confirmDeviceSnapshot(client)
       }).catch(err => {
       // TODO send status
         client.close(SYNC_CLOSE_CODE.failed)
@@ -29,6 +27,7 @@ const handler: LX.Sync.ServerSyncHandlerDislikeActions<LX.Sync.Server.Socket> = 
         console.log(err.message)
       })
     })
+    await userSpace.dislikeManage.confirmDeviceSnapshot(socket)
   },
 }
 

@@ -1,3 +1,6 @@
+import { DISLIKE_SYNC_CHANGED } from '@common/constants_sync'
+import { toMD5 } from '@common/utils/nodejs'
+import { getDB } from '../../db'
 import { SPLIT_CHAR } from '@common/constants'
 import {
   queryDislikeList,
@@ -78,8 +81,12 @@ export const dislikeInfoAdd = async(lists: LX.Dislike.DislikeMusicInfo[]) => {
  * 覆盖列表信息
  * @param rules 规则信息
  */
-export const dislikeInfoOverwrite = async(rules: string) => {
-  await overwirteDislikeList(toDBDislikeInfo(rules.split('\n')))
+export const dislikeInfoOverwrite = (rules: string, expected?: string) => {
+  const rows = toDBDislikeInfo(rules.split('\n'))
+  getDB().transaction(() => {
+    if (expected !== undefined && toMD5(initDislikeList().rules.trim()) !== expected) throw new Error(DISLIKE_SYNC_CHANGED)
+    overwirteDislikeList(rows)
+  })()
 }
 
 

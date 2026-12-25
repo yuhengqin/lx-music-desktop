@@ -16,7 +16,7 @@ const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'fi
           features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync }
         }
         if (featureVersion.dislike == supportedFeatures.dislike) {
-          features.dislike = { skipSnapshot: false }
+          features.dislike = { skipSnapshot: false, guarded: supportedFeatures.dislikeGuard === featureVersion.dislikeGuard }
         }
         return features
       case 'desktop-app':
@@ -25,7 +25,7 @@ const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'fi
           features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync }
         }
         if (featureVersion.dislike == supportedFeatures.dislike) {
-          features.dislike = { skipSnapshot: false }
+          features.dislike = { skipSnapshot: false, guarded: supportedFeatures.dislikeGuard === featureVersion.dislikeGuard }
         }
         return features
     }

@@ -19,5 +19,6 @@ export { DislikeManage } from './dislike'
 export const featureVersion = {
   list: 1,
   dislike: 1,
+  dislikeGuard: 1,
   sourceListSync: 1,
 } as const

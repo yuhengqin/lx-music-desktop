@@ -89,6 +89,17 @@ async function runInstance() {
   global.lx.appSetting['list.addMusicLocationType'] = 'bottom'
   const database = global.lx.worker.dbService
   const events = global.lx.event_list
+  let beforeRuleWrite
+  const dislike = global.lx.event_dislike
+  const replaceRules = dislike.dislike_data_overwrite.bind(dislike)
+  dislike.dislike_data_overwrite = async(data, remote, expected) => {
+    if (remote && beforeRuleWrite) {
+      const name = beforeRuleWrite
+      beforeRuleWrite = undefined
+      await dislike.dislike_music_add([{ name, singer: '' }])
+    }
+    return replaceRules(data, remote, expected)
+  }
   let beforeSyncWrite
   let concurrentWrites = 0
   const overwrite = events.list_data_overwrite.bind(events)
@@ -106,6 +117,9 @@ async function runInstance() {
     return events.list_source_update({ listId: listInfo.id, source: listInfo.source, sourceListId: listInfo.sourceListId, musicInfos: tracks(ids), mode })
   }
   const commands = {
+    async addRule(name) { await dislike.dislike_music_add([{ name, singer: '' }]) },
+    async editBeforeRuleWrite(name) { beforeRuleWrite = name },
+    async rules() { return (await database.getDislikeListInfo()).rules.split('\n').sort() },
     async seed(songIds) {
       await events.list_create(0, [listInfo])
       await sourceUpdate(songIds)
@@ -330,6 +344,18 @@ async function run() {
     await client.call('connect', link.port, code)
     await connected(server, client)
     await converged('新版初始真实同步', server, client, ['a', 'b', 'c', 'd'])
+
+    await disconnected(server, client)
+    await server.call('addRule', 'server-rule')
+    await client.call('addRule', 'client-rule')
+    await client.call('editBeforeRuleWrite', 'during-rule-write')
+    await client.call('connect', link.port)
+    await connected(server, client)
+    const expectedRules = ['client-rule', 'during-rule-write', 'server-rule']
+    for (const device of [server, client]) assert.deepEqual(await device.call('rules'), expectedRules)
+    await client.call('addRule', 'live-rule')
+    await waitFor('重连后实时规则', async() => same(await server.call('rules'), sorted([...expectedRules, 'live-rule'])))
+    console.log('PASS 规则空基线、重连期间并发新增和后续实时同步')
 
     await overlapping(link, server, client,
       [['add', ['server-add']], ['remove', ['b']]],

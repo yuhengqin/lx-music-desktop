@@ -40,8 +40,8 @@ declare namespace LX {
       dislike_sync_get_md5: () => string
       dislike_sync_get_sync_mode: () => LX.Sync.Dislike.SyncMode
       dislike_sync_get_list_data: () => LX.Dislike.DislikeRules
-      dislike_sync_set_list_data: (data: LX.Dislike.DislikeRules) => void
-      dislike_sync_finished: () => void
+      dislike_sync_set_list_data: (data: LX.Dislike.DislikeRules, expected?: string) => undefined | false
+      dislike_sync_finished: (expected?: string) => undefined | false
     }>
     type ClientSyncHandlerDislikeActions<Socket> = WarpSyncHandlerActions<Socket, ClientSyncDislikeActions>
   }

@@ -35,7 +35,7 @@ export class ListManage {
     if (snapshotInfo.latest) snapshotInfo.list.unshift(snapshotInfo.latest)
     snapshotInfo.latest = md5
     snapshotInfo.time = Date.now()
-    this.snapshotDataManage.saveSnapshotInfo(snapshotInfo)
+    await this.snapshotDataManage.saveSnapshotInfo(snapshotInfo)
     return { key: md5, data }
   }
 
@@ -94,7 +94,7 @@ export class ListManage {
   }
 
   removeDevice = async(clientId: string) => {
-    this.snapshotDataManage.removeSnapshotInfo(clientId)
+    await this.snapshotDataManage.removeSnapshotInfo(clientId)
   }
 
   getListData = async(): Promise<LX.Sync.List.ListData> => {

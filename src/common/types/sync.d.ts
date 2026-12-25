@@ -74,6 +74,7 @@ declare namespace LX {
       sourceListSync?: boolean
     }
     interface DislikeConfig {
+      guarded?: boolean
       skipSnapshot: boolean
     }
     type ServerType = 'desktop-app' | 'server'
@@ -81,6 +82,6 @@ declare namespace LX {
       list?: false | ListConfig
       dislike?: false | DislikeConfig
     }
-    type SupportedFeatures = Partial<{ [k in keyof EnabledFeatures]: number }> & { sourceListSync?: number }
+    type SupportedFeatures = Partial<{ [k in keyof EnabledFeatures]: number }> & { sourceListSync?: number, dislikeGuard?: number }
   }
 }
