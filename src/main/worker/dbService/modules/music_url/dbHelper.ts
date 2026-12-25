@@ -67,10 +67,12 @@ export const deleteMusicUrl = (ids: string[]) => {
  * 清空歌曲url
  */
 export const clearMusicUrl = () => {
-  getDB().transaction(() => {
+  const db = getDB()
+  db.transaction(() => {
     clearCacheStatement().run()
     createClearStatement().run()
   })()
+  committed.get(db)?.sequences.clear()
 }
 
 /**
@@ -89,23 +91,21 @@ export const getMusicUrlCache = (key: MusicUrlCacheKey & { now?: number }): Musi
   return { ...entry, lastUsedAt: now }
 }
 
-// 请求序号只在同一渲染会话内可比，不能沿用上一窗口或磁盘中的序号。
-const committed = new WeakMap<Database.Database, Map<string, { session: string, seq: number }>>()
+// 只保留当前渲染会话的序号。不可按 LRU 逐出单个键，否则迟到写入能覆盖已提交的地址。
+const committed = new WeakMap<Database.Database, { session: number, sequences: Map<string, number> }>()
 
-export const saveMusicUrlCache = (entry: MusicUrlCacheEntry, session = ''): boolean => {
+export const saveMusicUrlCache = (entry: MusicUrlCacheEntry, session = 0): boolean => {
   const db = getDB()
-  let sequences = committed.get(db)
-  if (!sequences) {
-    sequences = new Map()
-    committed.set(db, sequences)
+  let current = committed.get(db)
+  if (current && session < current.session) return false
+  if (current?.session !== session) {
+    current = { session, sequences: new Map() }
+    committed.set(db, current)
   }
   const key = JSON.stringify([entry.musicId, entry.source, entry.quality, entry.providerId, entry.providerRevision])
-  const saved = db.transaction(() => {
-    const previous = sequences.get(key)
-    if (previous?.session === session && entry.requestSeq <= previous.seq) return false
-    saveCacheStatement().run(entry)
-    return true
-  })()
-  if (saved) sequences.set(key, { session, seq: entry.requestSeq })
-  return saved
+  const previous = current.sequences.get(key)
+  if (previous != null && entry.requestSeq <= previous) return false
+  saveCacheStatement().run(entry)
+  current.sequences.set(key, entry.requestSeq)
+  return true
 }

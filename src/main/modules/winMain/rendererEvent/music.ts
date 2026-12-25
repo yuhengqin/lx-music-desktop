@@ -1,5 +1,6 @@
 import { type MusicUrlCacheEntry, type MusicUrlCacheKey, WIN_MAIN_RENDERER_EVENT_NAME } from '@common/ipcNames'
 import { mainHandle } from '@common/mainIpc'
+import { getWebContents } from '../main'
 
 
 export default () => {
@@ -53,12 +54,20 @@ export default () => {
 
 
   // =========================歌曲URL=========================
+  let urlSession = 0
+  let lastFrame = ''
   mainHandle<MusicUrlCacheKey, MusicUrlCacheEntry | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url_cache, async({ params }) => {
     return global.lx.worker.dbService.getMusicUrlCache(params)
   })
   mainHandle<MusicUrlCacheEntry, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url_cache, async({ event, params }) => {
-    // 主窗口重新创建或刷新后，渲染端请求序号从头开始，数据库连接可能仍被复用。
-    return global.lx.worker.dbService.saveMusicUrlCache(params, `${event.sender.id}:${event.processId}:${event.frameId}`)
+    // 只允许当前主窗口开启写入会话。刷新或重建后，渲染端的请求序号会从头开始。
+    if (!event.senderFrame || event.sender !== getWebContents() || event.senderFrame !== event.sender.mainFrame) return false
+    const frame = `${event.sender.id}:${event.processId}:${event.frameId}`
+    if (frame !== lastFrame) {
+      lastFrame = frame
+      urlSession++
+    }
+    return global.lx.worker.dbService.saveMusicUrlCache(params, urlSession)
   })
   mainHandle<string, string>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url, async({ params: id }) => {
     return (await global.lx.worker.dbService.getMusicUrl(id)) ?? ''

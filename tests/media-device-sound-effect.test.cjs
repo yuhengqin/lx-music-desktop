@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
 const { effectScope, reactive } = require('vue')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const key = 'player.mediaDeviceId'
@@ -38,12 +39,12 @@ function setup(t, supported = true) {
 
     state = 'running'
     currentTime = 1
-    destination = { channelCount: 2 }
+    destination = { channelCount: 2, maxChannelCount: 6 }
     createAnalyser = node
     createMediaElementSource = node
     createConvolver = node
     createDynamicsCompressor = node
-    createPanner = node
+    createPanner = () => ({ ...node(), positionX: {}, positionY: {}, positionZ: {} })
     createBiquadFilter = () => ({ ...node(), frequency: {}, Q: {}, gain: {} })
     createGain() {
       state.gain = {
@@ -57,16 +58,16 @@ function setup(t, supported = true) {
     }
   }
   if (!supported) AudioContext.prototype.setSinkId = undefined
-  global.window = { Audio, AudioContext, lx: {}, app_event: { on() {}, playerDeviceChanged() {} }, i18n: { t: key => key } }
+  global.window = { Audio, AudioContext, lx: {}, app_event: Object.assign(new EventEmitter(), { playerDeviceChanged() {} }), i18n: { t: key => key } }
   const load = id => {
     delete require.cache[require.resolve(id)]
     return require(id)
   }
   const player = state.player = load('@renderer/plugins/player')
   player.createAudio()
-  state.watch = async(id = 'usb', stop = true) => {
+  state.watch = async(id = 'usb', stop = true, effects) => {
     const scope = effectScope()
-    const appSetting = state.settings = reactive({ [key]: id, 'player.isMediaDeviceRemovedStopPlay': stop })
+    const appSetting = state.settings = reactive({ [key]: id, 'player.isMediaDeviceRemovedStopPlay': stop, ...effects })
     const stub = (name, exports) => { require.cache[require.resolve(name)] = { exports, loaded: true } }
     stub('@common/utils/vueTools', { ...require('vue'), onBeforeUnmount() {} })
     stub('@renderer/core/player/action', { pause() { state.pauses++; player.setPause() } })
@@ -84,6 +85,12 @@ function setup(t, supported = true) {
     }
     t.after(() => { scope.stop(); delete navigator.mediaDevices })
     scope.run(load('@renderer/core/useApp/usePlayer/useMediaDevice').default)
+    if (effects) {
+      stub('@renderer/store/player/state', { isPlay: { value: false } })
+      scope.run(load('@renderer/core/useApp/usePlayer/useMaxOutputChannelCount').default)
+      scope.run(load('@renderer/core/useApp/usePlayer/useSoundEffect').default)
+      t.after(() => player.stopPanner())
+    }
     await flush()
     state.saved.length = 0
   }
@@ -123,6 +130,99 @@ test('不支持上下文输出选择时，拒绝会泄漏到默认设备的初�
   await p.setMediaDeviceId('default')
   p.getAudioContext()
   await assert.rejects(p.setMediaDeviceId('bt'), /AudioContext.setSinkId is not supported/)
+})
+
+async function failLateCorrection(s, advanced = false) {
+  await s.watch('aux')
+  const sink = advanced ? s.player.getAudioContext() : s.audio
+  s.player.setPlay()
+  const late = Promise.withResolvers()
+  s.switch = id => id === 'bt' ? late.promise : undefined
+  s.settings[key] = 'bt'
+  await flush()
+  s.settings[key] = 'usb'
+  await flush()
+  assert.equal(sink.sinkId, 'usb')
+  s.switch = () => { throw new Error('USB disconnected') }
+  late.resolve()
+  await flush()
+  assert.equal(sink.sinkId, 'bt')
+  assert.equal(s.audio.paused, true)
+  assert.equal(s.pauses, 1)
+  assert.deepEqual(s.alerts, ['media_device__output_failed'])
+  assert.deepEqual(s.saved, ['usb'])
+  assert.equal(s.settings[key], 'usb')
+  assert.equal(s.player.getOutputDeviceId(), 'usb')
+  return sink
+}
+
+for (const advanced of [false, true]) {
+  test((advanced ? '音效链' : '媒体元素') + '蓝牙迟到后无法纠正到 USB，立即暂停提示，重试需确认输出并尊重暂停', async t => {
+    const s = setup(t)
+    const sink = await failLateCorrection(s, advanced)
+    const retry = Promise.withResolvers()
+    s.switch = () => retry.promise
+    s.player.setPlay()
+    assert.equal(s.audio.paused, true)
+    if (advanced) s.player.setPause(true)
+    retry.resolve()
+    await flush()
+    assert.equal(sink.sinkId, 'usb')
+    assert.equal(s.audio.paused, advanced)
+  })
+}
+
+test('纠正失败后同名设备重新接入也会重试，成功后可继续播放', async t => {
+  const s = setup(t)
+  await failLateCorrection(s)
+  s.switch = null
+  s.change()
+  await flush()
+  assert.equal(s.audio.sinkId, 'usb')
+  s.player.setPlay()
+  assert.equal(s.audio.paused, false)
+})
+
+test('旧环境启动时先保留 USB，切换到默认设备成功后恢复暂缓的音效', async t => {
+  const s = setup(t, false)
+  const p = s.player
+  const effects = {
+    ...Object.fromEntries(p.freqs.map(freq => ['player.soundEffect.biquadFilter.hz' + freq, 0])),
+    'player.soundEffect.biquadFilter.hz31': 3,
+    'player.soundEffect.panner.enable': true,
+    'player.soundEffect.panner.soundR': 5,
+    'player.soundEffect.panner.speed': 5,
+    'player.soundEffect.pitchShifter.playbackRate': 1.5,
+    'player.soundEffect.convolution.fileName': 'bright-hall.wav',
+    'player.isMaxOutputChannelCount': true,
+  }
+  await s.watch('usb', true, effects)
+  await p.setResource('song', 1)
+  window.app_event.emit('play')
+  assert.equal(s.audio.sinkId, 'usb')
+  assert.equal(s.audio.src, 'song')
+  assert.equal(p.getAnalyser(), null)
+  assert.equal(p.isPannerRunning(), false)
+  assert.equal(s.contexts, 0)
+  assert.equal(s.settings[key], 'usb')
+  for (const [key, value] of Object.entries(effects)) assert.equal(s.settings[key], value)
+  s.settings['player.soundEffect.biquadFilter.hz31'] = 5
+  s.settings['player.soundEffect.convolution.mainGain'] = 15
+  s.settings['player.soundEffect.convolution.fileName'] = ''
+  s.settings['player.soundEffect.pitchShifter.playbackRate'] = 1
+  const pending = Promise.withResolvers()
+  s.switch = id => id === 'default' ? pending.promise : undefined
+  s.settings[key] = 'default'
+  await flush()
+  assert.equal(s.contexts, 0)
+  pending.resolve()
+  await flush()
+  assert.equal(s.audio.sinkId, 'default')
+  assert.equal(s.contexts, 1)
+  assert.equal(p.getAudioContext().destination.channelCount, 6)
+  assert.equal(p.getBiquadFilter().get('hz31').gain.value, 5)
+  assert.equal(p.isPannerRunning(), true)
+  assert.deepEqual(s.alerts, [])
 })
 
 test('手动选择失败恢复有效设备，不保存默认设备，原设备不可用则暂停', async t => {

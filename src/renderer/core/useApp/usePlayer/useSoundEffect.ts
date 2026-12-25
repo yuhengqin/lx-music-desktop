@@ -1,5 +1,6 @@
 import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import {
+  canUseAdvancedAudio,
   freqs,
   getAudioContext,
   getBiquadFilter,
@@ -55,7 +56,7 @@ const loadBuffer = async(name: string) => new Promise<AudioBuffer>((resolve, rej
 export default () => {
   let isPlaying = isPlay.value
   const syncPanner = (playing: boolean) => {
-    if (playing && appSetting['player.soundEffect.panner.enable']) startPanner()
+    if (playing && canUseAdvancedAudio() && appSetting['player.soundEffect.panner.enable']) startPanner()
     else stopPanner()
   }
   const handlePlay = () => {
@@ -82,23 +83,7 @@ export default () => {
     stopPanner()
   })
 
-  if (freqs.some(v => appSetting[`player.soundEffect.biquadFilter.hz${v}`] != 0)) {
-    const bfs = getBiquadFilter()
-    for (const item of freqs) {
-      bfs.get(`hz${item}`)!.gain.value = appSetting[`player.soundEffect.biquadFilter.hz${item}`]
-    }
-  }
-  if (appSetting['player.soundEffect.convolution.fileName']) {
-    void loadBuffer(appSetting['player.soundEffect.convolution.fileName']).then((buffer) => {
-      setConvolver(buffer, appSetting['player.soundEffect.convolution.mainGain'] / 10, appSetting['player.soundEffect.convolution.sendGain'] / 10)
-    })
-  }
-  if (appSetting['player.soundEffect.pitchShifter.playbackRate'] != 1) {
-    setPitchShifter(appSetting['player.soundEffect.pitchShifter.playbackRate'])
-  }
-
-
-  watch(() => appSetting['player.soundEffect.panner.enable'], () => {
+  watch(() => canUseAdvancedAudio() && appSetting['player.soundEffect.panner.enable'], () => {
     syncPanner(isPlaying)
   })
   watch(() => appSetting['player.soundEffect.panner.soundR'], (soundR) => {
@@ -107,67 +92,32 @@ export default () => {
   watch(() => appSetting['player.soundEffect.panner.speed'], (speed) => {
     setPannerSpeed(2 * (speed / 10))
   })
-  watch(() => appSetting['player.soundEffect.convolution.fileName'], (fileName) => {
-    setTimeout(() => {
-      if (fileName) {
-        void loadBuffer(fileName).then((buffer) => {
-          setConvolver(buffer, appSetting['player.soundEffect.convolution.mainGain'] / 10, appSetting['player.soundEffect.convolution.sendGain'] / 10)
-        })
-      } else {
-        setConvolver(null, 0, 0)
-      }
-    })
-  })
+  watch(() => canUseAdvancedAudio() ? appSetting['player.soundEffect.convolution.fileName'] : '', (fileName, previous) => {
+    if (!fileName) {
+      if (previous && canUseAdvancedAudio()) setConvolver(null, 0, 0)
+      return
+    }
+    // 增益可能与文件名同时更新，先准备好节点，再异步解码。
+    getAudioContext()
+    void loadBuffer(fileName).then((buffer) => {
+      if (fileName !== appSetting['player.soundEffect.convolution.fileName']) return
+      setConvolver(buffer, appSetting['player.soundEffect.convolution.mainGain'] / 10, appSetting['player.soundEffect.convolution.sendGain'] / 10)
+    }).catch((error: unknown) => { console.error('Failed to load convolution', error) })
+  }, { immediate: true })
   watch(() => appSetting['player.soundEffect.convolution.mainGain'], (mainGain) => {
-    if (!appSetting['player.soundEffect.convolution.fileName']) return
+    if (!canUseAdvancedAudio() || !appSetting['player.soundEffect.convolution.fileName']) return
     setConvolverMainGain(mainGain / 10)
   })
   watch(() => appSetting['player.soundEffect.convolution.sendGain'], (sendGain) => {
-    if (!appSetting['player.soundEffect.convolution.fileName']) return
+    if (!canUseAdvancedAudio() || !appSetting['player.soundEffect.convolution.fileName']) return
     setConvolverSendGain(sendGain / 10)
   })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz31'], (hz31) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz31')!.gain.value = hz31
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz62'], (hz62) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz62')!.gain.value = hz62
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz125'], (hz125) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz125')!.gain.value = hz125
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz250'], (hz250) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz250')!.gain.value = hz250
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz500'], (hz500) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz500')!.gain.value = hz500
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz1000'], (hz1000) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz1000')!.gain.value = hz1000
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz2000'], (hz2000) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz2000')!.gain.value = hz2000
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz4000'], (hz4000) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz4000')!.gain.value = hz4000
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz8000'], (hz8000) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz8000')!.gain.value = hz8000
-  })
-  watch(() => appSetting['player.soundEffect.biquadFilter.hz16000'], (hz16000) => {
-    const bfs = getBiquadFilter()
-    bfs.get('hz16000')!.gain.value = hz16000
-  })
-
-  watch(() => appSetting['player.soundEffect.pitchShifter.playbackRate'], (playbackRate) => {
-    setPitchShifter(playbackRate)
-  })
+  for (const freq of freqs) {
+    watch(() => canUseAdvancedAudio() ? appSetting[`player.soundEffect.biquadFilter.hz${freq}`] : 0, (gain, previous) => {
+      if (gain || previous) getBiquadFilter().get(`hz${freq}`)!.gain.value = gain
+    }, { immediate: true })
+  }
+  watch(() => canUseAdvancedAudio() ? appSetting['player.soundEffect.pitchShifter.playbackRate'] : 1, (rate, previous) => {
+    if (rate !== 1 || (previous != null && previous !== 1)) setPitchShifter(rate)
+  }, { immediate: true })
 }

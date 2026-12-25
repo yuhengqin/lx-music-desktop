@@ -145,6 +145,28 @@ test('旧地址不参与命中，统计和清理覆盖两张表', () => {
   assert.equal(urls.getMusicUrlCache(key('track')), null)
 })
 
+test('清理地址后释放旧序号，清理事务回滚则继续拒绝旧写', () => {
+  const save = (seq, url) => urls.saveMusicUrlCache(entry(seq, url), 1)
+  assert.equal(save(99, 'old'), true)
+  const db = getDB()
+  db.exec(`CREATE TRIGGER fail_clear BEFORE DELETE ON music_url_cache BEGIN SELECT RAISE(ABORT, 'failed'); END`)
+  assert.throws(urls.musicUrlClear, /failed/)
+  assert.equal(save(2, 'late'), false)
+  db.exec('DROP TRIGGER fail_clear')
+  urls.musicUrlClear()
+  assert.equal(save(2, 'fresh'), true)
+  assert.equal(save(1, 'late'), false)
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'fresh')
+})
+
+test('新窗口按自己的序号写入，旧窗口迟到不能切回先前会话', () => {
+  assert.equal(urls.saveMusicUrlCache(entry(100, 'old'), 1), true)
+  assert.equal(urls.saveMusicUrlCache(entry(2, 'fresh'), 2), true)
+  assert.equal(urls.saveMusicUrlCache(entry(101, 'late'), 1), false)
+  assert.equal(urls.saveMusicUrlCache(entry(1, 'older'), 2), false)
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'fresh')
+})
+
 test('重开磁盘库后允许新会话从序号 1 写入，命中更新使用时间', async() => {
   assert.equal(urls.saveMusicUrlCache(entry(99, 'old')), true)
   init(dir)

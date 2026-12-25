@@ -21,7 +21,7 @@
 | BK | 无 | 进行中 | 备份 09 导出必须等到写盘成功，失败可见、保留原文件。10 无效备份或坏条目不可部分覆盖，旧格式仍可读，分文件导出避免同名覆盖及 CSV 错行。入口 SettingBackup、useShare、common/utils/nodejs、renderer/worker/main/list。 |
 | PL | 无 | 已验收 | 普通播放 11 延迟临时列表写入回复超过 100ms，指定曲不被自动下一首抢走。12 暂停 B 删 A 后重启仍为 B，兼容旧进度。13 取源中切换自定义源恢复或明确失败。21 临时歌单随机模式不继承另一列表历史。38 冷启播放歌单未加载完时暂停协议有效。入口 core/player、useApp/usePlayer、useDataInit、useDeeplink 和 store/player。 |
 | HM | PL | 进行中 | 心动模式 18 迟到歌单不退出新会话。19 历史 A B C，快速两次上一首到 A，保留新候选失败回退。20 登录过期停补，扫码过程中不取消轮询。入口 heartMode、heartQueue 及账户。 |
-| AU | 无 | 进行中 | 音频与缓存 17 蓝牙迟到后纠正 USB 失败需暂停提示，保留用户目标。23 无 AudioContext.setSinkId 环境恢复自选输出与音效组合，启动继续且不误外放。36 URL 写入序号随会话或缓存释放且旧写不能覆盖新写。入口 plugins/player、useMediaDevice、音效、dbService/modules/music_url。 |
+| AU | 无 | 已验收 | 音频与缓存 17 蓝牙迟到后纠正 USB 失败需暂停提示，保留用户目标。23 无 AudioContext.setSinkId 环境恢复自选输出与音效组合，启动继续且不误外放。36 URL 写入序号随会话或缓存释放且旧写不能覆盖新写。入口 plugins/player、useMediaDevice、音效、dbService/modules/music_url。 |
 | SE | 无 | 已验收 | 搜索 24 酷我、QQ 声称有结果却缺列表时失败且不缓存，合法空页保留。25 502/503/504 在统一预算内重试，尊重 Retry-After 和取消。C 慢源合组换代表后右键红心不可写旧目标。入口 musicSearch、platformCache、SongTable。 |
 | ON | 无 | 进行中 | 在线内容 26 评论翻页及切歌隔离迟到成功/失败与游标。27 刷新中换平台目录失败不写回旧榜。28 QQ 刷新重新取期次。A QQ 歌单及排行截断响应不作为完整快照。B 酷狗分享 91、181 首固定分页，修复元数据缓存键混用与强刷。入口 MusicComment、Leaderboard、musicSdk 的歌单榜单及评论适配器。 |
 | LY | 无 | 进行中 | 歌词 30 禁用时改锁再启用可解锁。31 简繁转换保留原始歌词偏移。32 同路径替换文件或解析失败后可重新读取封面/歌词。37 鼠标离开、窗口关闭终止轮询。D 全屏时启用遵循自动隐藏。入口 winLyric、renderer/core/music/utils、renderer/utils/music。 |
@@ -55,3 +55,5 @@
 - [LS] 04、05、14–16、35 已修复移动、原子换源、迟到排序、菜单/弹窗和本地导入。独立会话 88 项、类型、ESLint、隔离构建及 Electron 歌单交互通过。 主仓串行复测 tests/list-operations.test.cjs tests/p2-list-lru-cache.test.cjs tests/heart-mode/list-playback.test.cjs tests/source-list-sync-db.test.cjs 共 55 项通过。
 
 - [PL] 11–13、21、38 已修复点播交接、续播 ID、取源取消、随机历史和启动暂停。独立会话通过 234 项、渲染端 tsc 和改动 ESLint。 主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/list-playback.test.cjs tests/heart-mode/playback.test.cjs 共 130 项通过。
+
+- [AU] 17、23、36 已修复输出纠正、旧环境音效及 URL 缓存序号释放。独立会话 175 项、类型和改动 ESLint 通过。仅用模拟设备与临时 SQLite。 主仓串行复测 tests/media-device-sound-effect.test.cjs tests/music-url-cache.test.cjs tests/user-api-lifecycle.test.cjs tests/heart-mode/audio.test.cjs 共 39 项通过。

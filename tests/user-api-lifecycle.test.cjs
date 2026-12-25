@@ -16,8 +16,8 @@ const ipcMain = new EventEmitter()
 const ipcRenderer = new EventEmitter()
 const handles = new Map()
 ipcMain.handle = (name, handler) => handles.set(name, handler)
-let windowId = 0
-ipcRenderer.invoke = (name, params) => handles.get(name)({ sender: { id: windowId } }, params)
+let sender = { id: 0, mainFrame: {} }
+ipcRenderer.invoke = (name, params) => handles.get(name)({ sender, senderFrame: sender.mainFrame }, params)
 ipcRenderer.send = (name, params) => ipcMain.emit(name, {}, params)
 stub('electron', { ipcMain, ipcRenderer })
 const id = 'user_api_test'
@@ -32,7 +32,7 @@ stub('@main/modules/userApi/main', {
   closeWindow: async() => {},
   sendEvent: (name, params) => sent.push({ name, params }),
 })
-stub('@main/modules/winMain/main', { sendEvent: (name, params) => ipcRenderer.emit(name, {}, params) })
+stub('@main/modules/winMain/main', { getWebContents: () => sender, sendEvent: (name, params) => ipcRenderer.emit(name, {}, params) })
 stub('@main/modules/winMain', { sendStatusChange: status => userEvents.sendStatusChange(status) })
 const main = require('@main/modules/userApi/rendererEvent/rendererEvent')
 const sourceManager = require('@main/modules/userApi')
@@ -61,7 +61,7 @@ const load = async() => {
 }
 let scope
 const restart = async() => {
-  windowId++
+  sender = { id: sender.id + 1, mainFrame: {} }
   scope?.stop()
   ipcRenderer.removeAllListeners()
   for (const name of ['@renderer/core/music/urlCache', '@renderer/core/useApp/useInitUserApi']) delete require.cache[require.resolve(name)]
@@ -144,10 +144,16 @@ test('主进程已发出响应但渲染端尚未消费时切源，拒绝旧地�
 
 test('只重开主窗口时，首次刷新可覆盖上一窗口的高序号地址', async() => {
   let cache = await restart()
+  const oldSender = sender
   const entry = { musicInfo: song, quality: '128k', url: 'old', isFromCache: false }
   for (let i = 0; i < 3; i++) await cache.createUrlRequest(true).finish(entry)
   cache = await restart()
   await cache.createUrlRequest(true).finish({ ...entry, url: 'fresh' })
+  const save = handles.get('winMain_save_music_url_cache')
+  const late = { ...cache.getCurrentUrlProvider(), musicId: song.id, source: song.source, quality: '128k', url: 'late', requestSeq: 99, resolvedAt: 1, expiresAt: null, lastUsedAt: 1 }
+  assert.equal(await save({ sender: oldSender, senderFrame: oldSender.mainFrame }, late), false)
+  assert.equal(await save({ sender, senderFrame: {} }, late), false)
+  assert.equal(dbService.getMusicUrlCache(late).url, 'fresh')
   assert.equal(await cache.createUrlRequest(false).read(song, '128k'), 'fresh')
   assert.equal(dbService.musicUrlCount(), 1)
 })

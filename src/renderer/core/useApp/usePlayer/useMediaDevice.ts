@@ -1,7 +1,7 @@
 import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import { pause } from '@renderer/core/player/action'
 import { dialog } from '@renderer/plugins/Dialog'
-import { getActiveMediaDeviceId, initMediaDevice, setMediaDeviceId, setPause } from '@renderer/plugins/player'
+import { getActiveMediaDeviceId, initMediaDevice, needsOutputRepair, setMediaDeviceId, setPause } from '@renderer/plugins/player'
 import { appSetting, saveMediaDeviceId } from '@renderer/store/setting'
 
 let isShowingTipAlert = false
@@ -80,7 +80,7 @@ export default () => {
         }
       }
       if (!device) throw new Error('Audio output device unavailable')
-      if (!manual && device.deviceId === prevDeviceId && device.label === prevDeviceLabel) return
+      if (!manual && device.deviceId === prevDeviceId && device.label === prevDeviceLabel && !needsOutputRepair()) return
       await setMediaDeviceId(device.deviceId)
       saveSelection(request, device)
     } catch (err) {
