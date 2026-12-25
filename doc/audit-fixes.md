@@ -28,6 +28,8 @@
 | LC | 无 | 已验收 | 生命周期 22 渲染定时已发 A，主进程等待 rename 时切 B，退出应保存 B。40 Electron 退出握手拒绝 false、超时、窗口销毁。F 冷启重复激活合并初始化，旧窗口回调不清空新窗口。入口 main/app、main/index、winMain/main、player/playProgress 和 tests/heart-mode/electron。 |
 | CT | 无 | 进行中 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
 | CI | 无 | 进行中 | 39 typecheck 覆盖 Vue 单文件组件脚本及模板，加入错误验证。G 打包 SQLite 按目标平台架构选择，核对 Linux 构建 Windows 情形和缺失产物报错。入口 package、tsconfig、build-config。 |
+| DX | DL、DR | 待办 | 下载交叉复核。首次请求时目标不存在，失败重试前出现同名文件，关闭跳过同名也不能覆盖新文件。暂停时换掉普通 .part，继续与移除前核验已保存的文件身份，保留外来文件。 |
+| PX | PL、HM、AU、LC | 待办 | 播放交叉复核。账号等待时暂停或新点播不得被心动恢复覆盖；A 取址取消重试不使正在交接的 B 失效；临时队列提交后应答前暂停，不应让后续播放和重启错误切换到未起播的队列。先复现核对。 |
 | QA | 全部 | 待办 | 集成回归，单独复测耗时断言。检查遗漏、新旧协议与文档、提交及工作区。 |
 
 ## 执行记录
@@ -36,7 +38,7 @@
 
 ### 并行接续
 
-以下为同一起点的独立本地会话，工作树目录在 `~/.codex/worktrees/<目录>/lx-music-desktop`。主仓处理 DS、BK、CT 及 QA。每个会话按表内依赖独立验证、提交，总表在主仓接入时更新。
+以下为同一起点的独立本地会话，工作树目录在 `~/.codex/worktrees/<目录>/lx-music-desktop`。主仓处理 DS、BK、交叉复核及 QA。每个会话按表内依赖独立验证、提交，总表在主仓接入时更新。
 
 | 分工 | 目录 | 会话 |
 |---|---|---|
@@ -47,6 +49,9 @@
 | AU LY | 507c | 01a2af99-ad8f-7a11-8fef-f42e7cd2822d |
 | CI | 6800 | 01a2af99-ae2d-7393-a014-0026807d0f8a |
 | LC | f4e1 | 01a2af99-ada5-7db3-a606-94c92f4cf2e5 |
+| CT | 91ea | 01a2afa4-33e4-7fa0-ac7d-ef63b706ba72 |
+
+### 批次验证记录
 
 - [DS] 06、08 已落库条件校验、可重试冲突响应、三端广播和同步失败传播。两类快照索引串行原子替换，失败不推进共同基线。dislike-reconnect 和 source-list 两组测试合计 40 项、主进程 tsc、改动 ESLint、隔离构建与 source-list-device-sync.electron.cjs 17 个场景通过。旧端不支持条件写入时仅在调用前复核版本，无法消除旧端接收至落库间的并发窗口。
 
