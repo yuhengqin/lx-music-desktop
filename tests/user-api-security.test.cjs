@@ -215,3 +215,28 @@ test('仅 Linux 自动禁用 GPU 沙盒', () => {
   assert.match(source, /if \(process\.platform == 'linux'\) app\.commandLine\.appendSwitch\('disable-gpu-sandbox'\)/)
   assert.equal(source.match(/disable-gpu-sandbox/g).length, 1)
 })
+
+test('取消指定取源时中止该请求的 HTTP，保留并发请求并丢弃迟到响应', async() => {
+  const requests = []
+  const { lx, ipc, messages } = loadApi((method, url, data, options, done) => {
+    const req = { done, aborted: false, abort() { this.aborted = true } }
+    requests.push(req)
+    return req
+  })
+  await lx.on(lx.EVENT_NAMES.request, async() => {
+    await Promise.resolve()
+    return new Promise((resolve, reject) => {
+      lx.request(publicUrl, {}, (err, resp, body) => err ? reject(err) : resolve(body))
+    })
+  })
+  await lx.send(lx.EVENT_NAMES.inited, { sources: {} })
+  for (const requestKey of ['a', 'b']) {
+    ipc.emit(names.request, {}, { requestKey, data: { action: 'musicUrl', source: 'kw', info: { type: '128k' } } })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  ipc.emit(names.cancelRequest, {}, 'a')
+  assert.deepEqual(requests.map(r => r.aborted), [true, false])
+  for (const req of requests) req.done(null, { raw: Buffer.from(publicUrl) })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(messages.filter(m => m.name === names.response).map(m => m.data.requestKey), ['b'])
+})

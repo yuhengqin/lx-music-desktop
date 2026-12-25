@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { needleRequest } from '@common/utils/needleRequest'
 import { MAX_RESPONSE_BYTES, validateUserApiUrl, normalizeRequestTimeout, isValidUpdateAlertUrl, createResponseSizeGuard } from './requestGuard'
 import zlib from 'zlib'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createCipheriv, publicEncrypt, constants, randomBytes, createHash } from 'crypto'
 import USER_API_RENDERER_EVENT_NAME from '../rendererEvent/name'
 import { httpOverHttp, httpsOverHttp } from 'tunnel'
@@ -66,48 +67,53 @@ const verifyLyricInfo = (info) => {
   }
 }
 
-const handleRequest = (context, { requestKey, data }) => {
-  // console.log(data)
+// 取源处理器可以并发、跨 await 调用 lx.request，只中止属于本次处理器的请求。
+const requestContext = new AsyncLocalStorage()
+const pendingRequests = new Map()
+const handleRequest = async(context, { requestKey, data }) => {
   if (!events.request) return sendMessage(USER_API_RENDERER_EVENT_NAME.response, { requestKey }, false, 'Request event is not defined')
+  const controller = new AbortController()
+  pendingRequests.set(requestKey, controller)
   try {
-    events.request.call(context, { source: data.source, action: data.action, info: data.info }).then(response => {
-      let sendData = {
-        requestKey,
-      }
-      switch (data.action) {
-        case 'musicUrl':
-          if (typeof response != 'string' || response.length > 2048 || !validateUserApiUrl(response).ok) throw new Error('Invalid response URL')
-          sendData.result = {
-            source: data.source,
-            action: data.action,
-            data: {
-              type: data.info.type,
-              url: response,
-            },
-          }
-          break
-        case 'lyric':
-          sendData.result = {
-            source: data.source,
-            action: data.action,
-            data: verifyLyricInfo(response),
-          }
-          break
-        case 'pic':
-          if (typeof response != 'string' || response.length > 2048 || !validateUserApiUrl(response).ok) throw new Error('Invalid response URL')
-          sendData.result = {
-            source: data.source,
-            action: data.action,
-            data: response,
-          }
-          break
-      }
-      sendMessage(USER_API_RENDERER_EVENT_NAME.response, sendData, true)
-    }).catch(err => {
-      sendMessage(USER_API_RENDERER_EVENT_NAME.response, { requestKey }, false, err.message)
-    })
+    const response = await requestContext.run(controller.signal, () =>
+      events.request.call(context, { source: data.source, action: data.action, info: data.info }))
+    if (controller.signal.aborted) return
+    let sendData = {
+      requestKey,
+    }
+    switch (data.action) {
+      case 'musicUrl':
+        if (typeof response != 'string' || response.length > 2048 || !validateUserApiUrl(response).ok) throw new Error('Invalid response URL')
+        sendData.result = {
+          source: data.source,
+          action: data.action,
+          data: {
+            type: data.info.type,
+            url: response,
+          },
+        }
+        break
+      case 'lyric':
+        sendData.result = {
+          source: data.source,
+          action: data.action,
+          data: verifyLyricInfo(response),
+        }
+        break
+      case 'pic':
+        if (typeof response != 'string' || response.length > 2048 || !validateUserApiUrl(response).ok) throw new Error('Invalid response URL')
+        sendData.result = {
+          source: data.source,
+          action: data.action,
+          data: response,
+        }
+        break
+    }
+    sendMessage(USER_API_RENDERER_EVENT_NAME.response, sendData, true)
   } catch (err) {
-    sendMessage(USER_API_RENDERER_EVENT_NAME.response, { requestKey }, false, err.message)
+    if (!controller.signal.aborted) sendMessage(USER_API_RENDERER_EVENT_NAME.response, { requestKey }, false, err.message)
+  } finally {
+    pendingRequests.delete(requestKey)
   }
 }
 
@@ -165,6 +171,11 @@ const handleInit = (context, info) => {
   ipcRenderer.on(USER_API_RENDERER_EVENT_NAME.request, (event, data) => {
     handleRequest(context, data)
   })
+  ipcRenderer.on(USER_API_RENDERER_EVENT_NAME.cancelRequest, (event, key) => {
+    const controller = pendingRequests.get(key)
+    pendingRequests.delete(key)
+    controller?.abort()
+  })
 }
 
 const handleShowUpdateAlert = (data, resolve, reject) => {
@@ -193,15 +204,27 @@ const initEnv = (userApi) => {
   contextBridge.exposeInMainWorld('lx', {
     EVENT_NAMES,
     request(url, options, callback) {
+      const signal = requestContext.getStore()
       let settled = false
+      let request
+      const cancel = () => {
+        if (settled) return
+        failOnce(new Error('Cancel request'))
+        if (request && !request.aborted && !request.destroyed) request.abort()
+      }
       const failOnce = (err) => {
         if (settled) return
         settled = true
+        signal?.removeEventListener('abort', cancel)
         try {
           callback.call(this, err, null, null)
         } catch (cbErr) {
           onError(cbErr.message)
         }
+      }
+      if (signal?.aborted) {
+        queueMicrotask(cancel)
+        return () => {}
       }
       const check = validateUserApiUrl(url)
       if (!check.ok) {
@@ -222,11 +245,12 @@ const initEnv = (userApi) => {
       if (!body && (form || formData)) requestOptions.json = false
 
       const sizeGuard = createResponseSizeGuard(MAX_RESPONSE_BYTES)
-      let request = needleRequest(method, check.url.href, data, requestOptions, (err, resp) => {
+      request = needleRequest(method, check.url.href, data, requestOptions, (err, resp) => {
         if (settled) return
         if (err) return failOnce(err)
         if (resp?.raw?.length > MAX_RESPONSE_BYTES) return failOnce(new Error('Response body size exceeded limit'))
         settled = true
+        signal?.removeEventListener('abort', cancel)
         try {
           const text = resp.raw.toString()
           let result
@@ -249,6 +273,7 @@ const initEnv = (userApi) => {
         }
       })
 
+      if (!settled) signal?.addEventListener('abort', cancel, { once: true })
       if (request && typeof request.on == 'function') {
         const req = request
         const stopOversizedResponse = (error) => {
@@ -270,6 +295,7 @@ const initEnv = (userApi) => {
       }
 
       return () => {
+        signal?.removeEventListener('abort', cancel)
         if (request && !request.aborted && !request.destroyed) request.abort()
         request = null
       }

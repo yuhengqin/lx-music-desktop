@@ -89,10 +89,10 @@ export const getMusicUrlCache = (key: MusicUrlCacheKey & { now?: number }): Musi
   return { ...entry, lastUsedAt: now }
 }
 
-// 请求序号只在本次连接内可比，重启后不能沿用磁盘中的序号。
-const committed = new WeakMap<Database.Database, Map<string, number>>()
+// 请求序号只在同一渲染会话内可比，不能沿用上一窗口或磁盘中的序号。
+const committed = new WeakMap<Database.Database, Map<string, { session: string, seq: number }>>()
 
-export const saveMusicUrlCache = (entry: MusicUrlCacheEntry): boolean => {
+export const saveMusicUrlCache = (entry: MusicUrlCacheEntry, session = ''): boolean => {
   const db = getDB()
   let sequences = committed.get(db)
   if (!sequences) {
@@ -102,10 +102,10 @@ export const saveMusicUrlCache = (entry: MusicUrlCacheEntry): boolean => {
   const key = JSON.stringify([entry.musicId, entry.source, entry.quality, entry.providerId, entry.providerRevision])
   const saved = db.transaction(() => {
     const previous = sequences.get(key)
-    if (previous != null && entry.requestSeq <= previous) return false
+    if (previous?.session === session && entry.requestSeq <= previous.seq) return false
     saveCacheStatement().run(entry)
     return true
   })()
-  if (saved) sequences.set(key, entry.requestSeq)
+  if (saved) sequences.set(key, { session, seq: entry.requestSeq })
   return saved
 }

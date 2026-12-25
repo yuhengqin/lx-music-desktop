@@ -1,6 +1,7 @@
 import { onBeforeUnmount, watch } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
 import { onUserApiStatus, getUserApiList, sendUserApiRequest as sendUserApiRequestRemote, userApiRequestCancel, onShowUserApiUpdateAlert } from '@renderer/utils/ipc'
+import { requestMsg } from '@renderer/utils/message'
 import { openUrl } from '@common/utils/electron'
 import { qualityList, userApi } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
@@ -8,16 +9,27 @@ import { dialog } from '@renderer/plugins/Dialog'
 import { bumpProviderRevision } from '@renderer/core/music/urlCache'
 import { setUserApi } from '@renderer/core/apiSource'
 
-const sendUserApiRequest: typeof sendUserApiRequestRemote = async(data) => {
-  let stop: () => void
-  return new Promise<void>((resolve, reject) => {
-    stop = watch(() => appSetting['common.apiSource'], () => {
-      reject(new Error('source changed'))
-    })
-    void sendUserApiRequestRemote(data).then(resolve).catch(reject)
+const requestSource = (source: string, action: LX.UserApi.UserApiSourceInfoActions, musicInfo: LX.Music.MusicInfo, type: LX.Quality | 'music') => {
+  const requestKey = crypto.randomUUID()
+  const cancelled = Promise.withResolvers<never>()
+  let active = true
+  const cancelHttp = () => {
+    if (!active) return
+    active = false
+    cancelled.reject(new Error(requestMsg.cancelRequest))
+    userApiRequestCancel(requestKey)
+  }
+  const stop = watch(() => appSetting['common.apiSource'], cancelHttp, { flush: 'sync' })
+  const remote = sendUserApiRequestRemote({ requestKey, data: { source, action, info: { type, musicInfo } } })
+  // 主进程发回结果后仍可能切源，这时取消 IPC 已无法撤回旧响应。
+  const promise = Promise.race([remote, cancelled.promise]).then(({ data }) => {
+    if (!active) throw new Error(requestMsg.cancelRequest)
+    return action === 'musicUrl' ? { type, url: data.url, expiresAt: data.expiresAt } : data
   }).finally(() => {
+    active = false
     stop()
   })
+  return { cancelHttp, canceleFn: cancelHttp, promise }
 }
 
 export default () => {
@@ -31,7 +43,7 @@ export default () => {
     userApi.message = message
 
     if (!apiInfo || apiInfo.id !== appSetting['common.apiSource']) return
-    bumpProviderRevision(apiInfo.id)
+    bumpProviderRevision(apiInfo.id, status ? apiInfo.scriptRevision : undefined)
     if (status) {
       if (apiInfo.sources) {
         let apis: any = {}
@@ -42,90 +54,13 @@ export default () => {
           for (const action of actions) {
             switch (action) {
               case 'musicUrl':
-                apis[source].getMusicUrl = (songInfo: LX.Music.MusicInfo, type: LX.Quality) => {
-                  const requestKey = `request__${Math.random().toString().substring(2)}`
-                  return {
-                    canceleFn() {
-                      userApiRequestCancel(requestKey)
-                    },
-                    promise: sendUserApiRequest({
-                      requestKey,
-                      data: {
-                        source,
-                        action: 'musicUrl',
-                        info: {
-                          type,
-                          musicInfo: songInfo,
-                        },
-                      },
-                      // eslint-disable-next-line @typescript-eslint/promise-function-async
-                    }).then(res => {
-                      // console.log(res)
-                      return { type, url: res.data.url, expiresAt: res.data.expiresAt }
-                    }).catch(async err => {
-                      console.log(err.message)
-                      return Promise.reject(err)
-                    }),
-                  }
-                }
+                apis[source].getMusicUrl = (song: LX.Music.MusicInfo, quality: LX.Quality) => requestSource(source, action, song, quality)
                 break
               case 'lyric':
-                apis[source].getLyric = (songInfo: LX.Music.MusicInfo) => {
-                  const requestKey = `request__${Math.random().toString().substring(2)}`
-                  return {
-                    canceleFn() {
-                      userApiRequestCancel(requestKey)
-                    },
-                    promise: sendUserApiRequest({
-                      requestKey,
-                      data: {
-                        source,
-                        action: 'lyric',
-                        info: {
-                          type,
-                          musicInfo: songInfo,
-                        },
-                      },
-                      // eslint-disable-next-line @typescript-eslint/promise-function-async
-                    }).then(res => {
-                      // console.log(res)
-                      return res.data
-                    }).catch(async err => {
-                      console.log(err.message)
-                      return Promise.reject(err)
-                    }),
-                  }
-                }
+                apis[source].getLyric = (song: LX.Music.MusicInfo) => requestSource(source, action, song, type)
                 break
               case 'pic':
-                apis[source].getPic = (songInfo: LX.Music.MusicInfo) => {
-                  const requestKey = `request__${Math.random().toString().substring(2)}`
-                  return {
-                    canceleFn() {
-                      userApiRequestCancel(requestKey)
-                    },
-                    promise: sendUserApiRequest({
-                      requestKey,
-                      data: {
-                        source,
-                        action: 'pic',
-                        info: {
-                          type,
-                          musicInfo: songInfo,
-                        },
-                      },
-                      // eslint-disable-next-line @typescript-eslint/promise-function-async
-                    }).then(res => {
-                      // console.log(res)
-                      return res.data
-                    }).catch(async err => {
-                      console.log(err.message)
-                      return Promise.reject(err)
-                    }),
-                  }
-                }
-                break
-              default:
+                apis[source].getPic = (song: LX.Music.MusicInfo) => requestSource(source, action, song, type)
                 break
             }
           }

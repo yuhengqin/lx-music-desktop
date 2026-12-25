@@ -2,7 +2,8 @@ import { mainOn } from '@common/mainIpc'
 
 import USER_API_RENDERER_EVENT_NAME from './name'
 import { createWindow, getProxy, openDevTools, sendEvent } from '../main'
-import { getUserApis } from '../utils'
+import { createHash } from 'node:crypto'
+import { getScript, getUserApis } from '../utils'
 import { sendShowUpdateAlert, sendStatusChange } from '@main/modules/winMain'
 
 let userApi: LX.UserApi.UserApiInfo
@@ -89,7 +90,7 @@ export const clearRequestTimeout = (requestKey: string) => {
   }
 }
 
-export const loadApi = async(apiId: string) => {
+export const loadApi = async(apiId: string, isCurrent = () => true) => {
   if (!apiId) {
     apiStatus = { status: false, message: 'api id is null' }
     sendStatusChange(apiStatus)
@@ -97,9 +98,11 @@ export const loadApi = async(apiId: string) => {
   }
   const targetApi = getUserApis().find(api => api.id == apiId)
   if (!targetApi) throw new Error('api not found')
-  userApi = targetApi
+  const script = await getScript(apiId)
+  if (!isCurrent()) return
+  userApi = { ...targetApi, scriptRevision: createHash('sha256').update(script).digest('hex') }
   console.log('load api', userApi.name)
-  await createWindow(userApi)
+  await createWindow(userApi, script, isCurrent)
   // if (!userApi) return global.lx_event.userApi.status(status = { status: false, message: 'api script is not found' })
   // if (!global.modules.userApiWindow) {
   //   global.lx_event.userApi.status(status = { status: false, message: 'user api runtime is not defined' })
@@ -119,11 +122,13 @@ export const cancelRequest = (requestKey: string) => {
   request[1](new Error('Cancel request'))
   requestQueue.delete(requestKey)
   clearRequestTimeout(requestKey)
+  sendEvent(USER_API_RENDERER_EVENT_NAME.cancelRequest, requestKey)
 }
 
 export const request = async({ requestKey, data }: LX.UserApi.UserApiRequestParams): Promise<any> => await new Promise((resolve, reject) => {
   if (!userApi) {
     reject(new Error('user api is not load'))
+    return
   }
 
   // const requestKey = `request__${Math.random().toString().substring(2)}`

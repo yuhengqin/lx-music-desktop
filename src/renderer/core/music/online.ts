@@ -1,8 +1,7 @@
-import { checkCancelled } from './cancellation'
 import { updateListMusics } from '@renderer/store/list/action'
 import { appSetting } from '@renderer/store/setting'
 import { saveLyric } from '@renderer/utils/ipc'
-import { createUrlRequest } from './urlCache'
+import { startUrlRequest } from './urlCache'
 import {
   buildLyricInfo,
   getPlayQuality,
@@ -26,9 +25,8 @@ export const getMusicUrl = async({ musicInfo, signal, quality, isRefresh, allowT
 
   //   // return Promise.reject(new Error('该歌曲没有可播放的音频'))
   // }
+  const cache = await startUrlRequest(isRefresh, signal)
   const targetQuality = quality ?? getPlayQuality(appSetting['player.playQuality'], musicInfo)
-  checkCancelled(signal)
-  const cache = createUrlRequest(isRefresh, signal)
   const cachedUrl = await cache.read(musicInfo, targetQuality)
   if (cachedUrl) return cachedUrl
 

@@ -25,7 +25,7 @@ declare namespace LX {
       sources?: UserApiSources
     }
 
-    type UserApiInfo = Omit<UserApiInfoFull, 'script'>
+    type UserApiInfo = Omit<UserApiInfoFull, 'script'> & { scriptRevision?: string }
 
     interface UserApiStatus {
       status: boolean

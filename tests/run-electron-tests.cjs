@@ -8,6 +8,7 @@ const suites = [
   ['toolbar-navigation', ['tests/toolbar-navigation.electron.cjs']],
   ['source-list-device-sync', ['tests/source-list-device-sync.electron.cjs']],
   ['lyric-window-isolation', ['tests/lyric-window-isolation.electron.cjs']],
+  ['user-api-cancel', ['tests/user-api-cancel.electron.cjs']],
 ]
 
 const rootDir = path.resolve(__dirname, '..')

@@ -19,8 +19,7 @@ interface ReadyPreload {
   toggleId: string
   source: string
   quality: LX.Quality | 'local' | 'download'
-  providerId: string
-  providerRevision: string
+  provider: ReturnType<typeof getCurrentUrlProvider>
   url: string
   expiresAt: number | null
   deviceId: string
@@ -125,7 +124,7 @@ export const consumeReadyPreload = (music: Music): { url: string } | null => {
   const target = describeMusic(music)
   if (snapshot.musicId !== target.musicId || snapshot.toggleId !== target.toggleId ||
     snapshot.source !== target.source || snapshot.quality !== target.quality || snapshot.queueRevision !== queueRevision.value ||
-    snapshot.providerId !== provider.providerId || snapshot.providerRevision !== provider.providerRevision ||
+    snapshot.provider !== provider ||
     (snapshot.expiresAt != null && snapshot.expiresAt <= Date.now()) ||
     snapshot.accountKey !== (account?.value?.resumeKey ?? '') || snapshot.deviceId !== getOutputDeviceId()) {
     resetPreloadInfo()
@@ -174,7 +173,7 @@ const preloadNextMusicUrl = async(curTime: number) => {
       const { status, deviceId } = await prepareStandbyResource(url, signal)
       if (!isCurrent() || status === 'cancelled') return
       if (status === 'failed') continue
-      readyPreload = { ...target, ...provider, url, expiresAt, deviceId, queueRevision: queueRev, accountKey, ready: true }
+      readyPreload = { ...target, provider, url, expiresAt, deviceId, queueRevision: queueRev, accountKey, ready: true }
       return
     }
   } catch (err) {

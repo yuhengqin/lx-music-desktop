@@ -180,8 +180,6 @@ export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.Mus
   isFromCache: boolean
 }> => {
   checkCancelled(signal)
-  if (!await waitForRequest({ promise: window.lx.apiInitPromise[0] }, signal)) throw new Error('source init failed')
-  checkCancelled(signal)
 
   const quality = '128k'
 
@@ -264,8 +262,6 @@ export const getOnlineOtherSourceMusicUrl = async({ cache, signal, musicInfos, q
   isFromCache: boolean
 }> => {
   checkCancelled(signal)
-  if (!await waitForRequest({ promise: window.lx.apiInitPromise[0] }, signal)) throw new Error('source init failed')
-  checkCancelled(signal)
 
   let musicInfo: LX.Music.MusicInfoOnline | null = null
   let itemQuality: LX.Quality | null = null
@@ -315,8 +311,6 @@ export const handleGetOnlineMusicUrl = async({ cache, signal, musicInfo, quality
   quality: LX.Quality
   isFromCache: boolean
 }> => {
-  checkCancelled(signal)
-  if (!await waitForRequest({ promise: window.lx.apiInitPromise[0] }, signal)) throw new Error('source init failed')
   checkCancelled(signal)
   // console.log(musicInfo.source)
   const targetQuality = quality ?? getPlayQuality(appSetting['player.playQuality'], musicInfo)

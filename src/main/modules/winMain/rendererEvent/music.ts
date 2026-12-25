@@ -56,8 +56,9 @@ export default () => {
   mainHandle<MusicUrlCacheKey, MusicUrlCacheEntry | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url_cache, async({ params }) => {
     return global.lx.worker.dbService.getMusicUrlCache(params)
   })
-  mainHandle<MusicUrlCacheEntry, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url_cache, async({ params }) => {
-    return global.lx.worker.dbService.saveMusicUrlCache(params)
+  mainHandle<MusicUrlCacheEntry, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url_cache, async({ event, params }) => {
+    // 主窗口重新创建或刷新后，渲染端请求序号从头开始，数据库连接可能仍被复用。
+    return global.lx.worker.dbService.saveMusicUrlCache(params, `${event.sender.id}:${event.processId}:${event.frameId}`)
   })
   mainHandle<string, string>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url, async({ params: id }) => {
     return (await global.lx.worker.dbService.getMusicUrl(id)) ?? ''

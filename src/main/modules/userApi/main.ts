@@ -4,7 +4,6 @@ import fs from 'fs'
 import path from 'node:path'
 import { openDevTools as handleOpenDevTools } from '@main/utils'
 import USER_API_RENDERER_EVENT_NAME from './rendererEvent/name'
-import { getScript } from './utils'
 
 let browserWindow: Electron.BrowserWindow | null = null
 
@@ -55,7 +54,7 @@ const winEvent = () => {
   })
 }
 
-export const createWindow = async(userApi: LX.UserApi.UserApiInfo) => {
+export const createWindow = async(userApi: LX.UserApi.UserApiInfo, script: string, isCurrent: () => boolean) => {
   await closeWindow()
   dir ??= process.env.NODE_ENV !== 'production' ? webpackUserApiPath : path.join(__dirname, 'userApi')
 
@@ -63,6 +62,7 @@ export const createWindow = async(userApi: LX.UserApi.UserApiInfo) => {
     // eslint-disable-next-line require-atomic-updates
     html = await fs.promises.readFile(path.join(dir, 'renderer/user-api.html'), 'utf8')
   }
+  if (!isCurrent()) return
   const preloadUrl = process.env.NODE_ENV !== 'production'
     ? `${path.join(__dirname, '../dist/user-api-preload.js')}`
     : `${path.join(__dirname, 'user-api-preload.js')}`
@@ -120,26 +120,28 @@ export const createWindow = async(userApi: LX.UserApi.UserApiInfo) => {
 
   // console.log(html.replace('</body>', `<script>${userApi.script}</script></body>`))
   // const randomNum = Math.random().toString().substring(2, 10)
-  await browserWindow.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(html))
-
-  browserWindow.on('ready-to-show', async() => {
+  const win = browserWindow
+  win.once('ready-to-show', () => {
+    if (!isCurrent() || win !== browserWindow) return
     global.lx.event_app.on('updated_config', handleUpdateProxy)
-    sendEvent(USER_API_RENDERER_EVENT_NAME.initEnv, { ...userApi, script: await getScript(userApi.id), proxy: getProxy() })
+    sendEvent(USER_API_RENDERER_EVENT_NAME.initEnv, { ...userApi, script, proxy: getProxy() })
   })
 
-  // global.modules.userApiWindow.loadFile(join(dir, 'renderer/user-api.html'))
+  await win.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(html))
   // global.modules.userApiWindow.webContents.openDevTools()
 }
 
 export const closeWindow = async() => {
   global.lx.event_app.off('updated_config', handleUpdateProxy)
   if (!browserWindow) return
+  const win = browserWindow
   await Promise.all([
-    browserWindow.webContents.session.clearAuthCache(),
-    browserWindow.webContents.session.clearStorageData(),
-    browserWindow.webContents.session.clearCache(),
+    win.webContents.session.clearAuthCache(),
+    win.webContents.session.clearStorageData(),
+    win.webContents.session.clearCache(),
   ])
-  browserWindow?.destroy()
+  if (browserWindow !== win) return
+  win.destroy()
   browserWindow = null
 }
 

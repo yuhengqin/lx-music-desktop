@@ -179,3 +179,24 @@ for (const version of ['4', '5']) {
     assert.equal(urls.getMusicUrlCache(key('track')).url, 'cached')
   })
 }
+
+test('首播等待音源初始化后按实际支持的音质读取上次缓存', async t => {
+  const ready = Promise.withResolvers()
+  const original = window.lx.apiInitPromise
+  const store = require('@renderer/store')
+  window.lx.apiInitPromise = [ready.promise, false]
+  store.qualityList = { value: {} }
+  appSetting['player.playQuality'] = '320k'
+  t.after(() => {
+    window.lx.apiInitPromise = original
+    delete store.qualityList
+    appSetting['player.playQuality'] = '128k'
+  })
+  const target = song('track')
+  const pending = getMusicUrl({ musicInfo: target, isRefresh: false })
+  bumpProviderRevision('user_api_a', 'stable')
+  store.qualityList.value = { wy: ['128k', '320k'] }
+  for (const quality of ['128k', '320k']) urls.saveMusicUrlCache({ ...entry(1, quality), quality })
+  ready.resolve(true)
+  assert.equal(await pending, '320k')
+})

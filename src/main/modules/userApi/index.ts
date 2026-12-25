@@ -3,6 +3,7 @@ import { getUserApis, importApi as handleImportApi, removeApi as handleRemoveApi
 import { loadApi, setAllowShowUpdateAlert as setRendererEventAllowShowUpdateAlert, init } from './rendererEvent/rendererEvent'
 
 let userApiId: string | null
+let selection = 0
 
 export const getApiList = getUserApis
 
@@ -14,6 +15,7 @@ export const importApi = async(script: string): Promise<LX.UserApi.ImportUserApi
 }
 export const removeApi = async(ids: string[]): Promise<LX.UserApi.UserApiInfo[]> => {
   if (userApiId && ids.includes(userApiId)) {
+    selection++
     userApiId = null
     await closeWindow()
   }
@@ -22,14 +24,16 @@ export const removeApi = async(ids: string[]): Promise<LX.UserApi.UserApiInfo[]>
 }
 
 export const setApi = async(id: string) => {
+  const current = ++selection
   if (userApiId) {
     userApiId = null
     await closeWindow()
   }
+  if (current !== selection) return
   const apiList = getUserApis()
   if (!apiList.some(a => a.id === id)) return
   userApiId ||= id
-  await loadApi(id)
+  await loadApi(id, () => current === selection)
 }
 
 export const setAllowShowUpdateAlert = (id: string, enable: boolean) => {
@@ -44,6 +48,7 @@ export default () => {
   init()
 
   global.lx.event_app.on('main_window_close', () => {
+    selection++
     void closeWindow()
   })
 }

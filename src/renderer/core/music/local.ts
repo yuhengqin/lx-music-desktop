@@ -1,4 +1,4 @@
-import { createUrlRequest } from './urlCache'
+import { startUrlRequest } from './urlCache'
 import { checkCancelled } from './cancellation'
 import { encodePath } from '@common/utils/common'
 import { updateListMusics } from '@renderer/store/list/action'
@@ -82,7 +82,7 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
     if (path) return encodePath(path)
   }
 
-  const cache = createUrlRequest(isRefresh, signal)
+  const cache = await startUrlRequest(isRefresh, signal)
   try {
     return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, cache, signal).then(cache.finish)
   } catch {
