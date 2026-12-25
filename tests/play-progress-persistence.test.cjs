@@ -222,6 +222,20 @@ test('主动清空取消旧定时器，退出后不恢复旧进度', async t => 
   assert.equal(read('data').playInfo, null)
 })
 
+for (const clearFirst of [false, true]) {
+  test('退出等待写盘期间切歌，确认时已保存最新歌曲，先清空 ' + clearFirst, async t => {
+    const hold = gate(t, 'rename')
+    savePlayProgress({ listId: 'A', index: 1, time: 60 })
+    const quitting = main.flushBeforeQuit()
+    await hold.entered
+    if (clearFirst) savePlayProgress(null)
+    savePlayProgress({ listId: 'B', index: 0, time: 1 })
+    hold.release()
+    assert.equal(await quitting, true)
+    assert.deepEqual(read('data').playInfo, { listId: 'B', index: 0, time: 1 })
+  })
+}
+
 test('提交期间清空，以最后一次清空为准', async t => {
   const hold = gate(t, 'writeFile')
   savePlayProgress({ time: 64 })
@@ -336,6 +350,42 @@ test('隐藏到托盘不提交，关闭窗口等待写盘后再关闭', async t 
   await closed
   assert.equal(send.mock.callCount(), 1)
   assert.equal(read('data').playInfo.time, 95)
+})
+
+test('安装同步失败和延迟失败均能重新安装、恢复托盘并再次正常退出', async t => {
+  const original = require.cache[require.resolve('@main/app')]
+  delete require.cache[require.resolve('@main/app')]
+  const isolated = require('@main/app')
+  const updater = new EventEmitter()
+  stub('electron-updater', { autoUpdater: updater })
+  const id = require.resolve('@main/modules/winMain/autoUpdate')
+  require(id).default()
+  require.cache[require.resolve('@main/app')] = original
+  delete require.cache[id]
+  const onInstall = ipcMain.listeners(channels.quit_update).at(-1)
+  t.after(() => ipcMain.off(channels.quit_update, onInstall))
+  windows.createWindow()
+  global.lx.isSkipTrayQuit = false
+  for (const mode of ['sync', 'async', 'throw']) {
+    const install = Promise.withResolvers()
+    updater.quitAndInstall = () => {
+      install.resolve()
+      if (mode === 'throw') throw new Error('installer error')
+      if (mode === 'sync') updater.emit('error', new Error('unavailable'))
+    }
+    ipcRenderer.send(channels.quit_update)
+    await install.promise
+    if (mode === 'async') updater.emit('error', new Error('delayed failure'))
+    assert.equal(isolated.quitFlushCompleted, false)
+    assert.equal(global.lx.isSkipTrayQuit, false)
+  }
+  const quit = Promise.withResolvers()
+  app.quit = quit.resolve
+  savePlayProgress({ time: 97 })
+  isolated.quitApp()
+  await quit.promise
+  assert.equal(read('data').playInfo.time, 97)
+  global.lx.isSkipTrayQuit = false
 })
 
 test('更新重启等待最新进度，后续 before-quit 不再拦截', async t => {

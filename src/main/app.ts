@@ -400,16 +400,23 @@ export const flushBeforeQuit = (timeoutMs = 2000): Promise<boolean> => {
 
 export let quitFlushCompleted = false
 let quitRequested = false
-let installUpdate: (() => void) | undefined
 
-export const quitApp = (install?: () => void) => {
-  global.lx.isSkipTrayQuit = true
-  if (install) installUpdate = install
+export const quitApp = (install?: (failed: () => void) => void) => {
   if (quitRequested) return
   quitRequested = true
+  const previousSkipTray = global.lx.isSkipTrayQuit
+  global.lx.isSkipTrayQuit = true
   void flushBeforeQuit().then(() => {
     quitFlushCompleted = true
-    if (installUpdate) installUpdate()
-    else app.quit()
+    if (!install) {
+      app.quit()
+      return
+    }
+    // 安装器可能报告失败并保留当前窗口，下一次退出必须重新提交进度。
+    install(() => {
+      quitRequested = false
+      quitFlushCompleted = false
+      global.lx.isSkipTrayQuit = previousSkipTray
+    })
   })
 }

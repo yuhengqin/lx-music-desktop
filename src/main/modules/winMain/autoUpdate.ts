@@ -1,4 +1,5 @@
 import { quitApp } from '@main/app'
+import { app } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { log, isWin } from '@common/utils'
 import { mainOn } from '@common/mainIpc'
@@ -116,7 +117,21 @@ export default () => {
   })
 
   mainOn(WIN_MAIN_RENDERER_EVENT_NAME.quit_update, () => {
-    quitApp(() => { autoUpdater.quitAndInstall(true, true) })
+    quitApp(failed => {
+      const onQuit = () => { autoUpdater.off('error', onFailure) }
+      const onFailure = () => {
+        app.off('before-quit', onQuit)
+        failed()
+      }
+      // quitAndInstall 返回 void，安装失败可能同步或异步发送 error。
+      autoUpdater.once('error', onFailure)
+      app.once('before-quit', onQuit)
+      try {
+        autoUpdater.quitAndInstall(true, true)
+      } catch (err) {
+        autoUpdater.emit('error', err instanceof Error ? err : new Error(String(err)))
+      }
+    })
   })
 }
 
