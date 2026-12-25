@@ -1,0 +1,35 @@
+# 全仓审计修复清单
+
+起点为 `master@5d27498d`。目标是解决下表 01–40 和附加核实项 A–G。按业务依赖执行，每批完成修复、回归、进度记录和一次本地原子提交。没有推送、合并远端分支或发布授权。原审计为历史记录，验收按当前源码和以下可观察行为判断。
+
+## 如何接续
+
+1. 在主仓库运行 `git status --short --branch`、`git worktree list`、`git log --all --oneline 5d27498d..`。用表内批号与末尾记录定位工作，先确认进行中的会话和工作树仍在工作，勿覆盖其他人改动。主会话整合已完成批次后再启动其依赖项。若工作树有已验证的独立提交，在主仓库检查差异后依次用 `git cherry-pick <提交>` 接入，保留其他批次的记录。若只有未提交改动，先核实归属和测试结果。
+2. 状态为待办、进行中、已验收或阻塞。批号不表示先后，依赖列为前置条件。并行会话只负责各自指定文件，主会话维护本表。每批记录命令、结果、已知限制与提交定位，提交标题含批号，可用 `git log --oneline --fixed-strings --grep='[批号]'` 查实际提交。若基线变动，重查相关接口。回归测试必须能区分修复前后，优先从下列场景构造最小用例。
+3. 本机 Node 26，沿用已有依赖。单测入口为 `node -r ./tests/heart-mode/register.cjs --test tests/具体文件.test.cjs`。隔离临时目录、内存 SQLite、伪设备、合成字节和本地回环，禁用真实账户、个人数据和发布。Electron 先在临时副本中构建，构建脚本会清空 dist 和 build。禁止在共享依赖目录运行原生库替换。全量测试与构建分开跑，避免 CPU 竞争使耗时断言失真。
+4. 完成后在一个稳定快照依次执行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run test:perf`、`npm run build`、`npm run test:electron`，复核失败、兼容性和未验证平台。最后核对工作区、所有提交和本表。无需另写报告。
+
+## 批次与验收
+
+| 批号 | 依赖 | 状态 | 所有权、复现场景与验收条件 |
+|---|---|---|---|
+| DL | 无 | 待办 | 下载文件与调度。01 切换目录续传遇同名文件、416、尾块不符不得删除已有文件，任务应有独占临时文件。02 移除完成项不能中断其他下载或清除部分文件。03 两个同名任务各 4096 字节并发不可拼接，检查冲突、暂停及失败清理。入口 renderer/store/download、worker/download、common/utils/download。 |
+| DR | DL | 待办 | 29 下载持久化。dbService/modules/download 保存分组来源和续传路径，兼容旧库。重启后 60% 不为 0，未完成不显示 100%，顶部批量新增顺序不变。 |
+| LS | 无 | 待办 | 歌单操作。04 SQLite 移动前校验目标仍存在，支持内置表。05 换源删加排序同一事务，注入失败原曲保留。14 慢排序后删除不能复活缓存项。15 调整位置、换源弹窗遇同步删除或跳转不得写其他歌单。16 右键 B 后删除 A 不误操作 C。35 本地导入 201 首和万首保持选择顺序且避免每 200 首重写整表。入口 dbService/modules/list、ListEvent、renderer/store/list 和 views/List。 |
+| SY | LS | 待办 | 歌单同步 07 移动时间戳跨端一致，共同快照不可停滞，在线加 X、离线删 X、重连不复活。34 默认缓存下 11 个用户歌单重复快照不全表重读，保留并发校验。验证新旧端兼容、双实例回环。 |
+| DS | 无 | 待办 | 同步服务 06 不喜欢规则重连覆盖前并发增删须保留，两端一致。08 模块写盘或同步失败不得报告整体成功，支持取消及恢复。入口 main/modules/sync 的 dislike 和 server/server/sync、DB 对应模块。 |
+| BK | 无 | 待办 | 备份 09 导出必须等到写盘成功，失败可见、保留原文件。10 无效备份或坏条目不可部分覆盖，旧格式仍可读，分文件导出避免同名覆盖及 CSV 错行。入口 SettingBackup、useShare、common/utils/nodejs、renderer/worker/main/list。 |
+| PL | 无 | 待办 | 普通播放 11 延迟临时列表写入回复超过 100ms，指定曲不被自动下一首抢走。12 暂停 B 删 A 后重启仍为 B，兼容旧进度。13 取源中切换自定义源恢复或明确失败。21 临时歌单随机模式不继承另一列表历史。38 冷启播放歌单未加载完时暂停协议有效。入口 core/player、useApp/usePlayer、useDataInit、useDeeplink 和 store/player。 |
+| HM | PL | 待办 | 心动模式 18 迟到歌单不退出新会话。19 历史 A B C，快速两次上一首到 A，保留新候选失败回退。20 登录过期停补，扫码过程中不取消轮询。入口 heartMode、heartQueue 及账户。 |
+| AU | 无 | 待办 | 音频与缓存 17 蓝牙迟到后纠正 USB 失败需暂停提示，保留用户目标。23 无 AudioContext.setSinkId 环境恢复自选输出与音效组合，启动继续且不误外放。36 URL 写入序号随会话或缓存释放且旧写不能覆盖新写。入口 plugins/player、useMediaDevice、音效、dbService/modules/music_url。 |
+| SE | 无 | 待办 | 搜索 24 酷我、QQ 声称有结果却缺列表时失败且不缓存，合法空页保留。25 502/503/504 在统一预算内重试，尊重 Retry-After 和取消。C 慢源合组换代表后右键红心不可写旧目标。入口 musicSearch、platformCache、SongTable。 |
+| ON | 无 | 待办 | 在线内容 26 评论翻页及切歌隔离迟到成功/失败与游标。27 刷新中换平台目录失败不写回旧榜。28 QQ 刷新重新取期次。A QQ 歌单及排行截断响应不作为完整快照。B 酷狗分享 91、181 首固定分页，修复元数据缓存键混用与强刷。入口 MusicComment、Leaderboard、musicSdk 的歌单榜单及评论适配器。 |
+| LY | 无 | 待办 | 歌词 30 禁用时改锁再启用可解锁。31 简繁转换保留原始歌词偏移。32 同路径替换文件或解析失败后可重新读取封面/歌词。37 鼠标离开、窗口关闭终止轮询。D 全屏时启用遵循自动隐藏。入口 winLyric、renderer/core/music/utils、renderer/utils/music。 |
+| LC | 无 | 待办 | 生命周期 22 渲染定时已发 A，主进程等待 rename 时切 B，退出应保存 B。40 Electron 退出握手拒绝 false、超时、窗口销毁。F 冷启重复激活合并初始化，旧窗口回调不清空新窗口。入口 main/app、main/index、winMain/main、player/playProgress 和 tests/heart-mode/electron。 |
+| CT | 无 | 待办 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
+| CI | 无 | 待办 | 39 typecheck 覆盖 Vue 单文件组件脚本及模板，加入错误验证。G 打包 SQLite 按目标平台架构选择，核对 Linux 构建 Windows 情形和缺失产物报错。入口 package、tsconfig、build-config。 |
+| QA | 全部 | 待办 | 集成回归，单独复测耗时断言。检查遗漏、新旧协议与文档、提交及工作区。 |
+
+## 执行记录
+
+- 起点已核对。原审计 macOS 上 525 项单测、6 组 Electron、构建、类型检查和 lint 均通过，另行复现的失败不能用原套件通过代替。A–G 先核对实际触发再修复，实机和外部平台边界如实记录。
