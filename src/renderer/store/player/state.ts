@@ -1,4 +1,4 @@
-import { reactive, shallowReactive, ref } from '@common/utils/vueTools'
+import { computed, reactive, shallowReactive, ref } from '@common/utils/vueTools'
 
 export interface PlayerMusicInfo {
   id: string | null
@@ -82,12 +82,16 @@ export const attempts = { current: 0, played: -1 }
 export const MAX_FAULT_REFRESHES = 2
 
 // stalledAt 只用于判断原连接是否恢复，restorePlayTime 留给替换后的资源。
-export const recovery = {
+export const recovery = shallowReactive({
+  buffering: false,
   paused: false,
   stalledAt: null as number | null,
   restorePlayTime: null as number | null,
   refreshes: 0,
-}
+})
+
+// waiting 暂停歌词和进度，但用户仍可中断缓冲及随后的换源。
+export const canPause = computed(() => isPlay.value || recovery.buffering)
 
 // 取源、加载、缓冲、最终跳过互斥。即使同一次尝试切换了阶段，旧回调也不能推进。
 let recoveryTimer: NodeJS.Timeout | null = null

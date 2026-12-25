@@ -1,7 +1,7 @@
 import { watch } from '@common/utils/vueTools'
 import { playProgress, savePlayProgress } from '@renderer/store/player/playProgress'
 import { activateStandbyResource, releaseStandbyResource, getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
-import { attempts, clearRecoveryTimer, MAX_FAULT_REFRESHES, recovery, scheduleRecovery, isVirtualPlay, isPlay, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
+import { attempts, clearRecoveryTimer, MAX_FAULT_REFRESHES, recovery, scheduleRecovery, isVirtualPlay, canPause, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
   getList,
   clearPlayedList,
@@ -389,6 +389,7 @@ export const play = () => {
 
 const cancelRecovery = () => {
   recovery.paused = true
+  recovery.buffering = false
   recovery.stalledAt = null
   recovery.refreshes = 0
   gettingUrlId = ''
@@ -401,8 +402,11 @@ const cancelRecovery = () => {
  * 暂停播放
  */
 export const pause = () => {
+  const wasBuffering = recovery.buffering
   cancelRecovery()
   setPause()
+  // 取源期间可能已卸载媒体元素，不会再收到原生 pause 事件。
+  if (wasBuffering && isEmpty()) window.app_event.pause()
 }
 
 /**
@@ -424,7 +428,7 @@ export const stop = () => {
  */
 export const togglePlay = () => {
   window.lx.isPlayedStop &&= false
-  if (isPlay.value) {
+  if (canPause.value) {
     pause()
   } else {
     play()

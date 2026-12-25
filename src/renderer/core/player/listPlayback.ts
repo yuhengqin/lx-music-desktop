@@ -4,6 +4,7 @@ import { attempts } from '@renderer/store/player/state'
 import { playList } from './action'
 
 let latest = 0
+export const cancelPendingListPlayback = () => { latest++ }
 
 // 网络请求和本机写入都可能晚于下一次点播。同一歌单连续点两首也要区分。
 export const beginListPlayback = () => {

@@ -19,6 +19,7 @@ export default () => {
 
   const resetRecovery = () => {
     clearRecoveryTimer()
+    recovery.buffering = false
     recovery.stalledAt = null
     recovery.restorePlayTime = null
     recovery.refreshes = 0
@@ -41,6 +42,7 @@ export default () => {
 
   const checkProgress = (time: number) => {
     if (recovery.stalledAt == null || time <= recovery.stalledAt || recovery.restorePlayTime != null) return false
+    recovery.buffering = false
     recovery.stalledAt = null
     recovery.refreshes = 0
     clearRecoveryTimer()

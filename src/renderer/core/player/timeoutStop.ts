@@ -4,6 +4,7 @@ import { appSetting } from '@renderer/store/setting'
 // import { interval, intervalCancel } from '@renderer/utils/ipc'
 import { suspendHeart } from './heartMode'
 import { pause } from './action'
+import { cancelPendingListPlayback } from './listPlayback'
 
 const time = ref(-1)
 
@@ -25,8 +26,10 @@ const timeoutTools: {
   interval: null,
   exit() {
     window.lx.isPlayedStop = true
+    cancelPendingListPlayback()
     suspendHeart()
-    if (!appSetting['player.waitPlayEndStop'] && isPlay.value) {
+    // 取源或缓冲中的曲目尚未播放，必须同时撤销等待中的任务。
+    if (!appSetting['player.waitPlayEndStop'] || !isPlay.value) {
       pause()
     }
   },

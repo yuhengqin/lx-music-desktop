@@ -24,6 +24,7 @@ stub('@renderer/core/player/heartMode', {
   exitHeart() { session.value = null },
   onHeartPlaying() {},
   cancelPreparation() {},
+  suspendHeart() {},
 })
 stub('@renderer/core/player/heartQueue', {})
 stub('@renderer/core/player/playQueue', {
@@ -369,4 +370,68 @@ test('同曲刷新换源只记一次起播，实际进展后下一次故障有�
   assert.deepEqual(seeks, [60, 61, 62])
   assert.equal(starts, 1)
   assert.equal(refreshes, 3)
+})
+
+for (const refresh of [false, true]) {
+  test('播放栏与快捷键可以在缓冲或刷新期间暂停 ' + refresh, async t => {
+    await start()
+    fire('Waiting')
+    if (refresh) await stall(t)
+    assert.equal(isPlay.value, false)
+    player.togglePlay()
+    assert.equal(pauses, 1)
+    assert.equal(state.canPause.value, false)
+    fire('Playing')
+    fire('Error')
+    t.mock.timers.tick(120000)
+    await flush()
+    assert.equal(isPlay.value, false)
+    assert.equal(refreshes, Number(refresh))
+    assert.deepEqual(skips, [])
+    player.togglePlay()
+    fire('Playing')
+    assert.equal(isPlay.value, true)
+  })
+}
+
+for (const waitForEnd of [false, true]) {
+  test('定时停止打断首次取源，迟到结果不能阻塞重新播放 ' + waitForEnd, async t => {
+    window.setInterval = () => 1
+    window.clearInterval = () => {}
+    appSetting['player.autoSkipOnError'] = false
+    appSetting['player.waitPlayEndStop'] = waitForEnd
+    const url = Promise.withResolvers()
+    let calls = 0
+    const get = t.mock.method(music, 'getMusicUrl', async() => ++calls === 1 ? url.promise : 'new')
+    player.playList('list', 0)
+    const { beginListPlayback } = require('@renderer/core/player/listPlayback')
+    const queued = beginListPlayback()
+    require('@renderer/core/player/timeoutStop').startTimeoutStop(1)
+    t.mock.timers.tick(1000)
+    assert.equal(queued(), false)
+    assert.equal(beginListPlayback()(), true)
+    url.resolve('late')
+    await flush()
+    assert.ok(media.isEmpty())
+    player.togglePlay()
+    await flush()
+    assert.equal(get.mock.callCount(), 2)
+    assert.ok(!media.isEmpty())
+  })
+}
+
+test('断流耗尽预算时同步系统控件，关闭自动跳过时允许手动重试', async t => {
+  await start()
+  appSetting['player.autoSkipOnError'] = false
+  const states = []
+  const handleError = () => states.push(state.recovery.buffering)
+  bus.on('error', handleError)
+  t.after(() => bus.off('error', handleError))
+  for (let i = 0; i < 3; i++) await stall(t)
+  assert.equal(states.at(-1), false)
+  assert.equal(state.canPause.value, false)
+  assert.equal(status.value, 'player__error')
+  player.togglePlay()
+  await flush()
+  assert.ok(!media.isEmpty())
 })

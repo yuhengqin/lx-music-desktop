@@ -1,6 +1,6 @@
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { getDuration, getPlaybackRate, getCurrentTime } from '@renderer/plugins/player'
-import { isPlay, musicInfo, playMusicInfo } from '@renderer/store/player/state'
+import { canPause, recovery, musicInfo, playMusicInfo } from '@renderer/store/player/state'
 import { playProgress } from '@renderer/store/player/playProgress'
 import { pause, play, playNext, playPrev, stop } from '@renderer/core/player'
 
@@ -68,7 +68,7 @@ export default () => {
     navigator.mediaSession.playbackState = 'playing'
   }
   const handlePause = () => {
-    navigator.mediaSession.playbackState = 'paused'
+    navigator.mediaSession.playbackState = recovery.buffering ? 'playing' : 'paused'
   }
   const handleStop = () => {
     navigator.mediaSession.playbackState = 'none'
@@ -88,12 +88,12 @@ export default () => {
 
   // const registerMediaSessionHandler = () => {
   navigator.mediaSession.setActionHandler('play', () => {
-    if (isPlay.value || !playMusicInfo) return
+    if (canPause.value || !playMusicInfo) return
     console.log('play')
     play()
   })
   navigator.mediaSession.setActionHandler('pause', () => {
-    if (!isPlay.value || !playMusicInfo) return
+    if (!canPause.value || !playMusicInfo) return
     console.log('pause')
     pause()
   })

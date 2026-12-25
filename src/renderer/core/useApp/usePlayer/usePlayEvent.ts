@@ -28,6 +28,7 @@ export default () => {
   }
 
   const handlePlaying = () => {
+    recovery.buffering = false
     recovery.stalledAt = null
     clearRecoveryTimer()
     setAllStatus('')
@@ -45,6 +46,11 @@ export default () => {
     }
 
     recovery.restorePlayTime ??= recovery.stalledAt ?? getCurrentTime()
+    if (recovery.buffering) {
+      recovery.buffering = false
+      // 最后一次失败后，系统播放控件也须从“可暂停”切换为“可重试”。
+      window.app_event.error(errCode)
+    }
     recovery.stalledAt = null
     if (!isEmpty()) setStop()
     setAllStatus(t('player__error'))

@@ -83,6 +83,7 @@ export default () => {
   })
   const rOnWaiting = onWaiting(attempt => {
     if (!isCurrent(attempt) || recovery.paused) return
+    recovery.buffering = true
     window.app_event.pause()
     window.app_event.playerWaiting()
   })

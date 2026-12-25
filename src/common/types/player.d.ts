@@ -31,6 +31,7 @@ declare namespace LX {
 
     interface Status {
       status: 'playing' | 'paused' | 'error' | 'stoped'
+      buffering?: boolean
       name: string
       singer: string
       albumName: string

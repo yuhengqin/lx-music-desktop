@@ -409,12 +409,12 @@ export default () => {
     if (status.status) {
       switch (status.status) {
         case 'paused':
-          playerState.play = false
+          playerState.play = !!status.buffering
           playerState.empty &&= false
           setLyric('')
           break
         case 'error':
-          playerState.play = false
+          playerState.play = !!status.buffering
           playerState.empty &&= false
           setLyric('')
           break

@@ -10,9 +10,28 @@ module.exports = async({ wc, js, wait, keyboard, playDownload, hover, capture })
   await hover(bar)
   await delay(320)
   assert.equal(await preview(), undefined)
+  // 捕获本次播放的真实媒体元素，验证 waiting 后的按钮和系统控制仍能暂停。
+  await js(`{
+    const AudioClass = window.Audio
+    window.Audio = function(...args) {
+      const audio = new AudioClass(...args)
+      audio.addEventListener('playing', () => { window.testAudio = audio }, { once: true })
+      window.Audio = AudioClass
+      return audio
+    }
+    true
+  }`)
   await playDownload(false)
-  await js('clickKey("player__pause")')
-  await wait('navigator.mediaSession.playbackState === "paused"')
+  assert.ok(await js(`(async() => {
+    testAudio.dispatchEvent(new Event('waiting'))
+    await Promise.resolve()
+    if (navigator.mediaSession.playbackState !== 'playing') return false
+    clickKey('player__pause')
+    return true
+  })()`))
+  await wait('testAudio.paused && navigator.mediaSession.playbackState === "paused"')
+  await js('delete window.testAudio')
+  console.log('PASS buffering pause via play bar')
   await js('window.seeks = []; app_event.on("setProgress", t => seeks.push(t)); true')
 
   wc.debugger.attach()

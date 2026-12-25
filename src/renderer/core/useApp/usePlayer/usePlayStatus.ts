@@ -4,7 +4,7 @@ import { sendPlayerStatus, onPlayerAction } from '@renderer/utils/ipc'
 
 import { loveList } from '@renderer/store/list/state'
 import { addListMusics, removeListMusics, checkListExistMusic } from '@renderer/store/list/action'
-import { playMusicInfo, musicInfo } from '@renderer/store/player/state'
+import { playMusicInfo, musicInfo, recovery } from '@renderer/store/player/state'
 import { throttle } from '@common/utils'
 import { pause, play, playNext, playPrev } from '@renderer/core/player'
 import { playProgress } from '@renderer/store/player/playProgress'
@@ -28,7 +28,7 @@ export default () => {
     sendPlayerStatus({ status: 'playing' })
   }
   const handlePause = () => {
-    sendPlayerStatus({ status: 'paused' })
+    sendPlayerStatus({ status: 'paused', buffering: recovery.buffering })
   }
   const handleStop = () => {
     // 系统停止可能保留当前歌曲，托盘和任务栏仍可恢复播放。
@@ -55,7 +55,7 @@ export default () => {
     })
   }
   const handleError = () => {
-    sendPlayerStatus({ status: 'error' })
+    sendPlayerStatus({ status: 'error', buffering: recovery.buffering })
   }
   const handleSetPlayInfo = async() => {
     await updateCollectStatus()

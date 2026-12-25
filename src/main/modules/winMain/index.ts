@@ -56,12 +56,12 @@ export default () => {
     if (status.status) {
       switch (status.status) {
         case 'paused':
-          taskBarButtonFlags.play = false
+          taskBarButtonFlags.play = !!status.buffering
           taskBarButtonFlags.empty &&= false
           progressStatus.status = 'paused'
           break
         case 'error':
-          taskBarButtonFlags.play = false
+          taskBarButtonFlags.play = !!status.buffering
           taskBarButtonFlags.empty &&= false
           progressStatus.status = 'error'
           break

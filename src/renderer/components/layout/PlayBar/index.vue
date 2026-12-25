@@ -46,8 +46,8 @@
         <button type="button" :class="$style.playBtn" :aria-label="$t('player__prev')" @click="playPrev()">
           <svg viewBox="0 0 1024 1024" aria-hidden="true"><use xlink:href="#icon-prevMusic" /></svg>
         </button>
-        <button type="button" :class="[$style.playBtn, $style.toggle]" :aria-label="isPlay ? $t('player__pause') : $t('player__play')" @click="togglePlay">
-          <svg v-if="isPlay" viewBox="0 0 1024 1024" aria-hidden="true"><use xlink:href="#icon-pause" /></svg>
+        <button type="button" :class="[$style.playBtn, $style.toggle]" :aria-label="canPause ? $t('player__pause') : $t('player__play')" @click="togglePlay">
+          <svg v-if="canPause" viewBox="0 0 1024 1024" aria-hidden="true"><use xlink:href="#icon-pause" /></svg>
           <svg v-else viewBox="0 0 20 20" aria-hidden="true">
             <path d="M5.5 2v16l12-8Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round" />
           </svg>
@@ -80,7 +80,7 @@ import { computed, ref } from '@common/utils/vueTools'
 import { useRouter } from '@common/utils/vueRouter'
 import { clipboardWriteText } from '@common/utils/electron'
 import { LIST_IDS } from '@common/constants'
-import { statusText, musicInfo, isPlay, playInfo, playMusicInfo } from '@renderer/store/player/state'
+import { statusText, musicInfo, canPause, playInfo, playMusicInfo } from '@renderer/store/player/state'
 import { RECENT_VIEW } from '@renderer/store/player/recentPlays'
 import { tempListMeta } from '@renderer/store/list/state'
 import { playProgress } from '@renderer/store/player/playProgress'
