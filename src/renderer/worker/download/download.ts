@@ -1,40 +1,35 @@
-import { createDownload, type DownloaderType, type Options as DownloadOptions } from '@common/utils/download'
-// import music from '@renderer/utils/musicSdk'
+import path from 'node:path'
+import { promises as fs } from 'node:fs'
+import { createDownload, type DownloaderType } from '@common/utils/download'
+import { prepareDownloadPaths, removeDownloadTemp, type DownloadPaths } from '@common/utils/download/file'
 import { createDownloadInfo } from './utils'
-// import {
-//   filterFileName,
-// } from '@common/utils/common'
-// import {
-//   assertApiSupport,
-//   getExt,
-// } from '..'
-import { checkAndCreateDir, checkPath, getFileStats, removeFile } from '@common/utils/nodejs'
 import { DOWNLOAD_STATUS } from '@common/constants'
-// import { download as eventDownloadNames } from '@renderer/event/names'
 
-// window.downloadList = []
-// window.downloadListFull = []
-// window.downloadListFullMap = new Map()
+type Action = LX.Download.DownloadTaskActions
+type TaskError = Extract<Action, { action: 'error' }>['data']
+interface Task {
+  info: LX.Download.ListItem
+  callback: (action: Action) => void
+  previous: Promise<PauseResult | undefined>
+  downloader?: DownloaderType
+  target?: string
+  retries: number
+  timer?: NodeJS.Timeout
+  stopped?: boolean
+  cleanup?: Promise<void>
+}
 
-const dls = new Map<string, DownloaderType>()
-const tryNum = new Map<string, number>()
-const taskActions = new Map<string, (action: LX.Download.DownloadTaskActions) => void>()
-const tasks = new Map<string, LX.Download.ListItem>()
+interface PauseResult {
+  completed: boolean
+  downloaded: number
+  total: number
+}
+
+const tasks = new Map<string, Task>()
+const active = (task: Task) => !task.stopped && tasks.get(task.info.id) === task
 
 export const checkList = (list: LX.Download.ListItem[], musicInfo: LX.Music.MusicInfo, quality: LX.Quality, ext: string): boolean => {
   return list.some(s => s.id === musicInfo.id && (s.metadata.quality === quality || s.metadata.ext === ext))
-}
-
-// const removeTask = (id: string) => {
-//   dls.delete(id)
-//   tryNum.delete(id)
-//   taskActions.delete(id)
-//   tasks.delete(id)
-// }
-const sendAction = (id: string, action: LX.Download.DownloadTaskActions) => {
-  const callback = taskActions.get(id)
-  if (!callback) return
-  callback(action)
 }
 
 export const createDownloadTasks = (
@@ -44,283 +39,131 @@ export const createDownloadTasks = (
   qualityList: LX.QualityList,
   listId?: string,
 ): LX.Download.ListItem[] => {
-  return list.map(musicInfo => {
-    return createDownloadInfo(musicInfo, quality, fileNameFormat, qualityList, listId)
-  }).filter(task => task)
-  // commit('addTasks', { list: taskList, addMusicLocationType: rootState.setting.list.addMusicLocationType })
-  // let result = getStartTask(downloadList, DOWNLOAD_STATUS, rootState.setting.download.maxDownloadNum)
-  // while (result) {
-  //   dispatch('startTask', result)
-  //   result = getStartTask(downloadList, DOWNLOAD_STATUS, rootState.setting.download.maxDownloadNum)
-  // }
+  return list.map(musicInfo => createDownloadInfo(musicInfo, quality, fileNameFormat, qualityList, listId))
 }
 
-const createTask = async(downloadInfo: LX.Download.ListItem, savePath: string, skipExistFile: boolean, proxy?: { host: string, port: number }) => {
-  // console.log('createTask', downloadInfo, savePath)
-  // 开始任务
-  /* commit('onStart', downloadInfo)
-  commit('setStatusText', { downloadInfo, text: '任务初始化中' }) */
-  if (!await checkAndCreateDir(savePath)) {
-    sendAction(downloadInfo.id, {
-      action: 'error',
-      data: {
-        error: 'download_status_error_check_path',
-      },
-    })
-    return
-  }
-  if (!tasks.has(downloadInfo.id)) return
+const fail = (task: Task, data: TaskError) => {
+  if (!active(task)) return
+  const { info } = task
+  task.cleanup = removeDownloadTemp(info.id, info.metadata).catch((err: Error) => {
+    data = { error: 'download_status_error_write', message: err.message }
+  }).then(() => {
+    if (!active(task)) return
+    tasks.delete(info.id)
+    task.callback({ action: 'error', data })
+  })
+}
 
-  if (downloadInfo.downloaded == 0) {
-    if (skipExistFile) {
-      const stats = await getFileStats(downloadInfo.metadata.filePath)
-      if (stats && stats.size > 100) {
-        sendAction(downloadInfo.id, {
-          action: 'error',
-          data: {
-            error: 'download_status_error_check_path_exist',
-          },
-        })
-        return
-      }
-    } else if (await checkPath(downloadInfo.metadata.filePath)) {
-      try {
-        await removeFile(downloadInfo.metadata.filePath)
-      } catch (err) {
-        sendAction(downloadInfo.id, {
-          action: 'error',
-          data: {
-            error: 'download_status_error_check_path',
-          },
-        })
-        return
-      }
+const download = (task: Task, skipExistFile: boolean, proxy?: { host: string, port: number }) => {
+  const { info, callback } = task
+  const retry = (error: TaskError, refresh: boolean, delay: number) => {
+    if (!active(task)) return
+    if (++task.retries > 2) {
+      fail(task, error)
+      return
     }
+    if (refresh) {
+      callback({ action: 'refreshUrl' })
+      return
+    }
+    task.timer = setTimeout(() => {
+      if (active(task)) void task.downloader?.start()
+    }, delay)
   }
-
-  const downloadOptions: DownloadOptions = {
-    url: downloadInfo.metadata.url ?? '',
-    path: savePath,
-    fileName: downloadInfo.metadata.fileName,
-    method: 'get',
+  task.downloader = createDownload({
+    url: info.metadata.url ?? '',
+    path: path.dirname(info.metadata.filePath),
+    fileName: info.metadata.fileName,
+    taskId: info.id,
+    paths: info.metadata,
+    skipExisting: skipExistFile,
     proxy,
     onCompleted() {
-      // if (downloadInfo.progress.progress != '100.00') {
-      //   delete.get(downloadInfo.id)?
-      //   return dispatch('startTask', downloadInfo)
-      // }
-      downloadInfo.isComplate = true
-      downloadInfo.status = DOWNLOAD_STATUS.COMPLETED
-      sendAction(downloadInfo.id, { action: 'complete' })
-      console.log('on complate')
+      info.isComplate = true
+      info.status = DOWNLOAD_STATUS.COMPLETED
+      if (active(task)) callback({ action: 'complete' })
     },
-    onError(err: any) {
-      console.error(err)
-      if (err.code == 'EPERM') {
-        sendAction(downloadInfo.id, {
-          action: 'error',
-          data: {
-            error: 'download_status_error_write',
-            message: err.message,
-          },
-          // data: `歌曲保存位置被占用或没有写入权限，请尝试更改歌曲保存目录或重启软件或重启电脑，错误详情：${err.message as string}`,
-        })
+    onError(err: NodeJS.ErrnoException) {
+      if (err.code === 'EEXIST') {
+        fail(task, { error: 'download_status_error_check_path_exist' })
         return
       }
-      // console.log(tryNum[downloadInfo.id])
-      let retryNum = tryNum.get(downloadInfo.id) ?? 0
-      tryNum.set(downloadInfo.id, ++retryNum)
-      if (retryNum > 2) {
-        sendAction(downloadInfo.id, {
-          action: 'error',
-          data: {
-            message: err.message,
-          },
-        })
-        // dispatch('startTask')
+      if (['EPERM', 'EACCES', 'ENOSPC', 'EROFS'].includes(err.code ?? '')) {
+        fail(task, { error: 'download_status_error_write', message: err.message })
         return
       }
-      if (err.message?.startsWith('Resume failed')) {
-        removeFile(downloadInfo.metadata.filePath).catch(err => {
-          console.log('删除不匹配的文件失败：', err.message)
-          // commit('onError', { downloadInfo, errorMsg: '删除不匹配的文件失败：' + err.message })
-        }).finally(() => {
-          console.log('正在重试')
-          void dls.get(downloadInfo.id)?.start()
-          // sendAction(downloadInfo.id, {
-          //   action: 'statusText',
-          //   data: 'download_status_error_retrying',
-          // })
-        })
-        return
-      }
-      if (err.code == 'ENOTFOUND') {
-        sendAction(downloadInfo.id, { action: 'refreshUrl' })
-      } else {
-        console.log('Download failed, Attempting Retry')
-        setTimeout(() => {
-          void dls.get(downloadInfo.id)?.start()
-        }, 1000)
-      }
+      retry({ message: err.message }, err.code === 'ENOTFOUND', 1000)
     },
     onFail(response) {
-      let retryNum = tryNum.get(downloadInfo.id) ?? 0
-      tryNum.set(downloadInfo.id, ++retryNum)
-      if (retryNum > 2) {
-        if (response.statusCode) {
-          sendAction(downloadInfo.id, {
-            action: 'error',
-            data: {
-              error: 'download_status_error_response',
-              message: String(response.statusCode),
-            },
-          })
-        } else {
-          sendAction(downloadInfo.id, {
-            action: 'error',
-            data: {},
-          })
-        }
-        return
-      }
-      switch (response.statusCode) {
-        case 401:
-        case 403:
-        case 410:
-          sendAction(downloadInfo.id, { action: 'refreshUrl' })
-          // commit('onError', { downloadInfo, errorMsg: '链接失效' })
-          // refreshUrl.call(_this, commit, downloadInfo, rootState.setting.download.isUseOtherSource)
-          break
-        default:
-          void dls.get(downloadInfo.id)?.start()
-          console.log('正在重试')
-          // commit('setStatusText', { downloadInfo, text: '正在重试' })
-          break
-      }
+      const status = response.statusCode
+      retry(status ? { error: 'download_status_error_response', message: String(status) } : {}, status === 401 || status === 403 || status === 410, 0)
     },
     onStart() {
-      sendAction(downloadInfo.id, { action: 'start' })
-      console.log('on start')
+      if (active(task)) callback({ action: 'start' })
     },
     onProgress(status) {
-      downloadInfo.total = status.total
-      downloadInfo.downloaded = status.downloaded
-      downloadInfo.progress = status.progress
-      downloadInfo.speed = status.speed
-      downloadInfo.writeQueue = status.writeQueue
-      sendAction(downloadInfo.id, { action: 'progress', data: status })
-      // console.log(status)
+      Object.assign(info, status)
+      if (active(task)) callback({ action: 'progress', data: status })
     },
-    onStop() {
-      console.log('on stop')
-      // sendAction(downloadInfo.id, { action: 'pause' })
-      // commit('pauseTask', downloadInfo)
-      // dispatch('startTask')
-    },
-  }
-  // commit('setStatusText', { downloadInfo, text: '获取URL中...' })
-
-  tryNum.set(downloadInfo.id, 0)
-  dls.set(downloadInfo.id, createDownload(downloadOptions))
+  })
 }
 
 export const updateUrl = (id: string, url: string) => {
   const task = tasks.get(id)
+  if (!task || !active(task) || !task.downloader) return
+  if (!url) {
+    fail(task, { error: 'download_status_error_url_failed' })
+    return
+  }
+  task.info.metadata.url = url
+  task.downloader.refreshUrl(url)
+  void task.downloader.start()
+}
+
+export const startTask = async(info: LX.Download.ListItem, savePath: string, skipExistFile: boolean, callback: Task['callback'], proxy?: { host: string, port: number }) => {
+  const task: Task = { info, callback, previous: pauseTask(info.id), retries: 0 }
+  tasks.set(info.id, task)
+  await task.previous
+  if (!active(task)) return
+  try {
+    const paths = prepareDownloadPaths(info.id, savePath, info.metadata.fileName, info.metadata)
+    Object.assign(info.metadata, paths)
+    const dir = path.dirname(paths.filePath)
+    await fs.mkdir(dir, { recursive: true })
+    const target = path.join(await fs.realpath(dir), info.metadata.fileName)
+    if (!active(task)) return
+
+    // 从首次检查到重试结束，同一目标只允许一个写入者，包括允许覆盖的任务。
+    const key = process.platform === 'linux' ? target : target.normalize().toLowerCase()
+    for (const other of tasks.values()) {
+      if (other.target === key && !other.info.isComplate) {
+        fail(task, { error: 'download_status_error_check_path_exist' })
+        return
+      }
+    }
+    task.target = key
+    download(task, skipExistFile, proxy)
+  } catch (err) {
+    fail(task, { error: 'download_status_error_check_path' })
+  }
+}
+
+export const pauseTask = async(id: string): Promise<PauseResult | undefined> => {
+  const task = tasks.get(id)
   if (!task) return
-  task.metadata.url = url
-  // commit('setStatusText', { downloadInfo, text: '链接刷新成功' })
-  const dl = dls.get(id)
-  if (!dl) return
-  dl.refreshUrl(url)
-  dl.start().catch(err => {
-    sendAction(id, {
-      action: 'error',
-      data: {
-        message: err.message,
-      },
-    })
-  })
+  task.stopped = true
+  clearTimeout(task.timer)
+  await task.previous
+  await task.downloader?.stop()
+  await task.cleanup
+  if (tasks.get(id) === task) tasks.delete(id)
+  const { downloaded, total } = task.downloader?.progress.total ? task.downloader.progress : task.info
+  return { completed: task.info.isComplate, downloaded, total }
 }
 
-export const startTask = async(downloadInfo: LX.Download.ListItem, savePath: string, skipExistFile: boolean, callback: (action: LX.Download.DownloadTaskActions) => void, proxy?: { host: string, port: number }) => {
-  await pauseTask(downloadInfo.id)
-
-  tasks.set(downloadInfo.id, downloadInfo)
-  taskActions.set(downloadInfo.id, callback)
-  // 检查是否可以开始任务
-  // if (!downloadInfo.isComplate && downloadInfo.status != DOWNLOAD_STATUS.RUN) {
-  //   const result = getStartTask(downloadList, DOWNLOAD_STATUS, rootState.setting.download.maxDownloadNum)
-  //   if (result === false) {
-  //     commit('setStatus', { downloadInfo, status: DOWNLOAD_STATUS.WAITING })
-  //     return
-  //   }
-  // } else {
-  //   const result = getStartTask(downloadList, DOWNLOAD_STATUS, rootState.setting.download.maxDownloadNum)
-  //   if (!result) return
-  //   downloadInfo = result
-  // }
-  // commit('setStatus', { downloadInfo, status: DOWNLOAD_STATUS.RUN })
-
-  let dl = dls.get(downloadInfo.id)
-  if (dl) {
-    // commit('updateFilePath', {
-    //   downloadInfo,
-    //   filePath: path.join(rootState.setting.download.savePath, downloadInfo.metadata.fileName),
-    // })
-    dl.updateSaveInfo(savePath, downloadInfo.metadata.fileName)
-    if (tryNum.has(downloadInfo.id)) tryNum.set(downloadInfo.id, 0)
-    try {
-      await dl.start()
-    } catch (error) {
-      // commit('onError', { downloadInfo, errorMsg: error.message })
-      // commit('setStatusText', error.message)
-      // await dispatch('startTask')
-    }
-  } else {
-    await createTask(downloadInfo, savePath, skipExistFile, proxy)
-    // await dispatch('handleStartTask', downloadInfo)
-  }
-}
-
-export const pauseTask = async(id: string) => {
-  const dl = dls.get(id)
-  if (dl) {
-    dls.delete(id)
-    tasks.delete(id)
-    taskActions.delete(id)
-    tryNum.delete(id)
-
-    try {
-      await dl.stop()
-    } catch (e) {
-      console.log(e)
-    }
-  }
-  // commit('setStatus', { downloadInfo: downloadInfo, status: DOWNLOAD_STATUS.PAUSE })
-}
-
-export const removeTask = async(id: string) => {
-  const dl = dls.get(id)
-  const downloadInfo = tasks.get(id)
-  if (dl) {
-    dls.delete(id)
-    tasks.delete(id)
-    taskActions.delete(id)
-    tryNum.delete(id)
-
-    try {
-      await dl.stop()
-    } catch (e) {
-      console.log(e)
-    }
-  }
-
-  if (downloadInfo) {
-    // 没有未完成、已下载大于1k
-    if (!downloadInfo.isComplate && downloadInfo.total && downloadInfo.downloaded > 1024) {
-      try {
-        await removeFile(downloadInfo.metadata.filePath)
-      } catch (_) {}
-    }
-  }
+export const removeTask = async(id: string, paths?: DownloadPaths) => {
+  const task = tasks.get(id)
+  const result = await pauseTask(id)
+  const partial = task?.info.metadata ?? paths
+  if (partial && !result?.completed) await removeDownloadTemp(id, partial)
 }

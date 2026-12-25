@@ -13,7 +13,8 @@ import { getMusicUrl, getPicUrl, getLyricInfo } from '@renderer/core/music/onlin
 import { appSetting } from '../setting'
 import { qualityList } from '..'
 import { proxyCallback } from '@renderer/worker/utils'
-import { arrPush, arrUnshift, joinPath } from '@renderer/utils'
+import { arrPush, arrUnshift } from '@renderer/utils'
+import { prepareDownloadPaths } from '@common/utils/download/file'
 import { DOWNLOAD_STATUS } from '@common/constants'
 import { proxy } from '../index'
 import { buildSavePath } from './utils'
@@ -30,7 +31,7 @@ const throttleUpdateTask = (tasks: LX.Download.ListItem[]) => {
   }, 100)
 }
 
-const runingTask = new Map<string, LX.Download.ListItem>()
+const runningTasks = new Map<string, symbol>()
 
 // const initDownloadList = (list: LX.Download.ListItem[]) => {
 //   downloadList.splice(0, downloadList.length, ...list)
@@ -77,11 +78,6 @@ const setStatusText = (downloadInfo: LX.Download.ListItem, text: string) => { //
 
 const setUrl = (downloadInfo: LX.Download.ListItem, url: string) => {
   downloadInfo.metadata.url = url
-  throttleUpdateTask([downloadInfo])
-}
-
-const updateFilePath = (downloadInfo: LX.Download.ListItem, filePath: string) => {
-  downloadInfo.metadata.filePath = filePath
   throttleUpdateTask([downloadInfo])
 }
 
@@ -217,81 +213,74 @@ const getUrl = async(downloadInfo: LX.Download.ListItem, isRefresh: boolean = fa
   }) : Promise.reject(new Error('not found'))).catch(() => {
     return getMusicUrl({
       musicInfo: downloadInfo.metadata.musicInfo,
-      isRefresh: false,
+      isRefresh,
       quality: downloadInfo.metadata.quality,
       allowToggleSource: appSetting['download.isUseOtherSource'],
     })
   }).catch(() => '')
 }
-const handleRefreshUrl = (downloadInfo: LX.Download.ListItem) => {
+const handleRefreshUrl = async(downloadInfo: LX.Download.ListItem, isCurrent: () => boolean) => {
   setStatusText(downloadInfo, window.i18n.t('download_status_error_refresh_url'))
-  let toggleMusicInfo = downloadInfo.metadata.musicInfo.meta.toggleMusicInfo
-  ;(toggleMusicInfo ? getMusicUrl({
-    musicInfo: toggleMusicInfo,
-    isRefresh: true,
-    quality: downloadInfo.metadata.quality,
-    allowToggleSource: false,
-  }) : Promise.reject(new Error('not found'))).catch(() => {
-    return getMusicUrl({
-      musicInfo: downloadInfo.metadata.musicInfo,
-      isRefresh: true,
-      quality: downloadInfo.metadata.quality,
-      allowToggleSource: appSetting['download.isUseOtherSource'],
-    })
-  })
-    .catch(() => '')
-    .then(url => {
-    // commit('setStatusText', { downloadInfo, text: '链接刷新成功' })
-      setUrl(downloadInfo, url)
-      void window.lx.worker.download.updateUrl(downloadInfo.id, url)
-    })
-    .catch(err => {
-      console.log(err)
-      handleError(downloadInfo, err.message)
-    })
+  const url = await getUrl(downloadInfo, true)
+  if (!isCurrent()) return
+  setUrl(downloadInfo, url)
+  await window.lx.worker.download.updateUrl(downloadInfo.id, url)
 }
+
 const handleError = (downloadInfo: LX.Download.ListItem, message?: string) => {
   setStatus(downloadInfo, DOWNLOAD_STATUS.ERROR, message)
-  void window.lx.worker.download.removeTask(downloadInfo.id)
-  runingTask.delete(downloadInfo.id)
+  runningTasks.delete(downloadInfo.id)
   void checkStartTask()
 }
 
-const handleStartTask = async(downloadInfo: LX.Download.ListItem) => {
+const handleComplete = (downloadInfo: LX.Download.ListItem) => {
+  downloadInfo.progress = 100
+  delete downloadInfo.metadata.tempPath
+  runningTasks.delete(downloadInfo.id)
+  setStatus(downloadInfo, DOWNLOAD_STATUS.COMPLETED)
+  saveMeta(downloadInfo)
+  downloadLyric(downloadInfo)
+  void checkStartTask()
+}
+
+const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () => boolean) => {
   if (!downloadInfo.metadata.url) {
     setStatusText(downloadInfo, window.i18n.t('download_status_url_getting'))
     const url = await getUrl(downloadInfo)
+    if (!isCurrent()) return
     if (!url) {
       handleError(downloadInfo, window.i18n.t('download_status_error_url_failed'))
       return
     }
     setUrl(downloadInfo, url)
-    if (downloadInfo.status != DOWNLOAD_STATUS.RUN) return
   }
 
   const savePath = buildSavePath(downloadInfo)
-  const filePath = joinPath(savePath, downloadInfo.metadata.fileName)
-  if (downloadInfo.metadata.filePath != filePath) updateFilePath(downloadInfo, filePath)
+  const { metadata } = downloadInfo
+  const paths = prepareDownloadPaths(downloadInfo.id, savePath, metadata.fileName, metadata)
+  if (paths.tempPath !== metadata.tempPath) {
+    downloadInfo.downloaded = downloadInfo.progress = downloadInfo.total = 0
+    Object.assign(metadata, paths)
+  }
 
   setStatusText(downloadInfo, window.i18n.t('download_status_start'))
 
   await window.lx.worker.download.startTask(toRaw(downloadInfo), savePath, appSetting['download.skipExistFile'], proxyCallback((event: LX.Download.DownloadTaskActions) => {
-    // console.log(event)
+    if (!isCurrent()) return
     switch (event.action) {
       case 'start':
         setStatus(downloadInfo, DOWNLOAD_STATUS.RUN)
         break
       case 'complete':
-        downloadInfo.progress = 100
-        saveMeta(downloadInfo)
-        downloadLyric(downloadInfo)
         void window.lx.worker.download.removeTask(downloadInfo.id)
-        runingTask.delete(downloadInfo.id)
-        setStatus(downloadInfo, DOWNLOAD_STATUS.COMPLETED)
-        void checkStartTask()
+        handleComplete(downloadInfo)
         break
       case 'refreshUrl':
-        handleRefreshUrl(downloadInfo)
+        void handleRefreshUrl(downloadInfo, isCurrent).catch((err: Error) => {
+          if (!isCurrent()) return
+          void window.lx.worker.download.pauseTask(downloadInfo.id)
+          handleError(downloadInfo, err.message)
+        })
         break
       case 'statusText':
         setStatusText(downloadInfo, event.data)
@@ -300,6 +289,8 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem) => {
         setProgress(downloadInfo, event.data)
         break
       case 'error':
+        delete metadata.tempPath
+        downloadInfo.downloaded = downloadInfo.progress = 0
         handleError(downloadInfo, event.data.error
           ? window.i18n.t(event.data.error) + (event.data.message ?? '')
           : event.data.message,
@@ -311,9 +302,13 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem) => {
   }), getProxy())
 }
 const startTask = async(downloadInfo: LX.Download.ListItem) => {
+  const run = Symbol(downloadInfo.id)
+  const isCurrent = () => runningTasks.get(downloadInfo.id) === run
+  runningTasks.set(downloadInfo.id, run)
   setStatus(downloadInfo, DOWNLOAD_STATUS.RUN)
-  runingTask.set(downloadInfo.id, downloadInfo)
-  void handleStartTask(downloadInfo)
+  void handleStartTask(downloadInfo, isCurrent).catch((err: Error) => {
+    if (isCurrent()) handleError(downloadInfo, err.message)
+  })
 }
 
 const getStartTask = (list: LX.Download.ListItem[]): LX.Download.ListItem | null => {
@@ -328,7 +323,7 @@ const getStartTask = (list: LX.Download.ListItem[]): LX.Download.ListItem | null
 }
 
 const checkStartTask = async() => {
-  if (runingTask.size >= appSetting['download.maxDownloadNum']) return
+  if (runningTasks.size >= appSetting['download.maxDownloadNum']) return
   let result = getStartTask(downloadList)
   // console.log(result)
   while (result) {
@@ -376,7 +371,7 @@ export const startDownloadTasks = async(list: LX.Download.ListItem[]) => {
     switch (downloadInfo.status) {
       case DOWNLOAD_STATUS.PAUSE:
       case DOWNLOAD_STATUS.ERROR:
-        if (runingTask.size < appSetting['download.maxDownloadNum']) void startTask(downloadInfo)
+        if (runningTasks.size < appSetting['download.maxDownloadNum']) void startTask(downloadInfo)
         else setStatus(downloadInfo, DOWNLOAD_STATUS.WAITING)
       default:
         break
@@ -390,11 +385,31 @@ export const startDownloadTasks = async(list: LX.Download.ListItem[]) => {
  * @param list
  */
 export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
+  const pending: Array<Promise<void>> = []
   for (const downloadInfo of list) {
     switch (downloadInfo.status) {
-      case DOWNLOAD_STATUS.RUN:
-        void window.lx.worker.download.pauseTask(downloadInfo.id)
-        runingTask.delete(downloadInfo.id)
+      case DOWNLOAD_STATUS.RUN: {
+        runningTasks.delete(downloadInfo.id)
+        pending.push(window.lx.worker.download.pauseTask(downloadInfo.id).then(result => {
+          if (!result || downloadInfo.status !== DOWNLOAD_STATUS.PAUSE || !downloadList.includes(downloadInfo)) return
+          // 最后一次写入可能已经提交，按工作线程关闭文件时的实际状态更新。
+          if (result.completed) {
+            downloadInfo.downloaded = result.downloaded
+            downloadInfo.total = result.total
+            handleComplete(downloadInfo)
+            return
+          }
+          if (result.total) {
+            setProgress(downloadInfo, {
+              downloaded: result.downloaded,
+              total: result.total,
+              progress: Math.min(99.99, Math.floor(result.downloaded / result.total * 10000) / 100),
+              speed: '',
+              writeQueue: 0,
+            })
+          }
+        }))
+      }
       case DOWNLOAD_STATUS.WAITING:
       case DOWNLOAD_STATUS.ERROR:
         setStatus(downloadInfo, DOWNLOAD_STATUS.PAUSE)
@@ -402,6 +417,7 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
         break
     }
   }
+  await Promise.all(pending)
   void checkStartTask()
 }
 
@@ -412,18 +428,23 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
 export const removeDownloadTasks = async(ids: string[]) => {
   await downloadTasksRemove(ids)
 
-  const idsSet = new Set<string>(ids)
+  const idsSet = new Set(ids)
+  const pending: Array<Promise<void>> = []
   const newList = downloadList.filter(task => {
-    if (runingTask.has(task.id)) {
-      void window.lx.worker.download.removeTask(task.id)
-      runingTask.delete(task.id)
+    if (!idsSet.has(task.id)) return true
+    waitingUpdateTasks.delete(task.id)
+    const { filePath, tempPath } = task.metadata
+    if (runningTasks.delete(task.id) || (!task.isComplate && tempPath)) {
+      pending.push(window.lx.worker.download.removeTask(task.id, { filePath, tempPath }))
     }
-    return !idsSet.has(task.id)
+    return false
   })
   downloadList.splice(0, downloadList.length)
   arrPush(downloadList, newList)
-
-
-  void checkStartTask()
   window.app_event.downloadListUpdate()
+  try {
+    await Promise.all(pending)
+  } finally {
+    void checkStartTask()
+  }
 }

@@ -9,6 +9,7 @@ export interface Options {
   headers?: Record<string, string>
   timeout?: number
   agent?: http.Agent
+  signal?: AbortSignal
 }
 
 const defaultOptions: Options = {
@@ -24,6 +25,7 @@ const sendRequest = (url: string, options: Options, callback?: HttpCallback) => 
     port: urlParse.port,
     path: urlParse.pathname + urlParse.search,
     method: options.method,
+    signal: options.signal,
   }
 
   if (options.params) {
@@ -47,11 +49,13 @@ const applyTimeout = (request: http.ClientRequest, time: number) => {
     if (request.destroyed) return
     request.destroy(new Error('Request timeout'))
   }, time)
-  request.on('response', () => {
+  const clear = () => {
     if (!timeout) return
     clearTimeout(timeout)
     timeout = null
-  })
+  }
+  request.once('response', clear)
+  request.once('close', clear)
 }
 
 // const isRequireRedirect = (response: http.IncomingMessage) => {

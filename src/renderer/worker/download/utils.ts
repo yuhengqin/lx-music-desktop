@@ -94,17 +94,5 @@ export const createDownloadInfo = (musicInfo: LX.Music.MusicInfoOnline, type: LX
       fileName: filterFileName(`${clipFileNameLength(formatMusicName(fileName, musicInfo.name, clipNameLength(musicInfo.singer)))}.${ext}`),
     },
   }
-  // downloadInfo.metadata.filePath = joinPath(savePath, downloadInfo.metadata.fileName)
-  // commit('addTask', downloadInfo)
-
-  // 删除同路径下的同名文件
-  // TODO
-  // void removeFile(downloadInfo.metadata.filePath)
-  // .catch(err => {
-  //   if (err.code !== 'ENOENT') {
-  //     return commit('setStatusText', { downloadInfo, text: '文件删除失败' })
-  //   }
-  // })
-
   return downloadInfo
 }
