@@ -1,6 +1,6 @@
 # LX Music Desktop 技术架构与性能优化方案
 
-**已完成（P0–P2 全部 13 项，分支 `perf/optimization-plan`）** · 基于个人定制版 `v0.0.11`（`package.json` 版本未修改）及后续提交 `577cd4ee` · 数据库版本 `4` → `6`
+**P0–P2 共 13 项已实现，分支 `perf/optimization-plan`** · 基于个人定制版 `v0.0.11`（`package.json` 版本未修改）及后续提交 `577cd4ee` · 数据库版本 `4` → `6`
 
 保留 Electron、Vue 3、TypeScript 和 SQLite，沿用现有产品定位、界面风格与操作习惯。方案分 **3 个阶段、13 项任务**，优先保证播放正确、数据可恢复，再根据测量结果决定性能改造的范围。
 
@@ -85,7 +85,7 @@ LX Music Desktop
 实际实施结果：
 - 在 [state.ts](../src/renderer/store/player/state.ts) 新增 `recovery` 状态（`paused`、`stalledAt`、`restorePlayTime`、`refreshes`）与互斥定时器 `scheduleRecovery` / `clearRecoveryTimer`，统一收口 [action.ts](../src/renderer/core/player/action.ts)、[usePlayerEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)、[usePlayProgress.ts](../src/renderer/core/useApp/usePlayer/usePlayProgress.ts) 和 [usePlayEvent.ts](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts)。
 - 完全移除随机前跳；缓冲满 1 秒提示、5 秒检查进展、10 秒无进展刷新地址；单次故障加载超时、媒体错误和持续断流共用 2 次刷新预算；实际播放推进后重置预算；自动跳过关闭时不切歌，开启时等待 5 秒最终延迟。
-- 区分 `waiting` 被动暂停与用户主动 `pause()` / `stop()`；用户暂停后忽略迟到的 `playing` / `error` 并再次调用 `setPause()`。
+- 缓冲时歌词和进度暂停，播放栏、快捷键和系统控件仍允许用户暂停。暂停会撤销恢复任务并拦截迟到的媒体事件。定时停止也会取消未完成的取源与点播，避免旧操作重新起播。
 - 验收：[player-buffering-recovery.test.cjs](../tests/player-buffering-recovery.test.cjs) 24 项通过，`npm run test:heart` 218 项通过（同步调整 [playback.test.cjs](../tests/heart-mode/playback.test.cjs) 中“资源加载超时、音频错误与缓冲超时共用连续失败计数”用例的新计时断言），主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 1. 统一检查[取源](../src/renderer/core/player/action.ts)、[媒体事件](../src/renderer/core/useApp/usePlayer/usePlayerEvent.ts)、[加载超时及错误重试](../src/renderer/core/useApp/usePlayer/usePlayEvent.ts)与进度恢复的定时器。一次故障只允许一条恢复流程推进，刷新地址产生的新播放尝试继承剩余重试预算。
@@ -115,6 +115,7 @@ LX Music Desktop
 实际实施结果：
 - 新增取消辅助 [cancellation.ts](../src/renderer/core/music/cancellation.ts)，将可选 `AbortSignal` 透传至 [music/index.ts](../src/renderer/core/music/index.ts)、[online.ts](../src/renderer/core/music/online.ts)、[utils.ts](../src/renderer/core/music/utils.ts)、[download.ts](../src/renderer/core/music/download.ts) 和 [local.ts](../src/renderer/core/music/local.ts)。
 - 取消后立即停止重试与换源通知，并在 `saveMusicUrl` 前再次核对 `!signal?.aborted`；共享 `getOtherSourcePromises` 仅解除当前消费者等待，不影响其他消费者；独占底层请求在中止时调用 `cancelHttp()`。
+- 自定义音源的 `cancelHttp()` 按请求 ID 取消 IPC 等待。脚本窗口通过异步上下文中止该次取源发起的 `lx.request`，保留并行的正式播放请求。见[自定义音源取消回归](../tests/user-api-cancel.electron.cjs)。
 - [usePreloadNextMusic.ts](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts) 取消时中止在途请求、移除监听器、释放音频元素（`pause()`、`removeAttribute('src')`、`load()`）并以 `'cancelled'` 结束等待，不触发刷新或覆盖新任务状态；补齐 `stop` 事件与卸载清理。
 - 验收：[preload-cancel.test.cjs](../tests/preload-cancel.test.cjs) 18 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
@@ -192,7 +193,7 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 实际实施与同机实测结果：
 - Worker 改为线性子序列匹配 + 单轮 `similar` 评分 + 稳定降序排序，保留原有优先级与同分顺序，并新增容量 10 份歌单的 LRU 缓存 `searchListMusicCached`（命中仅传 ID/版本/关键词，未命中仅传轻量投影字段）。
-- [useListInfo.js](../src/renderer/views/List/MusicList/useListInfo.js)、[index.vue](../src/renderer/views/List/MusicList/index.vue) 和 [useSearch.js](../src/renderer/views/List/MusicList/useSearch.js) 维护单调 `listVersion`，定位与延迟 600 ms 播放前均按 `id` 复核身份。
+- [useListInfo.js](../src/renderer/views/List/MusicList/useListInfo.js)、[index.vue](../src/renderer/views/List/MusicList/index.vue) 和 [useSearch.js](../src/renderer/views/List/MusicList/useSearch.js) 维护单调 `listVersion`，定位与延迟 600 ms 播放前均按歌曲 ID 核对。切换歌单、取消滚动、页面卸载或新的点播会使旧请求失效。
 - [SearchList.vue](../src/renderer/views/List/MusicList/components/SearchList.vue) 改用 `id` 键和 46 px 固定行高 [VirtualizedList](../src/renderer/components/base/VirtualizedList.vue)，新增 `searchRequestId` 丢弃过期异步结果，保留方向键、Enter、Esc、Ctrl/Command+F、悬停与滚动定位。
 
 | 场景（同机计算耗时，P50 / P95） | 优化前 `searchListMusic` | 优化后 `searchListMusic` | 缓存命中 `searchListMusicCached` |
@@ -251,7 +252,7 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 - 50 次连续进度更新的事件循环延迟实测：同步写入 `5.39 ms`（基线 `5.63 ms`）→ 异步合并写入 `0.04 ms`。
 - [playProgress.ts](../src/renderer/store/player/playProgress.ts) 与 [heartResume.ts](../src/renderer/core/player/heartResume.ts) 均支持可取消定时器与退出立即提交；主动清空立即删除并阻断旧定时器回写；其他低频配置保留原同步保存语义。
 - [app.ts](../src/main/app.ts)、[winMain/main.ts](../src/main/modules/winMain/main.ts) 与 [autoUpdate.ts](../src/main/modules/winMain/autoUpdate.ts) 统一接入幂等 `flushBeforeQuit(timeoutMs=2000)`，覆盖普通退出、关闭最后一个窗口和更新重启，隐藏到托盘不触发；超时或写盘失败记录警告并放行退出。
-- 验收：[play-progress-persistence.test.cjs](../tests/play-progress-persistence.test.cjs) 17 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
+- 普通进度写入期间若发生切歌或清空，退出前继续提交最新快照。更新安装失败后恢复托盘设置，重新退出时再次保存。[退出保存回归](../tests/play-progress-persistence.test.cjs)覆盖临时磁盘文件、清空后重播和安装失败重试。
 
 1. **先测写盘成本。** 开启保存进度，区分序列化、文件写入和主进程事件循环延迟。优先改造高频进度路径，保留其他设置和账号数据原有的保存语义。
 2. **合并并串行写入。** 对同一文件只保留最新待写快照，限制最长等待时间。按顺序写临时文件后原子替换。主动清空播放记录时使旧任务失效，并确认清空结果已持久化，避免旧写入覆盖新状态。
@@ -266,6 +267,7 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 实际实施结果：
 - [request.js](../src/renderer/utils/request.js) 的 `httpFetch` 支持 `AbortSignal`（提前取消不发请求、进行中调用 `abort`、结算后清理监听器）。
+- 每次请求尝试拥有独立的取消信号。并发子请求部分失败时，先中止其余子请求，再按原总时限和错误类型决定是否重试。
 - 收口 `kw`、`kg`、`tx`、`wy`、`mg` 五平台 `musicSearch` / `songList` / `leaderboard` 的内部递归重试并逐层透传 `signal`；网易云空结果补查复用同一信号与总超时预算，取消后不再补查；保持 `searchForLike` 和心动限流逻辑不变。
 - 新增 [platformCache.ts](../src/renderer/store/search/platformCache.ts)（分类型 TTL 与 LRU 上限、总超时预算、瞬时读错误最多 1 次重试、引用计数进行中去重、`force` 代次防旧覆盖），并接入 [search/music/action.ts](../src/renderer/store/search/music/action.ts)、[search/songlist/action.ts](../src/renderer/store/search/songlist/action.ts)、[leaderboard/action.ts](../src/renderer/store/leaderboard/action.ts) 和 [songList/action.ts](../src/renderer/store/songList/action.ts)。
 - 聚合与单平台共享同一份分平台缓存：两次相同的五平台查询仅调用 5 次平台适配器（原 10 次），聚合切单平台直接复用缓存（同步更新 [search.test.cjs](../tests/heart-mode/search.test.cjs) 中 2 处旧调用次数断言）；部分失败非强刷重试仅补请求缺失来源，全部刷新失败保留旧列表。
@@ -319,7 +321,7 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 - 歌曲与歌单聚合搜索（[search/music/action.ts](../src/renderer/store/search/music/action.ts)、[search/songlist/action.ts](../src/renderer/store/search/songlist/action.ts)）引入默认 `500 ms` 首批合并窗口（支持 `mergeWindowMs` 与 `onProgress`）：窗口内全部返回则一次性展示；到期已有非空有效结果则先行展示并增量合并慢源；到期仍无非空结果则等待首批非空或全部结束。
 - `ListInfo` / `SearchListInfo` 增加 `queryToken` 区分新查询与同查询增量更新；强制刷新保持旧列表直至有效新结果到达，四种语义（`success`/`partial`/`failed`/`stale`）完整保留。
 - [Search/MusicList/useList.ts](../src/renderer/views/Search/MusicList/useList.ts) 与 [Search/SongListList/useList.ts](../src/renderer/views/Search/SongListList/useList.ts) 在首批到达即清除 loading；用户已操作后保留原行序并将慢源新增项追加至末尾，按成员 ID 重映射手选发行/音质、红心目标及展开行位置。
-- [OnlineList/index.vue](../src/renderer/components/material/OnlineList/index.vue) 透传 `queryToken` 至 [SongTable](../src/renderer/components/material/SongTable/index.vue)，[useSelection.ts](../src/renderer/components/material/SongTable/useSelection.ts) 与 [useSongMenu.ts](../src/renderer/components/material/SongTable/useSongMenu.ts) 在同查询增量合并时按 `rowKey` 重映射多选与已打开菜单，新查询时清空关闭。
+- [OnlineList/index.vue](../src/renderer/components/material/OnlineList/index.vue) 透传 `queryToken` 至 [SongTable](../src/renderer/components/material/SongTable/index.vue)，[useSelection.ts](../src/renderer/components/material/SongTable/useSelection.ts) 与 [useSongMenu.ts](../src/renderer/components/material/SongTable/useSongMenu.ts) 在同一查询增量合并时按原歌曲成员重新定位选区、Shift 锚点与打开的菜单。合组后选区去重，新查询时清空选区并关闭菜单。
 - 验收：[search-staged-display.test.cjs](../tests/search-staged-display.test.cjs) 10 项及全部搜索回归测试共 74 项通过、`SongTable` `queryToken` 保留验证通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
 建议从发起搜索开始设置 400–600 ms 首批合并窗口。平台全部提前完成时立即显示。窗口结束时若已有有效结果，先展示这些结果。仍无有效结果则继续等待首批非空返回或全部结束。
@@ -348,8 +350,8 @@ CREATE INDEX idx_music_list_lookup ON my_list_music_info(listId, id);
 
 实际实施结果：
 - 数据库升级至 `DB_VERSION = '6'`（保留旧 `music_url` 表与 `idx_music_url_id`，兼容 v4/v5 `verifyDB`），新增独立表 `music_url_cache`（主键 `(musicId, source, quality, providerId, providerRevision)`，含 `resolvedAt`、`expiresAt`、`lastUsedAt`、`requestSeq`），[migrate.ts](../src/main/worker/dbService/migrate.ts) 支持 v1–v5 幂等事务升级至 v6。
-- 新增 [urlCache.ts](../src/renderer/core/music/urlCache.ts)：200 条 L1 内存 LRU 缓存 + L2 SQLite 持久化；在 [useInitUserApi.ts](../src/renderer/core/useApp/useInitUserApi.ts) 切换或同 ID 重载自定义源时递增 `providerRevision`；未知有效期保持 `null`，已过期按未命中处理。
-- 统一 [online.ts](../src/renderer/core/music/online.ts)、[utils.ts](../src/renderer/core/music/utils.ts) 和 [local.ts](../src/renderer/core/music/local.ts) 按实际返回曲目与音质写入；L1 和 L2 事务内均校对同会话单调 `requestSeq` 与当前 `providerRevision`，拒绝旧预加载晚到覆盖新刷新或取消后写入。
+- [urlCache.ts](../src/renderer/core/music/urlCache.ts) 保留 200 条内存记录，持久化到 SQLite。自定义源初始化成功后按脚本内容指纹确定 `providerRevision`，脚本未变时可跨启动命中。每次重载单独标识在途任务，脚本变更后旧地址失效。未知有效期保持 `null`，过期按未命中处理。
+- 统一 [online.ts](../src/renderer/core/music/online.ts)、[utils.ts](../src/renderer/core/music/utils.ts) 和 [local.ts](../src/renderer/core/music/local.ts) 按实际返回曲目与音质写入；渲染端检查当前音源与取消状态，数据库按渲染会话和地址键核对 `requestSeq`，防止迟到的预加载覆盖新地址。主窗口重建后允许新会话从头计数。见[音源生命周期回归](../tests/user-api-lifecycle.test.cjs)。
 - 缓存统计与清理同步覆盖 `music_url_cache` 和旧 `music_url` 两张表；旧 `music_url` 行按未命中处理。
 - 验收：[music-url-cache.test.cjs](../tests/music-url-cache.test.cjs) 11 项及全部数据库/预加载测试共 75 项通过，`npm run test:heart` 218 项通过，主/渲染进程 `tsc` 与修改文件 `eslint` 通过。
 
@@ -449,6 +451,7 @@ interface MusicUrlCache {
 12b 实际实施结果：
 - 新增 [listManage/cache.ts](../src/renderer/store/list/listManage/cache.ts)，为渲染端 `allMusicList` 与数据库 Worker [dbService/modules/list/index.ts](../src/main/worker/dbService/modules/list/index.ts) 的 `musicLists` 增加默认上限 `12` 的有界 LRU 淘汰；淘汰后回读均经 IPC/SQLite 重新加载（不把未加载当作空歌单）。
 - 保护集合：渲染端始终保护 `LOVE`、`TEMP`、当前展示列表（`List/index.vue`）、`playInfo.playerListId`、`playMusicInfo.listId`、`tempPlayList` 涉及列表以及并发编辑/同步中的引用计数锁定列表；DB Worker 始终保护 `DEFAULT`、`LOVE` 与当前操作涉及列表。
+- 从在线结果点播时，试听列表从读取、写入确认到播放器接手全程受保护。其他歌单全部受保护时允许短暂超过容量，释放后重新执行淘汰。
 - 15 个歌单 × 5,000 首（75,000 首）实测：渲染端堆内存增量 `27.11 MB`（15 份驻留）→ `21.68 MB`（12 份封顶，`-20.0%`）。
 - 验收：[p2-list-lru-cache.test.cjs](../tests/p2-list-lru-cache.test.cjs) 及相关 DB/搜索测试 40 项、`npm run test:heart` 218 项、主/渲染进程 `tsc` 与 `eslint` 通过。
 
@@ -503,7 +506,7 @@ interface MusicUrlCache {
 - 在 [package.json](../package.json) 保留全部既有脚本与版本 `0.0.11`，新增 `typecheck`、`test`、`test:electron`、`test:perf` 四个统一入口，并新增 [run-electron-tests.cjs](../tests/run-electron-tests.cjs) 与 [run-perf-benchmarks.cjs](../tests/run-perf-benchmarks.cjs)。
 - 更新 [.github/workflows/build-test.yml](../.github/workflows/build-test.yml)：PR 触发范围扩展为 `dev` 和 `master`，依次执行 `npm ci`、`npm run lint`、`npm run typecheck`、`npm test` 和 `npm run build`。
 - 适配 [needle-url.test.cjs](../tests/needle-url.test.cjs)：`renderer-scripts` 用例经本地测试代理请求公网目标以保留 URL 编码/鉴权/零 `url.parse` 验证，同时断言直连 `127.0.0.1` 被 Task 13a 拦截、非法 URL 被拒绝。
-- 最终全量验收（macOS）：`npm run lint` 通过、`npm run typecheck`（三端）通过、`npm test` **503/503** 通过、`npm run build` 热构建通过、`npm run test:perf` 通过、`npm run test:electron` **5/5 套件全部通过**（`heart-mode`、`search-songs`、`toolbar-navigation`、`source-list-device-sync`、`lyric-window-isolation`）。
+- 初版实施记录（macOS）：`npm run lint` 通过、`npm run typecheck`（三端）通过、`npm test` **503/503** 通过、`npm run build` 热构建通过、`npm run test:perf` 通过、`npm run test:electron` **5/5 套件全部通过**（`heart-mode`、`search-songs`、`toolbar-navigation`、`source-list-device-sync`、`lyric-window-isolation`）。
 
 1. **Webpack 持久化缓存。** [生产构建](../build-config/pack.js)并行运行四套配置。分别为 [main](../build-config/main/webpack.config.base.js)、[renderer](../build-config/renderer/webpack.config.base.js)、[renderer-lyric](../build-config/renderer-lyric/webpack.config.base.js) 和 [renderer-scripts](../build-config/renderer-scripts/webpack.config.base.js) 启用文件系统缓存，以编译目标和开发或生产模式区分 `cache.name`。通过 [`cache.buildDependencies.config`](https://webpack.js.org/configuration/cache/#cachebuilddependencies) 跟踪实际配置入口、基础配置和共享构建工具。验证并行构建不互相覆盖，修改配置能使对应缓存失效，比较冷构建与二次构建耗时。
 2. **TypeScript 随改随迁。** 新增或修改核心业务时补齐类型，减少 `any`，保留现有框架版本，提供独立的类型检查入口。
@@ -513,7 +516,7 @@ interface MusicUrlCache {
 |---|---|
 | `npm run typecheck` | 主进程、渲染进程及 Vue 组件类型检查 |
 | `npm test` | 汇总运行全部无头 `node --test` 用例（并接入 CI） |
-| `npm run test:electron` | 隔离 Electron 交互、播放、搜索及双实例同步回归 |
+| `npm run test:electron` | 隔离 Electron 交互、播放、搜索、双实例同步、歌词窗口与自定义音源取消回归 |
 | `npm run test:perf` | 按需手工运行的固定数据性能基准（不阻断日常提交） |
 
 权限调整、窗口隔离、Webpack 缓存和 CI 各自验证、独立提交。性能基准按需运行，避免机器负载波动阻断日常提交。
@@ -560,6 +563,18 @@ interface MusicUrlCache {
 | `v0.0.15` | P2 资源、安全与工程效率 | 任务 12–13（首屏与后台、歌单缓存、导入、安全、构建与 CI） |
 
 ## 验证与回退
+
+### 分支修复后的复测
+
+本轮修复了 9 个验收问题。在 Apple Silicon Mac 上使用隔离的生产构建、临时数据库和本地测试响应。`npm run lint`、`npm run typecheck`、`npm run build` 和 `npm run test:perf` 均通过。`npm test` 通过 525 项，无跳过。首轮搜索测试在滚动后打开批量菜单时超时。补齐滚动与悬浮提示的等待条件后，`npm run test:electron` 串行通过全部 6 套，包含新增的自定义音源取消回归。安装器故障通过模拟错误验证，未执行实际系统更新。
+
+| 测量项目 | 样本 | 中位数 | P95 |
+|---|---:|---:|---:|
+| 本地文件点播到首次 `playing` | 20 | 6.65 ms | 38.30 ms |
+| 预加载命中后从 `ended` 到下一首 `playing` | 20 | 2.30 ms | 4.60 ms |
+| 万首歌单缓存命中后的查询计算 | 20 | 1.43 ms | 2.30 ms |
+
+播放测量使用静音窗口和本地 WAV 文件。点播在预热后重复执行。交接测量让两个测试条目交替播放，每次定位到曲尾前约 1.2 秒，等待自然结束并核对下一首复用的预载元素。20 次均命中。事件间隔无法证明实际输出无间隙或无爆音。Windows、Linux、物理耳机插拔和音频波形仍需单独验证。
 
 ### 现有验证入口
 
