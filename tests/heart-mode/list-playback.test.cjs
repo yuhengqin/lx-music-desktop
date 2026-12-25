@@ -338,3 +338,19 @@ test('系统播放控件的收藏和取消收藏等写入完成后再查询状�
   }
   assert.deepEqual(updates, [{ collect: true }, { collect: false }])
 })
+
+test('12 个受保护歌单占满时，试听列表保持到播放器接手为止', async t => {
+  const { registerProtectedListIdsProvider, resetListCacheState } = require('@renderer/store/list/listManage/cache')
+  t.after(resetListCacheState)
+  const protectedIds = Array.from({ length: 12 }, (_, i) => 'p' + i)
+  for (const id of protectedIds) allMusicList.set(id, songs(id))
+  registerProtectedListIdsProvider(() => protectedIds)
+  usePlay({ list: songs('new') }, assert.fail).actions.play(0)
+  await flush()
+  deliver(names.list_music_add)
+  await flush()
+  assert.deepEqual(plays, ['new'])
+  // 测试播放器未实际接管歌单，退出点播后临时保护应已释放。
+  assert.equal(allMusicList.has('default'), false)
+  assert.equal(allMusicList.size, 12)
+})

@@ -1,3 +1,4 @@
+import { pinListCache } from '@renderer/store/list/listManage/cache'
 import { defaultList } from '@renderer/store/list/state'
 import { getListMusics, addListMusics } from '@renderer/store/list/action'
 import { addTempPlayList } from '@renderer/store/player/action'
@@ -15,11 +16,17 @@ export default function usePlay(props: { list: Song[], sourceGroups?: Map<string
     const playback = group && release ? playbackForRelease(group, release) : group?.playback
     if (group && !playback?.[0].quality) return
     const isCurrent = beginListPlayback()
-    const list = await getListMusics(defaultList.id)
-    await addListMusics(defaultList.id, songs)
-    if (!isCurrent()) return
-    const index = list.findIndex(song => song.id === start.id)
-    if (index >= 0) playList(defaultList.id, index, undefined, playback)
+    // 写入确认后播放器还要按索引读取同一份缓存，接管前不能淘汰。
+    const releaseList = pinListCache(defaultList.id)
+    try {
+      const list = await getListMusics(defaultList.id)
+      await addListMusics(defaultList.id, songs)
+      if (!isCurrent()) return
+      const index = list.findIndex(song => song.id === start.id)
+      if (index >= 0) playList(defaultList.id, index, undefined, playback)
+    } finally {
+      releaseList()
+    }
   }
   const actions: SongActions = {
     play(index) {

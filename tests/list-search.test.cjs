@@ -218,28 +218,33 @@ test('切换歌单、换版、清空、关闭、重输和卸载均丢弃旧请�
   }
 })
 
-test('定位和延迟播放分别核对当前歌曲 ID，移除后取消播放', async(t) => {
-  const { createSSRApp } = require('vue')
-  const { renderToString } = require('vue/server-renderer')
+test('定位和延迟播放分别核对当前歌曲 ID，移除后取消播放', t => {
+  const { reactive, effectScope } = require('vue')
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const props = reactive({ listId: 'A' })
+  const attempts = { current: 0 }
+  const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+  let unmount
+  stub('@common/utils/vueTools', { ...require('vue'), onBeforeUnmount(fn) { unmount = fn } })
+  stub('@renderer/store/list/action', {})
+  stub('@renderer/store/player/state', { attempts })
+  stub('@renderer/core/player/action', {})
+  const { beginListPlayback } = require('@renderer/core/player/listPlayback')
+  let scrollStatus = true
   const useSearch = require('@renderer/views/List/MusicList/useSearch').default
   const list = { value: [song(1, 'a'), song(2, 'a')] }
   const played = []
   const scrolled = []
   const previous = global.window
-  global.window = { key_event: { on() {} } }
+  global.window = { key_event: { on() {}, off() {} } }
   t.after(() => { global.window = previous })
-  let handleMusicSearchAction
-  await renderToString(createSSRApp({
-    setup() {
-      const search = useSearch({
-        list,
-        listRef: { value: { scrollToIndex(index, offset, animate, done) { scrolled.push(index); done() } } },
-        handlePlayMusic: index => played.push(index),
-        setSelectedIndex() {},
-      })
-      handleMusicSearchAction = search.handleMusicSearchAction
-      return () => null
-    },
+  const { handleMusicSearchAction } = scope.run(() => useSearch({
+    props,
+    list,
+    listRef: { value: { scrollToIndex(index, offset, animate, done) { scrolled.push(index); done(scrollStatus) } } },
+    handlePlayMusic: id => played.push(list.value.findIndex(song => song.id === id)),
+    setSelectedIndex() {},
   }))
   let finish
   t.mock.method(global, 'setTimeout', fn => { finish = fn })
@@ -253,4 +258,30 @@ test('定位和延迟播放分别核对当前歌曲 ID，移除后取消播放',
   handleMusicSearchAction(action)
   assert.deepEqual(scrolled, [1, 0])
   assert.deepEqual(played, [0])
+  list.value = [song(1, 'a'), song(2, 'a')]
+  for (const interrupt of [
+    () => { attempts.current++ },
+    () => { beginListPlayback() },
+    () => { props.listId = 'B' },
+  ]) {
+    handleMusicSearchAction(action)
+    interrupt()
+    finish()
+    assert.deepEqual(played, [0])
+  }
+  handleMusicSearchAction(action)
+  const stale = finish
+  handleMusicSearchAction({ action: 'listClick', data: { id: '1', isPlay: true } })
+  stale()
+  finish()
+  assert.deepEqual(played, [0, 0])
+  scrollStatus = 'canceled'
+  finish = null
+  handleMusicSearchAction(action)
+  assert.equal(finish, null)
+  scrollStatus = true
+  handleMusicSearchAction(action)
+  unmount()
+  finish()
+  assert.deepEqual(played, [0, 0])
 })

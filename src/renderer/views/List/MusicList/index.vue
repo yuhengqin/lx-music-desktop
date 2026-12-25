@@ -17,7 +17,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, nextTick } from '@common/utils/vueTools'
 import { assertApiSupport } from '@renderer/store/utils'
-import { playList } from '@renderer/core/player'
+import { playList, playListById } from '@renderer/core/player'
 import { addTempPlayList } from '@renderer/store/player/action'
 import { removeListMusics, updateListMusicsPosition } from '@renderer/store/list/action'
 import { dialog } from '@renderer/plugins/Dialog'
@@ -62,7 +62,13 @@ const actions: SongActions = {
   play: index => { playList(props.listId, index) },
   playLater: songs => { addTempPlayList(songs.map(musicInfo => ({ listId: props.listId, musicInfo }))) },
 }
-const { isShowSearchBar, handleMusicSearchAction } = useSearch({ list, setSelectedIndex, handlePlayMusic: actions.play, listRef })
+const { isShowSearchBar, handleMusicSearchAction } = useSearch({
+  props,
+  list,
+  setSelectedIndex,
+  listRef,
+  handlePlayMusic: (id: string) => { playListById(props.listId, id) },
+})
 
 const showSort = ref(false)
 const sorting = shallowRef<Song[]>([])
