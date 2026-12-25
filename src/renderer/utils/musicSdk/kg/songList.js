@@ -1,5 +1,5 @@
 import { requestMsg } from '../../message'
-import { httpFetch } from '../../request'
+import { httpFetch } from '../platformRequest'
 import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import infSign from '@renderer/utils/musicSdk/kg/vendors/infSign.min'
 import { signatureParams } from './util'
@@ -369,12 +369,12 @@ export default {
       if (songInfo.global_collection_id) {
         return this.getListDetailByGcidChain(songInfo.global_collection_id, chain)
           .catch(error => {
-            if (this.signal?.aborted || error.message === requestMsg.cancelRequest) throw error
+            if (this.signal?.aborted || error.statusCode != null || error.message === requestMsg.cancelRequest) throw error
             return this.getUserListDetail2(songInfo.global_collection_id)
           })
       }
       return this.getUserListDetail4(songInfo, chain, page).catch(error => {
-        if (this.signal?.aborted || error.message === requestMsg.cancelRequest) throw error
+        if (this.signal?.aborted || error.statusCode != null || error.message === requestMsg.cancelRequest) throw error
         return this.getUserListDetail5(chain)
       })
     }

@@ -6,7 +6,7 @@ import { seedId } from '@renderer/utils/musicSdk/wy/heartMode'
 import musicSdk from '@renderer/utils/musicSdk'
 import { appSetting } from '@renderer/store/setting'
 import useMusicActions from './useMusicActions'
-import type { Song, SongActions, SongRowState, ListManagement, MenuRequest } from './types'
+import type { Song, SongActions, SongRowState, ListManagement, MenuRequest, LikeControl } from './types'
 
 interface Command {
   action: string
@@ -29,6 +29,14 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
   const t = useI18n()
   const { handleSearch, handleCopyName, handleOpenMusicDetail, handleDislikeMusic } = useMusicActions({ props })
   const target = shallowRef<MenuRequest & { index: number }>()
+  const boundLike = shallowRef<{ song: Song, control: LikeControl }>()
+  const bindLike = (song: Song, control: LikeControl) => {
+    const binding = { song, control }
+    boundLike.value = binding
+    return () => {
+      if (boundLike.value === binding) boundLike.value = undefined
+    }
+  }
   let openRequest = 0
   const location = ref({ x: 0, y: 0 })
   const visible = ref(false)
@@ -94,7 +102,7 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
 
   const menus = computed(() => {
     if (!target.value) return []
-    const { index, origin, like } = target.value
+    const { index, origin } = target.value
     const song = props.list[index]
     if (!song) return []
     const { management, actions } = props
@@ -138,6 +146,7 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
     if (!batch && state.playable && seedId(seed)) {
       playback.push({ action: 'heart', name: t('heart_start'), run: () => { void startHeart(seed) } })
     }
+    const like = boundLike.value?.song === seed ? boundLike.value.control : undefined
     if (context && like?.visible) {
       library.push({ action: 'like', name: like.label, disabled: like.disabled, run: like.activate })
     }
@@ -171,6 +180,13 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
     })
   })
   const execute = (command: Command | null) => {
+    if (command?.action === 'like') {
+      const current = menus.value.find(item => item.action === 'like')
+      if (!current || current.disabled || current.run !== command.run || current.name !== command.name) {
+        close()
+        return
+      }
+    }
     close()
     command?.run()
   }
@@ -182,6 +198,7 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
     open,
     close,
     execute,
+    bindLike,
     adding,
     addingMany,
     moving,

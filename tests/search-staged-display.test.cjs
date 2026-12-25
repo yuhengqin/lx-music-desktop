@@ -294,3 +294,33 @@ for (const opened of [false, true]) {
     assert.equal(selection.selected.value.size, 0)
   })
 }
+
+test('慢源合组换代表时右键红心只操作当前行，旧菜单命令和已卸载按钮失效', async t => {
+  const { props, menu, keys } = table(t)
+  const writes = []
+  const control = label => ({ visible: true, disabled: false, label, activate: () => writes.push(label) })
+  const old = control('旧匹配')
+  const fresh = control('新匹配')
+  const like = () => menu.menus.value.find(item => item.action === 'like')
+  await menu.open(0, { origin: 'context', x: 1, y: 1 })
+  const release = menu.bindLike(props.list[0], old)
+  const previous = like()
+  assert.equal(previous.name, '旧匹配')
+  keys.set('tx_1', 'kw_1')
+  const current = { id: 'wy_2' }
+  props.rowState = () => ({ likeTarget: current, playable: true })
+  props.list = [{ id: 'kg_1' }, { id: 'kw_1' }]
+  assert.equal(menu.target.value.index, 1)
+  assert.equal(like(), undefined)
+  const unmount = menu.bindLike(current, fresh)
+  release()
+  assert.equal(like().name, '新匹配')
+  menu.execute(previous)
+  assert.deepEqual(writes, [])
+  await menu.open(1, { origin: 'context', x: 1, y: 1 })
+  menu.execute(like())
+  assert.deepEqual(writes, ['新匹配'])
+  await menu.open(1, { origin: 'context', x: 1, y: 1 })
+  unmount()
+  assert.equal(like(), undefined)
+})

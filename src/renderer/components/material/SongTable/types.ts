@@ -35,7 +35,6 @@ export interface MenuRequest {
   origin: 'more' | 'context'
   x: number
   y: number
-  like: LikeControl | null
 }
 
 export interface RowSlot {

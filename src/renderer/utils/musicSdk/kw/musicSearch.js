@@ -1,9 +1,10 @@
 // import '../../polyfill/array.find'
 
-import { httpFetch } from '../../request'
+import { httpFetch } from '../platformRequest'
 import { formatPlayTime, decodeName } from '../../index'
 // import { debug } from '../../utils/env'
 import { formatSinger } from './util'
+import { readSearchPage } from '../utils'
 
 export default {
   regExps: {
@@ -26,7 +27,6 @@ export default {
   // },
   handleResult(rawData) {
     const result = []
-    if (!rawData) return result
     // console.log(rawData)
     for (let i = 0; i < rawData.length; i++) {
       const info = rawData[i]
@@ -105,12 +105,13 @@ export default {
     // http://newlyric.kuwo.cn/newlyric.lrc?62355680
     return this.musicSearch(str, page, limit, options).then(({ body: result }) => {
       // console.log(result)
-      if (!result || (result.TOTAL !== '0' && result.SHOW === '0')) throw new Error('搜索失败')
-      let list = this.handleResult(result.abslist)
+      const { items, total } = readSearchPage(result?.abslist, result?.TOTAL, page, limit)
+      if (items.length && (result.SHOW === '0' || result.SHOW === 0)) throw new Error('搜索失败')
+      const list = this.handleResult(items)
 
       if (list == null) throw new Error('搜索失败')
 
-      this.total = parseInt(result.TOTAL)
+      this.total = total
       this.page = page
       this.allPage = Math.ceil(this.total / limit)
 

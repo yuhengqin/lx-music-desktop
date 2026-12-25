@@ -1,4 +1,4 @@
-import { httpFetch } from '../../request'
+import { httpFetch } from '../platformRequest'
 import { formatPlayTime, decodeName } from '../../index'
 import { formatSinger, wbdCrypto } from './util'
 

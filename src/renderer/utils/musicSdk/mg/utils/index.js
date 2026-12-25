@@ -1,4 +1,4 @@
-import { httpFetch } from '../../../request'
+import { httpFetch } from '../../platformRequest'
 import { requestMsg } from '../../../message'
 
 export const createHttpFetch = async(url, options) => {

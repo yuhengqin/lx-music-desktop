@@ -1,4 +1,4 @@
-import { httpFetch } from '../../request'
+import { httpFetch } from '../platformRequest'
 import { formatPlayCount } from '../../index'
 import { filterMusicInfoListV5 } from './musicInfo'
 import { createSignature } from './musicSearch'

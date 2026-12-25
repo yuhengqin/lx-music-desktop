@@ -278,3 +278,81 @@ for (const statusCode of [400, 502]) {
     assert.deepEqual(events, statusCode === 502 ? ['request', 'abort', 'request', 'abort'] : ['request', 'abort'])
   })
 }
+
+for (const source of ['kw', 'tx']) {
+  test(source + ' 原始歌曲列表缺失不写入缓存，合法空页可复用', async t => {
+    t.mock.method(console, 'log', () => {})
+    const { searchWithOutcome, listInfos } = require('@renderer/store/search/music')
+    sdk[source].musicSearch = require('@renderer/utils/musicSdk/' + source + '/musicSearch').default
+    let body
+    const send = t.mock.method(request, 'httpFetch', () => ({ promise: Promise.resolve({ statusCode: 200, body }) }))
+    const response = (total, list) => source === 'kw'
+      ? { TOTAL: String(total), SHOW: total ? '1' : '0', abslist: list }
+      : { code: 0, req: { code: 0, data: { body: { song: { list } }, meta: { sum: total } } } }
+    const search = (page = 1) => searchWithOutcome('缺列表', page, source)
+    for (const list of [undefined, null, {}, [], '']) {
+      body = response(12, list)
+      assert.equal((await search()).status, 'failed')
+      assert.equal(listInfos[source].noItemLabel, 'list__load_failed')
+    }
+    body = response(0)
+    assert.deepEqual(await search(), { status: 'success', list: [] })
+    assert.equal(listInfos[source].noItemLabel, 'no_item')
+    await search()
+    body = response(12)
+    if (source === 'kw') body.SHOW = '0'
+    assert.deepEqual(await search(2), { status: 'success', list: [] })
+    await search(2)
+    assert.equal(send.mock.callCount(), 7)
+  })
+}
+
+for (const source of sources) {
+  test(source + ' 真实读取适配器的 HTTP 网关错误交由总预算处理，限流不重试', async t => {
+    const load = name => require('@renderer/utils/musicSdk/' + source + '/' + name).default
+    const board = load('leaderboard')
+    if (source === 'tx') board.periods[4] = { period: '1' }
+    let response
+    const send = t.mock.method(request, 'httpFetch', () => ({ promise: Promise.resolve(response) }))
+    for (const [run, statusCode] of [
+      [signal => load('musicSearch').search('测试', 1, 30, { signal }), 502],
+      [signal => load('songList').search('测试', 1, 15, { signal }), 503],
+      [signal => board.getList('4', 1, { signal }), 504],
+    ]) {
+      for (const headers of [{}, { 'retry-after': '60' }]) {
+        response = { statusCode, headers, body: 'error' }
+        send.mock.resetCalls()
+        await assert.rejects(runDedupedRequest('gateway', run), { statusCode })
+        assert.equal(send.mock.callCount(), headers['retry-after'] ? 1 : 2)
+      }
+    }
+  })
+}
+
+test('网关失败后可恢复，第二次沿用首次截止时间，取消不再请求', async t => {
+  const search = require('@renderer/utils/musicSdk/kw/musicSearch').default
+  const run = signal => search.search('测试', 1, 30, { signal })
+  const responses = []
+  const gateway = { statusCode: 503, body: 'busy' }
+  const send = t.mock.method(request, 'httpFetch', () => ({ promise: Promise.resolve(responses.shift()) }))
+  responses.push(gateway, { statusCode: 200, body: { TOTAL: '0' } })
+  assert.deepEqual((await runDedupedRequest('recovered', run)).list, [])
+  assert.equal(send.mock.callCount(), 2)
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const first = Promise.withResolvers()
+  responses.push(first.promise, new Promise(() => {}))
+  const pending = runDedupedRequest('budget', run, { timeoutMs: 50 })
+  t.mock.timers.tick(40)
+  first.resolve(gateway)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(send.mock.callCount(), 4)
+  t.mock.timers.tick(10)
+  await assert.rejects(pending, { message: requestMsg.timeout })
+  assert.equal(send.mock.calls[3].arguments[1].signal.aborted, true)
+  const controller = new AbortController()
+  responses.push(gateway)
+  const cancelled = runDedupedRequest('cancel-gateway', run, { signal: controller.signal })
+  controller.abort()
+  await assert.rejects(cancelled, { message: requestMsg.cancelRequest })
+  assert.equal(send.mock.callCount(), 5)
+})

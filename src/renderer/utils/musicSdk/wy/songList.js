@@ -4,7 +4,7 @@
 // https://github.com/Binaryify/NeteaseCloudMusicApi/blob/master/module/playlist_detail.js
 
 import { weapi } from './utils/crypto'
-import { httpFetch } from '../../request'
+import { httpFetch } from '../platformRequest'
 import { formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import { eapiRequest, getTrackDetails } from './utils/index'
 import { formatSingerName, playlistPlayCount } from '../utils'

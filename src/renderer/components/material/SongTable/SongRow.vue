@@ -32,7 +32,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from '@common/utils/vueTools'
+import { ref, watch } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import SongNumber from './SongNumber.vue'
 import type { LikeControl, MenuRequest, Song, SongRowState } from './types'
@@ -48,6 +48,7 @@ const props = defineProps<{
   searchResult?: boolean
   playedAt?: string
   likes: boolean
+  bindLike: (song: Song, control: LikeControl) => () => void
   inlineDownload: boolean
 }>()
 const emit = defineEmits<{
@@ -59,9 +60,13 @@ const emit = defineEmits<{
   close: []
 }>()
 const like = ref<LikeControl | null>(null)
+// 合组可能重建虚拟行。由当前菜单所在行绑定红心，换行或卸载时撤销旧绑定。
+watch([() => props.menuIndex === props.index, () => props.state.likeTarget ?? props.song, like], ([active, song, control], _, cleanup) => {
+  if (active && control) cleanup(props.bindLike(song, control))
+}, { flush: 'post' })
 const context = (event: MouseEvent) => {
   event.preventDefault()
-  emit('menu', { origin: 'context', x: event.pageX, y: event.pageY, like: like.value })
+  emit('menu', { origin: 'context', x: event.pageX, y: event.pageY })
 }
 const more = (event: MouseEvent) => {
   if (props.moreOpen) {
@@ -69,7 +74,7 @@ const more = (event: MouseEvent) => {
     return
   }
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  emit('menu', { origin: 'more', x: rect.left, y: rect.bottom, like: like.value })
+  emit('menu', { origin: 'more', x: rect.left, y: rect.bottom })
 }
 </script>
 

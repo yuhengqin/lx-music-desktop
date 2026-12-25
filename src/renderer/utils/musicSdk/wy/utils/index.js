@@ -1,5 +1,5 @@
 import musicDetail from '../musicDetail'
-import { httpFetch } from '../../../request'
+import { httpFetch } from '../../platformRequest'
 import { eapi, weapi } from './crypto'
 
 export const eapiRequest = (url, data, cookie, options) => {

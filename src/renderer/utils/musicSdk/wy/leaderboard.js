@@ -1,5 +1,5 @@
 import { weapi } from './utils/crypto'
-import { httpFetch } from '../../request'
+import { httpFetch } from '../platformRequest'
 import { getTrackDetails } from './utils/index'
 
 const topList = [{ id: 'wy__19723756', name: '飙升榜', bangid: '19723756' },

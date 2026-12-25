@@ -1,5 +1,5 @@
 import { formatPlayTime, sizeFormate } from '../../index'
-import { formatSingerName } from '../utils'
+import { formatSingerName, readSearchPage } from '../utils'
 import { signRequest } from './utils'
 
 export default {
@@ -60,7 +60,6 @@ export default {
   },
   handleResult(rawList) {
     // console.log(rawList)
-    if (!rawList || !Array.isArray(rawList)) return []
     const list = []
     rawList.forEach(item => {
       if (!item.file?.media_mid) return
@@ -131,9 +130,10 @@ export default {
   search(str, page = 1, limit, options) {
     if (limit == null) limit = this.limit
     return this.musicSearch(str, page, limit, options).then(({ body, meta }) => {
-      let list = this.handleResult(body.song.list)
+      const { items, total } = readSearchPage(body?.song?.list, meta?.sum, page, limit)
+      const list = this.handleResult(items)
 
-      this.total = meta.sum
+      this.total = total
       this.page = page
       this.allPage = Math.ceil(this.total / limit)
 

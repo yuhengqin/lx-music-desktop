@@ -20,7 +20,7 @@
             <SongRow
               :song="item" :state="rowState(item, index)" :index="index" :active="selected.has(index)"
               :played-at="playedAt?.(index)"
-              :highlighted="highlighted === index" :menu-index="target?.index"
+              :highlighted="highlighted === index" :menu-index="target?.index" :bind-like="bindLike"
               :more-open="target?.index === index && target?.origin === 'more'" :likes="likes" :search-result="searchResult" :inline-download="inlineDownload"
               @row-click="rowClick($event, index)" @menu="showMenu(index, $event)" @close="close"
               @play="actions.play(index)" @add="add([item])" @download="download([item])"
@@ -92,7 +92,7 @@ onBeforeUnmount(() => { observer.disconnect() })
 
 const { selected, clear, select, selectAll } = useSelection(props)
 const {
-  menus, location, target, visible, open, close, execute,
+  menus, location, target, visible, open, close, execute, bindLike,
   adding, addingMany, moving, addSongs, add,
   downloading, downloadingMany, downloadSongs, download,
 } = useSongMenu(props, selected, clear, inlineDownload)

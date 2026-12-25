@@ -1,5 +1,5 @@
 
-import { httpFetch } from '../../../request'
+import { httpFetch } from '../../platformRequest'
 import { zzcSign } from './crypto'
 
 export const signRequest = async(data, options) => {

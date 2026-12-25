@@ -4,6 +4,16 @@ import { decodeName, formatPlayCount } from '@renderer/utils'
 
 export const toMD5 = str => crypto.createHash('md5').update(str).digest('hex')
 
+// 只在总数明确为零或请求超出末页时允许平台省略列表。先检查原始页，避免误判过滤后的空结果。
+export const readSearchPage = (items, count, page, limit) => {
+  const total = typeof count === 'string' && /^\d+$/.test(count.trim()) ? Number(count) : count
+  if (!Number.isSafeInteger(total) || total < 0) throw new Error('搜索结果总数无效')
+  const expected = (page - 1) * limit < total
+  if (items == null && !expected) return { items: [], total }
+  if (!Array.isArray(items) || (expected && !items.length)) throw new Error('搜索结果列表缺失')
+  return { items, total }
+}
+
 // 排序使用原始次数，展示才换算成万、亿。未知播放量不显示为零。
 export const playlistPlayCount = raw => {
   const playCount = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw
