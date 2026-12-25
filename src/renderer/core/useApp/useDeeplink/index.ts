@@ -8,6 +8,7 @@ import usePlayerAction from './usePlayerAction'
 
 export default () => {
   let isInited = false
+  const pending: string[] = []
 
   const showErrorDialog = useDialog()
 
@@ -17,7 +18,6 @@ export default () => {
 
 
   const handleLinkAction = async(link: string) => {
-    // console.log(link)
     const [url, search] = link.split('?')
     const [type, action, ...paths] = url.replace('lxmusic://', '').split('/')
     const params: {
@@ -35,7 +35,6 @@ export default () => {
       if (params.data) params.data = JSON.parse(decodeURIComponent(params.data))
     }
     params.paths = paths.map(p => decodeURIComponent(p))
-    console.log(params)
     switch (type) {
       case 'music':
         await handleMusicAction(action, params)
@@ -50,9 +49,7 @@ export default () => {
     }
   }
 
-  const rDeeplink = onDeeplink(async({ params: link }) => {
-    console.log(link)
-    if (!isInited) return
+  const dispatch = async(link: string) => {
     clearEnvParamsDeeplink()
     try {
       await handleLinkAction(link)
@@ -60,6 +57,11 @@ export default () => {
       showErrorDialog(err.message)
       focusWindow()
     }
+  }
+
+  const rDeeplink = onDeeplink(async({ params: link }) => {
+    if (isInited) return dispatch(link)
+    pending.push(link)
   })
 
   onBeforeUnmount(() => {
@@ -67,15 +69,9 @@ export default () => {
   })
 
   return async(envParams: LX.EnvParams) => {
-    if (envParams.deeplink) {
-      clearEnvParamsDeeplink()
-      try {
-        await handleLinkAction(envParams.deeplink)
-      } catch (err: any) {
-        showErrorDialog(err.message)
-        focusWindow()
-      }
-    }
+    // 获取启动参数时主进程可能已经发来同一个链接。按到达顺序发起，暂停不能排在网络请求后面。
+    if (envParams.deeplink && !pending.includes(envParams.deeplink)) pending.unshift(envParams.deeplink)
     isInited = true
+    await Promise.all(pending.splice(0).map(dispatch))
   }
 }

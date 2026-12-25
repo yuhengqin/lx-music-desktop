@@ -9,6 +9,7 @@ import { setShowPlayerDetail, addTempPlayList } from '@renderer/store/player/act
 import { dataVerify, qualityFilter, sources } from './utils'
 import { focusWindow } from '@renderer/utils/ipc'
 import { playNext } from '@renderer/core/player/action'
+import { beginListPlayback } from '@renderer/core/player/listPlayback'
 import { toNewMusicInfo } from '@common/utils/tools'
 import { LIST_IDS } from '@common/constants'
 import { getOtherSource } from '@renderer/core/music/utils'
@@ -193,7 +194,9 @@ const useSearchPlayMusic = () => {
     } else info = data
     info = verifyInfo(info)
     if (!info.name) return
+    const isCurrent = info.playLater ? null : beginListPlayback()
     const musicList = await searchMusic(info.name, info.singer || '', info.albumName || '', info.interval || null)
+    if (isCurrent && !isCurrent()) return
     if (musicList.length) {
       console.log('find music:', musicList)
       const musicInfo = musicList[0]

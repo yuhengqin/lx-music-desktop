@@ -6,6 +6,7 @@ import { LIST_IDS } from '@common/constants'
 import { getDownloadList } from '@renderer/store/download/action'
 import useInitUserApi from './useInitUserApi'
 import { play, playList } from '@renderer/core/player'
+import { captureListPlayback } from '@renderer/core/player/listPlayback'
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 import { attempts, playMusicInfo } from '@renderer/store/player/state'
@@ -15,7 +16,8 @@ import { restoreHeart } from '@renderer/core/player/heartResume'
 import { initDislikeInfo, registerRemoteDislikeAction } from '@renderer/core/dislikeList'
 
 const initPrevPlayInfo = async() => {
-  const interrupted = () => attempts.current !== 0 || preparing.value || !!session.value
+  const isCurrent = captureListPlayback()
+  const interrupted = () => !isCurrent() || attempts.current !== 0 || preparing.value || !!session.value
   const saved = await getHeartQueue().catch(err => { log.error(err) })
   if (interrupted()) {
     if (saved && !session.value && attempts.current) clearHeartResume()
@@ -25,20 +27,23 @@ const initPrevPlayInfo = async() => {
     if (!saved || !await restoreHeart(saved).catch(err => { log.error(err) })) {
       if (interrupted()) return
       const info = await getPlayInfo()
-      if (!info?.listId || info.index < 0) return
+      if (!info?.listId || interrupted()) return
       const list = info.listId === LIST_IDS.DOWNLOAD ? await getDownloadList() : await getListMusics(info.listId)
-      if (interrupted() || !list[info.index]) return
+      if (interrupted()) return
       if (info.listId === LIST_IDS.TEMP && Array.isArray(info.recentDownloads)) {
         const tasks = info.recentDownloads.length ? await getDownloadList() : []
         if (interrupted()) return
         restoreRecentSource(info.recentDownloads, tasks)
       }
-      playList(info.listId, info.index, info)
+      // 有 ID 的记录不能将已删除曲目的进度套用到同一位置的另一首。
+      const index = info.musicId == null ? info.index : list.findIndex(item => item.id === info.musicId)
+      if (!list[index]) return
+      playList(info.listId, index, info)
     }
     if (appSetting['player.startupAutoPlay'] && playMusicInfo.musicInfo) {
-      const attempt = attempts.current
+      const canStart = captureListPlayback()
       setTimeout(() => {
-        if (attempt === attempts.current) play()
+        if (canStart()) play()
       })
     }
   }

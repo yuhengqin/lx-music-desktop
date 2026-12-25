@@ -53,6 +53,8 @@ declare namespace LX {
       maxTime: number
       listId: string
       index: number
+      /** 列表中持久化的条目 ID。旧进度只有下标。 */
+      musicId?: string
       recentDownloads?: Array<[string, string]>
     }
 

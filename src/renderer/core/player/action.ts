@@ -1,4 +1,5 @@
 import { watch } from '@common/utils/vueTools'
+import { LIST_IDS } from '@common/constants'
 import { playProgress, savePlayProgress } from '@renderer/store/player/playProgress'
 import { activateStandbyResource, releaseStandbyResource, getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
 import { attempts, clearRecoveryTimer, MAX_FAULT_REFRESHES, recovery, scheduleRecovery, isVirtualPlay, canPause, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
@@ -20,11 +21,12 @@ import { acceptCandidate, jumpOrdinary, ordinaryCandidate, queuePlan, queueRevis
 import { requestMsg } from '@renderer/utils/message'
 import { getRandom } from '@renderer/utils/index'
 import { addListMusics, removeListMusics } from '@renderer/store/list/action'
-import { loveList } from '@renderer/store/list/state'
+import { loveList, tempListMeta } from '@renderer/store/list/state'
 import { addDislikeInfo } from '@renderer/core/dislikeList'
 import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { allowed, cancelPreparation, exitHeart, replenish } from './heartMode'
 import { peekNext, consumeNext, failed, previous, type Selection, type Track } from './heartQueue'
+import { cancelPendingListPlayback, pendingTempList } from './listPlayback'
 
 const URL_TIMEOUT = 100000
 let gettingUrlId = ''
@@ -124,7 +126,12 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     if (!isFetching()) return
     clearRecoveryTimer()
     gettingUrlId = ''
-    if (err.message == requestMsg.cancelRequest) return
+    // 暂停、换曲等过期请求已被 isFetching 排除。当前取址因切源被取消时沿用有限的刷新预算。
+    if (err.message == requestMsg.cancelRequest) {
+      handleFailure()
+      if (isCurrent() && !appSetting['player.autoSkipOnError']) setAllStatus(window.i18n.t('heart_noSource'))
+      return
+    }
     if (err.message == requestMsg.tooManyRequests && recovery.refreshes < MAX_FAULT_REFRESHES) {
       const time = getRandom(2, 6)
       setAllStatus(window.i18n.t('player__getting_url_delay_retry', { time }))
@@ -132,7 +139,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
       return
     }
     handleFailure()
-    if (isCurrent()) setAllStatus(session.value && err.message === 'source init failed' ? window.i18n.t('heart_noSource') : err.message)
+    if (isCurrent()) setAllStatus(err.message === 'source init failed' ? window.i18n.t('heart_noSource') : err.message)
   })
 }
 
@@ -191,13 +198,17 @@ export const playListById = (listId: string, id: string) => {
   if (index >= 0) playList(listId, index)
 }
 
+// 不同在线歌单共用 TEMP，按上次实际起播的来源隔离随机历史。
+let playingTempId = ''
 export const playList = (listId: string, index: number, resume?: ResumeProgress, sources?: PlaybackSource[]) => {
   const music = getList(listId)[index]
   if (!music) return
   if (!resume) exitHeart(true)
   const prevListId = playInfo.playerListId
   setPlayListId(listId)
-  if (appSetting['player.isAutoCleanPlayedList'] || prevListId !== listId) clearPlayedList()
+  const tempId = listId === LIST_IDS.TEMP ? tempListMeta.id : ''
+  if (appSetting['player.isAutoCleanPlayedList'] || prevListId !== listId || playingTempId !== tempId) clearPlayedList()
+  playingTempId = tempId
   clearTempPlayeList()
   resetQueue(music)
   const current = sources && !('progress' in music) && music.source !== 'local' ? withPlaybackSources(music, sources) : music
@@ -350,6 +361,11 @@ const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false)
 }
 
 export const playNext = async(isAutoToggle = false, options: { errorAttempt?: number, naturalEnd?: boolean } = {}): Promise<void> => {
+  const pending = pendingTempList
+  if (isAutoToggle && pending?.isCurrent()) {
+    await pending.done
+    if (!pending.isCurrent()) return
+  }
   const attempt = options.errorAttempt
   if (attempt != null) {
     if (attempts.current !== attempt || recovery.paused || window.lx.isPlayedStop || !appSetting['player.autoSkipOnError']) return
@@ -403,6 +419,7 @@ const cancelRecovery = () => {
  */
 export const pause = () => {
   const wasBuffering = recovery.buffering
+  cancelPendingListPlayback()
   cancelRecovery()
   setPause()
   // 取源期间可能已卸载媒体元素，不会再收到原生 pause 事件。

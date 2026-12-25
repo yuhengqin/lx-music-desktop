@@ -4,13 +4,22 @@ import { attempts } from '@renderer/store/player/state'
 import { playList } from './action'
 
 let latest = 0
-export const cancelPendingListPlayback = () => { latest++ }
+let cancellations = 0
+export let pendingTempList: { isCurrent: () => boolean, done: Promise<void> } | null = null
+// 暂停只撤销尚未起播的点播，已起播的歌单仍需补齐后续页。
+export const cancelPendingListPlayback = () => { cancellations++ }
 
 // 网络请求和本机写入都可能晚于下一次点播。同一歌单连续点两首也要区分。
-export const beginListPlayback = () => {
-  const request = ++latest
+export const captureListPlayback = () => {
+  const request = latest
+  const cancelled = cancellations
   const attempt = attempts.current
-  return () => request === latest && attempt === attempts.current
+  return () => request === latest && cancelled === cancellations && attempt === attempts.current
+}
+
+export const beginListPlayback = () => {
+  latest++
+  return captureListPlayback()
 }
 
 interface TempPlayback {
@@ -36,9 +45,17 @@ export const playTempList = async({ id, list, index, downloads, canPlay, loadAll
   }
   const target = songs[index]
   if (!target) return
-  await setTempList(id, [...songs], downloads)
-  if (!valid() || getListMusicsFromCache(LIST_IDS.TEMP)[index]?.id !== target.id) return
-  playList(LIST_IDS.TEMP, index)
+  // setTempList 串行写入。播放器只需等待最后一次点播，失败时可继续原队列。
+  const done = Promise.withResolvers<undefined>()
+  pendingTempList = { isCurrent, done: done.promise }
+  try {
+    await setTempList(id, [...songs], downloads)
+    if (!valid() || getListMusicsFromCache(LIST_IDS.TEMP)[index]?.id !== target.id) return
+    playList(LIST_IDS.TEMP, index)
+  } finally {
+    if (pendingTempList?.done === done.promise) pendingTempList = null
+    done.resolve(undefined)
+  }
 
   // 翻页补全只更新本次队列，不重新起播。
   if (!loadAll) return

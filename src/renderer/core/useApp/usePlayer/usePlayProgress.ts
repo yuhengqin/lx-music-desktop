@@ -1,4 +1,5 @@
 import { onBeforeUnmount, watch } from '@common/utils/vueTools'
+import { LIST_IDS } from '@common/constants'
 import { formatPlayTime2 } from '@common/utils/common'
 import { isEmpty, onTimeupdate, getCurrentTime, getDuration, setCurrentTime, onVisibilityChange } from '@renderer/plugins/player'
 import { playProgress, savePlayProgress, setNowPlayTime, setMaxplayTime } from '@renderer/store/player/playProgress'
@@ -103,13 +104,16 @@ export default () => {
   }
 
   const saveProgress = () => {
-    if (isVirtualPlay(playMusicInfo) || !playMusicInfo.listId) return
+    const { musicInfo, listId } = playMusicInfo
+    if (isVirtualPlay(playMusicInfo) || !listId || !musicInfo || playInfo.playIndex < 0) return
     savePlayProgress({
       time: playProgress.nowPlayTime,
       maxTime: playProgress.maxPlayTime,
-      listId: playMusicInfo.listId,
+      listId,
+      // 最近播放的临时队列保存原曲，下载列表则按下载任务区分。
+      musicId: listId === LIST_IDS.TEMP && 'progress' in musicInfo ? musicInfo.metadata.musicInfo.id : musicInfo.id,
       index: playInfo.playIndex,
-      ...saveRecentSource(playMusicInfo.listId),
+      ...saveRecentSource(listId),
     })
   }
   const handleSetPlayInfo = () => {
@@ -121,7 +125,7 @@ export default () => {
     if (Math.abs(newValue - oldValue) > 2) window.app_event.activePlayProgressTransition()
     if (appSetting['player.isSavePlayTime']) saveProgress()
   })
-  watch(() => playProgress.maxPlayTime, saveProgress)
+  watch([() => playProgress.maxPlayTime, () => playInfo.playIndex], saveProgress)
 
   window.app_event.on('stop', handleStop)
   window.app_event.on('playerEnded', resetRecovery)

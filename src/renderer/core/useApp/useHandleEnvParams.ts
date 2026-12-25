@@ -5,6 +5,7 @@ import { defaultList, loveList, userLists } from '@renderer/store/list/state'
 import { getListMusics } from '@renderer/store/list/action'
 import usePlaySonglist from './compositions/usePlaySonglist'
 import { playList } from '@renderer/core/player'
+import { beginListPlayback } from '@renderer/core/player/listPlayback'
 
 const getListPlayIndex = (list: LX.Music.MusicInfo[], indexStr?: string): number => {
   let index: number
@@ -57,7 +58,9 @@ const useInitEnvParamPlay = () => {
           }
           if (!targetList) return
 
-          playList(targetList.id, getListPlayIndex(await getListMusics(targetList.id), params.index))
+          const isCurrent = beginListPlayback()
+          const list = await getListMusics(targetList.id)
+          if (isCurrent()) playList(targetList.id, getListPlayIndex(list, params.index))
         }
         break
       case 'kw':

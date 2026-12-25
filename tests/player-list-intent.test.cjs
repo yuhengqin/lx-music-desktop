@@ -1,0 +1,313 @@
+const assert = require('node:assert/strict')
+const test = require('node:test')
+const { setImmediate: flush } = require('node:timers/promises')
+const { AppEvent } = require('@renderer/event/appEvent')
+const vue = require('vue')
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+const songs = (...ids) => ids.map(id => ({ id, name: id, singer: '', source: 'wy', meta: {} }))
+const bus = new AppEvent()
+global.window = { app_event: bus, lxData: {}, lx: { apiInitPromise: [Promise.resolve(true), true] }, i18n: { t: key => key } }
+
+const appSetting = vue.reactive({ 'player.isSavePlayTime': true, 'player.autoSkipOnError': false })
+const lists = new Map()
+const downloads = []
+const loaded = []
+const tempListMeta = { id: '', downloads: new Map() }
+const userApi = {}
+let reply, saved, onLink, apiStatus
+stub('@common/utils/vueTools', { ...vue, onBeforeUnmount() {} })
+stub('@common/utils/vueRouter', { useRouter() {}, useRoute() {} })
+stub('@common/utils', { throttle: require('@common/utils/common').throttle, log: { error: assert.fail } })
+stub('@common/utils/electron', {})
+stub('@renderer/utils', { getRandom: () => 0 })
+stub('@renderer/utils/searchNavigation', {})
+stub('@renderer/utils/musicSdk', { init() {} })
+stub('@renderer/plugins/Dialog', { dialog: assert.fail })
+stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
+stub('@renderer/store', { userApi, qualityList: vue.ref({}) })
+stub('@renderer/store/setting', { appSetting })
+stub('@renderer/store/list/state', { tempListMeta, defaultList: { id: 'list', name: 'MyList' }, loveList: {}, userLists: [] })
+stub('@renderer/store/download/state', { downloadList: downloads })
+stub('@renderer/store/download/action', { getDownloadList: async() => downloads })
+const list = {
+  getListMusicsFromCache: id => lists.get(id) ?? [],
+  getListMusics: async id => lists.get(id) ?? [],
+  getUserLists: async() => [],
+  registerAction() {},
+  async setTempList(id, songs, downloads = new Map()) {
+    Object.assign(tempListMeta, { id, downloads })
+    lists.set('temp', songs)
+    bus.myListUpdate(['temp'])
+    await reply?.promise
+  },
+}
+stub('@renderer/store/list/action', list)
+const online = { getListDetailAll: async() => [], getListDetail: async() => ({ list: songs('first') }) }
+stub('@renderer/store/songList/action', online)
+stub('@renderer/store/dislikeList', { dislikeInfo: {} })
+stub('@renderer/core/dislikeList', { registerRemoteDislikeAction() {}, initDislikeInfo() {} })
+stub('@renderer/core/player/heartMode', { exitHeart() {}, cancelPreparation() {} })
+stub('@renderer/core/player/heartResume', {})
+stub('@renderer/core/apiSource', { setUserApi: async() => {} })
+stub('@renderer/core/music/utils', {})
+const ipc = {
+  savePlayInfo(info) { saved = structuredClone(info) },
+  getPlayInfo: async() => structuredClone(saved),
+  getHeartQueue: async() => null,
+  onDeeplink(fn) { onLink = fn },
+  clearEnvParamsDeeplink() {},
+  onUserApiStatus(fn) { apiStatus = fn },
+  onShowUserApiUpdateAlert() {},
+  getUserApiList: async() => [],
+  userApiRequestCancel() {},
+  sendUserApiRequest: async() => ({ data: { url: 'new' } }),
+}
+stub('@renderer/utils/ipc', ipc)
+stub('@renderer/plugins/player', {
+  async setResource(url) { loaded.push(url) },
+  isEmpty: () => true,
+  onTimeupdate() {},
+  onVisibilityChange() {},
+  setPause() {},
+  setStop() {},
+})
+const music = {
+  getMusicUrl: async({ musicInfo }) => musicInfo.id,
+  getLyricInfo: async() => ({ rawlrcInfo: {} }),
+  getPicPath: async() => '',
+}
+stub('@renderer/core/music', music)
+
+const state = require('@renderer/store/player/state')
+const { playMusicInfo, attempts, playedList } = state
+const { playProgress } = require('@renderer/store/player/playProgress')
+const { setPlayMusicInfo } = require('@renderer/store/player/action')
+const { playList, pause } = require('@renderer/core/player')
+const { playTempList } = require('@renderer/core/player/listPlayback')
+const initData = require('@renderer/core/useApp/useDataInit').default()
+const useDeeplink = require('@renderer/core/useApp/useDeeplink').default
+for (const hook of ['useWatchList', 'usePlayProgress', 'usePlayEvent']) {
+  require('@renderer/core/useApp/usePlayer/' + hook).default()
+}
+
+const resetPlayer = async() => {
+  setPlayMusicInfo(null, null)
+  state.clearRecoveryTimer()
+  attempts.current = 0
+  state.recovery.paused = false
+  loaded.length = 0
+  await flush()
+}
+test.beforeEach(async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await resetPlayer()
+  saved = reply = null
+  appSetting['player.togglePlayMethod'] = 'list'
+  appSetting['player.startupAutoPlay'] = false
+  lists.clear()
+  lists.set('list', songs('A', 'B', 'C'))
+  downloads.length = 0
+  Object.assign(tempListMeta, { id: '', downloads: new Map() })
+})
+
+test('临时列表先通知，写入应答晚于列表变更节流时只起播指定曲', async t => {
+  await playTempList({ id: 'old', list: songs('A'), index: 0 })
+  await flush()
+  reply = Promise.withResolvers()
+  const pending = playTempList({ id: 'new', list: songs('B', 'C'), index: 1 })
+  t.mock.timers.tick(150)
+  await flush()
+  reply.resolve()
+  await pending
+  await flush()
+  assert.deepEqual(loaded, ['A', 'C'])
+  assert.equal(playMusicInfo.musicInfo.id, 'C')
+  // 新列表真正移除当前曲仍需切歌。
+  lists.set('temp', songs('B', 'D'))
+  bus.myListUpdate(['temp'])
+  t.mock.timers.tick(100)
+  await flush()
+  assert.equal(playMusicInfo.musicInfo.id, 'D')
+})
+
+test('暂停 B 后删除前一首，重启按歌曲恢复进度，兼容列表再次重排', async t => {
+  playList('list', 1)
+  bus.setProgress(37, 100)
+  pause()
+  await flush()
+  lists.get('list').shift()
+  bus.myListUpdate(['list'])
+  t.mock.timers.tick(100)
+  await flush()
+  assert.equal(saved.index, 0)
+  assert.equal(saved.musicId, 'B')
+  await resetPlayer()
+  lists.get('list').reverse()
+  await initData()
+  assert.equal(playMusicInfo.musicInfo.id, 'B')
+  assert.equal(state.playInfo.playIndex, 1)
+  assert.equal(playProgress.nowPlayTime, 37)
+  assert.deepEqual(loaded, [])
+})
+
+test('仅有旧下标的进度仍可恢复，有 ID 但原曲已删除则不套用到别的歌', async() => {
+  saved = { listId: 'list', index: 1, time: 20, maxTime: 90 }
+  await initData()
+  assert.equal(playMusicInfo.musicInfo.id, 'B')
+  assert.equal(playProgress.nowPlayTime, 20)
+  await resetPlayer()
+  saved = { listId: 'list', index: 1, musicId: 'deleted', time: 20, maxTime: 90 }
+  await initData()
+  assert.equal(playMusicInfo.musicInfo, null)
+})
+
+test('最近播放按原曲、下载列表按任务恢复，同一原曲的多个下载不混用', async() => {
+  const [song] = songs('B')
+  for (const id of ['file1', 'file2']) downloads.push({ id, progress: 100, isComplate: true, metadata: { musicInfo: song } })
+  playList('download', 1)
+  await flush()
+  assert.equal(saved.musicId, 'file2')
+  await resetPlayer()
+  downloads.reverse()
+  await initData()
+  assert.equal(playMusicInfo.musicInfo.id, 'file2')
+  await playTempList({ id: 'recent-plays', list: [song], index: 0, downloads: new Map([['B', downloads[0]]]) })
+  await flush()
+  assert.equal(saved.musicId, 'B')
+  await resetPlayer()
+  downloads.length = 0
+  await initData()
+  assert.equal(playMusicInfo.musicInfo.id, 'B')
+})
+
+test('随机模式同一临时歌单保留历史，换到另一歌单时即使曲目重叠也重建历史', async() => {
+  appSetting['player.togglePlayMethod'] = 'random'
+  const play = (id, index) => playTempList({ id, list: songs('A', 'B', 'C'), index })
+  await play('first', 0)
+  await play('first', 1)
+  assert.deepEqual(playedList.map(item => item.musicInfo.id), ['A', 'B'])
+  await play('other', 2)
+  assert.deepEqual(playedList.map(item => item.musicInfo.id), ['C'])
+})
+
+test('自定义源在正式取址时切换，取消旧请求后新源接管同一首，迟到结果无效', async t => {
+  const old = Promise.withResolvers()
+  appSetting['common.apiSource'] = 'user_api_old'
+  apiStatus({ params: { status: true, apiInfo: { id: 'user_api_old', sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } } } })
+  const cancel = t.mock.method(ipc, 'userApiRequestCancel')
+  t.mock.method(ipc, 'sendUserApiRequest', () => old.promise, { times: 1 })
+  t.mock.method(music, 'getMusicUrl', async({ musicInfo }) => (await userApi.apis.wy.getMusicUrl(musicInfo, '128k').promise).url)
+  playList('list', 1)
+  await flush()
+  appSetting['common.apiSource'] = 'user_api_new'
+  await flush()
+  old.resolve({ data: { url: 'old' } })
+  await flush()
+  assert.equal(cancel.mock.callCount(), 1)
+  assert.deepEqual(loaded, ['new'])
+  assert.equal(playMusicInfo.musicInfo.id, 'B')
+})
+
+for (const beforeInit of [false, true]) {
+  test('冷启动歌单加载完成前的暂停协议生效，暂停早于初始化 ' + beforeInit, async t => {
+    const first = Promise.withResolvers()
+    t.mock.method(online, 'getListDetail', async() => first.promise, { times: 1 })
+    const initLink = useDeeplink()
+    const stop = () => onLink({ params: 'lxmusic://player/pause' })
+    if (beforeInit) await stop()
+    const opening = initLink({ deeplink: 'lxmusic://songlist/play/wy/123/2' })
+    if (!beforeInit) await stop()
+    first.resolve({ list: songs('A', 'B') })
+    await opening
+    await flush()
+    assert.deepEqual(loaded, [])
+    assert.equal(state.recovery.paused, true)
+    await onLink({ params: 'lxmusic://songlist/play/wy/456' })
+    await flush()
+    assert.deepEqual(loaded, ['first'])
+  })
+}
+
+test('启动恢复已安排自动播放时，新歌单和随后暂停协议优先', async t => {
+  appSetting['player.startupAutoPlay'] = true
+  saved = { listId: 'list', index: 1, time: 20, maxTime: 90 }
+  await initData()
+  const first = Promise.withResolvers()
+  t.mock.method(online, 'getListDetail', async() => first.promise)
+  const opening = useDeeplink()({ deeplink: 'lxmusic://songlist/play/wy/123' })
+  t.mock.timers.tick(1)
+  await flush()
+  await onLink({ params: 'lxmusic://player/pause' })
+  first.resolve({ list: songs('X', 'Y') })
+  await opening
+  await flush()
+  assert.deepEqual(loaded, [])
+})
+
+test('暂停不会截断已起播临时歌单的分页补全，也不会重新起播', async t => {
+  const full = Promise.withResolvers()
+  const pending = playTempList({ id: 'pages', list: songs('A'), index: 0, loadAll: () => full.promise })
+  await flush()
+  pause()
+  full.resolve(songs('A', 'B', 'C'))
+  await pending
+  t.mock.timers.tick(100)
+  await flush()
+  assert.deepEqual(lists.get('temp'), songs('A', 'B', 'C'))
+  assert.deepEqual(loaded, ['A'])
+  assert.equal(state.recovery.paused, true)
+})
+
+test('启动参数的本地歌单和搜索点播同样尊重后到的暂停协议', async t => {
+  const pending = Promise.withResolvers()
+  t.mock.method(list, 'getListMusics', () => pending.promise)
+  const initLink = useDeeplink()
+  require('@renderer/core/useApp/useHandleEnvParams').default()({ cmdParams: { play: 'type=songList&source=myList&name=MyList&index=2' } })
+  await initLink({ deeplink: 'lxmusic://player/pause' })
+  pending.resolve(lists.get('list'))
+  await flush()
+  assert.deepEqual(loaded, [])
+  const search = Promise.withResolvers()
+  const source = require('@renderer/core/music/utils')
+  source.getOtherSource = () => search.promise
+  const playing = onLink({ params: 'lxmusic://music/searchPlay/B' })
+  await onLink({ params: 'lxmusic://player/pause' })
+  search.resolve(songs('B'))
+  await playing
+  await flush()
+  assert.deepEqual(loaded, [])
+})
+
+test('当前取址连续取消有重试上限，关闭自动跳过时明确提示并留在原曲', async t => {
+  const { requestMsg } = require('@renderer/utils/message')
+  const get = t.mock.method(music, 'getMusicUrl', async() => { throw new Error(requestMsg.cancelRequest) })
+  playList('list', 0)
+  await flush()
+  t.mock.timers.tick(120000)
+  assert.equal(get.mock.callCount(), 3)
+  assert.equal(state.status.value, 'heart_noSource')
+  assert.equal(playMusicInfo.musicInfo.id, 'A')
+})
+
+test('写入应答期间旧曲自然结束，成功交接时不抢播，写入失败时沿用原队列', async t => {
+  for (const fail of [false, true]) {
+    playList('list', 0)
+    await flush()
+    loaded.length = 0
+    reply = Promise.withResolvers()
+    if (fail) t.mock.method(list, 'setTempList', () => reply.promise, { times: 1 })
+    const pending = playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
+    const ended = require('@renderer/core/player').playNext(true, { naturalEnd: true })
+    await flush()
+    if (fail) {
+      reply.reject(new Error('write failed'))
+      await assert.rejects(pending, /write failed/)
+    } else {
+      reply.resolve()
+      await pending
+    }
+    await ended
+    await flush()
+    assert.deepEqual(loaded, [fail ? 'B' : 'Y'])
+  }
+})
