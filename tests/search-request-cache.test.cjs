@@ -258,3 +258,23 @@ for (const source of sources) {
     }
   })
 }
+
+for (const statusCode of [400, 502]) {
+  test('咪咕详情部分失败，在重试和结束前中止未完成的并发请求 ' + statusCode, async t => {
+    const lists = require('@renderer/utils/musicSdk/mg/songList').default
+    const events = []
+    t.mock.method(lists, 'getListDetailList', async() => {
+      events.push('request')
+      throw Object.assign(new Error('failed'), { statusCode })
+    })
+    t.mock.method(lists, 'getListDetailInfo', (id, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        events.push('abort')
+        reject(signal.reason)
+      }, { once: true })
+    }))
+    await assert.rejects(runDedupedRequest('mg-detail', signal =>
+      lists.getListDetail('123', 1, { signal })), /failed/)
+    assert.deepEqual(events, statusCode === 502 ? ['request', 'abort', 'request', 'abort'] : ['request', 'abort'])
+  })
+}

@@ -6,11 +6,9 @@ export default function useSelection(props: { list: Song[], rowKey: (song: Song)
   // 按行记录顺序，换源后仍从最新的列表读取歌曲。重新查询、换页时清空。
   const selected = shallowRef(new Set<number>())
   let anchor = -1
-  let anchorKey: string | null = null
   const clear = () => {
     selected.value = new Set()
     anchor = -1
-    anchorKey = null
   }
   watch(() => props.queryToken, (next, previous) => {
     if (next == null || next === previous) return
@@ -28,18 +26,20 @@ export default function useSelection(props: { list: Song[], rowKey: (song: Song)
         if (mapped != null) remapped.add(mapped)
       }
       selected.value = remapped
-      anchor = anchorKey != null ? (nextIndex.get(anchorKey) ?? -1) : -1
-      if (!remapped.size) anchorKey = null
+      // 组代表会随慢源补齐而变化，用旧行成员查找它现在所属的组。
+      const oldAnchor = previous[anchor]
+      const mapped = oldAnchor && nextIndex.get(props.rowKey(oldAnchor))
+      anchor = mapped ?? remapped.values().next().value ?? -1
       return
     }
     if (!props.searchResult || next.length !== previous.length || next.some((song, i) => props.rowKey(song) !== props.rowKey(previous[i]))) clear()
   })
 
   const select = (event: MouseEvent, index: number) => {
+    if (!props.list[index]) return
     if (event.shiftKey) {
-      if (!selected.value.size) {
+      if (!selected.value.size || !props.list[anchor]) {
         anchor = index
-        anchorKey = props.list[index] ? props.rowKey(props.list[index]) : null
       } else if (anchor === index) {
         clear()
         return
@@ -51,7 +51,6 @@ export default function useSelection(props: { list: Song[], rowKey: (song: Song)
       if (next.has(index)) next.delete(index)
       else next.add(index)
       anchor = index
-      anchorKey = props.list[index] ? props.rowKey(props.list[index]) : null
       selected.value = next
     } else if (selected.value.size) clear()
   }

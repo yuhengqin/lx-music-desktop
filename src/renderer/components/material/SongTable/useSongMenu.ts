@@ -29,39 +29,46 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
   const t = useI18n()
   const { handleSearch, handleCopyName, handleOpenMusicDetail, handleDislikeMusic } = useMusicActions({ props })
   const target = shallowRef<MenuRequest & { index: number }>()
-  let targetKey: string | null = null
+  let openRequest = 0
   const location = ref({ x: 0, y: 0 })
   const visible = ref(false)
   const close = () => {
     visible.value = false
     target.value = undefined
-    targetKey = null
+    openRequest++
   }
   watch(() => props.queryToken, (next, previous) => {
     if (next == null || next === previous) return
     close()
   }, { flush: 'sync' })
-  watch(() => props.list, (next) => {
+  watch(() => props.list, (next, previous) => {
     if (props.queryToken == null) {
       close()
       return
     }
-    if (!target.value || targetKey == null) return
+    if (!target.value) return
+    const member = previous[target.value.index]
+    if (!member) {
+      close()
+      return
+    }
     const keyOf = props.rowKey ?? ((song: Song) => song.id)
-    const mapped = next.findIndex(song => keyOf(song) === targetKey)
+    const currentKey = keyOf(member)
+    const mapped = next.findIndex(song => keyOf(song) === currentKey)
     if (mapped < 0) close()
     else if (mapped !== target.value.index) target.value = { ...target.value, index: mapped }
   }, { flush: 'sync' })
   const open = async(index: number, request: MenuRequest) => {
     visible.value = false
-    const song = props.list[index]
-    const keyOf = props.rowKey ?? ((item: Song) => item.id)
-    targetKey = song ? keyOf(song) : null
-    const next = { ...request, index }
-    target.value = next
+    if (!props.list[index]) {
+      close()
+      return
+    }
+    const current = ++openRequest
+    target.value = { ...request, index }
     // 先渲染当前行的菜单项，再按真实尺寸定位和聚焦。
     await nextTick()
-    if (target.value !== next) return
+    if (current !== openRequest) return
     location.value = { x: request.x, y: request.y }
     visible.value = true
   }
@@ -96,7 +103,7 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
     const context = origin === 'context'
     // 只有从选区内部打开的菜单才执行批量操作。行内按钮始终只处理所在行。
     const batch = selected.value.size > 1 && selected.value.has(index)
-    const indices = batch ? [...selected.value] : [index]
+    const indices = batch ? [...selected.value].filter(i => props.list[i]) : [index]
     const songs = indices.map(i => props.list[i])
     const states = indices.map((i, n) => props.rowState(songs[n], i))
     const playable = songs.filter((_, n) => states[n].playable)

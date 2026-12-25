@@ -69,12 +69,22 @@ const loadWithinBudget = async<T>(load: Loader<T>, controller: AbortController, 
   const aborted = Promise.withResolvers<never>()
   const onAbort = () => { aborted.reject(signal.reason) }
   signal.addEventListener('abort', onAbort, { once: true })
+  const attempt = async() => {
+    // Promise.all 中一个子请求失败后，先释放同次尝试的其余请求，再决定是否重试。
+    const local = new AbortController()
+    try {
+      return await Promise.race([load(AbortSignal.any([signal, local.signal])), aborted.promise])
+    } catch (error) {
+      local.abort(error)
+      throw error
+    }
+  }
   try {
     try {
-      return await Promise.race([load(signal), aborted.promise])
+      return await attempt()
     } catch (error) {
       if (signal.aborted || Date.now() >= deadline || !transient(error)) throw error
-      return await Promise.race([load(signal), aborted.promise])
+      return await attempt()
     }
   } finally {
     clearTimeout(timeout)

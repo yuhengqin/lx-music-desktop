@@ -228,3 +228,69 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
     assert.equal(ui.listInfo.value, listInfos.wy)
   })
 }
+
+const { shallowReactive, ref, nextTick } = require('vue')
+stub('@common/utils', { isMac: true })
+stub('@renderer/plugins/i18n', { useI18n: () => key => key })
+stub('@renderer/core/player/heartMode', {})
+stub('@renderer/core/dislikeList', { hasDislike: () => false })
+stub('@renderer/utils/musicSdk/wy/heartMode', { seedId: () => null })
+stub('@renderer/components/material/SongTable/useMusicActions', () => ({}))
+const useSelection = require('@renderer/components/material/SongTable/useSelection').default
+const useMenu = require('@renderer/components/material/SongTable/useSongMenu').default
+
+const table = t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const keys = new Map()
+  const later = []
+  const props = shallowReactive({
+    list: ['tx_1', 'wy_1', 'kg_1'].map(id => ({ id })),
+    rowKey: song => keys.get(song.id) ?? song.id,
+    rowState: song => ({ playable: !!song.id }),
+    actions: { playLater: songs => later.push(...songs.map(s => s.id)) },
+    queryToken: 1, searchResult: true,
+  })
+  const selection = scope.run(() => useSelection(props))
+  const menu = scope.run(() => useMenu(props, selection.selected, selection.clear, ref(false)))
+  return { props, selection, menu, later, keys }
+}
+
+test('首批全选，增量更新后 Shift 续选和右键批量操作不含无效索引', async t => {
+  const { props, selection, menu, later } = table(t)
+  selection.selectAll({ metaKey: true, preventDefault() {} })
+  props.list = [...props.list, { id: 'mg_2' }]
+  await nextTick()
+  selection.select({ shiftKey: true }, 1)
+  assert.deepEqual([...selection.selected.value], [0, 1])
+  await menu.open(1, { origin: 'context', x: 1, y: 1 })
+  menu.execute(menu.menus.value.find(item => item.action === 'playLater'))
+  assert.deepEqual(later, ['tx_1', 'wy_1'])
+})
+
+for (const opened of [false, true]) {
+  test('合组换代表并换行，保留菜单、锚点和去重选区，菜单已显示 ' + opened, async t => {
+    const { props, selection, menu, keys, later } = table(t)
+    selection.select({ metaKey: true }, 0)
+    selection.select({ metaKey: true }, 1)
+    const opening = menu.open(0, { origin: 'context', x: 1, y: 1 })
+    if (opened) await opening
+    keys.set('tx_1', 'kw_1')
+    keys.set('wy_1', 'kw_1')
+    props.list = [{ id: 'kg_1' }, { id: 'kw_1' }]
+    await opening
+    await nextTick()
+    assert.deepEqual([...selection.selected.value], [1])
+    assert.equal(menu.visible.value, true)
+    assert.equal(menu.target.value.index, 1)
+    selection.select({ shiftKey: true }, 0)
+    assert.deepEqual([...selection.selected.value], [1, 0])
+    menu.execute(menu.menus.value.find(item => item.action === 'playLater'))
+    assert.deepEqual(later, ['kw_1', 'kg_1'])
+    await menu.open(0, { origin: 'context' })
+    props.queryToken++
+    await nextTick()
+    assert.equal(menu.visible.value, false)
+    assert.equal(selection.selected.value.size, 0)
+  })
+}

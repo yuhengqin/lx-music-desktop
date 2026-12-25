@@ -563,7 +563,12 @@ exports.setup = dir => {
     key('Escape')
     await wait('!document.querySelector("[role=toolbar][aria-hidden=false]")')
     assert.equal(heard.length, played)
-    await js('songs().scrollTop = 0')
+    // scroll 事件会关闭行菜单，先等虚拟列表应用滚动，再开始范围选择。
+    await js(`new Promise(resolve => {
+      songs().scrollTop = 0
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))
+    })`)
+    await wait('songs().scrollTop === 0 && getComputedStyle(edition()).pointerEvents !== "none"')
     const editionIndex = await js('Number(edition().querySelector(".num").textContent) - 1')
     await modifierClick(editionIndex)
     await modifierClick(editionIndex + 1)
@@ -649,6 +654,7 @@ exports.setup = dir => {
     await hover(paused)
     await wait('heartTips().includes(byArtist("尼奥"))')
     await hover('queryHeading()')
+    await wait('!heartTips().length')
     await js(paused + '.focus()')
     await wait('heartTips().includes(byArtist("尼奥"))')
     key('Enter')
