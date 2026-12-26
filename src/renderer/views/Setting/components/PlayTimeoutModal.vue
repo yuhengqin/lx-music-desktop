@@ -52,13 +52,13 @@ export default {
       if (rxp.test(text)) {
         text = RegExp.$1
         if (parseInt(text) > MAX_MIN) {
-          text = MAX_MIN
+          text = String(MAX_MIN)
         }
       } else {
         text = ''
       }
       time.value = text
-      return text && orgText == text ? String(text) : ''
+      return text && orgText == text ? text : ''
     }
     const handleConfirm = () => {
       const minutes = verify()

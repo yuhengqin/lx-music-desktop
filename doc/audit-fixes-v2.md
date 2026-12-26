@@ -249,3 +249,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-SO] R01、R02 空或无效快照实测曾覆盖原歌单，R39 普通服务器错误无法切备用，R40 旧刷新把新榜单及缓存回退。保护写入和限流，按请求顺序接收整榜。主仓 online-content、search-request-cache、online-comments、search-staged-display 共 82 项通过。 工作树 095595ad、073c3aa9、05f183b5。
 
 - [V2-TG] R48 清除布局组件和桌面歌词的属性、输入及翻译键诊断。主仓复测 hot-search、search-candidates、lyric-playback、lyric-window-lifecycle、lyric-db、lyric-window-isolation 共 24 项通过。 工作树 cc33b0c0。
+
+- [V2-TX] R48 业务批接入后组件检查还报告五处契约问题，已清零。仅随机排序可缺字段的新测试由失败转为通过，download-view、backup、list-operations、player-list-intent 共 99 项，渲染端严格类型及改动 ESLint 通过。

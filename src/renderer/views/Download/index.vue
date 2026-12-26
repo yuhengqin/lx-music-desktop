@@ -190,7 +190,7 @@ export default {
       if (index < 0) return
       switch (action) {
         case 'play':
-          handlePlayMusic(index, true)
+          handlePlayMusic(index)
           break
         case 'start':
           void handleStartTask(index, true)

@@ -7,6 +7,14 @@ const { LIST_IDS } = require('@common/constants')
 const { Event } = require('@main/event/ListEvent')
 const { registerListActionEvent, handleRemoteListAction } = require('@main/modules/sync/listEvent')
 const listWorker = require('@renderer/worker/main/list')
+
+test('仅随机排序允许不选择字段，升降序不得静默返回未排序的列表', async() => {
+  const list = songs('c', 'b', 'a')
+  for (const type of ['up', 'down']) {
+    await assert.rejects(listWorker.sortListMusicInfo([...list], type, '', 'zh-cn'), /field/i)
+  }
+  assert.deepEqual(ids(await listWorker.sortListMusicInfo([...list], 'random', '', 'zh-cn')).sort(), ['a', 'b', 'c'])
+})
 const tables = require('@main/worker/dbService/tables').default
 const listModule = require.resolve('@main/worker/dbService/modules/list')
 const mock = (id, exports) => { require.cache[require.resolve(id)] = { loaded: true, exports } }

@@ -91,7 +91,9 @@ export default {
   emits: ['update:visible'],
   setup(props, { emit }) {
     const t = useI18n()
+    /** @type {import('vue').Ref<import('@renderer/worker/main/list').SortFieldName | ''>} */
     const sortField = ref('')
+    /** @type {import('vue').Ref<import('@renderer/worker/main/list').SortFieldType | ''>} */
     const sortType = ref('')
     let pendingSort
     const cancelSort = () => { pendingSort = null }
@@ -105,12 +107,10 @@ export default {
       sortType.value = ''
       onCleanup(cancelSort)
     }, { immediate: true, flush: 'sync' })
-    const verify = () => {
-      return !!sortType.value && (!!sortField.value || sortType.value == 'random')
-    }
     const handleSort = async() => {
-      if (!props.visible || !verify()) return
-      const request = { listId: props.listInfo.id, type: sortType.value, field: sortField.value }
+      const type = sortType.value
+      if (!props.visible || !type || (!sortField.value && type !== 'random')) return
+      const request = { listId: props.listInfo.id, type, field: sortField.value }
       pendingSort = request
       const list = await getListMusics(request.listId)
       if (pendingSort !== request) return

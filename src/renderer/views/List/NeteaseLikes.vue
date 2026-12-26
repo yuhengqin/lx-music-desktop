@@ -48,10 +48,10 @@ const status = computed(() => {
   if (offline.value && (account.value.ready || account.value.persistent)) return t('likes_offline')
   if (accountBusy.value || loadingLikes.value || savingLike.value) return t('likes_syncing')
   if (!account.value.ready) {
-    if (accountError.value && accountError.value !== 'cancel') return t('heart_' + accountError.value)
+    if (accountError.value && accountError.value !== 'cancel') return t(`heart_${accountError.value}`)
     return t(account.value.nickname == null ? 'likes_login' : 'heart_unready')
   }
-  if (likesError.value) return t('heart_' + likesError.value)
+  if (likesError.value && likesError.value !== 'cancel') return t(`heart_${likesError.value}`)
   if (likedIds.value?.size > likedSongs.value?.length) return t('likes_missing', { count: likedIds.value.size - likedSongs.value.length })
   return likedSongs.value?.length ? '' : t('likes_empty')
 })
