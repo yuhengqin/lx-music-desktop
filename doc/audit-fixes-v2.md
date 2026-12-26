@@ -13,7 +13,7 @@
 
 | 批号 | 模块 | 前置 | 状态 | 主仓定位 |
 |---|---|---|---|---|
-| SO | 来源歌单与榜单 | — | 进行中 | 独立工作树 |
+| SO | 来源歌单与榜单 | — | 已接入 | [V2-SO] |
 | CM | 评论与红心菜单 | — | 已接入 | [V2-CM] |
 | BA | 备份格式和写盘 | — | 已接入 | [V2-BA] |
 | LS | 歌单操作 | — | 已接入 | [V2-LS] |
@@ -245,3 +245,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - PQ 会话 `01a2b04c-7f4f-7463-b617-f0f3104f13a3`，工作树 `/Users/laoq/.codex/worktrees/5fba/lx-music-desktop`。
 
 - MU 会话 `01a2b04c-819e-73e2-b2e6-092d848b0cae`，工作树 `/Users/laoq/.codex/worktrees/9a41/lx-music-desktop`。
+
+- [V2-SO] R01、R02 空或无效快照实测曾覆盖原歌单，R39 普通服务器错误无法切备用，R40 旧刷新把新榜单及缓存回退。保护写入和限流，按请求顺序接收整榜。主仓 online-content、search-request-cache、online-comments、search-staged-display 共 82 项通过。 工作树 095595ad、073c3aa9、05f183b5。

@@ -300,9 +300,15 @@ export default {
         Referer: `https://y.qq.com/n/yqq/playsquare/${id}.html`,
       },
     })
-    const { body } = await requestObj_listDetail.promise
-
-    // console.log(body)
+    let response
+    try {
+      response = await requestObj_listDetail.promise
+    } catch (error) {
+      if (options?.signal?.aborted || error.retryAfterMs != null || error.headers?.['retry-after'] != null ||
+        ![500, 502, 503, 504].includes(error.statusCode)) throw error
+      return this.getListDetail2(id, options)
+    }
+    const { body } = response
     if (body.code !== this.successCode) throw new Error('歌单请求失败')
     if (body.subcode !== this.successCode || !body.cdlist) return this.getListDetail2(id, options)
     const cdlist = body.cdlist[0]

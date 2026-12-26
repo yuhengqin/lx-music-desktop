@@ -6,15 +6,26 @@ import { loadCompleteSourceList } from '@renderer/store/list/loadCompleteSourceL
 import { markRaw, markRawList } from '@common/utils/vueTools'
 import { boards, type Board, listDetailInfo, type ListDetailInfo } from './state'
 
-const cache = new PlatformLruCache<ListDetailInfo>(600_000, 50)
+type BoardPage = ListDetailInfo & { requestId?: number }
+const cache = new PlatformLruCache<BoardPage>(600_000, 50)
+let nextRequestId = 0
+
+// QQ 整榜一次返回。刷新和收藏各自去重，按发起顺序复用同榜、同页已成功的新结果。
+const newerPage = (key: string, result: BoardPage) => {
+  if (result.requestId == null) return
+  const cached = cache.get(key)
+  if (cached?.requestId != null && cached.requestId > result.requestId) return cached
+}
 
 export const setBoard = (board: Board, source: LX.OnlineSource) => {
   boards[source] = markRaw(board)
 }
 
-export const setListDetail = (result: ListDetailInfo, id: string, page: number) => {
+export const setListDetail = (result: BoardPage, id: string, page: number) => {
+  const key = `${id}__${page}`
+  result = newerPage(key, result) ?? result
   listDetailInfo.list = markRaw([...result.list])
-  listDetailInfo.key = `${id}__${page}`
+  listDetailInfo.key = key
   listDetailInfo.id = id
   listDetailInfo.source = result.source
   if (page == 1 || (result.total && result.list.length)) listDetailInfo.total = result.total
@@ -54,18 +65,17 @@ export const getListDetail = async(
   isRefresh = false,
   canCommit: () => boolean = () => true,
   signal?: AbortSignal,
-): Promise<ListDetailInfo> => {
-  // let [source, bangId] = tabId.split('__')
-  // if (!bangId) return
-  let key = `${id}__${page}`
-
+): Promise<BoardPage> => {
+  const key = `${id}__${page}`
+  const requestId = ++nextRequestId
   const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
-  return runDedupedRequest(key, async signal => {
-    const result: ListDetailInfo = await musicSdk[source].leaderboard.getList(bangId, page, { signal, force: isRefresh })
-    validatePage(result)
-    const list = markRawList(deduplicationList(result.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
-    return { ...result, list }
-  }, { cache, force: isRefresh, canCommit, signal, timeoutMs: 10_000 })
+  const result = await runDedupedRequest<BoardPage>(key, async signal => {
+    const data: ListDetailInfo = await musicSdk[source].leaderboard.getList(bangId, page, { signal, force: isRefresh })
+    validatePage(data)
+    const list = markRawList(deduplicationList(data.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
+    return source === 'tx' ? { ...data, list, requestId } : { ...data, list }
+  }, { cache, force: isRefresh, canCommit: detail => canCommit() && !newerPage(key, detail), signal, timeoutMs: 10_000 })
+  return newerPage(key, result) ?? result
 }
 
 
@@ -78,9 +88,21 @@ export const getListDetail = async(
 export const getListDetailAll = async(id: string, isRefresh = false, requireComplete = false): Promise<LX.Music.MusicInfoOnline[]> => {
   const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
   if (requireComplete) {
-    return runDedupedRequest(JSON.stringify(['complete-board', id]), async signal =>
-      loadCompleteSourceList(async page => musicSdk[source].leaderboard.getList(bangId, page, { signal, force: true })),
-    { force: isRefresh, timeoutMs: 10_000 })
+    const requestId = ++nextRequestId
+    return runDedupedRequest(JSON.stringify(['complete-board', id]), async signal => {
+      let first: ListDetailInfo | undefined
+      const list = await loadCompleteSourceList(async page => {
+        const result: ListDetailInfo = await musicSdk[source].leaderboard.getList(bangId, page, { signal, force: true })
+        if (page === 1) first = result
+        return result
+      })
+      if (source === 'tx' && first && first.list.length === list.length && !signal.aborted) {
+        const key = `${id}__1`
+        const result = { ...first, list: markRawList([...list]), requestId }
+        if (!newerPage(key, result)) cache.set(key, result)
+      }
+      return list
+    }, { force: isRefresh, timeoutMs: 10_000 })
   }
   const loadData = async(page: number) => getListDetail(id, page, isRefresh)
   // eslint-disable-next-line @typescript-eslint/promise-function-async

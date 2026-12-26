@@ -358,24 +358,31 @@ export default {
     }
   },
 
-  async getUserListDetail3(chain, page) {
-    const songInfo = await this.createHttp(`http://m.kugou.com/schain/transfer?pagesize=${this.listDetailLimit}&chain=${chain}&su=1&page=${page}&n=0.7928855356604456`, {
+  getListDetailByChainLink(link, page) {
+    const chain = link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1')
+    const globalId = link.match(/global_collection_id=(\w+)(?:&.*$|#.*$|$)/)?.[1]
+    return this.getUserListDetail3(chain, page, globalId)
+  },
+
+  async getUserListDetail3(chain, page, globalId) {
+    const songInfo = globalId ? { global_collection_id: globalId } : await this.createHttp(`http://m.kugou.com/schain/transfer?pagesize=${this.listDetailLimit}&chain=${chain}&su=1&page=${page}&n=0.7928855356604456`, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B143 Safari/601.1',
       },
     })
     if (!songInfo.list) {
-      if (songInfo.global_collection_id) {
-        return this.getListDetailByGcidChain(songInfo.global_collection_id, chain)
-          .catch(error => {
-            if (this.signal?.aborted || error.statusCode != null || error.message === requestMsg.cancelRequest) throw error
-            return this.getUserListDetail2(songInfo.global_collection_id)
-          })
+      const id = songInfo.global_collection_id
+      try {
+        if (id) return await this.getListDetailByGcidChain(id, chain)
+        return await this.getUserListDetail4(songInfo, chain, page)
+      } catch (error) {
+        // 在同一次读取的剩余时间内切换接口，不绕过取消或服务端限流。
+        if (this.signal?.aborted || error.name === 'AbortError' || error.message === requestMsg.cancelRequest ||
+          error.retryAfterMs != null || error.headers?.['retry-after'] != null ||
+          (error.statusCode != null && ![500, 502, 503, 504].includes(error.statusCode))) throw error
+        if (id) return this.getUserListDetail2(id)
+        return this.getUserListDetail5(chain, songInfo.info?.count)
       }
-      return this.getUserListDetail4(songInfo, chain, page).catch(error => {
-        if (this.signal?.aborted || error.statusCode != null || error.message === requestMsg.cancelRequest) throw error
-        return this.getUserListDetail5(chain)
-      })
     }
     let list = await this.getMusicInfos(songInfo.list)
     // console.log(info, songInfo)
@@ -603,7 +610,7 @@ export default {
     }
   },
 
-  async getUserListDetail5(chain) {
+  async getUserListDetail5(chain, transferCount) {
     const [listInfo, list] = await Promise.all([
       this.getListInfoByChain(chain),
       this.getUserListDetailByPcChain(chain),
@@ -612,7 +619,9 @@ export default {
       list: list || [],
       page: 1,
       limit: this.listDetailLimit,
-      total: listInfo.songcount ?? list.length,
+      total: listInfo.songcount ?? transferCount ?? list.length,
+      // PC 页整份返回，不能用空数组或与分享信息冲突的总数覆盖原歌单。
+      snapshotComplete: transferCount == null || Number(transferCount) === list.length,
       source: 'kg',
       info: {
         name: listInfo.specialname,
@@ -643,10 +652,7 @@ export default {
   async getUserListDetail(link, page, redirects = 0) {
     if (redirects > 1) return Promise.reject(new Error('link try max num'))
     if (link.includes('#')) link = link.replace(/#.*$/, '')
-    if (link.includes('global_collection_id') && link.includes('chain')) {
-      return this.getListDetailByGcidChain(link.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'))
-    }
-    if (link.includes('chain=')) return this.getUserListDetail3(link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), page)
+    if (link.includes('chain=')) return this.getListDetailByChainLink(link, page)
     if (link.includes('gcid_')) {
       let gcid = link.match(/gcid_\w+/)?.[0]
       if (gcid) {
@@ -677,11 +683,7 @@ export default {
     // console.log(body, location)
     if (statusCode > 400) throw new Error('歌单请求失败')
     if (location) {
-      if (location.includes('global_collection_id') && location.includes('chain')) {
-        return this.getListDetailByGcidChain(location.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), location.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'))
-      }
-      // console.log(location)
-      if (location.includes('chain=')) return this.getUserListDetail3(location.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), page)
+      if (location.includes('chain=')) return this.getListDetailByChainLink(location, page)
       if (location.includes('gcid_')) {
         let gcid = location.match(/gcid_\w+/)?.[0]
         if (gcid) {

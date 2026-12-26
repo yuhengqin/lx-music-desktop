@@ -2,12 +2,19 @@
 import { httpFetch } from '../../platformRequest'
 import { zzcSign } from './crypto'
 
-// QQ 歌单和榜单按整份返回。旧响应可能没有独立总数，有声明时须与实际明细一致。
-export const isCompleteSnapshot = (songs, ...counts) => counts.every(count => {
-  if (count == null) return true
-  if (typeof count === 'string' && /^\d+$/.test(count.trim())) count = Number(count)
-  return count === songs.length
-})
+// QQ 歌单和榜单按整份返回。每条明细须能生成唯一的本地歌曲 ID，旧响应可缺省总数。
+export const isCompleteSnapshot = (songs, ...counts) => {
+  const mids = new Set()
+  for (const { mid } of songs) {
+    if (typeof mid !== 'string' || !mid.trim() || mids.has(mid)) return false
+    mids.add(mid)
+  }
+  return counts.every(count => {
+    if (count == null) return true
+    if (typeof count === 'string' && /^\d+$/.test(count.trim())) count = Number(count)
+    return count === songs.length
+  })
+}
 
 export const signRequest = async(data, options) => {
   // console.log(data)
