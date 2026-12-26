@@ -288,6 +288,35 @@ const loadComponent = (filename, imports, client = window) => {
   return exports.default
 }
 
+test('侧栏导入失败向用户反馈，拖拽关闭菜单不触发导入', async t => {
+  const notices = []
+  const hooks = Object.fromEntries(['useShare', 'useListUpdate', 'useSort', 'useEditList', 'useListScroll', 'useDuplicate']
+    .map(name => ['./' + name, { default: () => ({}) }]))
+  let drag
+  const page = loadComponent(require.resolve('@renderer/views/List/MyList/index.vue'), {
+    ...hooks, './useMenu': { default: useMenu }, './useDarg': { default: options => { drag = options; return {} } },
+    '@common/utils/vueTools': { ref, watch: require('vue').watch },
+    '@common/utils/vueRouter': { useRouter: () => ({}) },
+    '@renderer/store/list/state': require('@renderer/store/list/state'),
+    '@renderer/plugins/i18n': { useI18n: () => key => key },
+    '@renderer/plugins/Dialog': { dialog: async message => { notices.push(message) } },
+  })
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  t.mock.method(console, 'warn', () => {})
+  userLists.splice(0, userLists.length, user('target'))
+  const vm = scope.run(() => page.setup({ listId: 'target' }, { emit() {} }))
+  paths = ['song']
+  window.lx.worker.main.createLocalMusicInfos = async() => { throw new Error('read failed') }
+  vm.handleListsItemRigthClick({}, 0)
+  assert.equal(drag.handleMenuClick(), undefined)
+  assert.deepEqual(notices, [])
+  vm.handleListsItemRigthClick({}, 0)
+  await vm.handleMenuClick({ action: 'local_file' })
+  await flush()
+  assert.deepEqual(notices, ['lists__add_local_file_failed'])
+})
+
 test('调整位置弹窗跟随打开时的歌单和选曲，跳转或同步删除后提交无效', () => {
   const list = ref(songs('a', 'b', 'c'))
   const changes = []

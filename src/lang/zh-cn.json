@@ -267,6 +267,7 @@
   "list_update_modal__tips": "勾选「自动更新」后，每次启动软件都会用「合并」的方式更新歌单。",
   "list_update_modal__title": "列表更新管理",
   "lists__add_local_file_desc": "选择歌曲文件",
+  "lists__add_local_file_failed": "未能添加本地歌曲。请确认歌单仍存在、文件可读取后重试。",
   "lists__dislike_music_singer_tip": "你真的不喜欢「{singer}」的「{name}」吗？",
   "lists__dislike_music_tip": "你真的不喜欢「{name}」吗？",
   "lists__duplicate": "重复歌曲",

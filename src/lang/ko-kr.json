@@ -267,6 +267,7 @@
   "list_update_modal__tips": "‘자동 업데이트’를 켠 목록은 앱을 시작할 때마다 ‘병합’ 방식으로 업데이트됩니다.",
   "list_update_modal__title": "목록 업데이트 관리",
   "lists__add_local_file_desc": "노래 파일을 선택하세요",
+  "lists__add_local_file_failed": "로컬 곡을 추가하지 못했습니다. 재생목록이 있는지, 파일을 읽을 수 있는지 확인한 후 다시 시도하세요.",
   "lists__dislike_music_singer_tip": "{singer}의 \"{name}\"을(를) 정말 싫어요 처리하시겠습니까?",
   "lists__dislike_music_tip": "\"{name}\"을(를) 정말 싫어요 처리하시겠습니까?",
   "lists__duplicate": "중복된 곡",

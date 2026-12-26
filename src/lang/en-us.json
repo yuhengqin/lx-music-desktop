@@ -267,6 +267,7 @@
   "list_update_modal__tips": "Playlists with Auto Update turned on use Merge each time you start the app.",
   "list_update_modal__title": "List Update Management",
   "lists__add_local_file_desc": "Choose song file",
+  "lists__add_local_file_failed": "Couldn’t add the songs. Check that the playlist still exists and the files are readable, then try again.",
   "lists__dislike_music_singer_tip": "Do you really dislike {singer}'s \"{name}\"?",
   "lists__dislike_music_tip": "Do you really dislike \"{name}\"?",
   "lists__duplicate": "Duplicate Songs",

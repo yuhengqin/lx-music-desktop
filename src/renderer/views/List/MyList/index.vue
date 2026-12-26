@@ -166,7 +166,7 @@ export default {
       isShowMenu,
       rightClickItemId,
       showMenu: handleListsItemRigthClick,
-      menuClick: handleMenuClick,
+      menuClick,
     } = useMenu({
       emit,
 
@@ -179,6 +179,16 @@ export default {
       handleRename,
       handleRemove,
     })
+
+    const handleMenuClick = (action) => {
+      const importing = menuClick(action)
+      if (importing) {
+        void importing.catch(error => {
+          console.warn('导入本地歌曲失败', error?.name)
+          void dialog(t('lists__add_local_file_failed'))
+        })
+      }
+    }
 
     const handleListToggle = (id) => {
       if (id == props.listId) return
