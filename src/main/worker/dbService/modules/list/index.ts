@@ -704,7 +704,6 @@ export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
   if (!lists.length || (part && lists.length !== 1)) throw new Error('Invalid playlist backup')
   const users = getAllUserList()
   const existing = new Map(users.map(info => [info.id, info]))
-  let changed = false
   const writes = lists.map(({ list, sourceSyncState, ...incoming }) => {
     const { id } = incoming
     if (id === LIST_IDS.TEMP || id === LIST_IDS.DOWNLOAD) throw new Error('Invalid playlist ID')
@@ -718,26 +717,25 @@ export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
         position = part && part.position >= 0 ? Math.min(users.length, part.position) : users.length
         if (part) info.locationUpdateTime = part.position >= 0 ? Date.now() : null
         users.splice(position, 0, info)
-        changed = true
       } else if (part) {
         info.source = incoming.source
         info.sourceListId = incoming.sourceListId
-        changed = true
       }
     }
     const state = restoreSourceListState(info?.source, info?.sourceListId, list.map(item => item.id), sourceSyncState, randomUUID())
-    return { id, info, position, list, sourceSyncState: state }
+    // 批量导入遇到同 ID 的歌单只覆盖歌曲，不同步本地保留的名称和来源。
+    return { id, info: part != null || position != null ? info : undefined, position, list, sourceSyncState: state }
   })
-  const rows = users.map((info, position) => ({ ...info, position }))
+  const rows = writes.some(write => write.info) ? users.map((info, position) => ({ ...info, position })) : null
   getDB().transaction(() => {
-    if (changed) insertUserLists(rows, true)
+    if (rows) insertUserLists(rows, true)
     for (const { id, list, sourceSyncState } of writes) overwriteMusicInfo(id, toDBMusicInfo(list, id), sourceSyncState)
   })()
-  if (changed) {
+  if (rows) {
     // 覆盖已有单歌单和对端 list_update 一样，回读 SQLite 规范化的可空字段。
     userLists = part && writes[0].position == null ? queryAllUserList() : rows
     rawPoss = new Map(rows.map(row => [row.id, row.position]))
   }
   for (const { id, list } of writes) setDBMusicList(id, list)
-  return part ? { type: 'part' as const, ...writes[0] } : { type: 'all' as const, data: getListDataForSync(true) }
+  return writes
 }

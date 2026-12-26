@@ -19,7 +19,7 @@
 | LS | 歌单操作 | — | 已接入 | [V2-LS] |
 | SN | 快照存储 | — | 已接入 | [V2-SN] |
 | SY | 连续编辑与旧版兼容 | SN | 进行中 | 独立工作树 |
-| BI | 备份导入范围 | BA、LS | 进行中 | 独立工作树 |
+| BI | 备份导入范围 | BA、LS | 已接入 | [V2-BI] |
 | DL | 下载文件及续传 | — | 已接入 | [V2-DL] |
 | DR | 下载调度和持久化 | DL | 进行中 | 独立工作树 |
 | DM | 下载选区与封面 | — | 已接入 | [V2-DM] |
@@ -257,3 +257,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-TV] R48 列表页相关 51 条诊断清零。主仓再复现多值 id 被接受、定位下标类型错误并保留两项回归，vue-view-contracts、list-operations、list-search 共 36 项通过，两个渲染项目的 JS 组件检查无错误。 工作树 2a2254cd。
 
 - [V2-TS] R48 去掉样例专用 @ts-check 后两个 JS 样例漏报，现分别对普通脚本与 setup、Pug 与 HTML 注入错误并还原。npm run typecheck 及 node --test tests/build-typecheck.test.cjs 通过。新检查只对 JS 单文件组件执行，两个直接工具依赖沿用锁中版本，原三项严格检查保留。
+
+- [V2-BI] R03 旧备份覆盖对端收藏、R35 JSON 省略来源参数导致改名失败，红灯复现后仅广播实际写入的歌单并补齐 SQL 参数。主仓 backup、source-list-sync-db、list-operations、sync-snapshots 共 105 项通过。 工作树 5a044d93、573aaed1。

@@ -44,15 +44,13 @@ export class Event extends EventEmitter {
   }
 
   async list_backup_import(params: LX.List.BackupImport) {
-    const result = await global.lx.worker.dbService.importListBackup(params)
-    if (result.type === 'all') this.emit('list_data_overwrite', result.data, false)
-    else {
-      const { info, position, list, sourceSyncState } = result
+    const writes = await global.lx.worker.dbService.importListBackup(params)
+    for (const { id, info, position, list, sourceSyncState } of writes) {
       if (info) {
         if (position == null) this.emit('list_update', [info], false)
         else this.emit('list_create', position, [info], false)
       }
-      this.emit('list_music_overwrite', result.id, list, false, sourceSyncState)
+      this.emit('list_music_overwrite', id, list, false, sourceSyncState)
     }
     this.list_changed()
   }

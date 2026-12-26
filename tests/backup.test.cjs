@@ -8,6 +8,7 @@ const Database = require('better-sqlite3')
 const { saveLxConfigFile, readLxConfigFile } = require('@common/utils/nodejs')
 const { exportPlayListToCSV, exportPlayListToText } = require('@renderer/worker/main/list')
 const { toOldMusicInfo } = require('@common/utils/tools')
+const { registerListActionEvent, sendListSyncAction, handleRemoteListAction } = require('@main/modules/sync/listEvent')
 
 function directory(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-backup-'))
@@ -120,30 +121,93 @@ function library(t) {
   delete require.cache[require.resolve('@main/worker/dbService/modules/list/statements')]
   const service = require('@main/worker/dbService/modules/list')
   const event = new (require('@main/event/ListEvent').Event)()
-  global.lx = { worker: { dbService: service } }
+  global.lx = { worker: { dbService: service }, event_list: event }
+  t.after(() => { delete global.lx })
   service.listDataOverwrite({ defaultList: [track('initial')], loveList: [], userList: [list('existing'), list('unrelated')] })
-  return { db, service, event }
+  const actions = []
+  registerListActionEvent(action => { actions.push(structuredClone(action)) })
+  return { db, service, event, actions }
 }
 
+async function replay(actions) {
+  const socket = {
+    remoteQueueList: { onListSyncAction: async action => handleRemoteListAction(JSON.parse(JSON.stringify(action))) },
+  }
+  for (const action of actions) await sendListSyncAction(socket, action)
+}
+
+for (const type of ['defautlList', 'allData']) {
+  test(type + ' 只同步默认列表，保留另一端新增的收藏', async t => {
+    const local = library(t)
+    const data = { list: [toOldMusicInfo(track('restored'))] }
+    const backup = type === 'defautlList'
+      ? parseBackup({ type, data }, 'lists')
+      : parseBackup({ type, defaultList: data, setting: { version: '1.8.0', player: { volume: 0.5 } } }, 'all')
+    await local.event.list_backup_import({ lists: backup.lists })
+    assert.deepEqual(local.service.getListMusics('default').map(song => song.id), ['kw_restored'])
+
+    const peer = library(t)
+    await peer.event.list_music_add('love', [track('favorite')], 'bottom')
+    await replay(local.actions)
+    assert.deepEqual(peer.service.getListMusics('default').map(song => song.id), ['kw_restored'])
+    assert.deepEqual(peer.service.getListMusics('love').map(song => song.id), ['favorite'])
+    assert.deepEqual(local.actions.map(({ action, data }) => [action, data.listId]), [['list_music_overwrite', 'default']])
+  })
+}
+
+test('导入部分歌单只覆盖指定歌曲，保留对端改名及其他歌单，按顺序创建来源歌单并恢复快照', async t => {
+  const local = library(t)
+  const { lists } = parseBackup({
+    type: 'playList_v2',
+    data: [
+      { ...list('existing'), list: [] },
+      { ...list('source'), source: 'kw', sourceListId: '123' },
+      list('new'),
+    ],
+  }, 'lists')
+  await local.event.list_backup_import({ lists })
+  const peer = library(t)
+  peer.service.listDataOverwrite({
+    defaultList: [track('peer-default')],
+    loveList: [track('peer-favorite')],
+    userList: [list('existing', '对端改名'), list('unrelated'), list('peer-only')],
+  })
+  await replay(local.actions)
+  assert.deepEqual(peer.service.getListMusics('existing'), [])
+  assert.equal(peer.service.getAllUserList()[0].name, '对端改名')
+  assert.deepEqual(peer.service.getAllUserList().map(item => item.id), ['existing', 'unrelated', 'source', 'new', 'peer-only'])
+  assert.deepEqual(peer.service.getListMusics('default'), [track('peer-default')])
+  assert.deepEqual(peer.service.getListMusics('love'), [track('peer-favorite')])
+  assert.deepEqual(peer.service.getListMusics('peer-only'), [track('peer-only')])
+  assert.deepEqual(peer.service.getListMusics('new'), [track('new')])
+  assert.ok(local.service.getSourceListSyncState('source').resetId)
+  assert.deepEqual(peer.service.getSourceListData('source'), local.service.getSourceListData('source'))
+})
+
 test('多个歌单中途插入失败时回滚数据库、来源信息和缓存，不广播部分导入', async t => {
-  const { db, service, event } = library(t)
+  const { db, service, event, actions } = library(t)
   const before = structuredClone(service.getListDataForSync(true))
-  const calls = []
-  event.on('list_data_overwrite', data => calls.push(data))
+  let changes = 0
+  event.on('list_changed', () => { changes++ })
   db.exec("CREATE TRIGGER broken BEFORE INSERT ON my_list_music_info WHEN NEW.id = 'broken' BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
   const input = { type: 'playList_v2', data: [list('default'), { ...list('existing'), list: [track('new')] }, list('broken')] }
   const { lists } = parseBackup(input, 'lists')
   await assert.rejects(event.list_backup_import({ lists }), /disk full/)
   assert.deepEqual(service.getListDataForSync(true), before)
-  assert.deepEqual(calls, [])
+  assert.deepEqual(actions, [])
+  assert.equal(changes, 0)
   assert.equal(db.prepare("SELECT id FROM my_list_music_info WHERE listId = 'default'").get().id, 'initial')
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM my_list').get().n, 2)
   db.exec('DROP TRIGGER broken')
   await event.list_backup_import({ lists })
-  assert.equal(calls.length, 1)
-  assert.deepEqual(calls[0].userList.map(l => l.id), ['existing', 'unrelated', 'broken'])
-  assert.equal(calls[0].userList[0].list[0].id, 'new')
-  assert.equal(calls[0].userList[1].list[0].id, 'unrelated')
+  assert.equal(changes, 1)
+  const { userList } = service.getListDataForSync(true)
+  assert.deepEqual(userList.map(l => l.id), ['existing', 'unrelated', 'broken'])
+  assert.equal(userList[0].list[0].id, 'new')
+  assert.equal(userList[1].list[0].id, 'unrelated')
+  assert.deepEqual(actions.map(({ action, data }) => [action, data.listId ?? data.listInfos?.[0].id]), [
+    ['list_music_overwrite', 'default'], ['list_music_overwrite', 'existing'], ['list_create', 'broken'], ['list_music_overwrite', 'broken'],
+  ])
 })
 
 test('单歌单确认目标变化时拒绝覆盖，另存时位置和旧来源信息正确', async t => {
@@ -163,6 +227,34 @@ test('单歌单确认目标变化时拒绝覆盖，另存时位置和旧来源�
   assert.deepEqual(service.getAllUserList().map(l => l.id), ['existing', 'copy', 'unrelated'])
   assert.deepEqual(changes, ['update', 'overwrite', 'add', 'overwrite'])
 })
+
+for (const [id, action] of [['new', '新建'], ['existing', '覆盖']]) {
+  for (const mode of ['批量导入', '单歌单导入', '旧版全量回放']) {
+    test(mode + '时' + action + '普通歌单，JSON 同步后可立即改名', async t => {
+      const local = library(t)
+      const part = mode === '单歌单导入' ? { position: 0, expectedName: id === 'new' ? null : id } : undefined
+      const data = { ...list(id), list: [track('restored')] }
+      const { lists } = part
+        ? parseBackup({ type: 'playListPart_v2', data }, 'part')
+        : parseBackup({ type: 'playList_v2', data: [data] }, 'lists')
+      await local.event.list_backup_import({ lists, part })
+
+      const peer = library(t)
+      if (mode === '旧版全量回放') await replay([{ action: 'list_data_overwrite', data: local.service.getListDataForSync(true) }])
+      else await replay(local.actions)
+      const target = peer.service.getAllUserList().find(item => item.id === id)
+      assert.equal(target.name, id)
+      assert.deepEqual(peer.service.getListMusics(id), [track('restored')])
+      await peer.event.list_update([{ ...target, name: '改名后' }])
+      assert.equal(peer.service.getAllUserList().find(item => item.id === id).name, '改名后')
+      assert.deepEqual(peer.db.prepare('SELECT name, source, sourceListId FROM my_list WHERE id = ?').get(id), {
+        name: '改名后',
+        source: null,
+        sourceListId: null,
+      })
+    })
+  }
+}
 
 function backupUI({ main, appSetting = { ...settings }, filePath = 'test', confirm = async() => true, updateSetting }) {
   const ts = require('typescript')

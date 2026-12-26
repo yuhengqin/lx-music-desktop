@@ -131,8 +131,10 @@ export const updateUserLists = (lists: LX.DBService.UserListInfo[]) => {
   `)
   db.transaction((lists: LX.DBService.UserListInfo[]) => {
     for (const list of lists) {
-      listUpdateStatement.run(list)
-      deleteSourceSync.run(list.id, list.source ?? null, list.sourceListId ?? null)
+      // JSON 会省略普通歌单的来源字段，和插入时一样显式绑定两个可空参数。
+      const { source, sourceListId } = list
+      listUpdateStatement.run({ ...list, source, sourceListId })
+      deleteSourceSync.run(list.id, source ?? null, sourceListId ?? null)
     }
   })(lists)
 }
