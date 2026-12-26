@@ -6,6 +6,7 @@ import {
   listDataOverwrite,
   userListsRemove,
   userListsUpdate,
+  trackSourceUncollect,
   userListsUpdatePosition,
   listMusicAdd,
   listMusicMove,
@@ -24,12 +25,34 @@ import { invalidatePlaylistReads, isStalePlaylistError, readPlaylistOnce } from 
 import { createCacheWrites } from '../cacheWrites'
 
 const writes = createCacheWrites()
+let onListChanged: ((ids: string[]) => void) | undefined
 
-const withPinnedLists = async<T>(ids: string[], write: () => Promise<T>) => {
-  const releases = ids.map(pinListCache)
+const notify = (ids: string[]) => {
+  invalidatePlaylistReads(ids)
+  if (ids.length) onListChanged?.([...new Set(ids)])
+}
+
+const invokeListWrite = async<T extends object, R = void>(name: string, data: T, ids: string[], options?: {
+  pin?: boolean
+  onApplied?: () => void
+  uncollect?: ReturnType<typeof trackSourceUncollect>
+}) => {
+  const releases = options?.pin === false ? [] : ids.map(pinListCache)
+  const uncollect = options?.uncollect
   try {
-    return await write()
+    return await writes.invoke<T, R>(name, data, options?.onApplied, {
+      isCurrent: uncollect?.isCurrent,
+      invalidate() {
+        // TEMP 的点播交接和回滚依赖原数组。普通歌单按大批量写入的路径重新读取。
+        const affected = ids.filter(id => id !== tempList.id)
+        if (!affected.length) return
+        resetPlaylists({ ids: affected })
+        if (uncollect?.isCurrent()) uncollect.onTimeout()
+        notify(affected)
+      },
+    })
   } finally {
+    uncollect?.release()
     for (const release of releases) release()
   }
 }
@@ -107,7 +130,7 @@ export const getListMusics = async(listId: string | null): Promise<LX.Music.Musi
  * @param data
  */
 export const addListMusics = async(data: LX.List.ListActionMusicAdd) => {
-  return withPinnedLists([data.id], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_add, data))
+  return invokeListWrite(PLAYER_EVENT_NAME.list_music_add, data, [data.id])
 }
 
 /**
@@ -115,11 +138,11 @@ export const addListMusics = async(data: LX.List.ListActionMusicAdd) => {
  * @param data
  */
 export const moveListMusics = async(data: LX.List.Versioned<LX.List.ListActionMusicMove>) => {
-  return withPinnedLists([data.fromId, data.toId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_move, data))
+  return invokeListWrite(PLAYER_EVENT_NAME.list_music_move, data, [data.fromId, data.toId])
 }
 
 export const replaceListMusic = async(data: LX.List.Versioned<LX.List.ListActionMusicReplace>) => {
-  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_replace, { ...data, musicInfo: toRaw(data.musicInfo) }))
+  return invokeListWrite(PLAYER_EVENT_NAME.list_music_replace, { ...data, musicInfo: toRaw(data.musicInfo) }, [data.listId])
 }
 
 /**
@@ -127,7 +150,7 @@ export const replaceListMusic = async(data: LX.List.Versioned<LX.List.ListAction
  * @param data
  */
 export const removeListMusics = async(data: LX.List.Versioned<LX.List.ListActionMusicRemove>) => {
-  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_remove, data))
+  return invokeListWrite(PLAYER_EVENT_NAME.list_music_remove, data, [data.listId])
 }
 
 /**
@@ -135,7 +158,7 @@ export const removeListMusics = async(data: LX.List.Versioned<LX.List.ListAction
  * @param data
  */
 export const updateListMusics = async(data: LX.List.ListActionMusicUpdate) => {
-  await writes.invoke(PLAYER_EVENT_NAME.list_music_update, { items: data })
+  await invokeListWrite(PLAYER_EVENT_NAME.list_music_update, { items: data }, [...new Set(data.map(item => item.id))], { pin: false })
 }
 
 /**
@@ -143,7 +166,7 @@ export const updateListMusics = async(data: LX.List.ListActionMusicUpdate) => {
  * @param data
  */
 export const updateListMusicsPosition = async(data: LX.List.Versioned<LX.List.ListActionMusicUpdatePosition>) => {
-  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_update_position, data))
+  return invokeListWrite(PLAYER_EVENT_NAME.list_music_update_position, data, [data.listId])
 }
 
 /**
@@ -151,15 +174,17 @@ export const updateListMusicsPosition = async(data: LX.List.Versioned<LX.List.Li
  * @param data
  */
 export const overwriteListMusics = async(data: LX.List.Versioned<LX.List.ListActionMusicOverwrite>, onApplied?: () => void) => {
-  return withPinnedLists([data.listId], async() => writes.invoke(PLAYER_EVENT_NAME.list_music_overwrite, data, onApplied))
+  return invokeListWrite(PLAYER_EVENT_NAME.list_music_overwrite, data, [data.listId], { onApplied })
 }
 
 export const updateSourceListMusics = async(data: LX.List.SourceListUpdate) => {
-  return withPinnedLists([data.listId], async() => writes.invoke<LX.List.SourceListUpdate, number>(PLAYER_EVENT_NAME.list_source_update, data))
+  return invokeListWrite<LX.List.SourceListUpdate, number>(PLAYER_EVENT_NAME.list_source_update, data, [data.listId])
 }
 
 export const uncollectSourceList = async(data: LX.List.SourceListUncollect) => {
-  return withPinnedLists([data.listId], async() => writes.invoke<LX.List.SourceListUncollect, boolean>(PLAYER_EVENT_NAME.list_source_uncollect, data))
+  return invokeListWrite<LX.List.SourceListUncollect, boolean>(PLAYER_EVENT_NAME.list_source_uncollect, data, [data.listId], {
+    uncollect: trackSourceUncollect(data),
+  })
 }
 
 export const getSourceListData = async(listId: string) => {
@@ -175,7 +200,7 @@ export const isLegacySourceList = async(listId: string) => {
  * @param ids
  */
 export const clearListMusics = async(ids: LX.List.ListActionMusicClear) => {
-  await writes.invoke(PLAYER_EVENT_NAME.list_music_clear, { items: ids })
+  await invokeListWrite(PLAYER_EVENT_NAME.list_music_clear, { items: ids }, [...ids], { pin: false })
 }
 
 /**
@@ -216,16 +241,12 @@ export const getMusicExistListIds = async(musicInfoId: string): Promise<string[]
 }
 
 
-const noop = () => {}
 const unwrapItems = <T extends unknown[]>(params: LX.List.RendererItems<T>) =>
   Array.isArray(params) ? { items: params, requestId: undefined } : params
 
 
-export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (listIds: string[]) => void = noop) => {
-  const notify = (ids: string[]) => {
-    invalidatePlaylistReads(ids)
-    if (ids.length) onListChanged([...new Set(ids)])
-  }
+export const registerListAction = (appSetting: LX.AppSetting, listener?: (listIds: string[]) => void) => {
+  onListChanged = listener
   const list_reset = ({ params }: LX.IpcRendererEventParams<LX.Playlist.Reset>) => {
     void writes.apply(params.requestId, () => {
       if (params.directory) invalidatePlaylistReads()
@@ -295,6 +316,7 @@ export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (li
   rendererOn(PLAYER_EVENT_NAME.list_music_clear, list_music_clear)
 
   return () => {
+    if (onListChanged === listener) onListChanged = undefined
     writes.close()
     invalidatePlaylistReads()
     rendererOff(PLAYER_EVENT_NAME.list_reset, list_reset)

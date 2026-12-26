@@ -24,6 +24,7 @@ import {
   createInvalidOrderStatement,
   createOrderBoundsStatement,
   createOrderedIdsStatement,
+  createMusicOrderSliceStatement,
   createLegacyMusicIdsStatement,
   createMusicIndexStatement,
   createMusicOrderCountStatement,
@@ -211,10 +212,10 @@ export const insertMusicInfoList = (listId: string, list: LX.DBService.MusicInfo
 export const updateMusicInfos = (list: LX.DBService.MusicInfo[]) => {
   const musicInfoUpdateStatement = createMusicInfoUpdateStatement()
   const db = getDB()
-  db.transaction((musics: LX.DBService.MusicInfo[]) => {
-    for (const music of musics) {
-      musicInfoUpdateStatement.run(music)
-    }
+  return db.transaction((musics: LX.DBService.MusicInfo[]) => {
+    let changes = 0
+    for (const music of musics) changes += musicInfoUpdateStatement.run(music).changes
+    return changes > 0
   })(list)
 }
 
@@ -243,15 +244,18 @@ export const queryMusicInfoByListId = (listId: string) => {
 export const removeMusicInfos = (listId: string, ids: Iterable<string>) => {
   const remove = createMusicInfoDeleteStatement()
   const removeOrder = createMusicInfoOrderDeleteStatement()
+  let changes = 0
   for (const id of ids) {
-    remove.run({ listId, id })
-    removeOrder.run({ listId, id })
+    changes += remove.run({ listId, id }).changes
+    changes += removeOrder.run({ listId, id }).changes
   }
+  return changes > 0
 }
 
 export const removeMusicInfoByListId = (listId: string) => {
-  createMusicInfoDeleteByListIdStatement().run(listId)
-  createMusicInfoOrderDeleteByListIdStatement().run(listId)
+  const members = createMusicInfoDeleteByListIdStatement().run(listId)
+  const orders = createMusicInfoOrderDeleteByListIdStatement().run(listId)
+  return members.changes + orders.changes > 0
 }
 
 export const replaceMusicInfo = (music: LX.DBService.MusicInfo, oldId: string, replaceDuplicate: boolean) => {
@@ -268,7 +272,7 @@ export const replaceMusicInfo = (music: LX.DBService.MusicInfo, oldId: string, r
   return { position, existing }
 }
 
-export const moveMusicOrder = (listId: string, position: number, ids: string[]) => {
+export const moveMusicOrder = (listId: string, position: number, ids: string[], includePrevious = false) => {
   const lookup = createMusicInfoOrderStatement()
   const moved: OrderRow[] = []
   for (const id of new Set(ids)) {
@@ -279,6 +283,18 @@ export const moveMusicOrder = (listId: string, position: number, ids: string[]) 
   const remaining = createMusicOrderCountStatement().get(listId)! - moved.length
   const index = getInsertionIndex(position, remaining)
   const movedIds = moved.map(row => row.id)
+  // 从索引较近的一端核对目标区间，避免移到末尾时从头遍历。整个选区顺序一致才跳过。
+  const reverse = index > remaining - index
+  const offset = reverse ? remaining - index : index
+  let matched = 0
+  for (const id of createMusicOrderSliceStatement(reverse).iterate(listId, movedIds.length, offset)) {
+    if (id !== movedIds[reverse ? movedIds.length - 1 - matched : matched]) break
+    matched++
+  }
+  if (matched === movedIds.length) return
+
+  // 来源歌单只有实际移动时才需要原顺序来计算手动编辑意图。
+  const before = includePrevious ? queryMusicIds(listId) : undefined
   const selected = JSON.stringify(movedIds)
   const changes = planOrderMove(moved, index, remaining, (offset, count) => {
     return createMusicOrderWindowStatement().all(listId, selected, count, offset)
@@ -288,11 +304,11 @@ export const moveMusicOrder = (listId: string, position: number, ids: string[]) 
     for (const { id, order } of changes) update.run(order, listId, id)
   } else {
     const order = remaining
-      ? moveListItems(queryMusicIds(listId).map(id => ({ id })), index, movedIds).map(item => item.id)
+      ? moveListItems((before ?? queryMusicIds(listId)).map(id => ({ id })), index, movedIds).map(item => item.id)
       : movedIds
     resetMusicOrder(listId, order)
   }
-  return { index, movedIds }
+  return before ? { index, movedIds, before } : { index, movedIds }
 }
 
 /**

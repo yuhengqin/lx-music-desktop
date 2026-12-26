@@ -17,8 +17,8 @@ const db = {
   updateUserLists: async() => {},
   musicOverwrite: async() => {},
   musicsAddWithResult: async() => ({ changed: true }),
-  musicsRemove: async() => {},
-  musicsPositionUpdate: async() => {},
+  musicsRemoveWithResult: async() => ({ changed: true }),
+  musicsPositionUpdateWithResult: async() => ({ changed: true }),
   getListMusics: async() => [],
 }
 

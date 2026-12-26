@@ -487,19 +487,31 @@ export const musicsAddWithResult = (listId: string, musicInfos: LX.Music.MusicIn
 
 export const musicsAdd = (...args: Parameters<typeof musicsAddWithResult>) => musicsAddWithResult(...args).edit
 
+const hasAnyMusic = (listId: string, ids: Iterable<string>) => {
+  for (const id of ids) if (hasMusic(listId, id)) return true
+  return false
+}
+
 const removeMusics = (checkOrder: CheckOrder, listId: string, ids: Set<string> | undefined, remoteEdit?: LX.List.SourceListManualEdit) => {
   const edit = getSourceListEditInfo(listId, [], [])
+  let changed = false
   if (edit) {
     assertListExists(listId)
-    checkOrder(listId)
+    // 本机未命中无需读取整单 ID。对端的增删意图即使没有对应成员也可能改变快照。
+    if (!remoteEdit?.addedIds.length && !remoteEdit?.removedIds.length) {
+      const hasMembers = ids ? hasAnyMusic(listId, ids) : queryListHasMusic(listId)
+      if (!hasMembers) return { changed: false, edit }
+    }
+    const { repaired } = checkOrder(listId)
     const before = queryMusicIds(listId)
     const after = ids ? before.filter(id => !ids.has(id)) : []
     edit.removedIds = ids ? before.filter(id => ids.has(id)) : before
-    saveSourceListSyncState(getSourceListEditState(edit, before, after, 'bottom', false, remoteEdit))
+    const update = getSourceListEditState(edit, before, after, 'bottom', false, remoteEdit)
+    saveSourceListSyncState(update)
+    changed = repaired || update != null
   }
-  if (ids) removeMusicInfos(listId, ids)
-  else removeMusicInfoByListId(listId)
-  return edit
+  const deleted = ids ? removeMusicInfos(listId, ids) : removeMusicInfoByListId(listId)
+  return { changed: changed || deleted, edit }
 }
 
 const removeCachedMusics = (listId: string, ids?: Set<string>) => {
@@ -515,32 +527,37 @@ const removeCachedMusics = (listId: string, ids?: Set<string>) => {
   touchDBMusicList(listId)
 }
 
-export const musicsRemove = (listId: string, ids: string[], remoteEdit?: LX.List.SourceListManualEdit, expectedRevision?: string) => {
+export const musicsRemoveWithResult = (listId: string, ids: string[], remoteEdit?: LX.List.SourceListManualEdit, expectedRevision?: string): { changed: boolean, edit?: LX.List.SourceListManualEdit } => {
   assertPlaylistRevision(listId, expectedRevision)
-  if (remoteEdit && (remoteEdit.listId !== listId || !matchesSourceEdit(remoteEdit))) return
+  if (remoteEdit && (remoteEdit.listId !== listId || !matchesSourceEdit(remoteEdit))) return { changed: false }
   const removed = new Set(remoteEdit?.removedIds ?? ids)
-  const edit = editMusics(check => removeMusics(check, listId, removed, remoteEdit))
-  removeCachedMusics(listId, removed)
-  return edit
+  const { changed, edit } = editMusics(check => removeMusics(check, listId, removed, remoteEdit))
+  if (changed) removeCachedMusics(listId, removed)
+  return edit ? { changed, edit } : { changed }
 }
 
-export const musicsMove = (fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, remoteEdits?: LX.List.SourceListManualEdit[], expectedRevision?: string) => {
+export const musicsRemove = (...args: Parameters<typeof musicsRemoveWithResult>) => musicsRemoveWithResult(...args).edit
+
+export const musicsMoveWithResult = (fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, remoteEdits?: LX.List.SourceListManualEdit[], expectedRevision?: string) => {
   assertPlaylistRevision(fromId, expectedRevision)
-  if (fromId === toId) return
+  if (fromId === toId) return { changed: false }
   const fromEdit = remoteEdits?.find(edit => edit.listId === fromId)
   const toEdit = remoteEdits?.find(edit => edit.listId === toId)
   const validFromEdit = fromEdit && matchesSourceEdit(fromEdit) ? fromEdit : undefined
   if (toEdit && !matchesSourceEdit(toEdit)) throw new Error('source list changed: ' + toId)
   const removed = new Set(fromEdit ? validFromEdit?.removedIds ?? [] : musicInfos.map(music => music.id))
-  const { added, edits } = editMusics(check => {
-    const { added, edit: to } = addMusics(check, toId, musicInfos, addMusicLocationType, toEdit)
+  const { from, to } = editMusics(check => {
+    const to = addMusics(check, toId, musicInfos, addMusicLocationType, toEdit)
     const from = removeMusics(check, fromId, removed, validFromEdit)
-    return { added, edits: [from, to].filter(edit => edit !== undefined) }
+    return { from, to }
   })
-  removeCachedMusics(fromId, removed)
-  addCachedMusics(toId, added, addMusicLocationType)
-  return edits
+  if (from.changed) removeCachedMusics(fromId, removed)
+  addCachedMusics(toId, to.added, addMusicLocationType)
+  const edits = [from.edit, to.edit].filter(edit => edit !== undefined)
+  return { changed: from.changed || to.changed, edits }
 }
+
+export const musicsMove = (...args: Parameters<typeof musicsMoveWithResult>) => musicsMoveWithResult(...args).edits
 
 /** 换源以提交时的原曲位置为准，不能删除等待确认时新出现的重复项。 */
 export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.List.ListActionMusicReplace, expectedRevision?: string) => {
@@ -583,8 +600,8 @@ export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.
  * 批量更新歌曲信息
  * @param musicInfos 歌曲&列表信息
  */
-export const musicsUpdate = (musicInfos: LX.List.ListActionMusicUpdate) => {
-  updateMusicInfos(musicInfos.map(({ id, musicInfo }) => {
+export const musicsUpdateWithResult = (musicInfos: LX.List.ListActionMusicUpdate) => {
+  const changed = updateMusicInfos(musicInfos.map(({ id, musicInfo }) => {
     return {
       ...musicInfo,
       listId: id,
@@ -592,6 +609,7 @@ export const musicsUpdate = (musicInfos: LX.List.ListActionMusicUpdate) => {
       order: 0,
     }
   }))
+  if (!changed) return { changed }
   for (const { id, musicInfo } of musicInfos) {
     const targetList = musicLists.get(id)
     if (targetList == null) continue
@@ -604,9 +622,14 @@ export const musicsUpdate = (musicInfos: LX.List.ListActionMusicUpdate) => {
     targetMusic.interval = musicInfo.interval
     targetMusic.meta = musicInfo.meta
   }
+  return { changed }
 }
 
-export const musicsClear = (ids: string[], remoteEdits?: LX.List.SourceListManualEdit[]) => {
+export const musicsUpdate = (musicInfos: LX.List.ListActionMusicUpdate) => {
+  musicsUpdateWithResult(musicInfos)
+}
+
+export const musicsClearWithResult = (ids: string[], remoteEdits?: LX.List.SourceListManualEdit[]) => {
   const removals = new Map<string, Set<string> | undefined>()
   const edits = editMusics(check => {
     const edits = []
@@ -614,42 +637,51 @@ export const musicsClear = (ids: string[], remoteEdits?: LX.List.SourceListManua
       const remote = remoteEdits?.find(edit => edit.listId === id)
       if (remote && !matchesSourceEdit(remote)) continue
       const removed = remote && new Set(remote.removedIds)
-      removals.set(id, removed)
-      const edit = removeMusics(check, id, removed, remote)
+      const { changed, edit } = removeMusics(check, id, removed, remote)
+      if (changed) removals.set(id, removed)
+      // 混合清空中，空的来源编辑仍限定对端可删除的范围。
       if (edit) edits.push(edit)
     }
     return edits
   })
   for (const [id, removed] of removals) removeCachedMusics(id, removed)
-  return edits
+  return { changed: removals.size > 0, edits }
 }
 
-export const musicsPositionUpdate = (listId: string, position: number, ids: string[], expectedRevision?: string) => {
+export const musicsClear = (...args: Parameters<typeof musicsClearWithResult>) => musicsClearWithResult(...args).edits
+
+export const musicsPositionUpdateWithResult = (listId: string, position: number, ids: string[], expectedRevision?: string) => {
   assertPlaylistRevision(listId, expectedRevision)
-  if (!ids.length) return
-  const result = editMusics(check => {
-    check(listId)
+  if (!ids.length) return { changed: false }
+  const { changed, move } = editMusics(check => {
+    if (!hasAnyMusic(listId, ids)) return { changed: false }
+    const { repaired } = check(listId)
     const source = getSourceListEditInfo(listId, [], [])
-    const before = source && queryMusicIds(listId)
-    const result = moveMusicOrder(listId, position, ids)
-    if (result && source && before) {
-      saveSourceListSyncState(getSourceListEditState(source, before, queryMusicIds(listId), 'bottom', true))
+    const move = moveMusicOrder(listId, position, ids, !!source)
+    if (!move) return { changed: repaired }
+    if (source && move.before) {
+      saveSourceListSyncState(getSourceListEditState(source, move.before, queryMusicIds(listId), 'bottom', true))
     }
-    return result
+    return { changed: true, move }
   })
   const list = musicLists.get(listId)
-  if (!list || !result) return
-  const selected = new Set(result.movedIds)
+  if (!list || !move) return { changed }
+  const selected = new Set(move.movedIds)
   const moved = new Map<string, LX.Music.MusicInfo>()
   for (const item of list) {
     if (selected.has(item.id)) moved.set(item.id, item)
   }
   if (moved.size !== selected.size) {
     musicLists.delete(listId)
-    return
+    return { changed }
   }
   removeCachedMusics(listId, selected)
-  arrPushByPosition(list, result.movedIds.map(id => moved.get(id)!), result.index)
+  arrPushByPosition(list, move.movedIds.map(id => moved.get(id)!), move.index)
+  return { changed }
+}
+
+export const musicsPositionUpdate = (...args: Parameters<typeof musicsPositionUpdateWithResult>) => {
+  musicsPositionUpdateWithResult(...args)
 }
 
 /** 服务端确认的顺序只调整已存在歌曲，保留尚未同步的本地操作。 */

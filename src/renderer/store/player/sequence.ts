@@ -13,28 +13,33 @@ export const playlistRemoved = (error: unknown) => error instanceof Error && err
 
 export const specialList = (id: string) => id === LIST_IDS.TEMP || id === LIST_IDS.DOWNLOAD
 
-// 先确定下标所指的 ID，后续重排也不能播放占据同一下标的另一首。
+// 定位下标和按 ID 读取各允许一次换版重试。
+const retryStale = async<T>(valid: () => boolean, read: (retry: boolean) => Promise<T>) => {
+  try {
+    return await read(false)
+  } catch (error) {
+    if (!isStalePlaylistError(error)) throw error
+    if (valid()) return read(true)
+  }
+}
+
 export const locateTrack = async(listId: string, target: number | string, valid: () => boolean, clamp = false): Promise<Located | undefined> => {
   let id: string
   let revision: string | undefined
   if (typeof target === 'number') {
     if (!Number.isSafeInteger(target) || target < 0) return
-    let page = await queryPlaylist({ type: 'page', listId, offset: target, limit: 1 })
-    if (!valid()) return
-    if (clamp && target >= page.total && page.total) {
-      page = await queryPlaylist({ type: 'page', listId, offset: page.total - 1, limit: 1, revision: page.revision })
-      if (!valid()) return
-    }
-    if (!page.rows.length) return
+    // 越界回查末行前歌单可能增长或缩短，换版后从原下标重新定位。
+    const page = await retryStale(valid, async() => {
+      const result = await queryPlaylist({ type: 'page', listId, offset: target, limit: 1 })
+      if (!clamp || !result.total || target < result.total || !valid()) return result
+      return queryPlaylist({ type: 'page', listId, offset: result.total - 1, limit: 1, revision: result.revision })
+    })
+    if (!valid() || !page?.rows.length) return
     id = page.rows[0].id
     revision = page.revision
   } else id = target
-  try {
-    return await queryPlaylist({ type: 'track', listId, id, revision })
-  } catch (error) {
-    if (!isStalePlaylistError(error)) throw error
-    if (valid()) return queryPlaylist({ type: 'track', listId, id })
-  }
+  // 已经选中 ID，重排后也不能播放占据原下标的另一首。
+  return retryStale(valid, async retry => queryPlaylist({ type: 'track', listId, id, revision: retry ? undefined : revision }))
 }
 
 const createSource = (listId: string | null) => ({

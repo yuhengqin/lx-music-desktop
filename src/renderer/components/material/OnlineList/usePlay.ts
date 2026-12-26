@@ -5,7 +5,7 @@ import { appSetting } from '@renderer/store/setting'
 import { playbackForRelease, type SourceGroup } from '@renderer/store/search/music/groups'
 import { withPlaybackSources } from '@renderer/core/music/playbackSources'
 import { playListById, prepareOnlineClick } from '@renderer/core/player'
-import { beginPendingPlayback } from '@renderer/core/player/listPlayback'
+import { beginTrackPlayback } from '@renderer/core/player/listPlayback'
 import { dialog } from '@renderer/plugins/Dialog'
 import { LIST_IDS } from '@common/constants'
 import type { Song, SongActions } from '../SongTable/types'
@@ -15,7 +15,7 @@ export default function usePlay(props: { list: Song[], sourceGroups?: Map<string
     const group = props.sourceGroups?.get(start.id)
     const playback = group && release ? playbackForRelease(group, release) : group?.playback
     if (group && !playback?.[0].quality) return
-    const pending = beginPendingPlayback()
+    const pending = beginTrackPlayback()
     try {
       // 重复添加由写入端原子去重。拿到提交和缓存应答后只解析最终选中的 ID。
       const prepared = !group && start.source !== 'local' && start.meta._qualitys && !start.meta.toggleMusicInfo && window.lx.apiInitPromise?.[1]

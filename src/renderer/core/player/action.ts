@@ -17,7 +17,7 @@ import { appSetting } from '@renderer/store/setting'
 import { withPlaybackSources, type PlaybackSource } from '../music/playbackSources'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
 import { acceptCandidate, heartNext, insertionAfter, jumpOrdinary, listItem, ordinaryCandidate, queueView, queueRevision, recordOrdinary, resetQueue, syncQueuePosition } from './playQueue'
-import { cachedTrack, ensureSequence, locateTrack, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
+import { cachedTrack, ensureSequence, locateTrack, playlistRemoved, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
 import { isStalePlaylistError } from '@renderer/store/list/playlistQuery'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { requestMsg } from '@renderer/utils/message'
@@ -28,7 +28,7 @@ import { addDislikeInfo, hasDislike } from '@renderer/core/dislikeList'
 import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { allowed, cancelPreparation, exitHeart, replenish } from './heartMode'
 import { peekNext, consumeNext, failed, previous, type Selection, type Session, type Track } from './heartQueue'
-import { beginListPlayback, beginPendingPlayback, captureListPlayback, cancelPendingListPlayback, listPlaybackRevision, pendingPlayback, pendingTempPages, retainListPlaybackOnRetry } from './listPlayback'
+import { beginListPlayback, beginTrackPlayback, captureListPlayback, cancelPendingListPlayback, listPlaybackRevision, pendingPlayback, pendingTempPages, retainListPlaybackOnRetry } from './listPlayback'
 import type { PreparedClick } from './prepareClick'
 
 const URL_TIMEOUT = 100000
@@ -235,7 +235,7 @@ const listReadFailed = (error: unknown) => {
 }
 
 interface OnlineSelection {
-  pending: ReturnType<typeof beginPendingPlayback>
+  pending: ReturnType<typeof beginTrackPlayback>
   prepared?: PreparedClick
 }
 
@@ -247,7 +247,7 @@ export const playStoredTrack = async(listId: string, target: string | number, op
   online?: OnlineSelection
 } = {}) => {
   const { resume, sources, clamp, online } = options
-  const pending = resume ? null : online?.pending ?? beginPendingPlayback()
+  const pending = resume ? null : online?.pending ?? beginTrackPlayback()
   const valid = pending?.isCurrent ?? captureListPlayback()
   try {
     const located = await locateTrack(listId, target, valid, clamp)
@@ -255,7 +255,7 @@ export const playStoredTrack = async(listId: string, target: string | number, op
     selectListMusic(listId, located.track, resume, sources, located, online?.prepared)
     return true
   } catch (error) {
-    if (valid()) listReadFailed(error)
+    if (valid() && (!resume || !playlistRemoved(error))) listReadFailed(error)
     return false
   } finally {
     pending?.finish()
@@ -370,7 +370,7 @@ export const jumpQueue = async(key: string) => {
     handlePlay()
     return
   }
-  const pending = beginPendingPlayback()
+  const pending = beginTrackPlayback()
   const version = queueRevision.value
   const id = key.slice(5)
   try {

@@ -44,6 +44,29 @@ const removeMusicList = (id: string) => {
   allMusicList.delete(id)
 }
 
+// 解除关联期间目录项可能被原地更新，甚至重新关联到同一来源。只在原目录项未变时补齐已提交的操作。
+const uncollecting = new WeakMap<LX.List.UserListInfo, { count: number, removing: number }>()
+export const trackSourceUncollect = ({ listId, name, source, sourceListId, mode }: LX.List.SourceListUncollect) => {
+  const target = userLists.find(list => list.id === listId)
+  if (!target || target.name !== name || target.source !== source || target.sourceListId !== sourceListId) return
+  const pending = uncollecting.get(target) ?? { count: 0, removing: 0 }
+  pending.count++
+  if (mode === 'remove') pending.removing++
+  uncollecting.set(target, pending)
+  return {
+    isCurrent: () => uncollecting.get(target) === pending && userLists.includes(target),
+    onTimeout() {
+      if (mode === 'remove') userListsRemove([listId])
+      else updateList({ ...target, source: undefined, sourceListId: undefined })
+    },
+    release() {
+      pending.count--
+      if (mode === 'remove') pending.removing--
+      if (!pending.count && uncollecting.get(target) === pending) uncollecting.delete(target)
+    },
+  }
+}
+
 const createUserList = ({
   name,
   id,
@@ -89,6 +112,7 @@ const updateList = ({
     default:
       targetList = userLists.find(l => l.id == id)
       if (!targetList) return
+      uncollecting.delete(targetList)
       if (targetList.sourceListId && !sourceListId) void removeListUpdateInfo(id)
       targetList.name = name
       targetList.source = source
@@ -181,7 +205,12 @@ export const userListCreate = ({ name, id, source, sourceListId, position, locat
   position: number
   locationUpdateTime: number | null
 }) => {
-  if (userLists.some(item => item.id == id)) return
+  const previous = userLists.find(item => item.id == id)
+  if (previous) {
+    // 删除通知尚未到达，新建同 ID 的歌单已经落库。
+    if (!uncollecting.get(previous)?.removing) return
+    userListsRemove([id])
+  }
   const newList: LX.List.UserListInfo = {
     name,
     id,

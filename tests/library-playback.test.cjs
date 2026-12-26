@@ -172,6 +172,31 @@ test('冷启动按 ID 单曲恢复，自动续播让位给后到的主动选曲'
   assert.deepEqual(loads, ['normal-d'])
 })
 
+test('冷启动跳过已删歌单，手动点播同一歌单仍提示读取失败', async t => {
+  const errors = t.mock.method(console, 'error', () => {})
+  saved = { listId: 'removed', musicId: 'c', index: 2, time: 36, maxTime: 100 }
+  appSetting['player.startupAutoPlay'] = true
+  intercept = () => Promise.reject(new Error('PLAYLIST_NOT_FOUND'))
+  await init()
+  assert.equal(queries[0].listId, 'removed')
+  assert.equal(await player.playStoredTrack('removed', saved.index, { resume: saved }), false)
+  assert.equal(current(), undefined)
+  assert.equal(state.statusText.value, '')
+  assert.equal(errors.mock.callCount(), 0)
+  assert.equal(await player.playListById('removed', 'c'), false)
+  assert.equal(state.statusText.value, 'list__load_failed')
+  assert.equal(errors.mock.callCount(), 1)
+  assert.deepEqual(loads, [])
+})
+
+test('启动恢复遇到其他读取错误仍提示失败', async t => {
+  t.mock.method(console, 'error', () => {})
+  intercept = () => Promise.reject(new Error('PLAYLIST_INCONSISTENT'))
+  assert.equal(await player.playStoredTrack('default', 'a', { resume: { time: 36, maxTime: 100 } }), false)
+  assert.equal(state.statusText.value, 'list__load_failed')
+  assert.equal(current(), undefined)
+})
+
 test('下标取一行，版本过期后按原 ID 重定位，缺失不串歌', async() => {
   intercept = request => {
     if (request.type !== 'track' || !request.revision) return
@@ -190,6 +215,49 @@ test('下标取一行，版本过期后按原 ID 重定位，缺失不串歌', a
   assert.equal(current(), 'a')
 })
 
+for (const grows of [true, false]) {
+  test('-play 越界回查末行时歌单' + (grows ? '增长，重新使用原下标' : '缩短，重新定位末行') + '，随后重排仍按 ID 播放', async() => {
+    intercept = request => {
+      if (request.type === 'page' && request.revision === 'r1') {
+        revision = 'r2'
+        ids = grows ? ['a', 'b', 'c', 'd', 'e', 'f'] : ['a', 'e']
+      } else if (request.type === 'track' && request.revision === 'r2') {
+        revision = 'r3'
+        ids = ['e', 'a', 'b', 'c', 'd', 'f']
+      }
+    }
+    assert.equal(await player.playStoredTrack('default', 4, { clamp: true }), true)
+    assert.equal(current(), 'e')
+    assert.equal(playInfo.playIndex, 0)
+    assert.deepEqual(queries.map(q => q.offset ?? q.id), grows ? [4, 3, 4, 'e', 'e'] : [4, 3, 4, 1, 'e', 'e'])
+  })
+}
+
+test('-play 回查末行连续过期只重算一次，仍失败则提示', async t => {
+  t.mock.method(console, 'error', () => {})
+  intercept = request => {
+    if (request.revision === 'r1') revision = 'r2'
+    else if (request.revision === 'r2') revision = 'r3'
+  }
+  assert.equal(await player.playStoredTrack('default', 4, { clamp: true }), false)
+  assert.deepEqual(queries.map(q => q.offset), [4, 3, 4, 3])
+  assert.equal(state.statusText.value, 'list__load_failed')
+  assert.equal(current(), undefined)
+})
+
+test('-play 回查末行时暂停，迟到的过期响应不重试也不报错', async() => {
+  const gate = Promise.withResolvers()
+  intercept = request => request.revision ? gate.promise : null
+  const opening = player.playStoredTrack('default', 4, { clamp: true })
+  await flush()
+  player.pause()
+  gate.reject(new Error('PLAYLIST_STALE'))
+  assert.equal(await opening, false)
+  assert.deepEqual(queries.map(q => q.offset), [4, 3])
+  assert.equal(state.statusText.value, '')
+  assert.equal(current(), undefined)
+})
+
 for (const action of ['点播', '暂停', '停止', '清空', '下一首']) {
   test('同单迟到查询不能覆盖' + action, async() => {
     await player.playListById('default', 'a')
@@ -206,6 +274,57 @@ for (const action of ['点播', '暂停', '停止', '清空', '下一首']) {
     await flush()
     assert.equal(current(), { 点播: 'c', 暂停: 'a', 停止: 'a', 清空: undefined, 下一首: 'b' }[action])
     assert.ok(!loads.includes('normal-d'))
+  })
+}
+
+for (const action of ['点播目标已删除', '跳播目标被移除', '在线点播写入失败']) {
+  test(action + '，先发的自动切歌不能抢播', async t => {
+    await player.playListById('default', 'a')
+    const gate = Promise.withResolvers()
+    intercept = req => req.type === 'track' && req.id === 'b' ? gate.promise : null
+    const next = player.playNext(true)
+    await flush()
+    assert.equal(queries.at(-1).id, 'b')
+    if (action === '点播目标已删除') {
+      assert.equal(await player.playStoredTrack('default', 'removed'), false)
+    } else if (action === '跳播目标被移除') {
+      const jump = player.jumpQueue('list:d')
+      assert.equal(queries.at(-1).id, 'd')
+      removeQueueRow('list:d')
+      await jump
+    } else {
+      t.mock.method(console, 'error', () => {})
+      write = async() => { throw new Error('write failed') }
+      resolveUrl = async() => null
+      usePlay({ list: [song('d')] }, assert.fail).actions.play(0)
+      await flush()
+      assert.deepEqual(alerts, ['list__load_failed'])
+    }
+    gate.resolve(await query({ type: 'track', id: 'b' }))
+    await next
+    await flush()
+    assert.equal(current(), 'a')
+    assert.deepEqual(loads, ['normal-a'])
+  })
+}
+
+for (const found of [true, false]) {
+  test('点播后原曲才自然结束，等待点播' + (found ? '成功后让位' : '失败后继续原队列'), async() => {
+    await player.playListById('default', 'a')
+    const gate = Promise.withResolvers()
+    const id = found ? 'd' : 'removed'
+    intercept = req => req.id === id ? gate.promise : null
+    const opening = player.playStoredTrack('default', id)
+    const next = player.playNext(true, { naturalEnd: true })
+    await flush()
+    assert.equal(current(), 'a')
+    assert.deepEqual(queries.map(q => q.id), ['a', id])
+    gate.resolve(await query({ type: 'track', id }))
+    assert.equal(await opening, found)
+    await next
+    await flush()
+    assert.equal(current(), found ? 'd' : 'b')
+    assert.deepEqual(loads, ['normal-a', found ? 'normal-d' : 'normal-b'])
   })
 }
 

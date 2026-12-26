@@ -10,19 +10,25 @@ export class CacheWriteInterrupted extends Error {
 type CacheWriteCallback = (() => void) & { quit?: Promise<void> }
 export const withQuitSignal = (quit: Promise<void>, onApplied: () => void): CacheWriteCallback => Object.assign(onApplied, { quit })
 
+interface CacheWriteGuard {
+  invalidate: () => void
+  isCurrent?: () => boolean
+}
+
 // invoke 的响应和变更通知走不同的 IPC 路径。两者都成功后，调用方才能读取缓存。
 // 只关联本窗口发起的写入，来自其他设备的通知仍然正常更新缓存。
 export const createCacheWrites = () => {
   const pending = new Map<string, PromiseWithResolvers<undefined> & {
     onApplied?: () => void
+    guard?: CacheWriteGuard
     received: boolean
     timeout?: ReturnType<typeof setTimeout>
   }>()
 
-  const invoke = async<T extends object, R = void>(name: string, data: T, onApplied?: CacheWriteCallback): Promise<R> => {
+  const invoke = async<T extends object, R = void>(name: string, data: T, onApplied?: CacheWriteCallback, guard?: CacheWriteGuard): Promise<R> => {
     const requestId = crypto.randomUUID()
     const applied = Promise.withResolvers<undefined>()
-    pending.set(requestId, { ...applied, onApplied, received: false })
+    pending.set(requestId, { ...applied, onApplied, guard, received: false })
     try {
       const confirmed = Promise.all([
         rendererInvoke<LX.List.RendererWrite<T>, LX.List.WriteReply<R>>(name, { ...data, requestId }).then(reply => {
@@ -35,7 +41,15 @@ export const createCacheWrites = () => {
           const write = pending.get(requestId)
           if (write && !write.received) {
             write.timeout = setTimeout(() => {
-              applied.reject(new Error(`Missing cache update for ${name}`))
+              // 先撤销关联，再通知订阅方重新读取，避免此时到达的旧增量被重放。
+              if (!pending.delete(requestId)) return
+              const error = new Error(`Missing cache update for ${name}`)
+              try {
+                guard?.invalidate()
+              } catch (cause) {
+                error.cause = cause
+              }
+              applied.reject(error)
             }, 10_000)
           }
           return reply as R
@@ -62,10 +76,14 @@ export const createCacheWrites = () => {
       clearTimeout(write.timeout)
     }
     try {
-      const result = update()
-      const value = result instanceof Promise ? await result : result
-      write?.onApplied?.()
-      notify?.(value)
+      // 等待期间已收到更新的目录项，旧通知仍确认本次提交，但不能再应用它的增量。
+      if (write?.guard?.isCurrent?.() === false) write.guard.invalidate()
+      else {
+        const result = update()
+        const value = result instanceof Promise ? await result : result
+        write?.onApplied?.()
+        notify?.(value)
+      }
       write?.resolve(undefined)
     } catch (error) {
       if (!write) throw error
@@ -74,7 +92,10 @@ export const createCacheWrites = () => {
   }
 
   const close = () => {
-    for (const write of pending.values()) write.reject(new Error('List listener closed'))
+    for (const write of pending.values()) {
+      clearTimeout(write.timeout)
+      write.reject(new Error('List listener closed'))
+    }
     pending.clear()
   }
   return { invoke, apply, close }

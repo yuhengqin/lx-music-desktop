@@ -9,10 +9,10 @@ interface PendingPlayback {
   done: Promise<void>
 }
 
-// 滚动定位等入口没有完成信号，仍由版本号撤销已发起的自动切歌。
+// 主动选曲时推进版本，撤销先发的自动切歌。
 export let listPlaybackRevision = 0
 let intent: { attempt: number } | undefined
-// 自动切歌等待主动搜索或歌单首页，列表监听只在实际覆盖缓存时忽略变更通知。
+// 后发的自动切歌等待点播结果，列表监听只在实际覆盖缓存时忽略变更通知。
 export let pendingPlayback: PendingPlayback | null = null
 export let pendingTempList: PendingPlayback | null = null
 export let pendingTempPages: PromiseWithResolvers<undefined> | undefined
@@ -45,8 +45,7 @@ export const beginListPlayback = () => {
   return replacePlayback()
 }
 
-export const beginPendingPlayback = (): PendingPlayback => {
-  const isCurrent = replacePlayback()
+const createPending = (isCurrent: () => boolean): PendingPlayback => {
   const done = Promise.withResolvers<undefined>()
   const pending = pendingPlayback = {
     isCurrent,
@@ -58,6 +57,10 @@ export const beginPendingPlayback = (): PendingPlayback => {
   }
   return pending
 }
+
+// 明确点播单曲立即撤销之前的自动切歌。搜索和临时歌单加载失败时，原队列仍需继续。
+export const beginTrackPlayback = () => createPending(beginListPlayback())
+export const beginPendingPlayback = () => createPending(replacePlayback())
 
 interface TempPlayback {
   id: string

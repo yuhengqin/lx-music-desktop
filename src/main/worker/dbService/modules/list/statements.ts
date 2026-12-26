@@ -156,6 +156,12 @@ export const createOrderedIdsStatement = () => {
     SELECT musicInfoId FROM my_list_music_info_order WHERE listId=? ORDER BY "order", rowid`).pluck()
 }
 
+export const createMusicOrderSliceStatement = (reverse: boolean) => {
+  return prepareStatement<[string, number, number], string>(getDB(), `
+    SELECT musicInfoId FROM my_list_music_info_order WHERE listId=?
+    ORDER BY ${reverse ? '"order" DESC, rowid DESC' : '"order", rowid'} LIMIT ? OFFSET ?`).pluck()
+}
+
 export const createMusicInfoOrderStatement = () => {
   return prepareStatement<[string, string], OrderRow & { rowid: string }>(getDB(), `
     SELECT musicInfoId AS id, "order", CAST(rowid AS TEXT) AS rowid

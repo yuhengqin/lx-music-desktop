@@ -205,3 +205,217 @@ test('完整歌单超出预算时仍返回全部结果，写入保护释放后�
   assert.equal(setMusicList('love', songs).length, 10000)
   assert.equal(store.allMusicList.has('love'), false)
 })
+
+test('清空已提交但广播超时，立即失效整表和在途分页，迟到的清空不能覆盖新歌', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  lists.musicOverwrite('default', [track('a')])
+  store.allMusicList.delete('default')
+  const before = await store.getListMusics('default')
+  const start = changes.length
+  const args = { type: 'page', listId: 'default', offset: 0, limit: 100 }
+  const gate = Promise.withResolvers()
+  t.mock.method(service, 'queryPlaylist', async request => {
+    const page = await queryPlaylist(request)
+    await gate.promise
+    return page
+  }, { times: 1 })
+  const stale = query(args)
+  await nextTurn()
+  const rejected = assert.rejects(store.clearListMusics(['default']), /Missing cache update/)
+  await nextTurn()
+  const late = pending.shift()
+  assert.deepEqual(lists.getListMusics('default'), [])
+  t.mock.timers.tick(9999)
+  assert.equal(store.allMusicList.get('default'), before)
+  assert.deepEqual(before.map(item => item.id), ['a'])
+  assert.equal(changes.length, start)
+  t.mock.timers.tick(1)
+  await rejected
+  assert.equal(store.allMusicList.has('default'), false)
+  assert.deepEqual(changes.slice(start), [['default']])
+  assert.deepEqual(await store.getListMusics('default'), [])
+  assert.equal((await query(args)).total, 0)
+  gate.resolve()
+  await assert.rejects(stale, isStalePlaylistError)
+
+  await confirmed(store.addListMusics({ id: 'default', musicInfos: [track('b')], addMusicLocationType: 'top' }))
+  late()
+  late()
+  assert.deepEqual((await store.getListMusics('default')).map(item => item.id), ['b'])
+  assert.deepEqual(changes.slice(start), [['default'], ['default']])
+})
+
+async function missBroadcast(t, task, ids) {
+  const rejected = assert.rejects(task, /Missing cache update/)
+  await nextTurn()
+  assert.equal(pending.length, 1)
+  const late = pending.shift()
+  const start = changes.length
+  t.mock.timers.tick(10_000)
+  for (const id of ids) assert.equal(store.allMusicList.has(id), false, id)
+  assert.deepEqual(changes.slice(start), [ids])
+  await rejected
+  return late
+}
+
+test('移动超时使两侧和整表在途读取失效，批量更新与清空按请求时的歌单去重通知', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ids = ['default', 'love']
+  for (const id of ids) store.allMusicList.delete(id)
+  lists.musicOverwrite('default', [track('a'), track('b')])
+  lists.musicOverwrite('love', [track('c')])
+  const temp = await store.getListMusics('temp')
+  await store.getListMusics('default')
+  const gate = Promise.withResolvers()
+  t.mock.method(service, 'getListMusics', async id => {
+    const old = structuredClone(lists.getListMusics(id))
+    await gate.promise
+    return old
+  }, { times: 1 })
+  const loading = store.getListMusics('love')
+  const move = await missBroadcast(t, store.moveListMusics({
+    fromId: 'default', toId: 'love', musicInfos: [track('a')], addMusicLocationType: 'top',
+  }), ids)
+  gate.resolve()
+  assert.deepEqual((await loading).map(song => song.id), ['a', 'c'])
+  assert.deepEqual((await store.getListMusics('default')).map(song => song.id), ['b'])
+
+  const items = ['b', 'a', 'c'].map((id, index) => ({
+    id: index ? 'love' : 'default', musicInfo: { ...track(id), name: 'new-' + id },
+  }))
+  const updating = store.updateListMusics(items)
+  items.length = 0
+  const update = await missBroadcast(t, updating, ids)
+  for (const id of ids) assert.ok((await store.getListMusics(id)).every(song => song.name === 'new-' + song.id))
+  const targets = [...ids, 'default']
+  const clearing = store.clearListMusics(targets)
+  targets.length = 0
+  const clear = await missBroadcast(t, clearing, ids)
+  for (const id of ids) assert.deepEqual(await store.getListMusics(id), [])
+  const start = changes.length
+  for (const late of [move, update, clear]) late()
+  assert.equal(changes.length, start)
+  assert.equal(store.allMusicList.get('temp'), temp)
+})
+
+test('增删、排序、换源和覆盖超时后重新读库，不重放关联增量或大批量重置信号', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const listId = 'default'
+  lists.musicOverwrite(listId, [track('a'), track('b')])
+  store.allMusicList.delete(listId)
+  const late = []
+  const check = async task => {
+    late.push(await missBroadcast(t, task, [listId]))
+    assert.deepEqual(await store.getListMusics(listId), lists.getListMusics(listId))
+  }
+  await store.getListMusics(listId)
+  await check(store.addListMusics({ id: listId, musicInfos: [track('c')], addMusicLocationType: 'bottom' }))
+  await check(store.removeListMusics({ listId, ids: ['a'] }))
+  await check(store.updateListMusicsPosition({ listId, ids: ['c'], position: 0 }))
+  const replacing = store.replaceListMusic({ listId, oldId: 'c', musicInfo: track('d'), replaceDuplicate: false })
+  await nextTurn()
+  // 换源的移除和新增不带请求号，只有最后的定位通知负责确认。
+  pending.shift()()
+  pending.shift()()
+  await check(replacing)
+  await check(store.overwriteListMusics({ listId, musicInfos: Array.from({ length: 501 }, (_, i) => track(String(i))) }))
+  await confirmed(store.overwriteListMusics({ listId, musicInfos: [track('latest')] }))
+  const start = changes.length
+  for (const deliver of late) deliver()
+  assert.equal(changes.length, start)
+  assert.deepEqual(store.allMusicList.get(listId), [track('latest')])
+})
+
+for (const mode of ['keep', 'remove']) {
+  test('来源更新和解除关联超时修正目录，旧回执不影响重新收藏 ' + mode, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const listId = 'remote-' + mode
+    const info = { id: listId, name: 'remote', source: 'wy', sourceListId: '42', locationUpdateTime: 123 }
+    lists.createUserLists(0, [info])
+    await store.getUserLists()
+    await store.getListMusics(listId)
+    const ref = { listId, source: info.source, sourceListId: info.sourceListId }
+    const update = await missBroadcast(t, store.updateSourceListMusics({ ...ref, mode: 'merge', musicInfos: [track('s')] }), [listId])
+    assert.deepEqual(await store.getListMusics(listId), [track('s')])
+    const data = require('@renderer/utils/data')
+    const position = t.mock.method(data, 'removeListPosition')
+    const autoUpdate = t.mock.method(data, 'removeListUpdateInfo')
+    const uncollect = await missBroadcast(t, store.uncollectSourceList({ ...ref, name: info.name, mode, expectedMusicIds: ['s'] }), [listId])
+    assert.equal(position.mock.callCount(), Number(mode === 'remove'))
+    assert.equal(autoUpdate.mock.callCount(), 1)
+    const current = () => store.userLists.find(list => list.id === listId)
+    const next = { ...info, sourceListId: '99' }
+    if (mode === 'remove') {
+      assert.equal(current(), undefined)
+      await global.lx.event_list.list_create(0, [next])
+    } else {
+      assert.equal(current().source, undefined)
+      assert.equal(current().sourceListId, undefined)
+      assert.equal(current().locationUpdateTime, 123)
+      assert.deepEqual(await store.getListMusics(listId), [track('s')])
+      await global.lx.event_list.list_update([next])
+    }
+    pending.shift()()
+    await confirmed(store.overwriteListMusics({ listId, musicInfos: [track('latest')] }))
+    const start = changes.length
+    update()
+    uncollect()
+    uncollect()
+    assert.equal(changes.length, start)
+    assert.equal(current().sourceListId, '99')
+    assert.deepEqual(store.allMusicList.get(listId), [track('latest')])
+  })
+}
+
+for (const [mode, timeout] of [['keep', false], ['remove', false], ['keep', true], ['remove', true]]) {
+  test('等待解除关联时同一 ID 重新收藏，旧通知不清掉新来源 ' + mode + (timeout ? ' 超时' : ' 期限内'), async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const info = { id: 'relinked-' + mode + timeout, name: 'remote', source: 'wy', sourceListId: '42', locationUpdateTime: 1 }
+    lists.createUserLists(0, [info])
+    await store.getUserLists()
+    const task = store.uncollectSourceList({ ...info, listId: info.id, mode, expectedMusicIds: [] })
+    await nextTurn()
+    const late = pending.shift()
+    const next = { ...info, locationUpdateTime: 2 }
+    if (mode === 'remove') await global.lx.event_list.list_create(0, [next])
+    else await global.lx.event_list.list_update([next])
+    pending.shift()()
+    await store.getListMusics(info.id)
+    const start = changes.length
+    if (timeout) {
+      t.mock.timers.tick(10_000)
+      await assert.rejects(task, /Missing cache update/)
+    } else {
+      late()
+      assert.equal(await task, true)
+    }
+    late()
+    assert.deepEqual(store.userLists.filter(list => list.id === info.id), [next])
+    assert.equal(store.allMusicList.has(info.id), false)
+    assert.deepEqual(changes.slice(start), [[info.id]])
+  })
+}
+
+test('退出取消与关闭监听不触发超时回调，未知请求、迟到的拒绝和回执都不生效', async t => {
+  const { createCacheWrites, withQuitSignal, CacheWriteInterrupted } = require('@renderer/store/list/cacheWrites')
+  const writes = createCacheWrites()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const quit = Promise.withResolvers()
+  const reply = Promise.withResolvers()
+  const invoke = t.mock.method(require('@common/rendererIpc'), 'rendererInvoke', () => reply.promise)
+  const unexpected = t.mock.fn()
+  const task = writes.invoke('quit', {}, withQuitSignal(quit.promise, () => unexpected()), { invalidate: unexpected })
+  await writes.apply('unknown', unexpected)
+  quit.resolve()
+  await assert.rejects(task, CacheWriteInterrupted)
+  reply.reject(new Error('late IPC failure'))
+  await writes.apply(invoke.mock.calls[0].arguments[1].requestId, unexpected)
+  invoke.mock.mockImplementation(async() => {})
+  const closing = writes.invoke('close', {}, unexpected, { invalidate: unexpected })
+  await nextTurn()
+  writes.close()
+  await assert.rejects(closing, /List listener closed/)
+  t.mock.timers.tick(10_000)
+  await writes.apply(invoke.mock.calls[1].arguments[1].requestId, unexpected)
+  assert.equal(unexpected.mock.callCount(), 0)
+})
