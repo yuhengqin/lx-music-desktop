@@ -129,6 +129,50 @@ test('复选框的原生输入与键盘操作都按当前选中状态更新数�
   assert.deepEqual(values, [['a', 'b'], ['a']])
 })
 
+for (const [type, modelValue, value, expected, key] of [
+  ['开关', false, undefined, true, ' '],
+  ['多选', ['a'], 'b', ['a', 'b'], 'Enter'],
+  ['单选', 'a', 'b', 'b', 'Enter'],
+]) {
+  test(type + '禁用后退出 Tab 顺序，残留键盘和输入事件不能改值', async t => {
+    const Checkbox = loadComponent('components/base/Checkbox')
+    const disabled = vue.ref(false)
+    const changes = []
+    const app = renderer.createApp({
+      render: () => vue.h(Checkbox, {
+        id: 'choice',
+        modelValue,
+        value,
+        need: type === '单选',
+        disabled: disabled.value,
+        'onUpdate:modelValue': value => changes.push(['update', value]),
+        onChange: value => changes.push(['change', value]),
+      }),
+    })
+    app.config.globalProperties.$style = {}
+    const [input, label] = app.mount(new Element('root')).$el.children
+    t.after(() => app.unmount())
+    const button = label.children[0]
+    const press = key => button.onKeydown({ key, preventDefault() {}, stopPropagation() {} })
+    disabled.value = true
+    await vue.nextTick()
+    assert.equal(button['aria-disabled'], true)
+    assert.equal(input.disabled, true)
+    press(' ')
+    assert.equal(input.checked, false)
+    press('Enter')
+    input.onInput({ target: input })
+    assert.deepEqual(changes, [])
+    assert.ok(button.tabindex == null || Number(button.tabindex) < 0)
+    disabled.value = false
+    await vue.nextTick()
+    assert.equal(Number(button.tabindex), 0)
+    press(key)
+    if (type === '单选') press(key)
+    assert.deepEqual(changes, [['update', expected], ['change', expected]])
+  })
+}
+
 test('选择列表缺少定位父元素时不偏移，恢复布局后仍按可用高度向上展开', async t => {
   const Selection = loadComponent('components/base/Selection')
   const app = renderer.createApp(Selection, {
