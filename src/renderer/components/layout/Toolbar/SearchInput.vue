@@ -18,7 +18,7 @@ import { DEFAULT_SETTING } from '@common/constants'
 import { appSetting } from '@renderer/store/setting'
 import { historyList, lastSearchQuery, lastSearchText } from '@renderer/store/search/state'
 import { getHistoryList, removeHistoryWord, clearHistoryList } from '@renderer/store/search/action'
-import { getList } from '@renderer/store/hotSearch'
+import { getList, sources } from '@renderer/store/hotSearch'
 import { sourceNames } from '@renderer/store'
 import { getSearchSetting } from '@renderer/utils/data'
 import { useI18n } from '@renderer/plugins/i18n'
@@ -121,7 +121,9 @@ watch(() => browsing.value && showHistory.value, visible => {
 
 const hotSource = computed(() => {
   if (!browsing.value || !showHot.value) return null
-  return inSearch.value ? String(route.query.source ?? DEFAULT_SETTING.search.source) : 'all'
+  if (!inSearch.value) return 'all'
+  const source = route.query.source ?? DEFAULT_SETTING.search.source
+  return sources.find(id => id === source) ?? null
 })
 watch(hotSource, (source, _, onCleanup) => {
   hot.value = []
@@ -228,6 +230,7 @@ const handleClear = async() => {
   editing.value = true
   open.value = true
   if (!inSearch.value) return
+  /** @type {import('vue-router').LocationQueryRaw} */
   const query = { ...route.query, page: '1' }
   delete query.text
   const result = await router.replace({ path: route.path, query })

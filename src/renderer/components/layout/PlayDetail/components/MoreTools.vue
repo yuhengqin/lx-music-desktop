@@ -36,7 +36,7 @@
         <input
           id="detail-rate" :class="$style.slider" type="range" min="50" max="200" step="1" :value="Math.round(playbackRate * 100)"
           :style="{ '--played': (playbackRate - 0.5) / 1.5 * 100 + '%' }"
-          :aria-valuetext="playbackRate.toFixed(2) + '×'" @input="setRate($event.target.valueAsNumber / 100)"
+          :aria-valuetext="playbackRate.toFixed(2) + '×'" @input="handleRateInput"
         >
         <div :class="$style.ticks" role="group" aria-labelledby="detail-rate-label">
           <button
@@ -95,6 +95,10 @@ const leave = event => {
 }
 const setRate = rate => {
   window.app_event.setPlaybackRate(rate)
+}
+/** @param {Event} event */
+const handleRateInput = event => {
+  if (event.currentTarget instanceof HTMLInputElement) setRate(event.currentTarget.valueAsNumber / 100)
 }
 const toggleLyrics = () => {
   close()

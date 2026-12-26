@@ -32,7 +32,7 @@
         <p v-if="!account.persistent">{{ $t('heart_memory') }}</p>
       </template>
       <p v-if="account.clearPending" role="alert">{{ $t('heart_clearFailed') }}</p>
-      <p v-else-if="error" role="status">{{ $t('heart_' + error) }}</p>
+      <p v-else-if="error" role="status">{{ $t(`heart_${error}`) }}</p>
       <div :class="$style.actions">
         <base-btn v-if="!signedIn" min :disabled="busy" @click="login">{{ $t('heart_scan') }}</base-btn>
         <base-btn v-if="account.clearPending" min :disabled="busy" @click="signOut">{{ $t('heart_retryClear') }}</base-btn>

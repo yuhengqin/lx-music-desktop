@@ -83,7 +83,7 @@ export default {
       handleSkipMouseEnter,
       handleSkipMouseLeave,
       handleScrollLrc,
-    } = useLyric({ isPlay, lyric, playProgress, isShowLyricProgressSetting })
+    } = useLyric({ isPlay, lyric, playProgress, isShowLyricProgressSetting, offset: lyric.offset })
 
     const dom_lrc_select_content = useSelectAllLrc()
 

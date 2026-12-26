@@ -33,7 +33,7 @@
 | TC | 基础控件与弹窗类型 | PK | 进行中 | 独立工作树 |
 | TH | 通用播放控件类型 | PK | 已接入 | [V2-TH] |
 | TV | 本地列表组件类型 | PK | 进行中 | 独立工作树 |
-| TG | 布局与桌面歌词类型 | PK | 进行中 | 独立工作树 |
+| TG | 布局与桌面歌词类型 | PK | 已接入 | [V2-TG] |
 | TS | Vue 类型检查 | PK、TC、TH、TV、TG，交叠文件等业务批接入 | 进行中 | 主仓 |
 | QA | 集成验证 | 全部 | 待办 | — |
 
@@ -247,3 +247,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - MU 会话 `01a2b04c-819e-73e2-b2e6-092d848b0cae`，工作树 `/Users/laoq/.codex/worktrees/9a41/lx-music-desktop`。
 
 - [V2-SO] R01、R02 空或无效快照实测曾覆盖原歌单，R39 普通服务器错误无法切备用，R40 旧刷新把新榜单及缓存回退。保护写入和限流，按请求顺序接收整榜。主仓 online-content、search-request-cache、online-comments、search-staged-display 共 82 项通过。 工作树 095595ad、073c3aa9、05f183b5。
+
+- [V2-TG] R48 清除布局组件和桌面歌词的属性、输入及翻译键诊断。主仓复测 hot-search、search-candidates、lyric-playback、lyric-window-lifecycle、lyric-db、lyric-window-isolation 共 24 项通过。 工作树 cc33b0c0。

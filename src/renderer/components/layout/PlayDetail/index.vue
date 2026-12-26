@@ -94,7 +94,8 @@ export default {
 
       unregisterAutoHideMounse()
       if (!isShowPlayerDetail.value && document.activeElement === document.body) {
-        document.querySelector('#player [data-detail-trigger]')?.focus({ preventScroll: true })
+        const trigger = document.querySelector('#player [data-detail-trigger]')
+        if (trigger instanceof HTMLButtonElement) trigger.focus({ preventScroll: true })
       }
     }
 

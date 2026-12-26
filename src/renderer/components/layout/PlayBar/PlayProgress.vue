@@ -37,23 +37,25 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
+import type { Slot } from 'vue'
 import { onBeforeUnmount, ref, watch } from '@common/utils/vueTools'
 import usePlayProgress from '@renderer/utils/compositions/usePlayProgress'
 import { isShowPlayerDetail } from '@renderer/store/player/state'
 
 defineProps({ mode: { type: String, required: true }, detail: Boolean })
-const transport = ref(null)
+defineSlots<{ default: Slot<{ closeMini: () => void }> }>()
+const transport = ref<HTMLDivElement | null>(null)
 const visible = ref(false)
 const visibleProgress = ref(false)
 const { nowPlayTimeStr, maxPlayTimeStr, progress, isActiveTransition, handleTransitionEnd } = usePlayProgress()
 
-let timeout = null
+let timeout: ReturnType<typeof setTimeout> | null = null
 const cancelTimer = () => {
   if (timeout) clearTimeout(timeout)
   timeout = null
 }
-const schedule = (show) => {
+const schedule = (show: boolean) => {
   cancelTimer()
   if (visible.value === show) return
   timeout = setTimeout(() => {
@@ -81,7 +83,7 @@ const leave = () => {
   overPlayer = false
   if (!overPreview) schedule(false)
 }
-const hoverPreview = hover => {
+const hoverPreview = (hover: boolean) => {
   overPreview = hover
   if (hover) cancelTimer()
   else if (!overPlayer) schedule(false)

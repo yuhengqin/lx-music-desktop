@@ -1,5 +1,5 @@
 <template>
-  <material-modal :show="sync.isShowSyncMode" :bg-close="false" :close-btn="false" @close="handleClose(false)">
+  <material-modal :show="sync.isShowSyncMode" :bg-close="false" :close-btn="false" @close="handleClose">
     <main v-if="sync.type == 'list'" :class="$style.main">
       <h2>{{ $t('sync__list_title', { name: sync.deviceName }) }}</h2>
       <div class="scroll" :class="$style.content">
@@ -101,11 +101,15 @@ export default {
     const handleClose = () => {
       sync.isShowSyncMode = false
     }
+    /** @param {Exclude<LX.Sync.List.SyncMode, `${string}_full`>} mode */
     const handleSelectMode = (mode) => {
-      if (sync.type == 'list') {
-        if (mode.startsWith('overwrite') && isOverwrite.value) mode += '_full'
+      const { type } = sync
+      if (type === 'list') {
+        const full = isOverwrite.value && (mode === 'overwrite_local_remote' || mode === 'overwrite_remote_local')
+        void sendSyncAction({ action: 'select_mode', data: { type, mode: full ? `${mode}_full` : mode } })
+      } else {
+        void sendSyncAction({ action: 'select_mode', data: { type, mode } })
       }
-      void sendSyncAction({ action: 'select_mode', data: { type: sync.type, mode } })
       handleClose()
     }
     return {
