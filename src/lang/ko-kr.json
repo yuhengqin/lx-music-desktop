@@ -628,6 +628,7 @@
   "setting__hot_key_player_volume_down": "볼륨 낮추기",
   "setting__hot_key_player_volume_mute": "음소거 전환",
   "setting__hot_key_player_volume_up": "볼륨 높이기",
+  "setting__hot_key_register_failed": "{key} 단축키를 등록할 수 없습니다. 기존 설정은 유지됩니다. 다른 키 조합을 사용하세요.",
   "setting__hot_key_tip_input": "새 키를 입력하세요",
   "setting__hot_key_unset_input": "설정 안 됨",
   "setting__is_enable": "사용",

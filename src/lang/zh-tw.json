@@ -628,6 +628,7 @@
   "setting__hot_key_player_volume_down": "減少音量",
   "setting__hot_key_player_volume_mute": "靜音切換",
   "setting__hot_key_player_volume_up": "增加音量",
+  "setting__hot_key_register_failed": "無法註冊 {key}，原設定未變。請改用其他按鍵組合。",
   "setting__hot_key_tip_input": "請輸入新的按鍵",
   "setting__hot_key_unset_input": "未設定",
   "setting__is_enable": "啟用",

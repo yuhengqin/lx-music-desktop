@@ -510,7 +510,7 @@ export const hotKeySetEnable = async(enable: boolean) => {
 }
 
 export const hotKeySetConfig = async(config: LX.HotKeyActions) => {
-  return rendererInvoke(HOTKEY_RENDERER_EVENT_NAME.set_config, config)
+  return rendererInvoke<LX.HotKeyActions, boolean>(HOTKEY_RENDERER_EVENT_NAME.set_config, config)
 }
 
 export const hotKeyGetStatus = async() => {

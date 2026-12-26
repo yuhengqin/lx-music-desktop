@@ -9,10 +9,10 @@ dd
       h4(:class="$style.hotKeyItemTitle") {{ $t('setting__hot_key_' + item.name) }}
       base-input(
         :class="$style.hotKeyItemInput" readonly :auto-paste="false"
-        :placeholder="$t('setting__hot_key_unset_input')" :value="hotKeyConfig.local[item.name] && formatHotKeyName(hotKeyConfig.local[item.name].key)"
+        :placeholder="$t('setting__hot_key_unset_input')" :model-value="hotKeyValue(item.name, 'local')"
         @keyup.prevent
-        @focus="handleHotKeyFocus($event, item, 'local')"
-        @blur="handleHotKeyBlur($event, item, 'local')")
+        @focus="handleHotKeyFocus(item.name, 'local')"
+        @blur="handleHotKeyBlur(item, 'local')")
 dd
   h3#hot_key_global_title {{ $t('setting__hot_key_global_title') }}
   div
@@ -21,14 +21,18 @@ dd
     div(v-for="(item, index) in allHotKeys.global" :key="index" :class="$style.hotKeyItem")
       h4(:class="$style.hotKeyItemTitle") {{ $t('setting__hot_key_' + item.name) }}
       base-input(
-        :class="[$style.hotKeyItemInput, hotKeyConfig.global[item.name] && hotKeyStatus[hotKeyConfig.global[item.name].key] && hotKeyStatus[hotKeyConfig.global[item.name].key].status === false ? $style.hotKeyFailed : null]"
-        :value="hotKeyConfig.global[item.name] && formatHotKeyName(hotKeyConfig.global[item.name].key)" :auto-paste="false" readonly :placeholder="$t('setting__hot_key_unset_input')" @input.prevent
-        @focus="handleHotKeyFocus($event, item, 'global')"
-        @blur="handleHotKeyBlur($event, item, 'global')")
+        :class="[$style.hotKeyItemInput, hotKeyStatus.get(hotKeyConfig.global[item.name])?.status === false ? $style.hotKeyFailed : null]"
+        :model-value="hotKeyValue(item.name, 'global')" :auto-paste="false" readonly :placeholder="$t('setting__hot_key_unset_input')"
+        :aria-label="$t('setting__hot_key_' + item.name)"
+        :aria-describedby="failedKeys[item.name] ? 'hot_key_error_' + item.name : undefined"
+        @input.prevent
+        @focus="handleHotKeyFocus(item.name, 'global')"
+        @blur="handleHotKeyBlur(item, 'global')")
+      .p.small(v-if="failedKeys[item.name]" :id="'hot_key_error_' + item.name" role="alert") {{ $t('setting__hot_key_register_failed', { key: failedKeys[item.name] }) }}
 </template>
 
 <script>
-import { ref, onBeforeUnmount, toRaw, shallowReactive } from '@common/utils/vueTools'
+import { ref, computed, onBeforeUnmount, toRaw, shallowRef } from '@common/utils/vueTools'
 import { allHotKeys, hotKeySetEnable, hotKeySetConfig, hotKeyGetStatus } from '@renderer/utils/ipc'
 import { isMac } from '@common/utils'
 import { useI18n } from '@renderer/plugins/i18n'
@@ -55,143 +59,92 @@ export default {
   name: 'SettingHotKey',
   setup() {
     const t = useI18n()
-    const current_hot_key = ref({
-      local: {
-        enable: false,
-        keys: {},
-      },
-      global: {
-        enable: false,
-        keys: {},
-      },
-    })
-
-    const hotKeyConfig = ref({
-      local: {},
-      global: {},
-    })
-
-    const hotKeyStatus = ref({})
-    let isEditHotKey = false
-    let hotKeyTargetInput
-    let newHotKey
-    let tip
-
-    const initHotKeyConfig = () => {
-      let config = {}
-      for (const [type, typeInfo] of Object.entries(current_hot_key.value)) {
-        let configInfo = config[type] = {}
-        for (const [key, info] of Object.entries(typeInfo.keys)) {
-          if (!info.name) continue
-          configInfo[info.name] = shallowReactive({
-            key,
-            info,
-          })
+    const current_hot_key = ref(window.lx.appHotKeyConfig)
+    const hotKeyConfig = computed(() => {
+      const config = { local: {}, global: {} }
+      for (const [type, group] of Object.entries(current_hot_key.value)) {
+        for (const [key, info] of Object.entries(group.keys)) {
+          if (info.name) config[type][info.name] = key
         }
       }
-      hotKeyConfig.value = config
+      return config
+    })
+    const hotKeyStatus = shallowRef(new Map())
+    const failedKeys = ref({})
+    const editing = ref(null)
+
+    const hotKeyValue = (name, type) => {
+      const edit = editing.value
+      if (edit?.name == name && edit.type == type) {
+        return edit.key == null ? t('setting__hot_key_tip_input') : formatHotKeyName(edit.key)
+      }
+      return formatHotKeyName(hotKeyConfig.value[type][name] || '')
     }
 
-    const handleHotKeyFocus = (event, info, type) => {
-      setTimeout(async() => {
-        await hotKeySetEnable(false)
-        window.lx.isEditingHotKey = true
-        isEditHotKey = true
-        let config = hotKeyConfig.value[type][info.name]
-        newHotKey = config?.key
-        hotKeyTargetInput = event.target
-        event.target.value = tip = t('setting__hot_key_tip_input')
-      })
+    const handleHotKeyFocus = async(name, type) => {
+      editing.value = { name, type, key: null }
+      window.lx.isEditingHotKey = true
+      if (type == 'global') failedKeys.value[name] = ''
+      await hotKeySetEnable(false)
     }
 
-    const handleHotKeyBlur = (event, info, type) => {
-      setTimeout(async() => {
-        await hotKeySetEnable(true)
-        window.lx.isEditingHotKey = false
-        isEditHotKey = false
-        const prevInput = hotKeyTargetInput
-        hotKeyTargetInput = null
-        if (prevInput?.value == tip) {
-          prevInput.value = newHotKey ? formatHotKeyName(newHotKey) : ''
-          return
-        }
-        let config = hotKeyConfig.value[type][info.name]
-        let originKey
-        if (type == 'global' && newHotKey && current_hot_key.value.global.enable) {
-          try {
-            await hotKeySetConfig({
-              action: 'register',
-              data: {
-                key: newHotKey,
-                info,
-              },
-            })
-          } catch (error) {
-            console.log(error)
-            return
-          }
-        }
-        if (config) {
-          if (config.key == newHotKey) return
-          originKey = config.key
-          // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-          delete current_hot_key.value[type].keys[config.key]
-        } else if (!newHotKey) return
-
-        if (newHotKey) {
-          for (const [tempType, tempInfo] of Object.entries(current_hot_key.value)) {
-            if (tempType == type) continue
-            config = tempInfo.keys[newHotKey]
-            if (config) {
-              console.log(newHotKey, info, config, info.name, config.name)
-              // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-              delete current_hot_key.value[tempType].keys[newHotKey]
-              break
-            }
-          }
-          current_hot_key.value[type].keys[newHotKey] = info
-        }
-
-        initHotKeyConfig()
-        // console.log(this.current_hot_key.global.keys)
-        if (originKey && current_hot_key.value.global.enable) {
-          try {
-            await hotKeySetConfig({
-              action: 'unregister',
-              data: originKey,
-            })
-          } catch (error) {
-            console.log(error)
-          }
-        }
-        await handleHotKeySaveConfig()
-        await getHotKeyStatus()
-      })
-    }
-
-    const handleKeyDown = ({ event, keys, key, type }) => {
-      // if (!event || event.repeat) return
-      if (!event || event.repeat || type == 'up' || !isEditHotKey) return
+    const handleKeyDown = ({ event, key, type }) => {
+      if (!event || event.repeat || type == 'up' || !editing.value) return
       event.preventDefault()
-      // console.log(event, key)
-      switch (key) {
-        case 'delete':
-        case 'backspace':
-          key = ''
-          break
-      }
-      hotKeyTargetInput.value = formatHotKeyName(key)
-      // console.log(keys, key, type)
-      newHotKey = key
+      editing.value.key = key == 'delete' || key == 'backspace' ? '' : key
     }
-    // const handleUpdateHotKeyConfig = (config) => {
-    //   // console.log(config)
-    //   for (const [type, info] of Object.entries(config)) {
-    //     current_hot_key.value[type] = info
-    //   }
-    // }
+
+    const registerHotKey = async(key, info) => {
+      try {
+        if (await hotKeySetConfig({ action: 'register', data: { key, info } })) return true
+      } catch (error) {
+        console.error(error)
+      }
+      failedKeys.value[info.name] = formatHotKeyName(key)
+      return false
+    }
+
+    const updateHotKey = async(info, type, key) => {
+      const originKey = hotKeyConfig.value[type][info.name]
+      if (key == null || key == (originKey || '')) return
+      const config = current_hot_key.value
+      if (type == 'global' && key && config.global.enable && !await registerHotKey(key, info)) return
+
+      let unregisterKey = type == 'global' ? originKey : null
+      if (originKey) {
+        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+        delete config[type].keys[originKey]
+      }
+      if (key) {
+        const otherType = type == 'global' ? 'local' : 'global'
+        if (config[otherType].keys[key]) {
+          if (otherType == 'global') unregisterKey = key
+          // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+          delete config[otherType].keys[key]
+        }
+        config[type].keys[key] = info
+      }
+
+      if (unregisterKey && config.global.enable) {
+        try {
+          await hotKeySetConfig({ action: 'unregister', data: unregisterKey })
+        } catch (error) {
+          console.error(error)
+        }
+      }
+      await handleHotKeySaveConfig()
+    }
+
+    const handleHotKeyBlur = async(info, type) => {
+      const key = editing.value?.key
+      editing.value = null
+      window.lx.isEditingHotKey = false
+      await hotKeySetEnable(true)
+      await updateHotKey(info, type, key)
+      await getHotKeyStatus()
+    }
+
     const handleHotKeySaveConfig = async() => {
-      // console.log(this.current_hot_key)
       await hotKeySetConfig({
         action: 'config',
         data: toRaw(current_hot_key.value),
@@ -206,25 +159,22 @@ export default {
       await getHotKeyStatus()
     }
     const getHotKeyStatus = async() => {
-      return hotKeyGetStatus().then(status => {
-        // console.log(status)
-        hotKeyStatus.value = status
-        return status
-      })
+      hotKeyStatus.value = await hotKeyGetStatus()
     }
 
-    current_hot_key.value = window.lx.appHotKeyConfig
-    initHotKeyConfig()
     void getHotKeyStatus()
 
     window.app_event.on('keyDown', handleKeyDown)
 
     onBeforeUnmount(() => {
       window.app_event.off('keyDown', handleKeyDown)
+      if (editing.value) {
+        window.lx.isEditingHotKey = false
+        void hotKeySetEnable(true)
+      }
     })
 
     return {
-      // appSetting,
       allHotKeys,
       current_hot_key,
       hotKeyConfig,
@@ -232,7 +182,8 @@ export default {
       handleHotKeyFocus,
       handleHotKeyBlur,
       handleEnableHotKey,
-      formatHotKeyName,
+      hotKeyValue,
+      failedKeys,
       handleHotKeySaveConfig,
     }
   },

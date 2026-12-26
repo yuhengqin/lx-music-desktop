@@ -628,6 +628,7 @@
   "setting__hot_key_player_volume_down": "Decrease Volume",
   "setting__hot_key_player_volume_mute": "Toggle Mute",
   "setting__hot_key_player_volume_up": "Increase Volume",
+  "setting__hot_key_register_failed": "Could not register {key}. Your setting is unchanged. Try another shortcut.",
   "setting__hot_key_tip_input": "Please enter a new key",
   "setting__hot_key_unset_input": "Not set",
   "setting__is_enable": "Enable",

@@ -24,9 +24,9 @@ let status: LX.OpenAPI.Status = {
 
 type SubscribeKeys = keyof LX.Player.Status
 
-let httpServer: http.Server
-let sockets = new Set<Socket>()
-let responses = new Map<http.ServerResponse<http.IncomingMessage>, SubscribeKeys[]>()
+let httpServer: http.Server | undefined
+const sockets = new Set<Socket>()
+const responses = new Map<http.ServerResponse<http.IncomingMessage>, SubscribeKeys[]>()
 let playerStatusKeys: SubscribeKeys[]
 
 const defaultFilter = [
@@ -69,8 +69,7 @@ const handleSubscribePlayerStatus = (req: http.IncomingMessage, res: http.Server
     'Access-Control-Allow-Origin': '*',
   })
   req.socket.setTimeout(0)
-  req.on('close', () => {
-    res.end('OK')
+  res.once('close', () => {
     responses.delete(res)
   })
   const keys = parseFilter(querystring.parse(query ?? '').filter)
@@ -84,7 +83,7 @@ const handleSubscribePlayerStatus = (req: http.IncomingMessage, res: http.Server
 
 const handleStartServer = async(port: number, ip: string) => new Promise<void>((resolve, reject) => {
   playerStatusKeys = Object.keys(global.lx.player_status) as SubscribeKeys[]
-  httpServer = http.createServer((req, res): void => {
+  const server = http.createServer((req, res): void => {
     const [endUrl, query] = `/${req.url?.split('/').at(-1) ?? ''}`.split('?')
     let code = 200
     let msg = 'OK'
@@ -209,11 +208,8 @@ const handleStartServer = async(port: number, ip: string) => new Promise<void>((
     }
     sendResponse(res, code, msg)
   })
-  httpServer.on('error', error => {
-    console.log(error)
-    reject(error)
-  })
-  httpServer.on('connection', (socket) => {
+  server.once('error', reject)
+  server.on('connection', (socket) => {
     sockets.add(socket)
     socket.once('close', () => {
       sockets.delete(socket)
@@ -221,27 +217,27 @@ const handleStartServer = async(port: number, ip: string) => new Promise<void>((
     socket.setTimeout(4000)
   })
 
-  httpServer.on('listening', () => {
-    const addr = httpServer.address()
-    // console.log(addr)
-    if (!addr) {
-      reject(new Error('address is null'))
-      return
-    }
+  server.once('listening', () => {
+    server.off('error', reject)
+    server.on('error', error => { console.error(error) })
+    httpServer = server
+    global.lx.event_app.on('player_status', sendStatus)
     resolve()
   })
-  httpServer.listen(port, ip)
+  server.listen(port, ip)
 })
 
-const handleStopServer = async() => new Promise<void>((resolve, reject) => {
-  if (!httpServer) return
-  httpServer.close((err) => {
+const handleStopServer = async(server: http.Server) => new Promise<void>((resolve, reject) => {
+  server.close((err) => {
     if (err) {
       reject(err)
       return
     }
+    httpServer = undefined
+    global.lx.event_app.off('player_status', sendStatus)
     resolve()
   })
+  for (const response of responses.keys()) response.end()
   for (const socket of sockets) socket.destroy()
   sockets.clear()
   responses.clear()
@@ -258,40 +254,26 @@ const sendStatus = (status: Partial<LX.Player.Status>) => {
     }
   }
 }
-export const stopServer = async() => {
-  global.lx.event_app.off('player_status', sendStatus)
-  if (!status.status) {
-    status.status = false
-    status.message = ''
-    status.address = ''
+
+// 先等上次监听或关闭完成，换端口时把关闭和重启作为一次操作。
+let pending = Promise.resolve(status)
+const updateServer = async(options?: { port: number, bindLan: boolean }) => {
+  pending = pending.then(async() => {
+    if (httpServer) await handleStopServer(httpServer)
+    status = { status: false, message: '', address: '' }
+    if (options) {
+      const address = options.bindLan ? ['127.0.0.1', ...getAddress()].join(', ') : '127.0.0.1'
+      await handleStartServer(options.port, options.bindLan ? '0.0.0.0' : '127.0.0.1')
+      status = { status: true, message: '', address }
+    }
     return status
-  }
-  await handleStopServer().then(() => {
-    status.status = false
-    status.message = ''
-    status.address = ''
-  }).catch(err => {
-    console.log(err)
-    status.message = err.message
+  }).catch((err: unknown) => {
+    status = { ...status, message: err instanceof Error ? err.message : String(err) }
+    return status
   })
-  return status
-}
-export const startServer = async(port: number, bindLan: boolean) => {
-  if (status.status) await stopServer()
-  await handleStartServer(port, bindLan ? '0.0.0.0' : '127.0.0.1').then(() => {
-    status.status = true
-    status.message = ''
-    let address = ['127.0.0.1']
-    if (bindLan) address = [...address, ...getAddress()]
-    status.address = address.join(', ')
-  }).catch(err => {
-    console.log(err)
-    status.status = false
-    status.message = err.message
-    status.address = ''
-  })
-  global.lx.event_app.on('player_status', sendStatus)
-  return status
+  return pending
 }
 
+export const stopServer = async() => updateServer()
+export const startServer = async(port: number, bindLan: boolean) => updateServer({ port, bindLan })
 export const getStatus = (): LX.OpenAPI.Status => status

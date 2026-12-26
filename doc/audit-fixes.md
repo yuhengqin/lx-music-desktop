@@ -26,7 +26,7 @@
 | ON | 无 | 已验收 | 在线内容 26 评论翻页及切歌隔离迟到成功/失败与游标。27 刷新中换平台目录失败不写回旧榜。28 QQ 刷新重新取期次。A QQ 歌单及排行截断响应不作为完整快照。B 酷狗分享 91、181 首固定分页，修复元数据缓存键混用与强刷。入口 MusicComment、Leaderboard、musicSdk 的歌单榜单及评论适配器。 |
 | LY | 无 | 已验收 | 歌词 30 禁用时改锁再启用可解锁。31 简繁转换保留原始歌词偏移。32 同路径替换文件或解析失败后可重新读取封面/歌词。37 鼠标离开、窗口关闭终止轮询。D 全屏时启用遵循自动隐藏。入口 winLyric、renderer/core/music/utils、renderer/utils/music。 |
 | LC | 无 | 已验收 | 生命周期 22 渲染定时已发 A，主进程等待 rename 时切 B，退出应保存 B。40 Electron 退出握手拒绝 false、超时、窗口销毁。F 冷启重复激活合并初始化，旧窗口回调不清空新窗口。入口 main/app、main/index、winMain/main、player/playProgress 和 tests/heart-mode/electron。 |
-| CT | 无 | 进行中 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
+| CT | 无 | 已验收 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
 | CI | 无 | 已验收 | 39 typecheck 覆盖 Vue 单文件组件脚本及模板，加入错误验证。G 打包 SQLite 按目标平台架构选择，核对 Linux 构建 Windows 情形和缺失产物报错。入口 package、tsconfig、build-config。 |
 | DX | DL、DR | 已验收 | 下载交叉复核。首次请求时目标不存在，失败重试前出现同名文件，关闭跳过同名也不能覆盖新文件。暂停时换掉普通 .part，继续与移除前核验已保存的文件身份，保留外来文件。 |
 | PX | PL、HM、AU、LC | 进行中 | 播放交叉复核。账号等待时暂停或新点播不得被心动恢复覆盖；A 取址取消重试不使正在交接的 B 失效；临时队列提交后应答前暂停，不应让后续播放和重启错误切换到未起播的队列。先复现核对。 |
@@ -84,3 +84,5 @@
 - [SY] 07、34 同一移动时间在库、缓存及同步协议间传递，旧端校准，快照扫描不逐个挤出热缓存。11 个用户歌单三次快照读表由 33 次降为 3 次。另修复上传无来源歌单改名时缺少 SQL 参数、未移动歌单空来源不同及本地快照落盘失败。主仓 94 项单测、类型、改动 ESLint 和隔离构建通过。使用本仓 v0.0.10、v0.0.11 标签构建的 dist 运行 node tests/source-list-device-sync.electron.cjs <v0.0.10/dist> <v0.0.11/dist> 互换客户端与服务端，63 个检查通过。旧服务端校准元数据没有独立的条件写入接口。
 
 - [DX] 首次请求后出现或被替换的同名成品、暂停时被更换的临时文件均受保护，跨重启保留文件身份。只有路径的旧任务保留原文件并重新下载。4 个新用例在旧实现复现，隔离工作树 tsc 与 ESLint 通过。 主仓串行复测 tests/download-*.test.cjs tests/db-v5-migration.test.cjs 共 44 项通过。
+
+- [CT] 33、E 全局快捷键注册失败保留原键并就地提示，串行处理 Open API 启停与订阅清理。独立会话 15 项在旧实现失败，修复后 16 项通过，另通过两端 tsc、ESLint、隔离构建与四语言模拟注册、Electron 回环 IPC。 主仓串行复测 tests/open-api-lifecycle.test.cjs tests/setting-hot-key.test.cjs 共 16 项通过。
