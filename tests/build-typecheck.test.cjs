@@ -11,6 +11,8 @@ test('typecheck 检查两个渲染进程中未被导入的 Vue 脚本、HTML 和
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-typecheck-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'junction')
+  fs.mkdirSync(path.join(dir, 'build-config'))
+  fs.copyFileSync(path.join(root, 'build-config/check-vue-js.cjs'), path.join(dir, 'build-config/check-vue-js.cjs'))
   for (const name of ['package.json', 'tsconfig.json']) {
     fs.copyFileSync(path.join(root, name), path.join(dir, name))
   }
@@ -30,24 +32,36 @@ test('typecheck 检查两个渲染进程中未被导入的 Vue 脚本、HTML 和
   for (const project of ['renderer', 'renderer-lyric']) {
     const component = path.join(dir, 'src', project, 'Count.vue')
     const pug = path.join(dir, 'src', project, 'Label.vue')
+    const setup = path.join(dir, 'src', project, 'Plain.vue')
     fs.writeFileSync(component, `<script setup lang="ts">
 const count: number = "wrong"
 </script>
 <template>{{ count.toUpperCase() }}</template>`)
+    const typed = check()
+    assert.notEqual(typed.status, 0, project)
+    assert.match(typed.output, /Count\.vue\(2,\d+\): error TS2322/)
+    assert.match(typed.output, /Count\.vue\(4,\d+\): error TS2339/)
+    fs.writeFileSync(component, fs.readFileSync(component, 'utf8').replace('"wrong"', '1').replace('toUpperCase', 'toFixed'))
     fs.writeFileSync(pug, `<script>
-// @ts-check
+const n = 10
+n.toUpperCase()
 export default { setup: () => ({ count: 1 }) }
 </script>
 <template lang="pug">
 span {{ count.toUpperCase() }}
 </template>`)
+    fs.writeFileSync(setup, `<script setup>
+const count = 10
+count.toUpperCase()
+</script>
+<template>{{ count.toUpperCase() }}</template>`)
     const result = check()
     assert.notEqual(result.status, 0, project)
-    assert.match(result.output, /Count\.vue\(2,\d+\): error TS2322/)
-    assert.match(result.output, /Count\.vue\(4,\d+\): error TS2339/)
-    assert.match(result.output, /Label\.vue\(6,\d+\): error TS2339/)
-    fs.writeFileSync(component, fs.readFileSync(component, 'utf8').replace('"wrong"', '1').replace('toUpperCase', 'toFixed'))
-    fs.writeFileSync(pug, fs.readFileSync(pug, 'utf8').replace('toUpperCase', 'toFixed'))
+    assert.match(result.output, /Label\.vue\(3,\d+\): error TS2339/)
+    assert.match(result.output, /Label\.vue\(7,\d+\): error TS2339/)
+    assert.match(result.output, /Plain\.vue\(3,\d+\): error TS2339/)
+    assert.match(result.output, /Plain\.vue\(5,\d+\): error TS2339/)
+    for (const file of [pug, setup]) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('toUpperCase', 'toFixed'))
   }
   const result = check()
   assert.equal(result.status, 0, result.output)

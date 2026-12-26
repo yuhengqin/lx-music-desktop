@@ -33,7 +33,7 @@ import {
 export const debounce = (fn, delay = 100) => {
   let timer = null
   let _args = null
-  return function(...args) {
+  return /** @this {unknown} */ function(...args) {
     _args = args
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {

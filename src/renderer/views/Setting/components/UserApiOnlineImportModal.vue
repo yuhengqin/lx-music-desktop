@@ -67,7 +67,7 @@ export default {
       try {
         script = await httpFetch(url, { follow_max: 3 }).promise.then(resp => resp.body)
       } catch (err) {
-        void dialog(this.$t('user_api_import__failed', { message: err.message }))
+        void dialog(this.$t('user_api_import__failed', { message: err instanceof Error ? err.message : String(err) }))
         return
       } finally {
         this.disabled = false

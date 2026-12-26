@@ -34,7 +34,7 @@
 | TH | 通用播放控件类型 | PK | 已接入 | [V2-TH] |
 | TV | 本地列表组件类型 | PK | 已接入 | [V2-TV] |
 | TG | 布局与桌面歌词类型 | PK | 已接入 | [V2-TG] |
-| TS | Vue 类型检查 | PK、TC、TH、TV、TG，交叠文件等业务批接入 | 进行中 | 主仓 |
+| TS | Vue 类型检查 | PK、TC、TH、TV、TG，交叠文件等业务批接入 | 已接入 | [V2-TS] |
 | QA | 集成验证 | 全部 | 待办 | — |
 
 ## 范围、复现和验收
@@ -175,7 +175,7 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 
 - R48 普通未标注 @ts-check 的 JS 单文件组件脚本及 HTML、Pug 模板错误必须在两个渲染项目报告，保留既有 TypeScript 严格检查。涉及其他批次的组件在其接入后处理。
 
-已在新夹具看到仅报告 TS、不报告 JS 的失败。临时工作树 `/tmp/lx-v2.mlLXMz3F/checker` 基于 239708a1，暂存于该工作树的 package.json、package-lock.json、tests/build-typecheck.test.cjs 和新增 build-config/check-vue-js.cjs 待全部诊断清零后一起接入，忽略 node_modules 软链。新夹具已通过。接续时在目标目录执行 `node - < /tmp/lx-v2.mlLXMz3F/checker/build-config/check-vue-js.cjs`，初始诊断 208 条，按下列范围消除，禁止过滤错误或关闭原 TS 严格检查。主会话负责其余 views、MusicComment 和各批接入后新增的诊断。
+注错夹具初始仅报告 TS、不报告 JS。独立检查器 `node build-config/check-vue-js.cjs` 对两端 JS 组件启用 checkJs，处理脚本和模板，保留原有严格 TS 检查。无注解 JS 参数、以 null 初始化的引用使用 JS 推断。最初 208 条诊断已按下列子批和主仓的 TP、TU、TM、TX 清零。最终用 `node --test tests/build-typecheck.test.cjs` 检查合成错误能否被发现，以及修正后能否通过。
 
 - TC 负责 src/renderer/components/base、components/material、plugins 下的 .vue（排除 SongTable，OnlineList 无需改）。
 - TH 负责 src/renderer/components/common/**/*.vue，含 PlayQueue、ListAddModal、心动及音效控件。
@@ -255,3 +255,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-TC] R48 的 60 条控件诊断已清零，补测列表空白、下拉定位和提前卸载弹窗的层级残留。主仓 base-controls、common-playback-controls、search-candidates、setting-hot-key 共 28 项通过。 工作树 4e297137。
 
 - [V2-TV] R48 列表页相关 51 条诊断清零。主仓再复现多值 id 被接受、定位下标类型错误并保留两项回归，vue-view-contracts、list-operations、list-search 共 36 项通过，两个渲染项目的 JS 组件检查无错误。 工作树 2a2254cd。
+
+- [V2-TS] R48 去掉样例专用 @ts-check 后两个 JS 样例漏报，现分别对普通脚本与 setup、Pug 与 HTML 注入错误并还原。npm run typecheck 及 node --test tests/build-typecheck.test.cjs 通过。新检查只对 JS 单文件组件执行，两个直接工具依赖沿用锁中版本，原三项严格检查保留。
