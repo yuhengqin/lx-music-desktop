@@ -13,22 +13,22 @@
 
 | 批号 | 模块 | 前置 | 状态 | 主仓定位 |
 |---|---|---|---|---|
-| SO | 来源歌单与榜单 | — | 待办 | — |
-| CM | 评论与红心菜单 | — | 待办 | — |
-| BA | 备份格式和写盘 | — | 待办 | — |
-| LS | 歌单操作 | — | 待办 | — |
-| SN | 快照存储 | — | 待办 | — |
+| SO | 来源歌单与榜单 | — | 进行中 | 独立工作树 |
+| CM | 评论与红心菜单 | — | 进行中 | 独立工作树 |
+| BA | 备份格式和写盘 | — | 进行中 | 独立工作树 |
+| LS | 歌单操作 | — | 进行中 | 独立工作树 |
+| SN | 快照存储 | — | 进行中 | 独立工作树 |
 | SY | 连续编辑与旧版兼容 | SN | 待办 | — |
 | BI | 备份导入范围 | BA、LS | 待办 | — |
-| DL | 下载文件及续传 | — | 待办 | — |
+| DL | 下载文件及续传 | — | 进行中 | 独立工作树 |
 | DR | 下载调度和持久化 | DL | 待办 | — |
-| DM | 下载选区与封面 | — | 待办 | — |
-| PL | 播放意图与心动选种 | — | 待办 | — |
-| AU | 音频设备与地址缓存 | — | 待办 | — |
-| CT | 窗口和系统控制 | — | 待办 | — |
+| DM | 下载选区与封面 | — | 进行中 | 独立工作树 |
+| PL | 播放意图与心动选种 | — | 进行中 | 独立工作树 |
+| AU | 音频设备与地址缓存 | — | 进行中 | 独立工作树 |
+| CT | 窗口和系统控制 | — | 进行中 | 独立工作树 |
 | PQ | 退出保存与临时队列 | PL、CT | 待办 | — |
 | MU | 取址与歌词封面 | PL、AU | 待办 | — |
-| PK | Windows 打包 | — | 待办 | — |
+| PK | Windows 打包 | — | 进行中 | 主仓 |
 | TS | Vue 类型检查 | PK | 待办 | — |
 | QA | 集成验证 | 全部 | 待办 | — |
 
@@ -177,3 +177,14 @@
 ## 会话和接入记录
 
 起点的主仓工作区干净。第一版遗留的其他工作树无需接入。主会话处理 PK、TS 及 QA。
+
+- PL 会话 `01a2b03f-b26f-7493-a6d1-72d7e59a4932`，工作树 `/Users/laoq/.codex/worktrees/2c74/lx-music-desktop`。
+- DL 会话 `01a2b03f-d206-72b0-9682-99fa393b8ff2`，工作树 `/Users/laoq/.codex/worktrees/7cb1/lx-music-desktop`。
+- SN 会话 `01a2b03f-d22d-7b40-9f9b-b1d9222d7856`，工作树 `/Users/laoq/.codex/worktrees/e0fe/lx-music-desktop`。
+- BA 会话 `01a2b03f-d2e4-7b80-8dc0-704fd508c080`，工作树 `/Users/laoq/.codex/worktrees/e424/lx-music-desktop`。
+- SO 会话 `01a2b03f-d375-7dc0-af96-d79283ae2bab`，工作树 `/Users/laoq/.codex/worktrees/cba4/lx-music-desktop`。
+- AU 会话 `01a2b03f-d4ed-7882-b4d1-99deffa444f5`，工作树 `/Users/laoq/.codex/worktrees/2915/lx-music-desktop`。
+- CT 会话 `01a2b03f-d5b9-71b0-9c71-e8d7670f2c65`，工作树 `/Users/laoq/.codex/worktrees/bd6a/lx-music-desktop`。
+- DM 会话 `01a2b03f-d683-7e20-b2af-06d8d892b01d`，工作树 `/Users/laoq/.codex/worktrees/fb46/lx-music-desktop`。
+- LS 会话 `01a2b03f-d736-7731-9909-0d8182fd9709`，工作树 `/Users/laoq/.codex/worktrees/c6e9/lx-music-desktop`。
+- CM 会话 `01a2b03f-d83a-7c80-b713-004c8648238b`，工作树 `/Users/laoq/.codex/worktrees/f3e0/lx-music-desktop`。
