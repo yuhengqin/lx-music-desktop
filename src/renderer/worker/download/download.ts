@@ -23,6 +23,7 @@ interface PauseResult {
   completed: boolean
   downloaded: number
   total: number
+  fileIdentity?: LX.Download.FileIdentity
 }
 
 const tasks = new Map<string, Task>()
@@ -54,7 +55,7 @@ const fail = (task: Task, data: TaskError) => {
   })
 }
 
-const download = (task: Task, skipExistFile: boolean, proxy?: { host: string, port: number }) => {
+const download = (task: Task, paths: Required<DownloadPaths>, skipExistFile: boolean, proxy?: { host: string, port: number }) => {
   const { info, callback } = task
   const retry = (error: TaskError, refresh: boolean, delay: number) => {
     if (!active(task)) return
@@ -72,10 +73,10 @@ const download = (task: Task, skipExistFile: boolean, proxy?: { host: string, po
   }
   task.downloader = createDownload({
     url: info.metadata.url ?? '',
-    path: path.dirname(info.metadata.filePath),
+    path: path.dirname(paths.filePath),
     fileName: info.metadata.fileName,
     taskId: info.id,
-    paths: info.metadata,
+    paths,
     skipExisting: skipExistFile,
     proxy,
     onCompleted() {
@@ -99,7 +100,7 @@ const download = (task: Task, skipExistFile: boolean, proxy?: { host: string, po
       retry(status ? { error: 'download_status_error_response', message: String(status) } : {}, status === 401 || status === 403 || status === 410, 0)
     },
     onStart() {
-      if (active(task)) callback({ action: 'start' })
+      if (active(task)) callback({ action: 'start', data: { ...paths.fileIdentity } })
     },
     onProgress(status) {
       Object.assign(info, status)
@@ -142,7 +143,7 @@ export const startTask = async(info: LX.Download.ListItem, savePath: string, ski
       }
     }
     task.target = key
-    download(task, skipExistFile, proxy)
+    download(task, paths, skipExistFile, proxy)
   } catch (err) {
     fail(task, { error: 'download_status_error_check_path' })
   }
@@ -158,7 +159,13 @@ export const pauseTask = async(id: string): Promise<PauseResult | undefined> => 
   await task.cleanup
   if (tasks.get(id) === task) tasks.delete(id)
   const { downloaded, total } = task.downloader?.progress.total ? task.downloader.progress : task.info
-  return { completed: task.info.isComplate, downloaded, total }
+  const { fileIdentity } = task.info.metadata
+  return {
+    completed: task.info.isComplate,
+    downloaded,
+    total,
+    ...(!task.info.isComplate && fileIdentity?.temp ? { fileIdentity } : {}),
+  }
 }
 
 export const removeTask = async(id: string, paths?: DownloadPaths) => {

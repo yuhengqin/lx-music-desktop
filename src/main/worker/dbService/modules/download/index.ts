@@ -12,7 +12,15 @@ let list: LX.Download.ListItem[]
 
 // 沿用旧库的歌曲 JSON 顶层结构，下载专有字段仅在读写数据库时装拆。
 type StoredMusicInfo = LX.Music.MusicInfoOnline & {
-  __lxDownload?: Pick<LX.Download.ListItem['metadata'], 'listId' | 'tempPath'>
+  __lxDownload?: Pick<LX.Download.ListItem['metadata'], 'listId' | 'tempPath' | 'fileIdentity'>
+}
+
+const restorePartial = (stored: StoredMusicInfo['__lxDownload']) => {
+  if (typeof stored?.tempPath !== 'string') return {}
+  const { tempPath, fileIdentity } = stored
+  if (typeof fileIdentity?.temp !== 'string' || (fileIdentity.target !== null && typeof fileIdentity.target !== 'string') ||
+    (fileIdentity.tempVersion !== undefined && typeof fileIdentity.tempVersion !== 'string')) return { tempPath }
+  return { tempPath, fileIdentity }
 }
 
 const toDBDownloadInfo = (musicInfos: LX.Download.ListItem[]): LX.DBService.DownloadMusicInfo[] => {
@@ -21,7 +29,7 @@ const toDBDownloadInfo = (musicInfos: LX.Download.ListItem[]): LX.DBService.Down
     const tempPath = info.isComplate ? undefined : info.metadata.tempPath
     const stored: StoredMusicInfo = {
       ...musicInfo,
-      __lxDownload: listId != null || tempPath ? { listId, tempPath } : undefined,
+      __lxDownload: listId != null || tempPath ? { listId, tempPath, fileIdentity: tempPath ? info.metadata.fileIdentity : undefined } : undefined,
     }
     return {
       id: info.id,
@@ -63,7 +71,7 @@ const initDownloadList = () => {
         fileName: item.fileName,
         filePath: item.filePath,
         ...(typeof __lxDownload?.listId === 'string' ? { listId: __lxDownload.listId } : {}),
-        ...(!isComplate && typeof __lxDownload?.tempPath === 'string' ? { tempPath: __lxDownload.tempPath } : {}),
+        ...(!isComplate ? restorePartial(__lxDownload) : {}),
       },
     }
   })

@@ -157,6 +157,91 @@ test('下载途中出现的同名文件不能被提交步骤覆盖', { timeout: 
   assert.deepEqual(fs.readdirSync(dir), [fileName])
 })
 
+test('关闭跳过同名时，断网自动重试不能覆盖首次请求后出现的文件', { timeout: 6000 }, async t => {
+  let connection
+  const { dir, task, target } = await setup(t, (req, res) => {
+    if (connection) return reply(res, bytes)
+    connection = res
+    sendPartial(res)
+  })
+  const run = start(task(), dir, false)
+  await run.progress
+  fs.writeFileSync(target, original)
+  connection.destroy()
+  const result = await run.done
+  assert.equal(result.data?.error, 'download_status_error_check_path_exist')
+  assert.deepEqual(fs.readFileSync(target), original)
+  assert.deepEqual(fs.readdirSync(dir), [fileName])
+})
+
+for (const replace of [true, false]) {
+  test(`允许覆盖时自动重试只替换首次检查过的成品，期间换过文件=${replace}`, { timeout: 5000 }, async t => {
+    let requests = 0
+    const { dir, task, target } = await setup(t, (req, res) => {
+      if (++requests > 1) return reply(res, bytes)
+      if (replace) {
+        fs.writeFileSync(target + '.new', other)
+        fs.renameSync(target + '.new', target)
+      }
+      res.writeHead(503).end()
+    })
+    fs.writeFileSync(target, original)
+    const result = await start(task(), dir, false).done
+    assert.equal(result.action, replace ? 'error' : 'complete')
+    assert.deepEqual(fs.readFileSync(target), replace ? other : bytes)
+    assert.deepEqual(fs.readdirSync(dir), [fileName])
+  })
+}
+
+for (const scenario of ['200', '416', '移除']) {
+  test(`暂停后换成等长普通临时文件，${scenario} 不能写入或删除替换文件`, { timeout: 5000 }, async t => {
+    let requests = 0
+    const { dir, task, target } = await setup(t, (req, res) => {
+      if (++requests === 1) return sendPartial(res)
+      if (scenario === '416' && requests === 2) return res.writeHead(416).end()
+      reply(res, bytes)
+    })
+    const item = task()
+    await start(item, dir).progress
+    await worker.pauseTask(item.id)
+    const restored = structuredClone(item)
+    const temporary = restored.metadata.tempPath
+    const replacement = other.subarray(0, 2048)
+    fs.writeFileSync(temporary + '.new', replacement)
+    fs.renameSync(temporary + '.new', temporary)
+    if (scenario === '移除') {
+      await worker.removeTask(restored.id, restored.metadata)
+    } else {
+      const result = await start(restored, dir).done
+      assert.equal(result.data?.error, 'download_status_error_check_path_exist')
+    }
+    assert.deepEqual(fs.readFileSync(temporary), replacement)
+    assert.equal(fs.existsSync(target), false)
+    assert.equal(requests, 1)
+  })
+}
+
+test('历史任务缺失文件身份时保留旧临时文件，在原目录从头下载', { timeout: 5000 }, async t => {
+  const ranges = []
+  const { dir, task, target } = await setup(t, (req, res) => {
+    ranges.push(req.headers.range)
+    if (ranges.length === 1) return sendPartial(res)
+    reply(res, other)
+  })
+  const item = task()
+  await start(item, dir).progress
+  await worker.pauseTask(item.id)
+  const temporary = item.metadata.tempPath
+  delete item.metadata.fileIdentity
+  await worker.removeTask(item.id, item.metadata)
+  assert.deepEqual(fs.readFileSync(temporary), bytes.subarray(0, 2048))
+  const result = await start(item, path.join(dir, '新目录'), false).done
+  assert.equal(result.action, 'complete')
+  assert.deepEqual(ranges, ['bytes=0-', 'bytes=0-'])
+  assert.deepEqual(fs.readFileSync(target), other)
+  assert.deepEqual(fs.readFileSync(temporary), bytes.subarray(0, 2048))
+})
+
 test('移除暂停任务仅清除该任务的临时文件，不能借用其他任务的路径', { timeout: 5000 }, async t => {
   const { dir, task, target } = await setup(t, (req, res) => sendPartial(res))
   const item = task()

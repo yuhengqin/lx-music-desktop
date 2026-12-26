@@ -96,7 +96,7 @@ test('多批置顶、删除后追加与当前列表顺序一致，冲突回滚�
   assert.deepEqual(reopen(), [])
 })
 
-test('暂停后立即重载分组下载任务，改目录后仍续写原临时文件', { timeout: 6000 }, async t => {
+const reloadPausedTask = async(t, skip = true) => {
   const bytes = Buffer.from(Array.from({ length: 5000 }, (_, index) => index % 251))
   const ranges = []
   const server = http.createServer((req, res) => {
@@ -120,7 +120,7 @@ test('暂停后立即重载分组下载任务，改目录后仍续写原临时�
   const { downloadList } = require('@renderer/store/download/state')
   const appSetting = {
     'download.savePath': dir, 'download.isSavePathGroupByListName': true,
-    'download.skipExistFile': true, 'download.maxDownloadNum': 1,
+    'download.skipExistFile': skip, 'download.maxDownloadNum': 1,
   }
   const { arrPush, arrUnshift } = require('@common/utils/common')
   stub('@renderer/store/setting', { appSetting })
@@ -143,15 +143,18 @@ test('暂停后立即重载分组下载任务，改目录后仍续写原临时�
       ...worker,
       startTask: async(info, savePath, skip, callback) => {
         return worker.startTask(structuredClone(info), savePath, skip, event => {
-          callback(event)
+          callback(structuredClone(event))
           if (event.action === 'progress') progress.resolve()
           if (['complete', 'error'].includes(event.action)) done.resolve(event)
         })
       },
     } } },
   }
-  const { getDownloadList, startDownloadTasks, pauseDownloadTasks } = require('@renderer/store/download/action')
+  const { getDownloadList, startDownloadTasks, pauseDownloadTasks, removeDownloadTasks } = require('@renderer/store/download/action')
   t.after(async() => {
+    downloadList.splice(0)
+    delete require.cache[require.resolve('@renderer/store/download/action')]
+    delete require.cache[require.resolve('@renderer/store/download/utils')]
     server.close()
     server.closeAllConnections()
     await worker.removeTask('a')
@@ -163,21 +166,66 @@ test('暂停后立即重载分组下载任务，改目录后仍续写原临时�
   const [first] = await getDownloadList()
   await startDownloadTasks([first])
   await progress.promise
+  const running = reopen()[0].metadata.fileIdentity
+  assert.equal(typeof running?.temp, 'string')
+  assert.equal(running.target, null)
   await pauseDownloadTasks([first])
   const target = path.join(dir, '分组', a.metadata.fileName)
   const [{ metadata, progress: persisted }] = reopen()
   assert.equal(persisted, 60)
   assert.equal(metadata.listId, 'origin')
   assert.equal(metadata.filePath, target)
+  assert.equal(metadata.fileIdentity.temp, running.temp)
+  assert.equal(typeof metadata.fileIdentity.tempVersion, 'string')
   assert.deepEqual(fs.readFileSync(metadata.tempPath), bytes.subarray(0, 3000))
   downloadList.splice(0)
   appSetting['download.savePath'] = path.join(dir, '新目录')
   const [restored] = await getDownloadList()
+  return { restored, metadata, bytes, ranges, target, appSetting, startDownloadTasks, removeDownloadTasks, done: done.promise }
+}
+
+test('暂停后立即重载分组下载任务，改目录后仍续写原临时文件', { timeout: 6000 }, async t => {
+  const { restored, metadata, bytes, ranges, target, appSetting, startDownloadTasks, done } = await reloadPausedTask(t)
   await startDownloadTasks([restored])
-  assert.equal((await done.promise).action, 'complete')
+  assert.equal((await done).action, 'complete')
   assert.deepEqual(ranges, ['bytes=0-', 'bytes=2990-'])
   assert.deepEqual(fs.readFileSync(target), bytes)
   assert.equal(fs.existsSync(metadata.tempPath), false)
   assert.equal(fs.existsSync(appSetting['download.savePath']), false)
-  assert.equal(reopen()[0].progress, 100)
+  const [completed] = reopen()
+  assert.equal(completed.progress, 100)
+  assert.equal(completed.metadata.fileIdentity, undefined)
 })
+
+test('重载后关闭跳过同名仍不能覆盖暂停期间新出现的成品', { timeout: 6000 }, async t => {
+  const { restored, metadata, ranges, target, startDownloadTasks, done } = await reloadPausedTask(t, false)
+  fs.writeFileSync(target, '外来文件')
+  await startDownloadTasks([restored])
+  assert.equal((await done).data?.error, 'download_status_error_check_path_exist')
+  assert.equal(fs.readFileSync(target, 'utf8'), '外来文件')
+  assert.equal(fs.existsSync(metadata.tempPath), false)
+  assert.deepEqual(ranges, ['bytes=0-'])
+  assert.equal(reopen()[0].metadata.fileIdentity, undefined)
+})
+
+test('重载后继续任务拒绝被替换的普通临时文件，失败清理也保留替换文件', { timeout: 6000 }, async t => {
+  const { restored, metadata, ranges, target, startDownloadTasks, done } = await reloadPausedTask(t)
+  fs.writeFileSync(metadata.tempPath + '.new', '外来文件')
+  fs.renameSync(metadata.tempPath + '.new', metadata.tempPath)
+  await startDownloadTasks([restored])
+  assert.equal((await done).data?.error, 'download_status_error_check_path_exist')
+  assert.equal(fs.readFileSync(metadata.tempPath, 'utf8'), '外来文件')
+  assert.equal(fs.existsSync(target), false)
+  assert.deepEqual(ranges, ['bytes=0-'])
+})
+
+for (const modified of [true, false]) {
+  test(`重载后移除任务只清理原临时文件，暂停期间原地改写=${modified}`, { timeout: 6000 }, async t => {
+    const { restored, metadata, removeDownloadTasks } = await reloadPausedTask(t)
+    if (modified) fs.writeFileSync(metadata.tempPath, '外来文件')
+    await removeDownloadTasks([restored.id])
+    if (modified) assert.equal(fs.readFileSync(metadata.tempPath, 'utf8'), '外来文件')
+    else assert.equal(fs.existsSync(metadata.tempPath), false)
+    assert.deepEqual(reopen(), [])
+  })
+}

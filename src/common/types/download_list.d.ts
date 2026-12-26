@@ -16,6 +16,13 @@ declare global {
 
       type FileExt = 'mp3' | 'flac' | 'wav' | 'ape'
 
+      interface FileIdentity {
+        // 首次检查前未设置，null 表示首次检查时没有同名成品。
+        target?: string | null
+        temp?: string
+        tempVersion?: string
+      }
+
       interface ProgressInfo {
         progress: number
         speed: string
@@ -32,7 +39,7 @@ declare global {
       }
       type DownloadTaskAction<A, D = undefined> = D extends undefined ? DownloadTaskActionBase<A> : DownloadTaskActionData<A, D>
 
-      type DownloadTaskActions = DownloadTaskAction<'start'>
+      type DownloadTaskActions = DownloadTaskAction<'start', FileIdentity>
       | DownloadTaskAction<'complete'>
       | DownloadTaskAction<'refreshUrl'>
       | DownloadTaskAction<'statusText', string>
@@ -60,6 +67,7 @@ declare global {
           fileName: string
           filePath: string
           tempPath?: string
+          fileIdentity?: FileIdentity
           listId?: string
         }
       }

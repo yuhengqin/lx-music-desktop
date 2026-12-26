@@ -245,6 +245,7 @@ const handleError = (downloadInfo: LX.Download.ListItem, message?: string) => {
 const handleComplete = (downloadInfo: LX.Download.ListItem) => {
   downloadInfo.progress = 100
   delete downloadInfo.metadata.tempPath
+  delete downloadInfo.metadata.fileIdentity
   runningTasks.delete(downloadInfo.id)
   setStatus(downloadInfo, DOWNLOAD_STATUS.COMPLETED)
   flushInBackground()
@@ -274,7 +275,7 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
   }
 
   setStatusText(downloadInfo, window.i18n.t('download_status_start'))
-  // 写文件前先保存归属，避免任务启动后立即退出遗留无法续传的临时文件。
+  // 先保存任务路径，工作线程打开临时文件后再回传实际文件身份。
   await flushUpdates()
   if (!isCurrent()) return
 
@@ -282,7 +283,10 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
     if (!isCurrent()) return
     switch (event.action) {
       case 'start':
+        metadata.fileIdentity = event.data
         setStatus(downloadInfo, DOWNLOAD_STATUS.RUN)
+        throttleUpdateTask([downloadInfo])
+        flushInBackground()
         break
       case 'complete':
         void window.lx.worker.download.removeTask(downloadInfo.id)
@@ -303,6 +307,7 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
         break
       case 'error':
         delete metadata.tempPath
+        delete metadata.fileIdentity
         downloadInfo.downloaded = downloadInfo.progress = 0
         handleError(downloadInfo, event.data.error
           ? window.i18n.t(event.data.error) + (event.data.message ?? '')
@@ -412,6 +417,10 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
             handleComplete(downloadInfo)
             return
           }
+          if (result.fileIdentity) {
+            downloadInfo.metadata.fileIdentity = result.fileIdentity
+            throttleUpdateTask([downloadInfo])
+          }
           if (result.total) {
             setProgress(downloadInfo, {
               downloaded: result.downloaded,
@@ -449,9 +458,9 @@ export const removeDownloadTasks = async(ids: string[]) => {
   const newList = downloadList.filter(task => {
     if (!idsSet.has(task.id)) return true
     waitingUpdateTasks.delete(task.id)
-    const { filePath, tempPath } = task.metadata
+    const { filePath, tempPath, fileIdentity } = task.metadata
     if (runningTasks.delete(task.id) || (!task.isComplate && tempPath)) {
-      pending.push(window.lx.worker.download.removeTask(task.id, { filePath, tempPath }))
+      pending.push(window.lx.worker.download.removeTask(task.id, { filePath, tempPath, fileIdentity }))
     }
     return false
   })

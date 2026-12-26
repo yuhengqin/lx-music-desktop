@@ -1,16 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, promises as fs, type Stats } from 'node:fs'
+import { constants, promises as fs, type BigIntStats } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 
-export type DownloadPaths = Pick<LX.Download.ListItem['metadata'], 'filePath' | 'tempPath'>
+export type DownloadPaths = Pick<LX.Download.ListItem['metadata'], 'filePath' | 'tempPath' | 'fileIdentity'>
 
 const tempPrefix = (id: string, filePath: string) => {
   const hash = createHash('sha256').update(JSON.stringify([id, filePath])).digest('hex')
   return path.join(path.dirname(filePath), `.lx-${hash.slice(0, 24)}-`)
 }
 
-const isOwnedPath = (id: string, paths: DownloadPaths): paths is Required<DownloadPaths> => {
+const isTaskPath = (id: string, paths: DownloadPaths): paths is DownloadPaths & { tempPath: string } => {
   const { filePath, tempPath } = paths
   if (!tempPath || !filePath || tempPath === filePath) return false
   const prefix = tempPrefix(id, filePath)
@@ -18,44 +18,54 @@ const isOwnedPath = (id: string, paths: DownloadPaths): paths is Required<Downlo
 }
 
 // 旧版的 filePath 指向成品，不能根据已下载字节数推断文件归属。
-export const prepareDownloadPaths = (id: string, savePath: string, fileName: string, previous?: DownloadPaths) => {
+export const prepareDownloadPaths = (id: string, savePath: string, fileName: string, previous?: DownloadPaths): Required<DownloadPaths> => {
   if (!fileName || fileName !== path.basename(fileName) || fileName === '.' || fileName === '..') throw new Error('Invalid download file name')
-  if (previous && isOwnedPath(id, previous) && path.basename(previous.filePath) === fileName) {
-    return { filePath: previous.filePath, tempPath: previous.tempPath }
-  }
-  if (!savePath) throw new Error('Download directory is empty')
-  const filePath = path.resolve(savePath, fileName)
-  return { filePath, tempPath: `${tempPrefix(id, filePath)}${randomUUID()}.part` }
+  const resume = previous && isTaskPath(id, previous) && path.basename(previous.filePath) === fileName
+  if (resume && previous.fileIdentity) return { filePath: previous.filePath, tempPath: previous.tempPath, fileIdentity: previous.fileIdentity }
+  if (!resume && !savePath) throw new Error('Download directory is empty')
+  // 只有路径的旧任务保留原目录，另建临时文件，也没有覆盖现有成品的依据。
+  const filePath = resume ? previous.filePath : path.resolve(savePath, fileName)
+  return { filePath, tempPath: `${tempPrefix(id, filePath)}${randomUUID()}.part`, fileIdentity: resume ? { target: null } : {} }
 }
 
 const statFile = async(file: string) => {
   try {
-    return await fs.lstat(file)
+    return await fs.lstat(file, { bigint: true })
   } catch (err: any) {
     if (err.code !== 'ENOENT') throw err
     return null
   }
 }
 
-export const removeDownloadTemp = async(id: string, paths: DownloadPaths) => {
-  if (!isOwnedPath(id, paths)) return
-  const stat = await statFile(paths.tempPath)
-  if (stat?.isFile() && stat.nlink === 1) await fs.unlink(paths.tempPath)
+// 用字符串无损保存大文件号和纳秒时间。写入时身份不变，关闭后另记版本以检查暂停期间的原地修改。
+const identity = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
+const version = (stat: BigIntStats) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+const targetVersion = (stat: BigIntStats | null) => stat ? `${identity(stat)}:${version(stat)}` : null
+
+const matchesTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) => {
+  return stat.isFile() && stat.nlink === 1n && identity(stat) === expected.temp &&
+    (expected.tempVersion === undefined || expected.tempVersion === version(stat))
 }
 
-const sameFile = (left: Stats, right: Stats | null) => right?.isFile() && left.dev === right.dev && left.ino === right.ino
+export const removeDownloadTemp = async(id: string, paths: DownloadPaths) => {
+  if (!isTaskPath(id, paths) || !paths.fileIdentity?.temp) return
+  const stat = await statFile(paths.tempPath)
+  if (stat && matchesTemp(paths.fileIdentity, stat)) await fs.unlink(paths.tempPath)
+}
 
 const conflict = () => Object.assign(new Error('Download file already exists'), { code: 'EEXIST' })
 
 // 只打开单链接普通文件。再次检查打开的描述符，避免检查与写入之间路径被替换。
-const openTemp = async(tempPath: string) => {
+const openTemp = async({ tempPath, fileIdentity }: Required<DownloadPaths>) => {
   const existing = await statFile(tempPath)
-  if (existing && (!existing.isFile() || existing.nlink !== 1)) throw conflict()
+  if (existing && !matchesTemp(fileIdentity, existing)) throw conflict()
   const file = await fs.open(tempPath, existing ? 'r+' : 'wx+')
   try {
-    const stat = await file.stat()
-    if (stat.nlink !== 1 || (existing && !sameFile(stat, existing))) throw conflict()
-    return { file, stat }
+    const stat = await file.stat({ bigint: true })
+    if (!stat.isFile() || stat.nlink !== 1n || (existing && !matchesTemp(fileIdentity, stat))) throw conflict()
+    fileIdentity.temp = identity(stat)
+    delete fileIdentity.tempVersion
+    return { file, size: Number(stat.size) }
   } catch (err) {
     await file.close()
     throw err
@@ -63,22 +73,28 @@ const openTemp = async(tempPath: string) => {
 }
 
 export const saveDownload = async(
-  { filePath, tempPath }: Required<DownloadPaths>, skipExisting: boolean, signal: AbortSignal,
+  paths: Required<DownloadPaths>, skipExisting: boolean, signal: AbortSignal,
   write: (file: FileHandle, size: number) => Promise<void>,
 ) => {
+  const { filePath, tempPath, fileIdentity } = paths
   const existing = await statFile(filePath)
   if (existing && (skipExisting || !existing.isFile())) throw conflict()
+  const target = targetVersion(existing)
+  if (fileIdentity.target === undefined) fileIdentity.target = target
+  else if (fileIdentity.target !== target) throw conflict()
   signal.throwIfAborted()
-  const { file, stat } = await openTemp(tempPath)
+  const { file, size } = await openTemp(paths)
   try {
-    await write(file, stat.size)
+    await write(file, size)
   } finally {
     await file.close()
+    const partial = await statFile(tempPath)
+    if (partial && matchesTemp(fileIdentity, partial)) fileIdentity.tempVersion = version(partial)
   }
-  if (!sameFile(stat, await statFile(tempPath))) throw conflict()
+  if (fileIdentity.tempVersion === undefined) throw conflict()
   if (existing) {
     const current = await statFile(filePath)
-    if (!sameFile(existing, current) || existing.mtimeMs !== current?.mtimeMs) throw conflict()
+    if (!current?.isFile() || targetVersion(current) !== target) throw conflict()
     signal.throwIfAborted()
     await fs.rename(tempPath, filePath)
     return
@@ -93,5 +109,7 @@ export const saveDownload = async(
     signal.throwIfAborted()
     await fs.copyFile(tempPath, filePath, constants.COPYFILE_EXCL)
   }
-  await fs.unlink(tempPath)
+  // 硬链接会改变链接数和 ctime，清理前仍需确认路径指向刚提交的文件。
+  const linked = await statFile(tempPath)
+  if (linked?.isFile() && identity(linked) === fileIdentity.temp) await fs.unlink(tempPath)
 }
