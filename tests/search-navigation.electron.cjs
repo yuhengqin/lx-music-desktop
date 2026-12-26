@@ -8,7 +8,7 @@ if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-search-'))
   try {
     const passes = ['first', 'browse', 'restart', 'results', 'interactions', 'popover', 'playlist-restart', 'songs']
-    for (const pass of process.argv[2] === 'songs' ? ['songs'] : passes) {
+    for (const pass of ['songs', 'cold-search'].includes(process.argv[2]) ? [process.argv[2]] : passes) {
       const run = require('node:child_process').spawnSync(require('electron'), [
         '--user-data-dir=' + dir, '--mute-audio', __filename, pass,
       ], { timeout: 30000, killSignal: 'SIGKILL', env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_SEARCH_DIR: dir }, stdio: 'inherit' })
@@ -35,7 +35,7 @@ if (!process.versions.electron) {
   setGlobalDispatcher(mock)
 
   // 在挂载前为各平台提供本地响应，未匹配的请求走离线分支。
-  function fixtures() {
+  function fixtures(coldSearch) {
     const { Writable, Readable } = require('node:stream')
     window.requests = []
     require('node:http').request = require('node:https').request = (opts, callback) => {
@@ -70,13 +70,33 @@ if (!process.versions.electron) {
         if (window.songResponse) data = window.songResponse(url) ?? data
         if (!data) return req.destroy(new Error('offline'))
         const res = Readable.from([Buffer.from(JSON.stringify(data))])
-        callback(Object.assign(res, { statusCode: 200, headers: { 'content-type': 'application/json' } }))
+        const respond = () => callback(Object.assign(res, { statusCode: 200, headers: { 'content-type': 'application/json' } }))
+        if (!coldSearch) return respond()
+        // 从首个模拟请求到首行进入 DOM。保留五个平台各自的响应解析和去重逻辑。
+        const delays = { 'search.kuwo.cn': 25, 'songsearch.kugou.com': 40, 'jadeite.migu.cn': 65, 'u.y.qq.com': 95, 'interface.music.163.com': 420 }
+        if (!(host in delays)) return respond()
+        if (!window.searchSample) {
+          const start = performance.now()
+          window.searchSample = { sources: {} }
+          const observer = new MutationObserver(() => {
+            const row = document.querySelector('#view .list-item')
+            if (!row?.offsetHeight || !row.innerText.includes('白日梦醒')) return
+            window.searchSample.firstRowMs = performance.now() - start
+            observer.disconnect()
+          })
+          observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+        }
+        setTimeout(() => {
+          window.searchSample.sources[host] = delays[host]
+          respond()
+        }, delays[host])
       })
       return req
     }
   }
 
-  const songsTest = pass === 'songs' && require('./search-results.cjs').setup(dir)
+  const coldSearch = pass === 'cold-search'
+  const songsTest = (pass === 'songs' || coldSearch) && require('./search-results.cjs').setup(dir)
   const handle = ipcMain.handle.bind(ipcMain)
   ipcMain.handle = (name, fn) => handle(name, async(event, data) => {
     if (songsTest) {
@@ -102,7 +122,7 @@ if (!process.versions.electron) {
     }
     const result = await fn(event, data)
     if (name === 'common_get_app_setting') {
-      await event.sender.executeJavaScript('(' + fixtures.toString() + ')()')
+      await event.sender.executeJavaScript('(' + fixtures.toString() + ')(' + coldSearch + ')')
       if (pass === 'first' || pass === 'browse') {
         assert.equal(result['search.isShowHistorySearch'], pass === 'first')
         assert.equal(result['search.isShowHotSearch'], pass === 'first')
@@ -226,6 +246,12 @@ if (!process.versions.electron) {
       true
     `)
     assert.equal(await js('!!nav("/search")'), false)
+    if (coldSearch) {
+      await wait('window.searchSample?.firstRowMs && Object.keys(searchSample.sources).length === 5')
+      await wait('document.querySelector("[data-source-index]")?.textContent.trim() === "4 源"')
+      console.log(JSON.stringify(await js('window.searchSample')))
+      return
+    }
     if (songsTest) return songsTest.run({ win: BrowserWindow.fromWebContents(wc), wc, js, wait, click, key, hover, capture })
     if (pass === 'first') {
       await wait('document.body.innerText.includes("许可协议") && query().get("boardId") === "kw__16"')

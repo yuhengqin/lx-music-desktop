@@ -2,6 +2,8 @@
 
 **P0–P2 共 13 项已实现，分支 `perf/optimization-plan`** · 基于个人定制版 `v0.0.11`（`package.json` 版本未修改）及后续提交 `577cd4ee` · 数据库版本 `4` → `6`
 
+后续改动见[曲库与性能优化方案](library-optimization-plan.md)及[运行性能任务清单](runtime-optimization.md)。
+
 保留 Electron、Vue 3、TypeScript 和 SQLite，沿用现有产品定位、界面风格与操作习惯。方案分 **3 个阶段、13 项任务**，优先保证播放正确、数据可恢复，再根据测量结果决定性能改造的范围。
 
 - **P0（01–05）** 分别处理弱网跳播、预加载取消、SQLite 增量索引、歌词写入和歌单内搜索。

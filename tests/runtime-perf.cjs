@@ -1,5 +1,5 @@
 // 复用 library-view 的隔离启动、离线网络和快捷键。导入与测量分进程，避免把导入峰值算作后台内存。
-const { app } = require('electron')
+const { app, BrowserWindow } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
@@ -49,6 +49,19 @@ async function seed(js, dir) {
 
 // 在页面同一时钟内计时。Media Session 另有静音音频，不能统计任意 playing 事件。
 function setup() {
+  window.background = { trims: 0, releasedWorkers: 0 }
+  const ipc = require('electron').ipcRenderer
+  const invoke = ipc.invoke.bind(ipc)
+  ipc.invoke = async(name, ...args) => {
+    const result = await invoke(name, ...args)
+    if (name === 'player_list_trim') window.background.trims++
+    return result
+  }
+  const terminate = Worker.prototype.terminate
+  Worker.prototype.terminate = function() {
+    window.background.releasedWorkers++
+    terminate.call(this)
+  }
   window.timeTrack = (name, click) => new Promise(resolve => {
     const started = event => {
       if (event.musicInfo.name !== name) return
@@ -82,7 +95,8 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
     const renderer = await js('require("node:process").getProcessMemoryInfo()')
     const processes = app.getAppMetrics().map(({ pid, type, name, memory }) =>
       ({ pid, type: name ?? type, rssMiB: memory.workingSetSize / 1024 }))
-    console.log(JSON.stringify({ label, mainPrivateMiB: main.private / 1024, rendererPrivateMiB: renderer.private / 1024, processes }))
+    const background = await js('({ hidden: document.hidden, ...window.background })')
+    console.log(JSON.stringify({ label, mainPrivateMiB: main.private / 1024, rendererPrivateMiB: renderer.private / 1024, background, processes }))
   }
   win.showInactive()
   await js('(' + setup.toString() + ')()')
@@ -98,7 +112,44 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
       clearTimeout(timer)
     }
   }
-  if (process.argv.at(-1) === 'handoff') return handoff(wc, js, wait, timed)
+  const full = process.argv.includes('--full')
+  const sampleHidden = async() => {
+    wc.debugger.detach()
+    wc.setBackgroundThrottling(true)
+    win.hide()
+    assert.equal(win.isVisible(), false)
+    const start = Date.now()
+    for (const seconds of full ? [5, 60, 150] : [5]) {
+      await delay(Math.max(0, start + seconds * 1000 - Date.now()))
+      await memory('hidden-' + seconds)
+    }
+    if (full) assert.ok(await js('window.background.trims >= 2'), '未完成两轮后台回收')
+  }
+  if (process.argv.at(-1) === 'handoff') {
+    await handoff(wc, js, wait, timed)
+    if (!full) return
+    await js("playerButton('pause').click()")
+    // 打开并关闭真实桌面歌词，保留当前音源，确认恢复播放时线程可以按需重建。
+    const lyric = enabled => js(`require('electron').ipcRenderer.invoke('common_set_app_setting', { 'desktopLyric.enable': ${enabled} })`)
+    await lyric(true)
+    await delay(1500)
+    const lyricWindow = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/lyric.html'))
+    assert.ok(lyricWindow)
+    await memory('with-lyrics')
+    await lyric(false)
+    await delay(500)
+    assert.ok(lyricWindow.isDestroyed())
+    const convert = () => js("lx.worker.main.langS2t('YWJj')")
+    assert.equal(await convert(), 'YWJj')
+    await sampleHidden()
+    assert.ok(await js('window.background.releasedWorkers > 0'))
+    win.showInactive()
+    assert.equal(await convert(), 'YWJj')
+    await js("playerButton('play').click()")
+    await wait('!currentAudio.paused && currentAudio.currentTime > 0')
+    await memory('resumed')
+    return
+  }
   await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
   await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
   const title = i => JSON.stringify('曲目 ' + i + (process.argv.includes('--long') ? ' (Acoustic Session 2025 · 海边的夏夜与清晨)' : ''))
@@ -123,15 +174,7 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
   console.log(JSON.stringify(result))
   await js('document.querySelector("#my-list [aria-label=我的收藏]").click()')
   await wait('!document.querySelector("#my-list .list-item")')
-  wc.debugger.detach()
-  wc.setBackgroundThrottling(true)
-  win.hide()
-  assert.equal(win.isVisible(), false)
-  const start = Date.now()
-  for (const seconds of process.argv.includes('--full') ? [5, 60, 150] : [5]) {
-    await delay(Math.max(0, start + seconds * 1000 - Date.now()))
-    await memory('hidden-' + seconds)
-  }
+  await sampleHidden()
 }
 
 // 真实音源隔离窗口，媒体请求由测试会话直接应答。只允许合成信号，禁止其他 HTTP 请求。

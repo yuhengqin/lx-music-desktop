@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { EventEmitter } = require('node:events')
+const { AppEvent } = require('@renderer/event/appEvent')
 const { effectScope, reactive } = require('vue')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const key = 'player.mediaDeviceId'
@@ -63,7 +63,7 @@ function setup(t, supported = true) {
     }
   }
   if (!supported) AudioContext.prototype.setSinkId = undefined
-  global.window = { Audio, AudioContext, lx: {}, app_event: Object.assign(new EventEmitter(), { playerDeviceChanged() {} }), i18n: { t: key => key } }
+  global.window = { Audio, AudioContext, lx: {}, app_event: new AppEvent(), i18n: { t: key => key } }
   const player = state.player = load('@renderer/plugins/player')
   player.createAudio()
   state.watch = async(id = 'usb', stop = true, effects) => {
@@ -80,7 +80,10 @@ function setup(t, supported = true) {
       },
     })
     navigator.mediaDevices = {
-      enumerateDevices: async() => state.devices.map(deviceId => ({ kind: 'audiooutput', deviceId, label: deviceId })),
+      enumerateDevices: async() => {
+        state.enumerations = (state.enumerations ?? 0) + 1
+        return state.devices.map(deviceId => ({ kind: 'audiooutput', deviceId, label: deviceId }))
+      },
       addEventListener(name, callback) { state.change = callback },
     }
     t.after(() => { scope.stop(); delete navigator.mediaDevices })
@@ -415,4 +418,50 @@ test('普通播放不创建上下文，软暂停渐变 20ms，恢复、立即暂
     t.mock.timers.tick(20)
     assert.equal(s.audio.pauses, count + 1)
   }
+})
+
+test('默认设备先浏览不枚举也不监听，首曲沿用已有输出，后续切歌不重复枚举', async t => {
+  const s = setup(t)
+  await s.watch('default', false)
+  assert.equal(s.change, undefined)
+  assert.equal(s.enumerations, undefined)
+  await s.player.setResource('song', 1)
+  assert.equal(s.audio.sinkId, 'default')
+  const count = s.audio.calls.length
+  let recorded = 0
+  window.app_event.on('playbackStarted', () => { recorded++ })
+  window.app_event.playbackStarted({})
+  assert.equal(recorded, 1)
+  await flush()
+  assert.equal(typeof s.change, 'function')
+  assert.equal(s.audio.calls.length, count)
+  window.app_event.emit('playbackStarted')
+  await flush()
+  assert.equal(s.enumerations, 1)
+})
+
+test('首播前启用拔出暂停立即监听，默认设备丢失时暂停', async t => {
+  const s = setup(t)
+  await s.watch('default', false)
+  s.settings['player.isMediaDeviceRemovedStopPlay'] = true
+  await flush()
+  assert.equal(s.enumerations, 1)
+  s.devices = ['usb']
+  s.change()
+  await flush()
+  assert.equal(s.pauses, 1)
+})
+
+test('首播前手动选择输出失败可回到系统默认设备', async t => {
+  const s = setup(t)
+  await s.watch('default', false)
+  s.settings[key] = 'missing'
+  await flush()
+  assert.equal(s.settings[key], 'default')
+  assert.equal(s.audio.sinkId, 'default')
+  assert.equal(typeof s.change, 'function')
+  assert.deepEqual(s.alerts, ['media_device__output_failed'])
+  window.app_event.emit('playbackStarted')
+  await flush()
+  assert.equal(s.enumerations, 1)
 })

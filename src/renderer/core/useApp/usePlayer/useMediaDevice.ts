@@ -80,7 +80,14 @@ export default () => {
         }
       }
       if (!device) throw new Error('Audio output device unavailable')
-      if (!manual && device.deviceId === prevDeviceId && device.label === prevDeviceLabel && !needsOutputRepair(device.deviceId)) return
+      if (!manual && device.deviceId === prevDeviceId) {
+        // 首次枚举只补齐系统默认设备名称，避免在已经起播的元素上重新设置输出。
+        if (prevDeviceLabel === null && !needsOutputRepair()) {
+          prevDeviceLabel = device.label
+          return
+        }
+        if (device.label === prevDeviceLabel && !needsOutputRepair(device.deviceId)) return
+      }
       await setMediaDeviceId(device.deviceId)
       saveSelection(request, device)
     } catch (err) {
@@ -104,18 +111,40 @@ export default () => {
     }
   }
 
+  const handleMediaListChange = () => { void selectDevice(appSetting['player.mediaDeviceId'], true) }
+  // 系统默认输出已由播放器继承。只浏览时不启动 Chromium 的设备服务。
+  let deferred = appSetting['player.mediaDeviceId'] === 'default' && !appSetting['player.isMediaDeviceRemovedStopPlay']
+  const startListening = () => {
+    // AppEvent 在原数组上分发，当前轮结束后再移除，避免漏掉后面的首播监听器。
+    if (deferred) queueMicrotask(() => { window.app_event.off('playbackStarted', onFirstPlay) })
+    deferred = false
+    navigator.mediaDevices.addEventListener('devicechange', handleMediaListChange)
+  }
+  const onFirstPlay = () => {
+    if (!deferred) return
+    startListening()
+    void selectDevice(appSetting['player.mediaDeviceId'])
+  }
+  if (deferred) {
+    prevDeviceId = 'default'
+    window.app_event.on('playbackStarted', onFirstPlay)
+    watch(() => appSetting['player.isMediaDeviceRemovedStopPlay'], enabled => {
+      if (enabled) onFirstPlay()
+    })
+  } else startListening()
+
   watch(() => appSetting['player.mediaDeviceId'], (id, oldId) => {
     const synced = id === syncedId
     syncedId = undefined
-    if (!synced) void selectDevice(id, false, oldId !== undefined)
-  }, { immediate: true })
-
-  const handleMediaListChange = () => { void selectDevice(appSetting['player.mediaDeviceId'], true) }
-  navigator.mediaDevices.addEventListener('devicechange', handleMediaListChange)
+    if (synced) return
+    if (deferred) startListening()
+    void selectDevice(id, false, oldId !== undefined)
+  }, { immediate: !deferred })
 
   onBeforeUnmount(() => {
     selection++
     dispose()
-    navigator.mediaDevices.removeEventListener('devicechange', handleMediaListChange)
+    if (deferred) window.app_event.off('playbackStarted', onFirstPlay)
+    else navigator.mediaDevices.removeEventListener('devicechange', handleMediaListChange)
   })
 }
