@@ -18,7 +18,8 @@ if (!process.versions.electron) {
       stdio: 'inherit',
       env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_LIBRARY_DIR: dir },
     })
-    for (const pass of runtime ? ['seed', 'measure'] : ['view']) {
+    const passes = process.argv.includes('--handoff') ? ['handoff'] : ['seed', 'measure']
+    for (const pass of runtime ? passes : ['view']) {
       const run = launch(pass)
       assert.equal(run.status, 0, run.error?.message ?? run.signal ?? 'library view')
     }

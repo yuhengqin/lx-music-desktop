@@ -202,7 +202,6 @@ for (const mode of ['list', 'temp', 'heart']) {
 }
 
 const invalidations = {
-  '手动下一首': () => player.playNext(),
   '错误跳过': () => player.playNext(true, { errorAttempt: attempts.current }),
   '修改音质': () => { appSetting['player.playQuality'] = '320k' },
   '切换解析源': () => { appSetting['common.apiSource'] = 'other' },
@@ -406,3 +405,53 @@ test('Web Audio 每个元素只建一次输入，通道增益独立切换', asyn
   assert.equal(inputC.gain.value, 0)
   assert.equal(inputs.get(b).target, inputB)
 })
+
+for (const ready of [false, true]) {
+  test('手动下一首直接接管' + (ready ? '就绪' : '仍在缓冲') + '的备用实例', async() => {
+    const a = await start()
+    a.fire('timeupdate')
+    await flush()
+    const b = latest()
+    if (ready) b.fire('canplay')
+    await flush()
+    await player.playNext()
+    await flush()
+    assert.deepEqual(requests, ['a', 'b'])
+    assert.equal(latest(), b)
+    assert.equal(b.calls.at(-1), 'play')
+    a.fire('ended')
+    if (!ready) b.fire('loadeddata')
+    b.fire('playing')
+    assert.deepEqual(starts, ['a', 'b'])
+  })
+}
+
+for (const change of ['完成', '自然结束', '暂停', '切歌', '切源']) {
+  test('下一首接管在途取址，' + change, async t => {
+    const a = await start()
+    const gate = Promise.withResolvers()
+    const sdk = require('@renderer/core/music')
+    const original = sdk.getMusicUrl
+    let active
+    t.mock.method(sdk, 'getMusicUrl', async opts => {
+      if (active) return original(opts)
+      active = opts.signal
+      requests.push(opts.musicInfo.id)
+      return gate.promise
+    })
+    a.fire('timeupdate')
+    await flush()
+    if (change === '自然结束') { a.fire('ended'); await flush() } else await player.playNext()
+    assert.equal(active.aborted, false)
+    assert.equal(a.src, '')
+    if (change === '暂停') player.pause()
+    if (change === '切歌') await player.playNext()
+    if (change === '切源') bumpProviderRevision()
+    if (change === '暂停' || change === '切歌') assert.ok(active.aborted)
+    gate.resolve('https://test/b')
+    await flush()
+    assert.deepEqual(requests, ['a', 'b', ...(change === '切歌' ? ['c'] : change === '切源' ? ['b'] : [])])
+    if (change === '暂停') assert.equal(latest().src, '')
+    else assert.equal(latest().src, 'https://test/' + (change === '切歌' ? 'c' : 'b'))
+  })
+}

@@ -65,7 +65,7 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
   })
 }
 
-type PreloadConsumer = (music: LX.Player.PlayMusicInfo['musicInfo']) => { url: string } | null
+type PreloadConsumer = (music: LX.Player.PlayMusicInfo['musicInfo'], manual: boolean) => { url: string } | { prepared: PreparedClick } | null
 let consumeReadyPreload: PreloadConsumer | undefined
 export const registerPreloadConsumer = (consume?: PreloadConsumer) => { consumeReadyPreload = consume }
 
@@ -80,7 +80,7 @@ const selectTrack = <T>(usePreload: boolean, select: () => T): T => {
   }
 }
 
-export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, options?: { usePreload?: boolean, prepared?: PreparedClick }) => {
+export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, options?: { usePreload?: boolean | 'manual', prepared?: PreparedClick }) => {
   if (recovery.paused || (!isRefresh && !diffCurrentMusicInfo(musicInfo))) return
   clearRecoveryTimer()
   preparingUrl?.cancel()
@@ -106,10 +106,13 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   setAllStatus(window.i18n.t('player__getting_url'))
   if (appSetting['player.autoSkipOnError']) scheduleRecovery(URL_TIMEOUT, handleFailure)
   const load = async() => {
+    let click = options?.prepared
     if (options?.usePreload && !isRefresh) {
       try {
-        const matched = consumeReadyPreload?.(musicInfo)
-        if (matched && await activateStandbyResource(matched.url, attempt, isCurrent)) return null
+        const manual = options.usePreload === 'manual'
+        const matched = consumeReadyPreload?.(musicInfo, manual)
+        if (matched && 'prepared' in matched) click = preparingUrl = matched.prepared
+        else if (matched && await activateStandbyResource(matched.url, attempt, isCurrent, manual)) return null
       } catch (err) {
         if (isFetching()) console.warn('Standby playback failed', err)
       }
@@ -117,8 +120,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
       releaseStandbyResource()
       setStop()
     }
-    if (options?.prepared) {
-      const click = options.prepared
+    if (click) {
       try {
         const url = await click.consume(musicInfo, isFetching)
         if (!isFetching() || url) return url
@@ -167,7 +169,7 @@ type ResumeProgress = Pick<LX.Player.SavedPlayInfo, 'time' | 'maxTime'>
 let selectionRevision = 0
 
 // 恢复时只装载歌曲、进度和媒体信息，是否开始取源由启动播放设置决定。
-const handlePlay = (resume?: ResumeProgress, usePreload = false, prepared?: PreparedClick) => {
+const handlePlay = (resume?: ResumeProgress, usePreload: boolean | 'manual' = false, prepared?: PreparedClick) => {
   window.lx.isPlayedStop &&= false
 
   recovery.paused = false
@@ -480,6 +482,7 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
     exitHeart()
   }
   const original = exiting.value
+  const handoff = next && !automatic ? 'manual' : usePreload
   // 同一事件中可能紧接着点播、编辑队列或切换模式。提交前读取最新顺序。
   await Promise.resolve()
   let refreshed = false
@@ -502,10 +505,10 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
         const music = await readAdjacent(adjacent.anchor, adjacent.index)
         if (cancelled() || pendingList() || version !== queueRevision.value || !music ||
           adjacentPosition(next, automatic)?.index !== adjacent.index) continue
-        selectTrack(usePreload, () => {
+        selectTrack(!!handoff, () => {
           jumpOrdinary(music)
           setPlayMusicInfo(playInfo.playerListId, music)
-          handlePlay(undefined, usePreload)
+          handlePlay(undefined, handoff)
         })
         return
       }
@@ -542,10 +545,10 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
         continue
       }
       exiting.value = null
-      selectTrack(usePreload, () => {
+      selectTrack(!!handoff, () => {
         acceptCandidate(result, music)
         setPlayMusicInfo(playInfo.playerListId, music)
-        handlePlay(undefined, usePreload)
+        handlePlay(undefined, handoff)
       })
       return
     } catch (error) {

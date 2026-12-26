@@ -6,7 +6,7 @@ const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 const { statistics } = require('./library-perf.cjs')
 
-async function seed(js, dir) {
+function signal() {
   const wav = Buffer.alloc(44 + 16000 * 120)
   wav.write('RIFF')
   wav.writeUInt32LE(wav.length - 8, 4)
@@ -21,6 +21,11 @@ async function seed(js, dir) {
   wav.write('data', 36)
   wav.writeUInt32LE(wav.length - 44, 40)
   for (let i = 44; i < wav.length; i += 2) wav.writeInt16LE(Math.sin(i * 0.1) * 300, i)
+  return wav
+}
+
+async function seed(js, dir) {
+  const wav = signal()
   const files = ['a.wav', 'b.wav'].map(name => path.join(dir, name))
   for (const file of files) fs.writeFileSync(file, wav)
   await js(`
@@ -83,8 +88,6 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
   await js('(' + setup.toString() + ')()')
   await delay(500)
   await memory('idle')
-  await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
-  await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
   const timed = async code => {
     let timer
     try {
@@ -95,6 +98,9 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
       clearTimeout(timer)
     }
   }
+  if (process.argv.at(-1) === 'handoff') return handoff(wc, js, wait, timed)
+  await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
+  await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
   const title = i => JSON.stringify('曲目 ' + i + (process.argv.includes('--long') ? ' (Acoustic Session 2025 · 海边的夏夜与清晨)' : ''))
   const firstMs = await timed(`timeTrack(${title(0)}, () => document.querySelector('#my-list .num button').click())`)
   await delay(180)
@@ -126,4 +132,78 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
     await delay(Math.max(0, start + seconds * 1000 - Date.now()))
     await memory('hidden-' + seconds)
   }
+}
+
+// 真实音源隔离窗口，媒体请求由测试会话直接应答。只允许合成信号，禁止其他 HTTP 请求。
+async function handoff(wc, js, wait, timed) {
+  const origin = 'https://media.example.invalid/'
+  const wav = signal()
+  wc.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, ({ url }, done) => done({ cancel: !url.startsWith(origin) }))
+  wc.session.protocol.handle('https', async req => {
+    if (!req.url.startsWith(origin)) return new Response(null, { status: 404 })
+    await delay(120)
+    const start = Number(req.headers.get('range')?.match(/bytes=(\d+)/)?.[1] ?? 0)
+    return new Response(wav.subarray(start), {
+      status: 206,
+      headers: {
+        'Content-Type': 'audio/wav', 'Content-Length': String(wav.length - start),
+        'Content-Range': 'bytes ' + start + '-' + (wav.length - 1) + '/' + wav.length,
+        'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes',
+      },
+    })
+  })
+  const script = `/**
+ * @name 本地性能测试
+ * @version 1
+ */
+ let n = 0
+ lx.on("request", async () => {
+   await new Promise(resolve => setTimeout(resolve, 180))
+   return "${origin}" + (++n) + ".wav"
+ })
+ lx.send("inited", {sources:{kw:{type:"music",actions:["musicUrl"],qualitys:["128k"]}}})`
+  const { apiInfo } = await js(`require('electron').ipcRenderer.invoke('winMain_import_user_api', ${JSON.stringify(script)})`)
+  await js(`lxData.updateSetting({'common.apiSource': ${JSON.stringify(apiInfo.id)}, 'player.playQuality':'128k'})`)
+  await wait(`lxData.appSetting['common.apiSource'] === ${JSON.stringify(apiInfo.id)} && lx.apiInitPromise[1]`)
+  assert.ok(await js('lx.apiInitPromise[0]'))
+  await js(`
+    window.calls = 0
+    const ipc = require('electron').ipcRenderer
+    const invoke = ipc.invoke.bind(ipc)
+    ipc.invoke = (name, ...args) => {
+      if (name === 'winMain_request_user_api' && args[0].data.action === 'musicUrl') {
+        calls++
+        window.requestAt = performance.now()
+      }
+      return invoke(name, ...args)
+    }
+    const proto = HTMLMediaElement.prototype
+    const src = Object.getOwnPropertyDescriptor(proto, 'src')
+    Object.defineProperty(proto, 'src', { ...src, set(value) {
+      if (value.startsWith('${origin}')) this.addEventListener('playing', () => { window.currentAudio = this })
+      src.set.call(this, value)
+    } })
+    ipc.invoke('player_list_music_add', {id:'default',addMusicLocationType:'bottom',
+      musicInfos:Array.from({length:12}, (_,i) => ({
+        id:'kw_'+i, source:'kw', name:'网络 '+i, singer:'歌手', interval:'02:00',
+        meta:{albumName:'专辑',songId:i,qualitys:[{type:'128k'}],_qualitys:{'128k':{}}}
+      }))
+    })
+  `)
+  await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
+  await wait('document.querySelector("#my-list .num button")')
+  const coldMs = await timed(`timeTrack('网络 0', () => document.querySelector('#my-list .num button').click())`)
+  const samples = []
+  for (let i = 1; i <= 10; i++) {
+    await wait('currentAudio.currentTime > 0 && currentAudio.currentTime < 5')
+    const before = await js('calls')
+    await js('currentAudio.currentTime = currentAudio.duration - 5')
+    await wait('calls > ' + before)
+    const sample = await timed(`new Promise(resolve => setTimeout(() => {
+      resolve(timeTrack('网络 ${i}', () => playerButton('next').click()))
+    }, Math.max(0, requestAt + 100 - performance.now())))`)
+    samples.push(sample)
+    assert.equal(await js('calls'), before + 1, '手动切歌重复取址')
+  }
+  console.log(JSON.stringify({ coldMs, manual: statistics(samples), requests: await js('calls') }))
 }

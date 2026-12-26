@@ -572,19 +572,20 @@ const replaceAudio = (previous: HTMLAudioElementChrome, element: HTMLAudioElemen
   }
 }
 
-export const activateStandbyResource = async(src: string, attempt: number, isCurrent: () => boolean): Promise<boolean> => {
-  if (!audio || !standbyAudio || !standbyReady || standbySrc !== src || !isCurrent()) return false
+export const activateStandbyResource = async(src: string, attempt: number, isCurrent: () => boolean, allowLoading = false): Promise<boolean> => {
+  if (!audio || !standbyAudio || (!standbyReady && !(allowLoading && standbyAudio.src)) || standbySrc !== src || !isCurrent()) return false
   const element = standbyAudio
   if (outputNeedsRepair || standbyDeviceId !== getOutputDeviceId() || element.error != null ||
     (audioContext && normalizeContextSinkId((audioContext as SinkContext).sinkId ?? '') !== standbyDeviceId)) {
     releaseStandbyResource()
     return false
   }
+  const loaded = standbyReady || element.readyState >= 2
   clearStandby()
   replaceAudio(audio, element, attempt)
   if (element.currentTime !== 0) element.currentTime = 0
-  // 预载期间的 loadeddata 已结束，正式播放时补报时长。
-  for (const callback of listeners.get('loadeddata') ?? []) callback(attempt)
+  // 已缓冲的资源补报时长，仍在加载时从正式接管开始计时。
+  for (const callback of listeners.get(loaded ? 'loadeddata' : 'loadstart') ?? []) callback(attempt)
   if (!isCurrent() || element !== audio || activeResourceAttemptId !== attempt) return false
   try {
     await element.play()

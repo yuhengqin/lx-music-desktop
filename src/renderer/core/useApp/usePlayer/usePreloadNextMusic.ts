@@ -12,33 +12,34 @@ import type { account as heartAccount } from '@renderer/store/heartMode/account'
 import { getCurrentUrlProvider } from '@renderer/core/music/urlCache'
 import { getPlaybackSources } from '@renderer/core/music/playbackSources'
 import { getPlayQuality } from '@renderer/core/music/utils'
+import type { PreparedClick } from '@renderer/core/player/prepareClick'
 import { getMusicUrlCache } from '@renderer/utils/ipc'
 
-interface ReadyPreload {
+interface Preload {
   musicId: string
   toggleId: string
   release: string
   source: string
   quality: LX.Quality | 'local' | 'download'
   provider: ReturnType<typeof getCurrentUrlProvider>
-  url: string
-  expiresAt: number | null
   deviceId: string
   queueRevision: number
   accountKey: string
-  ready: boolean
+  accountRevision: number | undefined
+  resource: Promise<{ url: string, expiresAt: number | null } | null>
+  media?: { url: string, expiresAt: number | null, ready: boolean }
 }
 
 type Music = LX.Player.PlayMusicInfo['musicInfo']
 type AccountRef = typeof heartAccount
 let account: AccountRef | undefined
-let readyPreload: ReadyPreload | null = null
+let preload: Preload | null = null
 
 const describeMusic = (music: Music) => {
   const original = 'progress' in music ? music.metadata.musicInfo : music
   const toggle = original.meta.toggleMusicInfo
   const target = toggle ?? original
-  const quality: ReadyPreload['quality'] = !toggle && 'progress' in music
+  const quality: Preload['quality'] = !toggle && 'progress' in music
     ? 'download'
     : target.source === 'local'
       ? 'local'
@@ -109,7 +110,7 @@ const preloadMusicInfo = {
 let generation = 0
 const resetPreloadInfo = () => {
   generation++
-  readyPreload = null
+  preload = null
   releaseStandbyResource?.()
   activeController?.abort()
   activeController = null
@@ -121,24 +122,42 @@ const resetPreloadInfo = () => {
   preloadMusicInfo.isLoading = false
 }
 
-export const consumeReadyPreload = (music: Music): { url: string } | null => {
-  const snapshot = readyPreload
-  if (snapshot?.ready !== true) {
-    resetPreloadInfo()
-    return null
-  }
-  const provider = getCurrentUrlProvider()
+const matches = (snapshot: Preload, music: Music) => {
   const target = describeMusic(music)
-  if (snapshot.musicId !== target.musicId || snapshot.toggleId !== target.toggleId || snapshot.release !== target.release ||
-    snapshot.source !== target.source || snapshot.quality !== target.quality || snapshot.queueRevision !== queueRevision.value ||
-    snapshot.provider !== provider ||
-    (snapshot.expiresAt != null && snapshot.expiresAt <= Date.now()) ||
-    snapshot.accountKey !== (account?.value?.resumeKey ?? '') || snapshot.deviceId !== getOutputDeviceId()) {
+  return snapshot.musicId === target.musicId && snapshot.toggleId === target.toggleId && snapshot.release === target.release &&
+    snapshot.source === target.source && snapshot.quality === target.quality && snapshot.provider === getCurrentUrlProvider() &&
+    snapshot.accountKey === (account?.value?.resumeKey ?? '') && snapshot.accountRevision === account?.value?.revision &&
+    snapshot.deviceId === getOutputDeviceId()
+}
+
+export const consumeReadyPreload = (music: Music, manual = false): { url: string } | { prepared: PreparedClick } | null => {
+  const snapshot = preload
+  if (!snapshot || snapshot.queueRevision !== queueRevision.value || !matches(snapshot, music)) {
     resetPreloadInfo()
     return null
   }
-  readyPreload = null
-  return { url: snapshot.url }
+  const media = snapshot.media
+  preload = null
+  if (media && (media.ready || manual) && (media.expiresAt == null || media.expiresAt > Date.now())) return { url: media.url }
+  const controller = activeController
+  if (media != null || !controller) {
+    resetPreloadInfo()
+    return null
+  }
+
+  // 正式切歌同步接管尚未完成的取址。旧预载不再创建媒体，选曲后的队列换版也不能取消新播放。
+  generation++
+  activeController = null
+  return {
+    prepared: {
+      cancel: () => { controller.abort() },
+      async consume(current, valid) {
+        const entry = await snapshot.resource
+        if (!entry || !valid() || !matches(snapshot, current) || (entry.expiresAt != null && entry.expiresAt <= Date.now())) return null
+        return entry.url
+      },
+    },
+  }
 }
 
 const preloadNextMusicUrl = async(curTime: number) => {
@@ -159,34 +178,47 @@ const preloadNextMusicUrl = async(curTime: number) => {
     const targetMusicInfo = info.musicInfo
     const target = describeMusic(targetMusicInfo)
     const toggle = ('progress' in targetMusicInfo ? targetMusicInfo.metadata.musicInfo : targetMusicInfo).meta.toggleMusicInfo
-    for (const isRefresh of [false, true]) {
+    const resolve = async(isRefresh: boolean) => {
       const url = toggle
         ? await getMusicUrl({ musicInfo: toggle, signal, isRefresh, allowToggleSource: false })
         : await getMusicUrl({ musicInfo: info.musicInfo, signal, isRefresh })
-      if (!isCurrent() || !url) return
+      if (signal.aborted || !url) return null
+      if (!prepareStandbyResource || !/^https?:/i.test(url)) return { url, expiresAt: null }
+      const entry = await getMusicUrlCache({
+        ...provider, musicId: target.toggleId || target.musicId, source: target.source, quality: target.quality,
+      })
+      return entry?.url === url ? { url, expiresAt: entry.expiresAt } : null
+    }
+    for (const isRefresh of [false, true]) {
+      const snapshot: Preload = {
+        ...target,
+        provider,
+        queueRevision: queueRev,
+        accountKey,
+        accountRevision: account?.value?.revision,
+        deviceId: getOutputDeviceId?.() ?? '',
+        resource: resolve(isRefresh),
+      }
+      preload = snapshot
+      const entry = await snapshot.resource
+      if (!isCurrent() || !entry) return
       if (!prepareStandbyResource) {
-        if (await checkMusicUrl(url, signal) !== 'failed' || !isCurrent()) return
+        if (await checkMusicUrl(entry.url, signal) !== 'failed' || !isCurrent()) return
         continue
       }
-      // getMusicUrl 仅返回字符串。在线资源须与本次发行、音质和解析版本的缓存记录一致。
-      let expiresAt = null
-      if (/^https?:/i.test(url)) {
-        const entry = await getMusicUrlCache({
-          ...provider, musicId: target.toggleId || target.musicId, source: target.source, quality: target.quality,
-        })
-        if (!isCurrent() || entry?.url !== url) return
-        expiresAt = entry.expiresAt
-      }
-      const { status, deviceId } = await prepareStandbyResource(url, signal)
+      snapshot.media = { ...entry, ready: false }
+      const { status, deviceId } = await prepareStandbyResource(entry.url, signal)
       if (!isCurrent() || status === 'cancelled') return
       if (status === 'failed') continue
-      readyPreload = { ...target, provider, url, expiresAt, deviceId, queueRevision: queueRev, accountKey, ready: true }
+      snapshot.deviceId = deviceId
+      snapshot.media.ready = true
       return
     }
   } catch (err) {
     if (isCurrent()) console.warn('Preload failed', err)
   } finally {
     if (isCurrent()) {
+      if (!preload?.media?.ready) preload = null
       preloadMusicInfo.isLoading = false
       activeController = null
     }
