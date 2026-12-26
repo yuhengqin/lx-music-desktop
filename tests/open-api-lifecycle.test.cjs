@@ -139,28 +139,69 @@ test('Open API 状态流在请求读取完成后继续推送，断开或重启�
   await api.stopServer()
 })
 
-async function renderer(t) {
+function createRenderer(t, sendOpenAPIAction) {
   const appSetting = vue.reactive({ 'openAPI.enable': true, 'openAPI.port': '23330', 'openAPI.bindLan': false })
   const openAPI = { address: '', message: '' }
-  const requests = []
   const autoPause = []
   const useOpenAPI = load('@renderer/core/useApp/useOpenAPI', {
     '@renderer/store/setting': { appSetting },
     '@renderer/store': { openAPI },
     '@renderer/core/lyric': { setDisableAutoPauseBySource: (...args) => autoPause.push(args) },
-    '@renderer/utils/ipc': { sendOpenAPIAction({ data }) {
-      const request = Promise.withResolvers()
-      requests.push({ data, ...request })
-      return request.promise
-    } },
+    '@renderer/utils/ipc': { sendOpenAPIAction },
   }).default
   const scope = vue.effectScope()
   t.after(() => scope.stop())
   const init = scope.run(useOpenAPI)
-  init()
-  await vue.nextTick()
-  return { appSetting, openAPI, requests, autoPause, scope }
+  return { appSetting, openAPI, autoPause, scope, init }
 }
+
+async function renderer(t) {
+  const requests = []
+  const view = createRenderer(t, ({ data }) => {
+    const request = Promise.withResolvers()
+    requests.push({ data, ...request })
+    return request.promise
+  })
+  view.init()
+  await vue.nextTick()
+  return { ...view, requests }
+}
+
+test('macOS 关窗重开时初始化前停用 Open API，结束旧监听和状态订阅', { timeout: 5000 }, async t => {
+  const api = service(t)
+  let handle
+  load('@main/modules/winMain/rendererEvent/openAPI', {
+    '@common/mainIpc': { mainHandle: (_, handler) => { handle = handler } },
+    '@main/modules/openApi': api,
+  }).default()
+  let pending
+  const send = params => (pending = handle({ params }))
+  const first = createRenderer(t, send)
+  first.appSetting['openAPI.port'] = '0'
+  first.init()
+  await vue.nextTick()
+  await pending
+  const [server] = api.active()
+  const req = http.get({ host, port: server.address().port, path: '/subscribe-player-status', agent: false })
+  const [response] = await once(req, 'response')
+  t.after(() => response.destroy())
+  response.resume()
+  const disconnected = once(response, 'close')
+  assert.equal(api.events.listenerCount('player_status'), 1)
+  first.scope.stop()
+
+  const reopened = createRenderer(t, send)
+  reopened.appSetting['openAPI.enable'] = false
+  await vue.nextTick()
+  reopened.init()
+  await vue.nextTick()
+  await pending
+  assert.equal(api.active().length, 0)
+  assert.equal(api.events.listenerCount('player_status'), 0)
+  assert.deepEqual(api.getStatus(), stopped)
+  await disconnected
+  assert.deepEqual(reopened.autoPause, [[false, 'openAPI']])
+})
 
 test('Open API 合并同一轮选项变化，停用后忽略迟到的地址与错误', async t => {
   const { appSetting, openAPI, requests, autoPause } = await renderer(t)

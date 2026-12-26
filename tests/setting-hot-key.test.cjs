@@ -1,8 +1,11 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
-const { readFileSync } = require('node:fs')
-const { setTimeout: flush } = require('node:timers/promises')
+const { mkdtempSync, readFileSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const { setImmediate: flush } = require('node:timers/promises')
+const { compileFunction } = require('node:vm')
 const ts = require('typescript')
 const vue = require('vue')
 const { parse } = require('vue/compiler-sfc')
@@ -10,16 +13,21 @@ const { descriptor } = parse(readFileSync(require.resolve('@renderer/views/Setti
 const { outputText } = ts.transpileModule(descriptor.script.content, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 })
+const loadComponent = compileFunction(outputText, ['exports', 'require', 'window'])
 const render = vue.compile(require('pug').render(descriptor.template.content, { doctype: 'html' }))
 
 const local = { name: 'player_prev', action: 'prev' }
 const globalKey = { name: 'player_next', action: 'next' }
 
-async function settings(t, { registered = true, oldKey = 'mod+f2', register = () => true } = {}) {
-  const appHotKeyConfig = {
+function configFor(oldKey) {
+  return {
     local: { enable: true, keys: { 'mod+f1': local } },
     global: { enable: true, keys: oldKey ? { [oldKey]: globalKey } : {} },
   }
+}
+
+async function settings(t, { registered = true, oldKey = 'mod+f2', register = () => true, ipc } = {}) {
+  const appHotKeyConfig = configFor(oldKey)
   const window = { lx: { appHotKeyConfig }, app_event: new EventEmitter() }
   const actions = []
   const messages = require('../src/lang/zh-cn.json')
@@ -36,10 +44,11 @@ async function settings(t, { registered = true, oldKey = 'mod+f2', register = ()
         actions.push(structuredClone(action))
         return action.action === 'register' ? register() : true
       },
+      ...ipc,
     },
   }
   const exports = {}
-  new Function('exports', 'require', 'window', outputText)(exports, id => modules[id], window)
+  loadComponent(exports, id => modules[id], window)
   // 运行实际的 Pug 模板和 Vue 事件绑定，使用内存节点代替桌面窗口。
   const nodes = new Set()
   const renderer = vue.createRenderer({
@@ -50,7 +59,8 @@ async function settings(t, { registered = true, oldKey = 'mod+f2', register = ()
     patchProp(node, key, prev, value) { node[key] = value },
     insert(node) { nodes.add(node) },
     remove(node) { nodes.delete(node) },
-    parentNode() {}, nextSibling() {},
+    parentNode() {},
+    nextSibling() {},
   })
   const component = { ...exports.default, render }
   const app = renderer.createApp({ render: () => vue.h('dl', [vue.h(component)]) })
@@ -110,6 +120,63 @@ test('未设置的全局快捷键注册失败后仍为空', async t => {
   assert.equal(ui.globalInput.value, '')
   assert.deepEqual(ui.appHotKeyConfig.global.keys, {})
   assert.match(ui.alert().text, /F4/)
+})
+
+test('F2 改为 F3 后 30ms 内改 F4 失败，界面、主进程、磁盘和系统注册都保留 F3', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const dir = mkdtempSync(join(tmpdir(), 'lx-hot-key-'))
+  global.lxDataPath = dir
+  t.after(() => {
+    delete global.lx
+    delete global.lxDataPath
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  // 替换系统注册器和 IPC 传输，经过真实的快捷键处理、配置保存和重新注册。
+  const registered = new Set()
+  const handlers = new Map()
+  const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+  stub('electron', {
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    ipcRenderer: { invoke: async(name, data) => structuredClone(await handlers.get(name)({}, structuredClone(data))) },
+    globalShortcut: {
+      isRegistered: key => registered.has(key),
+      register(key) {
+        if (key === 'F4') return false
+        registered.add(key)
+        return true
+      },
+      unregister: key => registered.delete(key),
+      unregisterAll: () => registered.clear(),
+    },
+  })
+  stub('@common/utils', require('@common/utils/common'))
+  stub('@common/defaultSetting', {})
+  stub('@main/utils/migrate', {})
+  const { Event } = require('@main/event/AppEvent')
+  const { HOTKEY } = require('@common/constants').STORE_NAMES
+  const { hotKeySetEnable, hotKeyGetStatus, hotKeySetConfig } = require('@renderer/utils/ipc')
+  global.lx = { event_app: new Event(), hotKey: { config: configFor('f2'), enable: true, state: new Map() } }
+  require('@main/utils/store').default(HOTKEY).override(configFor('f2'))
+  require('@main/modules/hotKey/rendererEvent').default()
+  const ui = await settings(t, { oldKey: 'f2', ipc: { hotKeySetEnable, hotKeyGetStatus, hotKeySetConfig } })
+  assert.deepEqual([...registered], ['F2'])
+  await ui.edit(ui.globalInput, 'f3')
+  assert.deepEqual([...registered], ['F3'])
+  t.mock.timers.tick(30)
+  await ui.edit(ui.globalInput, 'f4')
+  assert.match(ui.alert().text, /F4/)
+  const bindings = () => ({
+    input: ui.globalInput.value,
+    renderer: Object.keys(ui.appHotKeyConfig.global.keys),
+    main: Object.keys(global.lx.hotKey.config.global.keys),
+    disk: Object.keys(JSON.parse(readFileSync(join(dir, HOTKEY + '.json'), 'utf8')).global.keys),
+    registered: [...registered],
+  })
+  const expected = { input: 'F3', renderer: ['f3'], main: ['f3'], disk: ['f3'], registered: ['F3'] }
+  assert.deepEqual(bindings(), expected)
+  t.mock.timers.tick(100)
+  assert.deepEqual(bindings(), expected)
 })
 
 test('编辑软件内快捷键不注销原本地键，全局键清除时注销一次', async t => {

@@ -10,8 +10,12 @@ export default () => {
     port: appSetting['openAPI.port'],
     bindLan: appSetting['openAPI.bindLan'],
   })
-  // 停用期间编辑端口或监听范围，不应取消尚未返回的停用结果。
-  watch(() => ready.value && appSetting['openAPI.enable'] ? getConfig() : null, async(config, _, onCleanup) => {
+  watch(() => {
+    // 重开窗口时主进程可能仍在监听。区分未初始化和停用，首次就绪也要同步停用状态。
+    if (!ready.value) return
+    // 停用期间编辑端口或监听范围，不应取消尚未返回的停用结果。
+    return appSetting['openAPI.enable'] ? getConfig() : null
+  }, async(config, _, onCleanup) => {
     let current = true
     onCleanup(() => { current = false })
     const status = await sendOpenAPIAction({

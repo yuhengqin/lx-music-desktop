@@ -1,4 +1,4 @@
-import { encodePath, isUrl, throttle, isMac } from '@common/utils'
+import { encodePath, isUrl, isMac } from '@common/utils'
 import migrateSetting from '@common/utils/migrateSetting'
 import getStore from '@main/utils/store'
 import { STORE_NAMES, URL_SCHEME_RXP } from '@common/constants'
@@ -189,16 +189,10 @@ export const initHotKey = async() => {
   }
 }
 
-type HotKeyType = 'local' | 'global'
-
-const saveHotKeyConfig = throttle<[LX.HotKeyConfigAll]>((config: LX.HotKeyConfigAll) => {
-  for (const key of Object.keys(config) as HotKeyType[]) {
-    global.lx.hotKey.config[key] = config[key]
-    getStore(STORE_NAMES.HOTKEY).set(key, config[key])
-  }
-})
 export const saveAppHotKeyConfig = (config: LX.HotKeyConfigAll) => {
-  saveHotKeyConfig(config)
+  // 下次编辑失焦时会从主进程配置重新注册，确认本次保存前就要更新完整配置。
+  global.lx.hotKey.config = config
+  getStore(STORE_NAMES.HOTKEY).override(config)
 }
 
 export const openDevTools = (webContents: Electron.WebContents) => {

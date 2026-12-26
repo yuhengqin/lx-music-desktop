@@ -82,7 +82,7 @@ export const initGlobalData = () => {
       : path.join(__dirname, 'static')
 }
 
-export const initSingleInstanceHandle = (startApp: () => void) => {
+export const initSingleInstanceHandle = (startApp: (show: boolean) => void) => {
   // 单例应用程序
   if (!app.requestSingleInstanceLock()) {
     app.quit()
@@ -92,9 +92,10 @@ export const initSingleInstanceHandle = (startApp: () => void) => {
   app.on('second-instance', (event, argv, cwd) => {
     const { deeplink, cmdParams } = parseEnvParams(argv)
     if (deeplink) global.envParams.deeplink = deeplink
-    if (!isExistMainWindow()) startApp()
+    const show = !deeplink && cmdParams.hidden !== true
+    if (!isExistMainWindow()) startApp(show)
     else if (deeplink) global.lx.event_app.deeplink(deeplink)
-    else if (cmdParams.hidden !== true) showMainWindow()
+    else if (show) showMainWindow()
   })
 }
 
@@ -157,7 +158,7 @@ export const registerDeeplink = (startApp: () => void) => {
   })
 }
 
-export const listenerAppEvent = (startApp: () => void) => {
+export const listenerAppEvent = (startApp: (show: boolean) => void) => {
   app.on('web-contents-created', (event, contents) => {
     contents.on('will-navigate', (event, navigationUrl) => {
       if (process.env.NODE_ENV !== 'production') {
@@ -200,7 +201,7 @@ export const listenerAppEvent = (startApp: () => void) => {
     if (isExistMainWindow()) {
       showMainWindow()
     } else {
-      startApp()
+      startApp(true)
     }
   })
 

@@ -25,7 +25,7 @@
 | DM | 下载选区与封面 | — | 进行中 | 独立工作树 |
 | PL | 播放意图与心动选种 | — | 进行中 | 独立工作树 |
 | AU | 音频设备与地址缓存 | — | 进行中 | 独立工作树 |
-| CT | 窗口和系统控制 | — | 进行中 | 独立工作树 |
+| CT | 窗口和系统控制 | — | 已接入 | [V2-CT] |
 | PQ | 退出保存与临时队列 | PL、CT | 待办 | — |
 | MU | 取址与歌词封面 | PL、AU | 待办 | — |
 | PK | Windows 打包 | — | 已接入 | [V2-PK] |
@@ -220,3 +220,5 @@
 - [V2-SN] R07 重开后 K 读空，R08 基线读取失败仍复活已删歌曲，均已在临时文件和内存数据复现。修复后保留首次同步和恢复重试。主仓重跑 sync-snapshots、dislike-reconnect、source-list-sync-db、p2-list-lru-cache 共 49 项通过。 工作树 84bd77f1、565d68e2。
 
 - SY 会话 `01a2b049-1431-7b03-b4c4-811765b08a30`，工作树 `/Users/laoq/.codex/worktrees/193d/lx-music-desktop`。
+
+- [V2-CT] R45 停用后仍有监听，R46 换键失败后实际注册回退，R47 隐藏启动期间正常唤起不显示。修复后主仓 app-lifecycle、open-api-lifecycle、setting-hot-key 共 27 项通过，使用回环和模拟系统接口。 工作树 4005eb50、369d5568、4992dae7。
