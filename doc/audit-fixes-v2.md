@@ -222,3 +222,5 @@
 - SY 会话 `01a2b049-1431-7b03-b4c4-811765b08a30`，工作树 `/Users/laoq/.codex/worktrees/193d/lx-music-desktop`。
 
 - [V2-CT] R45 停用后仍有监听，R46 换键失败后实际注册回退，R47 隐藏启动期间正常唤起不显示。修复后主仓 app-lifecycle、open-api-lifecycle、setting-hot-key 共 27 项通过，使用回环和模拟系统接口。 工作树 4005eb50、369d5568、4992dae7。
+
+- [V2-TM] R48 评论及快捷键的 JS 组件诊断已清零，补齐图片模块和楼中楼字段类型、卸载后引用检查和动态翻译键校验。setting-hot-key 和 online-comments 共 20 项、渲染端严格类型和变更 ESLint 通过。

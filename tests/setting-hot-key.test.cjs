@@ -36,6 +36,7 @@ async function settings(t, { registered = true, oldKey = 'mod+f2', register = ()
     '@common/utils': { isMac: false },
     '@common/utils/vueTools': vue,
     '@renderer/plugins/i18n': { useI18n: () => translate },
+    '@root/lang': require('../src/lang'),
     '@renderer/utils/ipc': {
       allHotKeys: { local: [local], global: [globalKey] },
       hotKeySetEnable: async() => {},

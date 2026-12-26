@@ -1,7 +1,7 @@
 <template lang="pug">
 div(:class="$style.container")
   ul
-    li(v-for="item in comments" :key="item.id" :class="$style.listItem")
+    li(v-for="item in $props.comments" :key="item.id" :class="$style.listItem")
       div(:class="$style.content")
         div(:class="$style.left")
           img( :class="$style.avatar" :src="item.avatar || commentDefImg" @error="handleUserImg")
@@ -25,11 +25,23 @@ div(:class="$style.container")
 <script>
 import commentDefImg from '@renderer/assets/images/defaultUser.jpg'
 
+/**
+ * @typedef {object} MusicComment
+ * @property {string | number} id
+ * @property {string} text
+ * @property {string} userName
+ * @property {string} [avatar]
+ * @property {string | null} [timeStr]
+ * @property {string} [location]
+ * @property {number | null} [likedCount]
+ * @property {string[]} [images]
+ * @property {MusicComment[]} [reply]
+ */
 export default {
   name: 'CommentFloor',
   props: {
     comments: {
-      type: Array,
+      type: /** @type {import('vue').PropType<MusicComment[]>} */ (Array),
       default() {
         return []
       },

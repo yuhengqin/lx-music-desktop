@@ -72,8 +72,9 @@ export default {
   methods: {
     setWidth() {
       setTimeout(() => {
-        if (!this.$refs.dom_container) return
-        this.$refs.dom_container.style.width = Math.floor(this.$refs.dom_container.parentNode.clientWidth * 0.5) + 'px'
+        const container = this.$refs.dom_container
+        if (!(container instanceof HTMLElement) || !container.parentElement) return
+        container.style.width = Math.floor(container.parentElement.clientWidth * 0.5) + 'px'
 
         setTimeout(() => {
           this.handleToggleTab(this.tabActiveId, true)
@@ -81,13 +82,14 @@ export default {
       })
     },
     handleToggleTab(id, force) {
-      if (!this.$refs.dom_tabMain || (!force && this.tabActiveId == id)) return
+      const tab = this.$refs.dom_tabMain
+      if (!(tab instanceof HTMLElement) || (!force && this.tabActiveId == id)) return
       switch (id) {
         case 'hot':
-          this.$refs.dom_tabMain.scrollLeft = 0
+          tab.scrollLeft = 0
           break
         case 'new':
-          this.$refs.dom_tabMain.scrollLeft = this.$refs.dom_tabMain.clientWidth
+          tab.scrollLeft = tab.clientWidth
           break
       }
       this.tabActiveId = id

@@ -6,7 +6,7 @@ dd
     base-checkbox(id="setting_download_hotKeyLocal" v-model="current_hot_key.local.enable" :label="$t('setting__is_enable')" @change="handleHotKeySaveConfig")
   div(:class="$style.hotKeyContainer" :style="{ opacity: current_hot_key.local.enable ? 1 : .6 }")
     div(v-for="(item, index) in allHotKeys.local" :key="index" :class="$style.hotKeyItem")
-      h4(:class="$style.hotKeyItemTitle") {{ $t('setting__hot_key_' + item.name) }}
+      h4(:class="$style.hotKeyItemTitle") {{ hotKeyLabel(item.name) }}
       base-input(
         :class="$style.hotKeyItemInput" readonly :auto-paste="false"
         :placeholder="$t('setting__hot_key_unset_input')" :model-value="hotKeyValue(item.name, 'local')"
@@ -19,11 +19,11 @@ dd
     base-checkbox(id="setting_download_hotKeyGlobal" v-model="current_hot_key.global.enable" :label="$t('setting__is_enable')" @change="handleEnableHotKey")
   div(:class="$style.hotKeyContainer" :style="{ opacity: current_hot_key.global.enable ? 1 : .6 }")
     div(v-for="(item, index) in allHotKeys.global" :key="index" :class="$style.hotKeyItem")
-      h4(:class="$style.hotKeyItemTitle") {{ $t('setting__hot_key_' + item.name) }}
+      h4(:class="$style.hotKeyItemTitle") {{ hotKeyLabel(item.name) }}
       base-input(
         :class="[$style.hotKeyItemInput, hotKeyStatus.get(hotKeyConfig.global[item.name])?.status === false ? $style.hotKeyFailed : null]"
         :model-value="hotKeyValue(item.name, 'global')" :auto-paste="false" readonly :placeholder="$t('setting__hot_key_unset_input')"
-        :aria-label="$t('setting__hot_key_' + item.name)"
+        :aria-label="hotKeyLabel(item.name)"
         :aria-describedby="failedKeys[item.name] ? 'hot_key_error_' + item.name : undefined"
         @input.prevent
         @focus="handleHotKeyFocus(item.name, 'global')"
@@ -36,6 +36,7 @@ import { ref, computed, onBeforeUnmount, toRaw, shallowRef } from '@common/utils
 import { allHotKeys, hotKeySetEnable, hotKeySetConfig, hotKeyGetStatus } from '@renderer/utils/ipc'
 import { isMac } from '@common/utils'
 import { useI18n } from '@renderer/plugins/i18n'
+import { isMessageKey } from '@root/lang'
 
 
 const formatHotKeyName = (name) => {
@@ -59,6 +60,10 @@ export default {
   name: 'SettingHotKey',
   setup() {
     const t = useI18n()
+    const hotKeyLabel = (name) => {
+      const key = 'setting__hot_key_' + name
+      return isMessageKey(key) ? t(key) : key
+    }
     const current_hot_key = ref(window.lx.appHotKeyConfig)
     const hotKeyConfig = computed(() => {
       const config = { local: {}, global: {} }
@@ -183,6 +188,7 @@ export default {
       handleHotKeyBlur,
       handleEnableHotKey,
       hotKeyValue,
+      hotKeyLabel,
       failedKeys,
       handleHotKeySaveConfig,
     }
