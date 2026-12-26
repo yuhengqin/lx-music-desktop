@@ -26,8 +26,8 @@
           <div
             class="list-item"
             :aria-current="playTaskId === item.id || undefined"
-            :class="[{ selected: rightClickSelectedIndex == index }, { active: selectedList.includes(item) }]"
-            @click="handleListItemClick($event, index)" @contextmenu="handleListItemRightClick($event, index)"
+            :class="[{ selected: menuTask === item }, { active: selectedList.includes(item) }]"
+            @click="handleListItemClick(item)" @contextmenu="showMenu($event, item)"
           >
             <div class="list-item-cell no-select" :class="$style.num" style="flex: 0 0 5%;">
               <transition name="play-active">
@@ -52,7 +52,7 @@
                 :start-btn="!item.isComplate && item.status != downloadStatus.WAITING && (item.status != downloadStatus.RUN)"
                 :pause-btn="!item.isComplate && (item.status == downloadStatus.RUN || item.status == downloadStatus.WAITING)"
                 :list-add-btn="false" :play-btn="item.status == downloadStatus.COMPLETED"
-                :search-btn="item.status == downloadStatus.ERROR" @btn-click="handleListBtnClick"
+                :search-btn="item.status == downloadStatus.ERROR" @btn-click="handleListBtnClick($event, item)"
               />
             </div>
           </div>
@@ -105,7 +105,6 @@ export default {
     }
 
     const {
-      rightClickSelectedIndex,
       dom_listContent,
       listAll,
       list,
@@ -117,7 +116,7 @@ export default {
       listItemHeight,
       removeAllSelect,
       handleSelectData,
-    } = useList({ listRef, list, listAll })
+    } = useList({ listRef, list, activeTab })
 
     const {
       handlePlayMusic,
@@ -141,12 +140,15 @@ export default {
     } = useMusicAdd({ selectedList, list })
 
     const {
+      menuTask,
       menus,
       menuLocation,
       isShowItemMenu,
       showMenu,
-      menuClick,
+      menuClick: handleMenuClick,
     } = useMenu({
+      list,
+      activeTab,
       selectedList,
       handleStartTask,
       handlePauseTask,
@@ -160,44 +162,32 @@ export default {
     })
 
     let clickTime = 0
-    let clickIndex = -1
-    const doubleClickPlay = index => {
-      if (
-        window.performance.now() - clickTime > 400 ||
-      clickIndex !== index
-      ) {
+    let clickTask = null
+    watch(activeTab, () => { clickTask = null })
+    const handleListItemClick = task => {
+      if (menuTask.value) return
+      const index = list.value.indexOf(task)
+      if (index < 0) return
+      handleSelectData(index)
+      if (window.performance.now() - clickTime > 400 || clickTask !== task) {
         clickTime = window.performance.now()
-        clickIndex = index
+        clickTask = task
         return
       }
-      const task = list.value[index]
       if (task.isComplate) {
-        handlePlayMusic(list.value.indexOf(task), true)
+        handlePlayMusic(index)
       } else if (task.status === downloadStatus.RUN || task.status === downloadStatus.WAITING) {
         void handlePauseTask(index, true)
       } else {
         void handleStartTask(index, true)
       }
       clickTime = 0
-      clickIndex = -1
+      clickTask = null
     }
 
-    const handleListItemClick = (event, index) => {
-      if (rightClickSelectedIndex.value > -1) return
-      handleSelectData(index)
-      doubleClickPlay(index)
-    }
-    const handleListItemRightClick = (event, index) => {
-      rightClickSelectedIndex.value = index
-      showMenu(event, list.value[index], index)
-    }
-    const handleMenuClick = (action) => {
-      let index = rightClickSelectedIndex.value
-      rightClickSelectedIndex.value = -1
-      menuClick(action, index)
-    }
-
-    const handleListBtnClick = ({ action, index }) => {
+    const handleListBtnClick = ({ action }, task) => {
+      const index = list.value.indexOf(task)
+      if (index < 0) return
       switch (action) {
         case 'play':
           handlePlayMusic(index, true)
@@ -230,7 +220,7 @@ export default {
       listRef,
       list,
       downloadStatus,
-      rightClickSelectedIndex,
+      menuTask,
       dom_listContent,
       tabs,
       activeTab,
@@ -249,7 +239,7 @@ export default {
       isShowItemMenu,
 
       handleListItemClick,
-      handleListItemRightClick,
+      showMenu,
       handleMenuClick,
       handleListBtnClick,
 

@@ -1,11 +1,13 @@
 import { seedId } from '@renderer/utils/musicSdk/wy/heartMode'
 import { startHeart } from '@renderer/core/player/heartMode'
-import { computed, ref, shallowReactive, reactive, nextTick } from '@common/utils/vueTools'
+import { computed, ref, shallowRef, shallowReactive, reactive, nextTick, watch } from '@common/utils/vueTools'
 import musicSdk from '@renderer/utils/musicSdk'
 import { useI18n } from '@renderer/plugins/i18n'
 import { DOWNLOAD_STATUS } from '@common/constants'
 
 export default ({
+  list,
+  activeTab,
   selectedList,
   handleStartTask,
   handlePauseTask,
@@ -17,7 +19,7 @@ export default ({
   handleSearch,
   handleOpenMusicDetail,
 }) => {
-  let heartTarget
+  const menuTask = shallowRef(null)
   const itemMenuControl = reactive({
     heart: false,
     play: true,
@@ -90,8 +92,10 @@ export default ({
   })
 
   const showMenu = (event, taskInfo) => {
-    heartTarget = taskInfo
-    itemMenuControl.heart = selectedList.value.length < 2 && taskInfo.isComplate && !!seedId(heartTarget)
+    if (!list.value.includes(taskInfo)) return
+    menuTask.value = taskInfo
+    const batch = selectedList.value.length > 1 && selectedList.value.includes(taskInfo)
+    itemMenuControl.heart = !batch && taskInfo.isComplate && !!seedId(taskInfo)
     itemMenuControl.sourceDetail = !!musicSdk[taskInfo.metadata.musicInfo.source]?.getMusicDetailPageUrl
 
     if (taskInfo.isComplate) {
@@ -120,27 +124,36 @@ export default ({
     if (isShowItemMenu.value) return
 
     nextTick(() => {
-      isShowItemMenu.value = true
+      if (menuTask.value === taskInfo && list.value.includes(taskInfo)) isShowItemMenu.value = true
     })
   }
 
   const hideMenu = () => {
+    menuTask.value = null
     isShowItemMenu.value = false
   }
 
-  const menuClick = (action, index) => {
-    // console.log(action)
+  watch(activeTab, hideMenu, { flush: 'sync' })
+  watch(list, tasks => {
+    if (menuTask.value && !tasks.includes(menuTask.value)) hideMenu()
+  })
+
+  const menuClick = action => {
+    const task = menuTask.value
     hideMenu()
-    if (!action) return
+    if (!action || !task) return
+    const index = list.value.indexOf(task)
+    if (index < 0) return
+    const single = !selectedList.value.includes(task)
     switch (action.action) {
       case 'heart':
-        startHeart(heartTarget)
+        startHeart(task)
         break
       case 'start':
-        handleStartTask(index)
+        handleStartTask(index, single)
         break
       case 'pause':
-        handlePauseTask(index)
+        handlePauseTask(index, single)
         break
       case 'file':
         handleOpenFile(index)
@@ -149,16 +162,16 @@ export default ({
         handlePlayMusic(index)
         break
       case 'playLater':
-        handlePlayMusicLater(index)
+        handlePlayMusicLater(index, single)
         break
       case 'addTo':
-        handleShowMusicAddModal(index)
+        handleShowMusicAddModal(index, single)
         break
       case 'search':
         handleSearch(index)
         break
       case 'remove':
-        handleRemoveTask(index)
+        handleRemoveTask(index, single)
         break
       case 'sourceDetail':
         handleOpenMusicDetail(index)
@@ -166,6 +179,7 @@ export default ({
   }
 
   return {
+    menuTask,
     menus,
     menuLocation,
     isShowItemMenu,

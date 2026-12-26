@@ -1,4 +1,4 @@
-import { watch, ref, onBeforeUnmount } from '@common/utils/vueTools'
+import { computed, watch, ref, onBeforeUnmount } from '@common/utils/vueTools'
 import { useSongRowHeight } from '@renderer/utils/compositions/useSongRowHeight'
 
 const useKeyEvent = ({ listRef, handleSelectAllData }) => {
@@ -43,56 +43,55 @@ const useKeyEvent = ({ listRef, handleSelectAllData }) => {
   return keyEvent
 }
 
-export default ({ listRef, list, listAll }) => {
-  const selectedList = ref([])
-
-  let lastSelectIndex = -1
+export default ({ listRef, list, activeTab }) => {
+  const selection = ref([])
+  const visible = computed(() => new Set(list.value))
+  // 列表变更和点击可以发生在同一轮更新，提交时只读取仍可见的原任务。
+  const selectedList = computed(() => selection.value.filter(task => visible.value.has(task)))
+  let anchor
   const listItemHeight = useSongRowHeight()
 
   const removeAllSelect = () => {
-    selectedList.value = []
+    selection.value = []
+    anchor = null
   }
   const handleSelectAllData = () => {
-    removeAllSelect()
-    selectedList.value = [...list.value]
+    selection.value = [...list.value]
+    anchor = list.value[0]
   }
   const keyEvent = useKeyEvent({ handleSelectAllData, listRef })
 
   const handleSelectData = clickIndex => {
+    const task = list.value[clickIndex]
     if (keyEvent.isShiftDown) {
-      if (selectedList.value.length) {
+      const start = list.value.indexOf(anchor)
+      if (!selectedList.value.length || start < 0) {
+        selection.value = [task]
+        anchor = task
+      } else if (start === clickIndex) {
         removeAllSelect()
-        if (lastSelectIndex != clickIndex) {
-          let isNeedReverse = false
-          let _lastSelectIndex = lastSelectIndex
-          if (clickIndex < _lastSelectIndex) {
-            let temp = _lastSelectIndex
-            _lastSelectIndex = clickIndex
-            clickIndex = temp
-            isNeedReverse = true
-          }
-          selectedList.value = list.value.slice(_lastSelectIndex, clickIndex + 1)
-          if (isNeedReverse) selectedList.value.reverse()
-        }
       } else {
-        selectedList.value.push(list.value[clickIndex])
-        lastSelectIndex = clickIndex
+        const range = list.value.slice(Math.min(start, clickIndex), Math.max(start, clickIndex) + 1)
+        selection.value = start < clickIndex ? range : range.reverse()
       }
     } else if (keyEvent.isModDown) {
-      lastSelectIndex = clickIndex
-      let item = list.value[clickIndex]
-      let index = selectedList.value.indexOf(item)
+      anchor = task
+      const index = selection.value.indexOf(task)
       if (index < 0) {
-        selectedList.value.push(item)
+        selection.value.push(task)
       } else {
-        selectedList.value.splice(index, 1)
+        selection.value.splice(index, 1)
       }
     } else if (selectedList.value.length) {
       removeAllSelect()
     }
   }
 
-  watch(listAll, removeAllSelect)
+  watch(activeTab, removeAllSelect, { flush: 'sync' })
+  watch(list, () => {
+    if (selection.value.length !== selectedList.value.length) selection.value = selectedList.value
+    if (anchor && !visible.value.has(anchor)) anchor = selectedList.value[0]
+  })
 
   return {
     selectedList,

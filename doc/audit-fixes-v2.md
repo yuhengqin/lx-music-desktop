@@ -22,7 +22,8 @@
 | BI | 备份导入范围 | BA、LS | 进行中 | 独立工作树 |
 | DL | 下载文件及续传 | — | 已接入 | [V2-DL] |
 | DR | 下载调度和持久化 | DL | 进行中 | 独立工作树 |
-| DM | 下载选区与封面 | — | 进行中 | 独立工作树 |
+| DM | 下载选区与封面 | — | 已接入 | [V2-DM] |
+| DF | 下载后写标签的完整等待期 | DM、DR | 待办 | 主仓 |
 | PL | 播放意图与心动选种 | — | 进行中 | 独立工作树 |
 | AU | 音频设备与地址缓存 | — | 已接入 | [V2-AU] |
 | CT | 窗口和系统控制 | — | 已接入 | [V2-CT] |
@@ -116,6 +117,8 @@
 
 - R11 选中下载中 A 后切已完成右键删 B，只删 B，保护隐藏项及索引变化。
 - R13 MP3、FLAC 内嵌封面成功或失败不覆盖或删除已有同名图，异步等待时目标被替换不写新文件。
+
+DF 在两个批次接入后，沿 store/download/action 到 worker/download/common 和 musicMeta 核查从成品提交到取回歌词及封面地址之间的等待期，补 R13 的端到端版本保护回归。
 
 ### PL 播放意图与心动选种
 
@@ -232,3 +235,5 @@
 - BI 会话 `01a2b04b-6082-72c3-bcb5-a929996243ce`，工作树 `/Users/laoq/.codex/worktrees/585d/lx-music-desktop`。
 
 - [V2-AU] R23 蓝牙覆盖 USB、R24 暂停后重试出声、R26 清缓存后旧地址回写均已先复现。修复后主仓 media-device-sound-effect、music-url-cache、user-api-lifecycle、heart-mode/audio 共 48 项通过，音频为模拟设备。 工作树 4563969c、243d8863。
+
+- [V2-DM] R11 切页误删或行号变化误删、R13 MP3 和 FLAC 同名封面丢失均已复现。菜单跟随任务，封面只在内存暂存，标签更新核验成品版本。主仓 download-view、download-metadata、heart-mode/cover 共 30 项通过。 工作树 711e9903、3dbb26f4。

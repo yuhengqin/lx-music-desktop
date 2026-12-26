@@ -1,36 +1,7 @@
-const path = require('path')
-const fs = require('fs/promises')
-const download = require('./downloader')
-const extReg = /^(\.(?:jpe?g|png)).*$/
+const writeTags = require('./writeTags')
 
-module.exports = async(filePath, meta, proxy) => {
-  const { updateFile } = await import('music-metadata/node')
-  const patch = {
-    title: meta.title,
-    artist: meta.artist,
-    album: meta.album,
-  }
-  if (meta.lyrics) patch.lyrics = [{ language: 'zho', text: meta.lyrics }]
-
-  let picPath
-  try {
-    if (meta.APIC && /^https?:/.test(meta.APIC)) {
-      const ext = path.extname(meta.APIC.split('?')[0])
-      picPath = filePath.replace(/\.mp3$/, '') + (ext ? ext.replace(extReg, '$1') : '.jpg')
-      let picUrl = meta.APIC
-      if (picUrl.includes('music.126.net')) picUrl += `${picUrl.includes('?') ? '&' : '?'}param=500y500`
-      if (await download(picUrl, picPath, proxy)) {
-        const data = await fs.readFile(picPath)
-        const format = data[0] === 0x89 ? 'image/png' : 'image/jpeg'
-        patch.picture = [{ format, data, type: 'Cover (front)' }]
-      }
-    }
-    await updateFile(filePath, patch, { replaceId3: true })
-  } finally {
-    if (picPath) {
-      await fs.unlink(picPath).catch(err => {
-        if (err.code !== 'ENOENT') console.log(err.message)
-      })
-    }
-  }
+module.exports = (filePath, { title, artist, album, lyrics, APIC }, proxy) => {
+  const patch = { title, artist, album }
+  if (lyrics) patch.lyrics = [{ language: 'zho', text: lyrics }]
+  return writeTags(filePath, patch, APIC, proxy, { replaceId3: true })
 }
