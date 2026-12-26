@@ -6,6 +6,40 @@ const ts = require('typescript')
 const { compileScript, parse } = require('vue/compiler-sfc')
 const vue = require('vue')
 
+function listRoute() {
+  const file = path.resolve(__dirname, '../src/renderer/views/List/index.vue')
+  const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file })
+  const { outputText } = ts.transpileModule(descriptor.script.content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const mocks = {
+    '@common/utils/vueTools': vue,
+    '@renderer/store/list/action': { setActiveDisplayListId: () => () => {} },
+    '@renderer/utils/data': { getListPrevSelectId: async() => 'previous' },
+    '@renderer/store/player/recentPlays': { RECENT_VIEW: 'recent' },
+  }
+  const mod = {}
+  new Function('exports', 'require', outputText)(mod, id => mocks[id] ?? {})
+  return mod.default
+}
+
+test('列表路由不把重复的歌单参数用作缓存键', async() => {
+  let redirect
+  await listRoute().beforeRouteEnter({ path: '/list', query: { id: ['A', 'B'] } }, {}, value => { redirect = value })
+  assert.deepEqual(redirect, { path: '/list', query: { id: 'previous' } })
+})
+
+test('列表路由保留零位置，拒绝负数及多值下标', () => {
+  const route = listRoute()
+  const positions = []
+  const musicList = { handleRestoreScroll: index => positions.push(index) }
+  const view = { musicList, $refs: { musicList } }
+  for (const scrollIndex of ['0', '4', '-1', ['3', '7']]) {
+    route.beforeRouteUpdate.call(view, { query: { id: 'A', scrollIndex } }, { query: { id: 'A' } })
+  }
+  assert.deepEqual(positions, [0, 4, null, null])
+})
+
 test('歌单标签浮层忽略触发按钮内部点击，外部点击关闭', () => {
   const file = path.resolve(__dirname, '../src/renderer/views/songList/List/components/TagList.vue')
   const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file })

@@ -66,12 +66,12 @@
 import { LIST_IDS } from '@common/constants'
 import { openUrl } from '@common/utils/electron'
 import { playNext } from '@renderer/core/player'
-import { getSourceI18nPrefix } from '@renderer/store'
+import { sourceNames } from '@renderer/store'
 import { addTempPlayList } from '@renderer/store/player/action'
 import { playMusicInfo } from '@renderer/store/player/state'
 import { toNewMusicInfo, toOldMusicInfo } from '@renderer/utils'
 import musicSdk from '@renderer/utils/musicSdk'
-import { markRaw } from 'vue'
+import { markRaw, shallowRef } from 'vue'
 
 export default {
   props: {
@@ -80,6 +80,7 @@ export default {
       default: false,
     },
     musicInfo: {
+      /** @type {import('vue').PropType<Partial<LX.Music.MusicInfo>>} */
       type: Object,
       default() {
         return {}
@@ -87,15 +88,21 @@ export default {
     },
   },
   emits: ['update:show', 'toggle'],
+  setup() {
+    /** @type {import('vue').ShallowRef<LX.Music.MusicInfoOnline | null>} */
+    const toggleMusicInfo = shallowRef(null)
+    return { toggleMusicInfo }
+  },
   data() {
     return {
+      /** @type {Array<{ id: LX.OnlineSource, label: string }>} */
       tabs: [],
+      /** @type {Record<string, LX.Music.MusicInfoOnline[]>} */
       lists: {},
       source: '',
       isError: false,
       loading: false,
       searchKey: 0,
-      toggleMusicInfo: null,
     }
   },
   computed: {
@@ -120,15 +127,12 @@ export default {
           name: musicInfo.name,
           singer: musicInfo.singer,
           source: '',
-          albumName: musicInfo.meta.albumName,
-          interval: musicInfo.interval ?? '',
         }).then((lists) => {
           if (this.searchKey != searchKey) return
-          const prefix = getSourceI18nPrefix()
           this.tabs = lists.map(item => {
             return {
               id: item.source,
-              label: window.i18n.t(prefix + item.source),
+              label: sourceNames.value[item.source],
             }
           })
           if (lists.length) this.source = lists[0].source

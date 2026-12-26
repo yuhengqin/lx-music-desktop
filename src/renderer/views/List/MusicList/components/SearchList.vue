@@ -42,8 +42,21 @@
 <script>
 import { debounce } from '@common/utils'
 import { clipboardReadText } from '@common/utils/electron'
-import { toRaw } from '@common/utils/vueTools'
-import VirtualizedList from '@renderer/components/base/VirtualizedList.vue'
+import { shallowRef, toRaw } from '@common/utils/vueTools'
+import BaseVirtualizedList from '@renderer/components/base/VirtualizedList.vue'
+
+/**
+ * @typedef {import('@renderer/components/material/SongTable/types').RowSlot} RowSlot
+ * @typedef {{
+ *   $props: { list: LX.Music.MusicInfo[], keyName: keyof LX.Music.MusicInfo, itemHeight: number },
+ *   $slots: { default(row: RowSlot): import('vue').VNode[] },
+ *   $el: HTMLElement,
+ *   getScrollTop(): number,
+ *   scrollToIndex(index: number, offset?: number): void
+ * }} SearchResultList
+ */
+/** @type {new () => SearchResultList} */
+const VirtualizedList = BaseVirtualizedList
 
 export default {
   components: { VirtualizedList },
@@ -55,6 +68,7 @@ export default {
       default: 'Search for something...',
     },
     list: {
+      /** @type {import('vue').PropType<LX.Music.MusicInfo[]>} */
       type: Array,
       default() {
         return []
@@ -66,6 +80,15 @@ export default {
     },
   },
   emits: ['action'],
+  setup() {
+    /** @type {import('vue').ShallowRef<HTMLDivElement | null>} */
+    const dom_container = shallowRef(null)
+    /** @type {import('vue').ShallowRef<HTMLInputElement | null>} */
+    const dom_input = shallowRef(null)
+    /** @type {import('vue').ShallowRef<SearchResultList | null>} */
+    const dom_list = shallowRef(null)
+    return { dom_container, dom_input, dom_list }
+  },
   data() {
     return {
       text: '',
@@ -73,7 +96,10 @@ export default {
       itemHeight: 46,
       cachedKey: null,
       searchRequestId: 0,
+      /** @type {((requestId: number) => void) | null} */
+      handleDelaySearch: null,
       maxHeight: 0,
+      /** @type {LX.Music.MusicInfo[]} */
       resultList: [],
       isModDown: false,
       isShow: false,
@@ -115,9 +141,9 @@ export default {
       if (!this.visible) return
       this.queueSearch()
       this.$nextTick(() => {
-        if (!this.visible || !this.$refs.dom_input) return
-        this.maxHeight = Math.max(0, this.$refs.dom_container.offsetParent.clientHeight - this.$refs.dom_list.$el.offsetTop - 70)
-        this.$refs.dom_input.focus()
+        if (!this.visible || !this.dom_input) return
+        this.maxHeight = Math.max(0, this.dom_container.offsetParent.clientHeight - this.dom_list.$el.offsetTop - 70)
+        this.dom_input.focus()
       })
     },
     resetSearch() {
@@ -143,7 +169,7 @@ export default {
       this.isModDown = false
     },
     handle_key_mod_f_down() {
-      if (this.visible) this.$refs.dom_input.focus()
+      if (this.visible) this.dom_input.focus()
     },
     handleAnimated() {
       if (this.visible) return
@@ -183,7 +209,7 @@ export default {
     },
     handleScrollList() {
       if (this.selectIndex < 0) return
-      const list = this.$refs.dom_list
+      const list = this.dom_list
       const top = this.selectIndex * this.itemHeight
       const scrollTop = list.getScrollTop()
       if (top < scrollTop) list.scrollToIndex(this.selectIndex)
@@ -196,7 +222,7 @@ export default {
       str = str.trim()
       str = str.replace(/\t|\r\n|\n|\r/g, ' ')
       str = str.replace(/\s+/g, ' ')
-      let dom_input = this.$refs.dom_input
+      const dom_input = this.dom_input
       const text = dom_input.value
       // if (dom_input.selectionStart == dom_input.selectionEnd) {
       const value = text.substring(0, dom_input.selectionStart) + str + text.substring(dom_input.selectionEnd, text.length)
@@ -206,6 +232,7 @@ export default {
       //   clipboardWriteText(text.substring(dom_input.selectionStart, dom_input.selectionEnd))
       // }
     },
+    /** @param {number} requestId */
     async handleSearch(requestId) {
       if (requestId !== this.searchRequestId) return
       const query = { listId: this.listId, version: this.listVersion, text: this.text }
@@ -224,7 +251,7 @@ export default {
         this.cachedKey = key
       }
       this.resultList = response.results.map(({ index }) => list[index])
-      this.$refs.dom_list.scrollToIndex(0)
+      this.dom_list.scrollToIndex(0)
     },
   },
 }

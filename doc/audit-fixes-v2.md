@@ -32,7 +32,7 @@
 | PK | Windows 打包 | — | 已接入 | [V2-PK] |
 | TC | 基础控件与弹窗类型 | PK | 已接入 | [V2-TC] |
 | TH | 通用播放控件类型 | PK | 已接入 | [V2-TH] |
-| TV | 本地列表组件类型 | PK | 进行中 | 独立工作树 |
+| TV | 本地列表组件类型 | PK | 已接入 | [V2-TV] |
 | TG | 布局与桌面歌词类型 | PK | 已接入 | [V2-TG] |
 | TS | Vue 类型检查 | PK、TC、TH、TV、TG，交叠文件等业务批接入 | 进行中 | 主仓 |
 | QA | 集成验证 | 全部 | 待办 | — |
@@ -253,3 +253,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-TX] R48 业务批接入后组件检查还报告五处契约问题，已清零。仅随机排序可缺字段的新测试由失败转为通过，download-view、backup、list-operations、player-list-intent 共 99 项，渲染端严格类型及改动 ESLint 通过。
 
 - [V2-TC] R48 的 60 条控件诊断已清零，补测列表空白、下拉定位和提前卸载弹窗的层级残留。主仓 base-controls、common-playback-controls、search-candidates、setting-hot-key 共 28 项通过。 工作树 4e297137。
+
+- [V2-TV] R48 列表页相关 51 条诊断清零。主仓再复现多值 id 被接受、定位下标类型错误并保留两项回归，vue-view-contracts、list-operations、list-search 共 36 项通过，两个渲染项目的 JS 组件检查无错误。 工作树 2a2254cd。

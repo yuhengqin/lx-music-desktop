@@ -1,13 +1,14 @@
 <template>
-  <div id="my-list" :class="$style.container" @click="handleContainerClick">
-    <MyList ref="myList" :list-id="listId" @show-menu="$refs.specialList ? $refs.specialList.hideMenu() : $refs.musicList?.handleMenuClick()" />
-    <NeteaseLikes v-if="listId === LIKES_VIEW" ref="specialList" @show-menu="$refs.myList.handleMenuClick()" />
-    <RecentPlays v-else-if="listId === RECENT_VIEW" ref="specialList" @show-menu="$refs.myList.handleMenuClick()" />
-    <MusicList v-else ref="musicList" :list-id="listId" @show-menu="$refs.myList.handleMenuClick()" />
+  <div id="my-list" :class="$style.container">
+    <MyList ref="myList" :list-id="listId" @show-menu="specialList ? specialList.hideMenu() : musicList?.handleMenuClick()" />
+    <NeteaseLikes v-if="listId === LIKES_VIEW" ref="specialList" @show-menu="myList.handleMenuClick()" />
+    <RecentPlays v-else-if="listId === RECENT_VIEW" ref="specialList" @show-menu="myList.handleMenuClick()" />
+    <MusicList v-else ref="musicList" :list-id="listId" @show-menu="myList.handleMenuClick()" />
   </div>
 </template>
 
 <script>
+import { shallowRef } from '@common/utils/vueTools'
 import { setActiveDisplayListId } from '@renderer/store/list/action'
 import { getListPrevSelectId } from '@renderer/utils/data'
 import { LIKES_VIEW } from '@renderer/store/heartMode/likes'
@@ -18,6 +19,16 @@ import MusicList from './MusicList/index.vue'
 import NeteaseLikes from './NeteaseLikes.vue'
 import RecentPlays from './RecentPlays.vue'
 
+/** @param {import('vue-router').LocationQuery} query */
+const getListId = ({ id }) => typeof id === 'string' && id ? id : null
+
+/** @param {import('vue-router').LocationQuery} query */
+const getScrollIndex = ({ scrollIndex }) => {
+  if (typeof scrollIndex !== 'string' || !/^\d+$/.test(scrollIndex)) return null
+  const index = Number(scrollIndex)
+  return Number.isSafeInteger(index) ? index : null
+}
+
 export default {
   name: 'List',
   components: {
@@ -27,9 +38,8 @@ export default {
     RecentPlays,
   },
   async beforeRouteEnter(to, from, next) {
-    let id = to.query.id
-    if (!id) {
-      id = await getListPrevSelectId()
+    if (!getListId(to.query)) {
+      const id = await getListPrevSelectId()
       next({
         path: to.path,
         query: { id },
@@ -37,38 +47,45 @@ export default {
     } else next()
   },
   beforeRouteUpdate(to, from) {
-    // console.log(to, from)
     if (to.query.updated) return
-    let id = to.query.id
+    const id = getListId(to.query)
     if (id == null) return
-    // if (!getList(id)) {
-    //   id = defaultList.id
-    // }
     this.listId = id
     this.releaseDisplay = setActiveDisplayListId(id)
-    const scrollIndex = to.query.scrollIndex
-    const isAnimation = from.query.id == to.query.id
-    if (id === RECENT_VIEW && scrollIndex != null) this.$refs.specialList?.locate?.()
-    else this.$refs.musicList?.handleRestoreScroll(scrollIndex, isAnimation)
+    const scrollIndex = getScrollIndex(to.query)
+    const isAnimation = from.query.id === id
+    if (id === RECENT_VIEW && scrollIndex != null) this.specialList?.locate?.()
+    else this.musicList?.handleRestoreScroll(scrollIndex, isAnimation)
 
     return {
       path: '/list',
-      query: { id, updated: true },
+      query: { id, updated: 'true' },
     }
   },
   beforeRouteLeave(to, from) {
-    this.$refs.musicList?.saveListPosition()
+    this.musicList?.saveListPosition()
+  },
+  setup() {
+    /** @type {import('vue').ShallowRef<{ handleMenuClick(): void } | null>} */
+    const myList = shallowRef(null)
+    /** @type {import('vue').ShallowRef<{ hideMenu(): void, locate?(): void } | null>} */
+    const specialList = shallowRef(null)
+    /** @type {import('vue').ShallowRef<InstanceType<typeof MusicList> | null>} */
+    const musicList = shallowRef(null)
+    return { myList, specialList, musicList }
   },
   data() {
     return {
       LIKES_VIEW,
       RECENT_VIEW,
+      /** @type {string | null} */
       listId: null,
+      /** @type {ReturnType<typeof setActiveDisplayListId> | null} */
       releaseDisplay: null,
     }
   },
   created() {
-    this.listId = this.$route.query.id
+    this.listId = getListId(this.$route.query)
     this.releaseDisplay = setActiveDisplayListId(this.listId)
   },
   beforeUnmount() {

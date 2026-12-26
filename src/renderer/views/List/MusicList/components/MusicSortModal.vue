@@ -1,5 +1,5 @@
 <template>
-  <material-modal :show="show" teleport="#view" @close="handleClose" @after-enter="$refs.input.focus()">
+  <material-modal :show="show" teleport="#view" @close="handleClose" @after-enter="input?.focus()">
     <main :class="$style.main">
       <h2>{{ selectedNum > 0 ? $t('music_sort__title_multiple', { num: selectedNum }) : $t('music_sort__title', { name: musicInfo ? musicInfo.name : '' }) }}</h2>
       <base-input
@@ -18,6 +18,8 @@
 </template>
 
 <script>
+import { shallowRef } from '@common/utils/vueTools'
+
 export default {
   props: {
     show: {
@@ -25,6 +27,7 @@ export default {
       default: false,
     },
     musicInfo: {
+      /** @type {import('vue').PropType<Partial<LX.Music.MusicInfo>>} */
       type: Object,
       default() {
         return {}
@@ -36,6 +39,11 @@ export default {
     },
   },
   emits: ['update:show', 'confirm'],
+  setup() {
+    /** @type {import('vue').ShallowRef<{ focus(): void } | null>} */
+    const input = shallowRef(null)
+    return { input }
+  },
   data() {
     return {
       sortNum: '',
@@ -53,14 +61,14 @@ export default {
       this.$emit('update:show', false)
     },
     verify() {
-      let num = /^[1-9]\d*/.exec(this.sortNum)
-      num = num ? parseInt(num[0]) : ''
+      const match = /^[1-9]\d*/.exec(this.sortNum)
+      const num = match ? parseInt(match[0]) : ''
       this.sortNum = num.toString()
       return num
     },
     handleSubmit() {
-      let num = this.verify()
-      if (this.sortNum == '') return
+      const num = this.verify()
+      if (num === '') return
       this.handleClose()
       this.$emit('confirm', num)
     },
