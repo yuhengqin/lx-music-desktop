@@ -18,7 +18,7 @@
 | BA | 备份格式和写盘 | — | 进行中 | 独立工作树 |
 | LS | 歌单操作 | — | 进行中 | 独立工作树 |
 | SN | 快照存储 | — | 已接入 | [V2-SN] |
-| SY | 连续编辑与旧版兼容 | SN | 待办 | — |
+| SY | 连续编辑与旧版兼容 | SN | 进行中 | 独立工作树 |
 | BI | 备份导入范围 | BA、LS | 待办 | — |
 | DL | 下载文件及续传 | — | 已接入 | [V2-DL] |
 | DR | 下载调度和持久化 | DL | 进行中 | 独立工作树 |
@@ -218,3 +218,5 @@
 - DR 会话 `01a2b048-b742-7fa3-b992-02f28fba28a1`，工作树 `/Users/laoq/.codex/worktrees/7221/lx-music-desktop`。
 
 - [V2-SN] R07 重开后 K 读空，R08 基线读取失败仍复活已删歌曲，均已在临时文件和内存数据复现。修复后保留首次同步和恢复重试。主仓重跑 sync-snapshots、dislike-reconnect、source-list-sync-db、p2-list-lru-cache 共 49 项通过。 工作树 84bd77f1、565d68e2。
+
+- SY 会话 `01a2b049-1431-7b03-b4c4-811765b08a30`，工作树 `/Users/laoq/.codex/worktrees/193d/lx-music-desktop`。
