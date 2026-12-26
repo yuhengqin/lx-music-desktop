@@ -3,7 +3,6 @@ import crypto from 'node:crypto'
 import { gzip, gunzip } from 'node:zlib'
 import path from 'node:path'
 import { networkInterfaces } from 'node:os'
-import { log } from '@common/utils'
 
 export const joinPath = (...paths: string[]): string => path.join(...paths)
 
@@ -147,9 +146,7 @@ export const gunzipData = async(buf: Buffer): Promise<string> => {
  */
 export const saveLxConfigFile = async(path: string, data: any) => {
   if (!path.endsWith('.lxmc')) path += '.lxmc'
-  fs.writeFile(path, await gzipData(JSON.stringify(data)), 'binary', err => {
-    console.log(err)
-  })
+  await saveStrToFile(path, await gzipData(JSON.stringify(data)))
 }
 
 /**
@@ -176,17 +173,28 @@ export const readLxConfigFile = async(path: string): Promise<any> => {
   return data
 }
 
-export const saveStrToFile = async(path: string, str: string | Buffer): Promise<void> => {
-  await new Promise<void>((resolve, reject) => {
-    fs.writeFile(path, str, err => {
-      if (err) {
-        log.error(err)
-        reject(err)
+// 单文件由用户在保存对话框中确认替换，分文件导出则不得覆盖任何已有文件。
+export const saveStrToFile = async(file: string, data: string | Buffer, unique = false): Promise<void> => {
+  const { dir, name, ext } = path.parse(file)
+  const tmp = path.join(dir, `.lx-backup-${crypto.randomUUID()}.tmp`)
+  try {
+    await fs.promises.writeFile(tmp, data, { flag: 'wx', mode: 0o600 })
+    if (!unique) {
+      await fs.promises.rename(tmp, file)
+      return
+    }
+    for (let i = 1; ; i++) {
+      const output = i === 1 ? file : path.join(dir, `${name} (${i})${ext}`)
+      try {
+        await fs.promises.copyFile(tmp, output, fs.constants.COPYFILE_EXCL)
         return
+      } catch (error: any) {
+        if (error.code !== 'EEXIST') throw error
       }
-      resolve()
-    })
-  })
+    }
+  } finally {
+    await fs.promises.rm(tmp, { force: true })
+  }
 }
 
 export const b64DecodeUnicode = (str: string): string => {

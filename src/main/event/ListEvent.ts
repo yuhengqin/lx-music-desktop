@@ -43,6 +43,20 @@ export class Event extends EventEmitter {
     this.list_changed()
   }
 
+  async list_backup_import(params: LX.List.BackupImport) {
+    const result = await global.lx.worker.dbService.importListBackup(params)
+    if (result.type === 'all') this.emit('list_data_overwrite', result.data, false)
+    else {
+      const { info, position, list, sourceSyncState } = result
+      if (info) {
+        if (position == null) this.emit('list_update', [info], false)
+        else this.emit('list_create', position, [info], false)
+      }
+      this.emit('list_music_overwrite', result.id, list, false, sourceSyncState)
+    }
+    this.list_changed()
+  }
+
   /**
    * 批量创建列表
    * @param position 列表位置

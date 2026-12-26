@@ -1,8 +1,9 @@
+import { getDB } from '../../db'
 import { LIST_IDS } from '@common/constants'
 import { LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { arrPush, arrUnshift } from '@common/utils/common'
 import { moveListItems } from '@common/utils/listOrder'
-import { accountSourceListEdits, buildUserListInfoFull, hasSourceListSnapshot, isSourceListSyncState, mergeSourceList, mergeSourceListReplicas } from '@common/utils/listSync'
+import { restoreSourceListState, accountSourceListEdits, buildUserListInfoFull, hasSourceListSnapshot, isSourceListSyncState, mergeSourceList, mergeSourceListReplicas } from '@common/utils/listSync'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   deleteUserLists,
@@ -705,4 +706,46 @@ export const checkListExistMusic = (listId: string, musicInfoId: string): boolea
 export const getMusicExistListIds = (musicInfoId: string): string[] => {
   const musicInfos = queryMusicInfoByMusicInfoId(musicInfoId)
   return musicInfos.map(m => m.listId)
+}
+
+/** 只写本次导入的歌单。先在同一事务中保存列表信息、歌曲及来源状态，成功后再更新缓存和通知。 */
+export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
+  if (!lists.length || (part && lists.length !== 1)) throw new Error('Invalid playlist backup')
+  const users = getAllUserList()
+  const existing = new Map(users.map(info => [info.id, info]))
+  let changed = false
+  const writes = lists.map(({ list, sourceSyncState, ...incoming }) => {
+    const { id } = incoming
+    if (id === LIST_IDS.TEMP || id === LIST_IDS.DOWNLOAD) throw new Error('Invalid playlist ID')
+    const builtin = id === LIST_IDS.DEFAULT || id === LIST_IDS.LOVE
+    let info = existing.get(id)
+    let position: number | undefined
+    if (!builtin) {
+      if (part && part.expectedName !== (info?.name ?? null)) throw new Error(LIST_SYNC_CHANGED)
+      if (!info) {
+        info = incoming
+        position = part && part.position >= 0 ? Math.min(users.length, part.position) : users.length
+        if (part) info.locationUpdateTime = part.position >= 0 ? Date.now() : null
+        users.splice(position, 0, info)
+        changed = true
+      } else if (part) {
+        info.source = incoming.source
+        info.sourceListId = incoming.sourceListId
+        changed = true
+      }
+    }
+    const state = restoreSourceListState(info?.source, info?.sourceListId, list.map(item => item.id), sourceSyncState, randomUUID())
+    return { id, info, position, list, sourceSyncState: state }
+  })
+  const rows = users.map((info, position) => ({ ...info, position }))
+  getDB().transaction(() => {
+    if (changed) insertUserLists(rows, true)
+    for (const { id, list, sourceSyncState } of writes) overwriteMusicInfo(id, toDBMusicInfo(list, id), sourceSyncState)
+  })()
+  if (changed) {
+    userLists = rows
+    rawPoss = new Map(rows.map(row => [row.id, row.position]))
+  }
+  for (const { id, list } of writes) setDBMusicList(id, list)
+  return part ? { type: 'part' as const, ...writes[0] } : { type: 'all' as const, data: getListDataForSync(true) }
 }

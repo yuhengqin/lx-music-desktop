@@ -288,51 +288,30 @@ export const createLocalMusicInfos = async(filePaths: string[], options?: { conc
   return results.filter((item): item is LX.Music.MusicInfoLocal => item != null)
 }
 
-/**
- * 导出列表到txt文件
- * @param savePath 保存路径
- * @param lists 列表数据
- * @param isMerge 是否合并
- */
-export const exportPlayListToText = async(savePath: string, lists: Array<LX.List.MyDefaultListInfoFull | LX.List.MyLoveListInfoFull | LX.List.UserListInfoFull>, isMerge: boolean) => {
-  const iconv = (await import('iconv-lite')).default
+type ExportList = LX.ConfigFile.MyListInfoPart['data']
 
+const csvField = (value: string) => /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value
+
+const exportLists = async(savePath: string, lists: ExportList[], isMerge: boolean, format: 'csv' | 'txt', header = '') => {
+  const csv = format === 'csv'
+  const row = (music: LX.Music.MusicInfo) => {
+    const values = [music.name, music.singer, music.meta.albumName ?? '']
+    return csv ? values.map(csvField).join(',') : values.join('  ')
+  }
+  const content = (list: ExportList) => list.list.map(row).join('\n')
+  const prefix = '\uFEFF' + header
   if (isMerge) {
-    await saveStrToFile(savePath,
-      iconv.encode(lists.map(l => l.list.map(m => `${m.name}  ${m.singer}  ${m.meta.albumName ?? ''}`).join('\n')).join('\n\n'), 'utf8', { addBOM: true }))
-  } else {
-    for await (const list of lists) {
-      await saveStrToFile(joinPath(savePath, `lx_list_${filterFileName(list.name)}.txt`),
-        iconv.encode(list.list.map(m => `${m.name}  ${m.singer}  ${m.meta.albumName ?? ''}`).join('\n'), 'utf8', { addBOM: true }))
-    }
+    await saveStrToFile(savePath, prefix + lists.filter(l => l.list.length).map(content).join(csv ? '\n' : '\n\n'))
+    return
+  }
+  for (const list of lists) {
+    const path = joinPath(savePath, `lx_list_${filterFileName(list.name)}.${format}`)
+    await saveStrToFile(path, prefix + content(list), true)
   }
 }
 
-/**
- * 导出列表到csv文件
- * @param savePath 保存路径
- * @param lists 列表数据
- * @param isMerge 是否合并
- * @param header 表头名称
- */
-export const exportPlayListToCSV = async(savePath: string,
-  lists: Array<LX.List.MyDefaultListInfoFull | LX.List.MyLoveListInfoFull | LX.List.UserListInfoFull>,
-  isMerge: boolean,
-  header: string) => {
-  const iconv = (await import('iconv-lite')).default
+export const exportPlayListToText = async(savePath: string, lists: ExportList[], isMerge: boolean) =>
+  exportLists(savePath, lists, isMerge, 'txt')
 
-  const filterStr = (str: string) => {
-    if (!str) return ''
-    str = str.replace(/"/g, '""')
-    if (str.includes(',')) str = `"${str}"`
-    return str
-  }
-
-  if (isMerge) {
-    await saveStrToFile(savePath, iconv.encode(header + lists.map(l => l.list.map(m => `${filterStr(m.name)},${filterStr(m.singer)},${filterStr(m.meta.albumName ?? '')}`).join('\n')).join('\n'), 'utf8', { addBOM: true }))
-  } else {
-    for await (const list of lists) {
-      await saveStrToFile(joinPath(savePath, `lx_list_${filterFileName(list.name)}.csv`), iconv.encode(header + list.list.map(m => `${filterStr(m.name)},${filterStr(m.singer)},${filterStr(m.meta.albumName ?? '')}`).join('\n'), 'utf8', { addBOM: true }))
-    }
-  }
-}
+export const exportPlayListToCSV = async(savePath: string, lists: ExportList[], isMerge: boolean, header: string) =>
+  exportLists(savePath, lists, isMerge, 'csv', header)

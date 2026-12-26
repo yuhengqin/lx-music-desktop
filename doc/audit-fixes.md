@@ -18,7 +18,7 @@
 | LS | 无 | 已验收 | 歌单操作。04 SQLite 移动前校验目标仍存在，支持内置表。05 换源删加排序同一事务，注入失败原曲保留。14 慢排序后删除不能复活缓存项。15 调整位置、换源弹窗遇同步删除或跳转不得写其他歌单。16 右键 B 后删除 A 不误操作 C。35 本地导入 201 首和万首保持选择顺序且避免每 200 首重写整表。入口 dbService/modules/list、ListEvent、renderer/store/list 和 views/List。 |
 | SY | LS | 进行中 | 歌单同步 07 移动时间戳跨端一致，共同快照不可停滞，在线加 X、离线删 X、重连不复活。34 默认缓存下 11 个用户歌单重复快照不全表重读，保留并发校验。验证新旧端兼容、双实例回环。 |
 | DS | 无 | 已验收 | 同步服务 06 不喜欢规则重连覆盖前并发增删须保留，两端一致。08 模块写盘或同步失败不得报告整体成功，支持取消及恢复。入口 main/modules/sync 的 dislike 和 server/server/sync、DB 对应模块。 |
-| BK | 无 | 进行中 | 备份 09 导出必须等到写盘成功，失败可见、保留原文件。10 无效备份或坏条目不可部分覆盖，旧格式仍可读，分文件导出避免同名覆盖及 CSV 错行。入口 SettingBackup、useShare、common/utils/nodejs、renderer/worker/main/list。 |
+| BK | 无 | 已验收 | 备份 09 导出必须等到写盘成功，失败可见、保留原文件。10 无效备份或坏条目不可部分覆盖，旧格式仍可读，分文件导出避免同名覆盖及 CSV 错行。入口 SettingBackup、useShare、common/utils/nodejs、renderer/worker/main/list。 |
 | PL | 无 | 已验收 | 普通播放 11 延迟临时列表写入回复超过 100ms，指定曲不被自动下一首抢走。12 暂停 B 删 A 后重启仍为 B，兼容旧进度。13 取源中切换自定义源恢复或明确失败。21 临时歌单随机模式不继承另一列表历史。38 冷启播放歌单未加载完时暂停协议有效。入口 core/player、useApp/usePlayer、useDataInit、useDeeplink 和 store/player。 |
 | HM | PL | 已验收 | 心动模式 18 迟到歌单不退出新会话。19 历史 A B C，快速两次上一首到 A，保留新候选失败回退。20 登录过期停补，扫码过程中不取消轮询。入口 heartMode、heartQueue 及账户。 |
 | AU | 无 | 已验收 | 音频与缓存 17 蓝牙迟到后纠正 USB 失败需暂停提示，保留用户目标。23 无 AudioContext.setSinkId 环境恢复自选输出与音效组合，启动继续且不误外放。36 URL 写入序号随会话或缓存释放且旧写不能覆盖新写。入口 plugins/player、useMediaDevice、音效、dbService/modules/music_url。 |
@@ -38,7 +38,7 @@
 
 ### 并行接续
 
-以下为同一起点的独立本地会话，工作树目录在 `~/.codex/worktrees/<目录>/lx-music-desktop`。主仓处理 DS、BK、交叉复核及 QA。每个会话按表内依赖独立验证、提交，总表在主仓接入时更新。
+以下为独立本地会话，前七个起点为 2cc40f3e，CT 从 a56c5da2、DX 从 25829d43、PX 从 b7bf23d4 接续，工作树目录在 `~/.codex/worktrees/<目录>/lx-music-desktop`。主仓处理 DS、BK、交叉复核与集成验收。每个会话按表内依赖独立验证、提交，总表在主仓接入时更新。
 
 | 分工 | 目录 | 会话 |
 |---|---|---|
@@ -50,29 +50,33 @@
 | CI | 6800 | 01a2af99-ae2d-7393-a014-0026807d0f8a |
 | LC | f4e1 | 01a2af99-ada5-7db3-a606-94c92f4cf2e5 |
 | CT | 91ea | 01a2afa4-33e4-7fa0-ac7d-ef63b706ba72 |
+| DX | eba4 | 01a2afa7-c330-7f33-b466-798f9863f7a2 |
+| PX | 10da | 01a2afab-0464-7462-9d08-df809377e39e |
 
 ### 批次验证记录
 
 - [DS] 06、08 已落库条件校验、可重试冲突响应、三端广播和同步失败传播。两类快照索引串行原子替换，失败不推进共同基线。dislike-reconnect 和 source-list 两组测试合计 40 项、主进程 tsc、改动 ESLint、隔离构建与 source-list-device-sync.electron.cjs 17 个场景通过。旧端不支持条件写入时仅在调用前复核版本，无法消除旧端接收至落库间的并发窗口。
 
-- [SE] 24、25、C 已修复缺失列表、网关重试和菜单红心跟随。独立会话通过 108 项及隔离构建、搜索 Electron 用例、渲染端 tsc 和 ESLint。 主仓串行复测 tests/search-request-cache.test.cjs tests/search-staged-display.test.cjs 共 39 项通过。
+- [SE] 24、25、C 已修复缺失列表、网关重试和菜单红心跟随。独立会话通过 108 项及隔离构建、搜索 Electron 用例、渲染端 tsc 和 ESLint。主仓串行复测 tests/search-request-cache.test.cjs tests/search-staged-display.test.cjs 共 39 项通过。
 
-- [LS] 04、05、14–16、35 已修复移动、原子换源、迟到排序、菜单/弹窗和本地导入。独立会话 88 项、类型、ESLint、隔离构建及 Electron 歌单交互通过。 主仓串行复测 tests/list-operations.test.cjs tests/p2-list-lru-cache.test.cjs tests/heart-mode/list-playback.test.cjs tests/source-list-sync-db.test.cjs 共 55 项通过。
+- [LS] 04、05、14–16、35 已修复移动、原子换源、迟到排序、菜单/弹窗和本地导入。独立会话 88 项、类型、ESLint、隔离构建及 Electron 歌单交互通过。主仓串行复测 tests/list-operations.test.cjs tests/p2-list-lru-cache.test.cjs tests/heart-mode/list-playback.test.cjs tests/source-list-sync-db.test.cjs 共 55 项通过。
 
-- [PL] 11–13、21、38 已修复点播交接、续播 ID、取源取消、随机历史和启动暂停。独立会话通过 234 项、渲染端 tsc 和改动 ESLint。 主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/list-playback.test.cjs tests/heart-mode/playback.test.cjs 共 130 项通过。
+- [PL] 11–13、21、38 已修复点播交接、续播 ID、取源取消、随机历史和启动暂停。独立会话通过 234 项、渲染端 tsc 和改动 ESLint。主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/list-playback.test.cjs tests/heart-mode/playback.test.cjs 共 130 项通过。
 
-- [AU] 17、23、36 已修复输出纠正、旧环境音效及 URL 缓存序号释放。独立会话 175 项、类型和改动 ESLint 通过。仅用模拟设备与临时 SQLite。 主仓串行复测 tests/media-device-sound-effect.test.cjs tests/music-url-cache.test.cjs tests/user-api-lifecycle.test.cjs tests/heart-mode/audio.test.cjs 共 39 项通过。
+- [AU] 17、23、36 已修复输出纠正、旧环境音效及 URL 缓存序号释放。独立会话 175 项、类型和改动 ESLint 通过。仅用模拟设备与临时 SQLite。主仓串行复测 tests/media-device-sound-effect.test.cjs tests/music-url-cache.test.cjs tests/user-api-lifecycle.test.cjs tests/heart-mode/audio.test.cjs 共 39 项通过。
 
-- [LC] 22、40、F 已修复冷启激活、进度交接和退出握手。独立会话通过 28 项、类型、ESLint、隔离构建及心动 Electron 17 阶段，额外注入拒绝、销毁和超时。 主仓串行复测 tests/app-lifecycle.test.cjs tests/heart-mode/quit-flush.test.cjs tests/play-progress-persistence.test.cjs 共 28 项通过。
+- [LC] 22、40、F 已修复冷启激活、进度交接和退出握手。独立会话通过 28 项、类型、ESLint、隔离构建及心动 Electron 17 阶段，额外注入拒绝、销毁和超时。主仓串行复测 tests/app-lifecycle.test.cjs tests/heart-mode/quit-flush.test.cjs tests/play-progress-persistence.test.cjs 共 28 项通过。
 
 - [CI] 39、G 已纳入两个渲染端 Vue 脚本及模板、按目标平台选择 SQLite 并复原构建依赖。主仓实际检出并修复 4 文件 8 条类型错误，同步修正用户歌单选中标记。使用 6800 的隔离 vue-tsc 执行 npm run typecheck、5 项构建测试、57 项搜索及歌单测试与改动 ESLint 通过。独立会话已查 7 组二进制和 macOS ARM64 目录包。等并行会话退出后在主仓 npm install --ignore-scripts --offline --no-save 并重跑全量。
 
-- [DL] 01–03 已隔离临时文件、校验续传与调度，独立会话类型和 ESLint 通过。追加文件替换场景由 DX 复核。 主仓串行复测 tests/download-*.test.cjs 共 16 项通过。
+- [DL] 01–03 已隔离临时文件、校验续传与调度，独立会话类型和 ESLint 通过。追加文件替换场景由 DX 复核。主仓串行复测 tests/download-*.test.cjs 共 16 项通过。
 
-- [DR] 29 兼容历史下载 JSON，保存续传路径、来源和顺序，按字节恢复进度。独立会话类型和 ESLint 通过。 主仓串行复测 tests/download-*.test.cjs tests/db-v5-migration.test.cjs 共 33 项通过。
+- [DR] 29 兼容历史下载 JSON，保存续传路径、来源和顺序，按字节恢复进度。独立会话类型和 ESLint 通过。主仓串行复测 tests/download-*.test.cjs tests/db-v5-migration.test.cjs 共 33 项通过。
 
-- [HM] 18–20 和心动恢复时的暂停、后到点播已保护。独立会话通过 337 项及隔离构建和心动 Electron 17 阶段，另查 PX。 主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/playback.test.cjs 共 120 项通过。
+- [HM] 18–20 和心动恢复时的暂停、后到点播已保护。独立会话通过 337 项及隔离构建和心动 Electron 17 阶段，另查 PX。主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/playback.test.cjs 共 120 项通过。
 
-- [ON] 26–28、A、B 已修正评论游标和榜单过期写回，刷新 QQ 期次、核对整份快照、修正酷狗分页及元数据复用。独立会话 149 项、渲染端类型与 ESLint、隔离构建及模拟评论 Electron 通过。 主仓串行复测 tests/online-comments.test.cjs tests/online-content.test.cjs tests/search-request-cache.test.cjs 共 38 项通过。
+- [ON] 26–28、A、B 已修正评论游标和榜单过期写回，刷新 QQ 期次、核对整份快照、修正酷狗分页及元数据复用。独立会话 149 项、渲染端类型与 ESLint、隔离构建及模拟评论 Electron 通过。主仓串行复测 tests/online-comments.test.cjs tests/online-content.test.cjs tests/search-request-cache.test.cjs 共 38 项通过。
 
-- [LY] 30–32、37、D 已修复锁定和全屏、轮询生命周期、简繁偏移及本地文件缓存。独立会话 43 项、类型与 ESLint、隔离构建及歌词 Electron 通过。全屏由模拟事件验证。 主仓串行复测 tests/lyric*.test.cjs tests/p2-resources-import.test.cjs tests/music-url-cache.test.cjs tests/heart-mode/audio.test.cjs 共 43 项通过。
+- [LY] 30–32、37、D 已修复锁定和全屏、轮询生命周期、简繁偏移及本地文件缓存。独立会话 43 项、类型与 ESLint、隔离构建及歌词 Electron 通过。全屏由模拟事件验证。主仓串行复测 tests/lyric*.test.cjs tests/p2-resources-import.test.cjs tests/music-url-cache.test.cjs tests/heart-mode/audio.test.cjs 共 43 项通过。
+
+- [BK] 09、10 写盘完成后再返回；损坏备份在写入前整体拒绝，歌单与来源状态在单个事务内恢复，分文件不覆盖、CSV 正确引号。兼容原默认列表拼写、旧版百度来源、数字 ID、未知时长和无标题本地文件。通过类型、改动 ESLint、backup 等 59 项和隔离构建，额外通过 Electron 设置页导出、回读、拒绝损坏输入与保存失败提示。歌单 SQLite 和设置文件是不同存储，设置写盘失败时保留已导入歌单并单独说明。

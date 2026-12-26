@@ -35,6 +35,8 @@ const modules = {
     player_stop: 'player_stop',
     player_error: 'player_error',
 
+    list_backup_get: 'list_backup_get',
+    list_backup_import: 'list_backup_import',
     list_data_overwire: 'list_data_overwire',
     list_get: 'list_get',
     list_add: 'list_add',

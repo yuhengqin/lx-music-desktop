@@ -79,6 +79,11 @@ declare namespace LX {
     }
 
 
+    interface BackupImport {
+      lists: UserListInfoFull[]
+      part?: { position: number, expectedName: string | null }
+    }
+
     type ListActionDataOverwrite = MakeOptional<LX.List.ListDataFull, 'tempList'>
     interface ListActionAdd {
       position: number

@@ -6,6 +6,12 @@ export default () => {
   mainHandle<LX.List.UserListInfo[]>(PLAYER_EVENT_NAME.list_get, async() => {
     return global.lx.worker.dbService.getAllUserList()
   })
+  mainHandle<LX.Sync.List.ListData>(PLAYER_EVENT_NAME.list_backup_get, async() => {
+    return global.lx.worker.dbService.getListDataForSync(true)
+  })
+  mainHandle<LX.List.BackupImport>(PLAYER_EVENT_NAME.list_backup_import, async({ params }) => {
+    await global.lx.event_list.list_backup_import(params)
+  })
   mainHandle<LX.List.ListActionDataOverwrite>(PLAYER_EVENT_NAME.list_data_overwire, async({ params: listData }) => {
     await global.lx.event_list.list_data_overwrite(listData, false)
   })
