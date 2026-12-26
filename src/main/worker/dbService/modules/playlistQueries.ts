@@ -268,10 +268,10 @@ const findMatches = async(order: PlaylistOrder, text: string) => {
   await inBatches(order, (offset, size) => {
     // 超预算时只重新读取未缓存的尾部，不让长文本把整张歌单挤出缓存。
     const block = index.blocks[offset / blockSize] ?? readSearchBlock(order, offset, size)
-    for (let i = offset; i < offset + size; i++) search.add(block.at(i))
+    block.search(offset, search)
   })
   assertCurrent(order)
-  const matches = search.results().map(({ id, index }) => ({ id, index }))
+  const matches = search.results()
   const bytes = index.bytes + text.length * 2 + matches.length * 32
   if (bytes <= INDEX_BUDGET) {
     index.last = { text, matches }

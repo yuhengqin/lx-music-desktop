@@ -38,36 +38,37 @@ export interface CachedSearchItem extends SearchListMusicMatch {
   combinedLower: string
 }
 
-const isSubsequence = (needleLower: string, haystackLower: string): boolean => {
+export const isSubsequence = (needleLower: string, haystackLower: string, start = 0, end = haystackLower.length): boolean => {
   let matched = 0
-  for (let i = 0; i < haystackLower.length && matched < needleLower.length; i++) {
-    if (haystackLower[i] === needleLower[matched]) matched++
+  for (let i = start; i < end && matched < needleLower.length; i++) {
+    if (haystackLower.charCodeAt(i) === needleLower.charCodeAt(matched)) matched++
   }
   return matched === needleLower.length
 }
 
 export const createPlaylistSearch = (text: string) => {
   const textLower = text.toLowerCase()
-  const names: CachedSearchItem[] = []
-  const singers: CachedSearchItem[] = []
-  const albums: CachedSearchItem[] = []
-  const fuzzy: Array<{ item: CachedSearchItem, score: number }> = []
+  // 结果只传递 ID 和原位置，常见短词命中整单时也不把字段切片留到排序完成。
+  const names: SearchListMusicMatch[] = []
+  const singers: SearchListMusicMatch[] = []
+  const albums: SearchListMusicMatch[] = []
+  const fuzzy: Array<{ item: SearchListMusicMatch, score: number }> = []
   const add = (item: CachedSearchItem) => {
-    const { fieldsLower, nameEnd, singerEnd } = item
+    const { id, index, fieldsLower, nameEnd, singerEnd } = item
     let match = fieldsLower.indexOf(textLower)
-    if (match >= 0 && match + textLower.length <= nameEnd) return names.push(item)
+    if (match >= 0 && match + textLower.length <= nameEnd) return names.push({ id, index })
     if (match >= 0 && match < nameEnd) match = fieldsLower.indexOf(textLower, nameEnd)
-    if (match >= 0 && match + textLower.length <= singerEnd) return singers.push(item)
-    if (match >= 0 && (match >= singerEnd || fieldsLower.includes(textLower, singerEnd))) return albums.push(item)
+    if (match >= 0 && match + textLower.length <= singerEnd) return singers.push({ id, index })
+    if (match >= 0 && (match >= singerEnd || fieldsLower.includes(textLower, singerEnd))) return albums.push({ id, index })
     if (isSubsequence(textLower, item.combinedLower)) {
-      fuzzy.push({ item, score: similar(text, item.combined) })
+      fuzzy.push({ item: { id, index }, score: similar(text, item.combined) })
     }
   }
   const results = () => {
     fuzzy.sort((a, b) => b.score - a.score)
     return names.concat(singers, albums, fuzzy.map(match => match.item))
   }
-  return { add, results }
+  return { textLower, add, results }
 }
 
 export const searchItems = (items: CachedSearchItem[], text: string) => {

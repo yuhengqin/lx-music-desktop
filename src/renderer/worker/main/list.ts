@@ -167,7 +167,7 @@ export const searchListMusicCached = ({ listId, version, text, items }: {
   searchCache.delete(listId)
   searchCache.set(listId, entry)
   if (searchCache.size > LIST_SEARCH_CACHE_LIMIT) searchCache.delete(searchCache.keys().next().value!)
-  return { hit: true, results: searchItems(entry.items, text).map(({ id, index }) => ({ id, index })) }
+  return { hit: true, results: searchItems(entry.items, text) }
 }
 
 /**

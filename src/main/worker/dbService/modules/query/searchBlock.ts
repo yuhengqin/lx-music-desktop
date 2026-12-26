@@ -1,4 +1,4 @@
-import { indexSearchItem, type CachedSearchItem, type SearchListMusicField } from '@common/utils/playlistSearch'
+import { indexSearchItem, isSubsequence, type createPlaylistSearch, type CachedSearchItem, type SearchListMusicField } from '@common/utils/playlistSearch'
 
 // 按 512 首拼接原文和小写文本，用偏移量恢复边界，避免每首长期保留多份字符串和对象。
 // 原文供模糊匹配评分使用，大小写转换后的长度可能不同。
@@ -40,6 +40,17 @@ export class SearchBlock {
     const folded = lower.join('')
     this.lower = folded === this.original ? this.original : folded
     this.bytes = bytes + 2 * (rawEnd + (this.lower === this.original ? 0 : lowerEnd))
+  }
+
+  search(offset: number, query: ReturnType<typeof createPlaylistSearch>) {
+    // 连续匹配和模糊匹配都要求是当前行的子序列。先在块内筛选，未命中行无需创建对象或切片。
+    // 当逐字段小写与整行不同时，直接交给原始字段匹配逻辑。
+    let start = 0
+    for (let i = 0; i < this.ids.length; i++) {
+      const end = this.ends[i * 4 + 3]
+      if (this.exceptions.has(i) || isSubsequence(query.textLower, this.lower, start, end)) query.add(this.at(offset + i))
+      start = end
+    }
   }
 
   at(index: number): CachedSearchItem {
