@@ -1,6 +1,7 @@
-import { nextTick, onBeforeUnmount, ref } from '@common/utils/vueTools'
+import { nextTick, onBeforeUnmount, ref, watch } from '@common/utils/vueTools'
 import { createSearchReturn } from '@renderer/utils/compositions/useSearchReturn'
 import {
+  clearListDetail,
   getAndSetListDetail,
   getBoardsList,
   getListDetail,
@@ -18,10 +19,11 @@ export interface LeaderboardFeedback {
   retry: boolean
 }
 
-export default () => {
+export default (props: { source: LX.OnlineSource, boardId?: string, page: number }) => {
   const listRef = ref<any>(null)
   let pendingScroll = useSearchReturn(() => listRef.value?.getRowPosition() ?? 0)
   let loadId = 0
+  let refreshRequest: AbortController | undefined
   const loading = ref(false)
   const refreshing = ref(false)
   const feedback = ref<LeaderboardFeedback | null>(null)
@@ -32,6 +34,8 @@ export default () => {
 
   const getList = async(id: string, page: number) => {
     const current = ++loadId
+    refreshRequest?.abort()
+    refreshRequest = undefined
     const restore = pendingScroll
     pendingScroll = undefined
     feedback.value = null
@@ -51,6 +55,8 @@ export default () => {
   const refresh = async(source: LX.OnlineSource, boardId: string, page: number) => {
     if (!source || !boardId || loading.value || refreshing.value) return
     const current = ++loadId
+    const controller = new AbortController()
+    refreshRequest = controller
     refreshing.value = true
     feedback.value = null
     const top = listRef.value?.getRowPosition() ?? 0
@@ -65,7 +71,7 @@ export default () => {
         feedback.value = { textKey: 'refresh__board_invalid', kind: 'info', retry: false }
         return
       }
-      const result = await getListDetail(boardId, page, true, () => current === loadId)
+      const result = await getListDetail(boardId, page, true, () => current === loadId, controller.signal)
       if (current !== loadId) return
       if (!result || !Array.isArray(result.list)) throw new Error('榜单歌曲数据无效')
       setBoard(boardList, source)
@@ -78,15 +84,33 @@ export default () => {
       console.log(error)
       feedback.value = { textKey: 'refresh__failed', kind: 'failed', retry: true }
     } finally {
-      if (current === loadId) refreshing.value = false
+      if (current === loadId) {
+        refreshing.value = false
+        refreshRequest = undefined
+      }
     }
   }
 
-  onBeforeUnmount(() => {
+  const invalidate = () => {
     loadId++
+    refreshRequest?.abort()
+    refreshRequest = undefined
     loading.value = false
     refreshing.value = false
-  })
+    feedback.value = null
+  }
+
+  watch([() => props.source, () => props.boardId, () => props.page], ([source, boardId, page]) => {
+    // 换平台后，目录可能还未返回，甚至加载失败。不能等新榜选中后才作废旧请求。
+    if (!source || !boardId?.startsWith(source + '__')) {
+      invalidate()
+      clearListDetail()
+      return
+    }
+    getList(boardId, page).catch(error => { console.warn('排行榜加载失败', error) })
+  }, { immediate: true })
+
+  onBeforeUnmount(invalidate)
 
   return {
     listRef,
@@ -94,7 +118,6 @@ export default () => {
     loading,
     refreshing,
     feedback,
-    getList,
     refresh,
     handlePlayList,
   }

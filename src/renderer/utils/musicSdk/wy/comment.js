@@ -1,4 +1,5 @@
 import { httpFetch } from '../../request'
+import { requestMsg } from '../../message'
 import { weapi } from './utils/crypto'
 import { dateFormat2 } from '../../index'
 
@@ -70,61 +71,28 @@ const applyEmoji = text => {
   return text
 }
 
-let cursorTools = {
-  cache: {},
-  getCursor(id, page, limit) {
-    let cacheData = this.cache[id]
-    if (!cacheData) cacheData = this.cache[id] = {}
-    let orderType
-    let cursor
-    let offset
-    if (page == 1) {
-      cacheData.page = 1
-      cursor = cacheData.cursor = cacheData.prevCursor = Date.now()
-      orderType = 1
-      offset = 0
-    } else if (cacheData.page) {
-      cursor = cacheData.cursor
-      if (page > cacheData.page) {
-        orderType = 1
-        offset = (page - cacheData.page - 1) * limit
-      } else if (page < cacheData.page) {
-        orderType = 0
-        offset = (cacheData.page - page - 1) * limit
-      } else {
-        cursor = cacheData.cursor = cacheData.prevCursor
-        offset = cacheData.offset
-        orderType = cacheData.orderType
-      }
-    }
-    return {
-      orderType,
-      cursor,
-      offset,
-    }
-  },
-  setCursor(id, cursor, orderType, offset, page) {
-    let cacheData = this.cache[id]
-    if (!cacheData) cacheData = this.cache[id] = {}
-    cacheData.prevCursor = cacheData.cursor
-    cacheData.cursor = cursor
-    cacheData.orderType = orderType
-    cacheData.offset = offset
-    cacheData.page = page
-  },
+// 从最后成功的页计算请求，同一页重试沿用原来的查询参数。
+const getCursor = (position, songmid, page, limit) => {
+  if (page === 1 || position?.songmid !== songmid || position.limit !== limit) {
+    return { cursor: Date.now(), orderType: 1, offset: (page - 1) * limit }
+  }
+  if (page === position.page) return position.query
+  return {
+    cursor: position.cursor,
+    orderType: page > position.page ? 1 : 0,
+    offset: (Math.abs(page - position.page) - 1) * limit,
+  }
 }
 
 export default {
-  _requestObj: null,
-  _requestObj2: null,
-  async getComment({ songmid }, page = 1, limit = 20) {
-    if (this._requestObj) this._requestObj.cancelHttp()
-
+  async getComment({ songmid }, page = 1, limit = 20, { signal, pagination = this } = {}) {
     const id = 'R_SO_4_' + songmid
 
-    const cursorInfo = cursorTools.getCursor(songmid, page, limit)
+    const request = pagination.request = Symbol('comment')
+    const cursorInfo = getCursor(pagination.position, songmid, page, limit)
 
     const _requestObj = httpFetch('https://music.163.com/weapi/comment/resource/comments/get', {
+      signal,
       method: 'post',
       headers: {
         'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
@@ -144,16 +112,17 @@ export default {
     const { body, statusCode } = await _requestObj.promise
     // console.log(body)
     if (statusCode != 200 || body.code !== 200) throw new Error('获取评论失败')
-    cursorTools.setCursor(songmid, body.data.cursor, cursorInfo.orderType, cursorInfo.offset, page)
-    return { source: 'wy', comments: this.filterComment(body.data.comments), total: body.data.totalCount, page, limit, maxPage: Math.ceil(body.data.totalCount / limit) || 1 }
+    if (signal?.aborted || pagination.request !== request) throw new Error(requestMsg.cancelRequest)
+    const comments = this.filterComment(body.data.comments)
+    pagination.position = { songmid, limit, page, cursor: body.data.cursor, query: cursorInfo }
+    return { source: 'wy', comments, total: body.data.totalCount, page, limit, maxPage: Math.ceil(body.data.totalCount / limit) || 1 }
   },
-  async getHotComment({ songmid }, page = 1, limit = 100) {
-    if (this._requestObj2) this._requestObj2.cancelHttp()
-
+  async getHotComment({ songmid }, page = 1, limit = 100, { signal } = {}) {
     const id = 'R_SO_4_' + songmid
     page = page - 1
 
     const _requestObj2 = httpFetch(`https://music.163.com/weapi/v1/resource/hotcomments/${id}`, {
+      signal,
       method: 'post',
       headers: {
         'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',

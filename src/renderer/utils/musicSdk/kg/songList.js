@@ -39,7 +39,6 @@ export default {
       id: '8',
     },
   ],
-  cache: new Map(),
   regExps: {
     listData: /global\.data = (\[.+\]);/,
     listInfo: /global = {[\s\S]+?name: "(.+)"[\s\S]+?pic: "(.+)"[\s\S]+?};/,
@@ -429,14 +428,16 @@ export default {
 
   async getUserListDetailByLink({ info }, link) {
     let listInfo = info['0']
-    let total = listInfo.count
-    let tasks = []
-    let page = 0
-    while (total) {
-      const limit = total > 90 ? 90 : total
-      total -= limit
-      page += 1
-      tasks.push(this.createHttp(link.replace(/pagesize=\d+/, 'pagesize=' + limit).replace(/page=\d+/, 'page=' + page), {
+    const total = typeof listInfo.count === 'string' && /^\d+$/.test(listInfo.count) ? Number(listInfo.count) : listInfo.count
+    if (!Number.isSafeInteger(total) || total < 0) throw new Error('酷狗歌单数量无效')
+    const tasks = []
+    // 服务端用 (page - 1) * pagesize 定位，尾页也必须沿用相同页宽。
+    const limit = 90
+    const url = new URL(link)
+    url.searchParams.set('pagesize', String(limit))
+    for (let page = 1; page <= Math.ceil(total / limit); page++) {
+      url.searchParams.set('page', String(page))
+      tasks.push(this.createHttp(url.href, {
         headers: {
           'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B143 Safari/601.1',
           Referer: link,
@@ -448,9 +449,9 @@ export default {
     // console.log(result)
     return {
       list: result,
-      page,
+      page: 1,
       limit: this.listDetailLimit,
-      total: listInfo.count,
+      total,
       source: 'kg',
       info: {
         name: listInfo.name,
@@ -552,34 +553,30 @@ export default {
   },
 
   async getListInfoByChain(chain) {
-    if (this.cache.has(chain)) return this.cache.get(chain)
+    if (this.chainInfo?.chain === chain) return this.chainInfo.data
     const { body } = await httpFetch(`https://m.kugou.com/share/?chain=${chain}&id=${chain}`, {
       signal: this.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1',
       },
     }).promise
-    let result = body.match(/var\sphpParam\s=\s({.+?});/)
-    if (result) result = JSON.parse(result[1])
-    this.cache.set(chain, result)
-    return result
+    const result = body.match(/var\sphpParam\s=\s({.+?});/)
+    if (!result) throw new Error('酷狗分享歌单信息缺失')
+    const data = JSON.parse(result[1])
+    this.chainInfo = { chain, data }
+    return data
   },
 
   async getUserListDetailByPcChain(chain) {
-    let key = `${chain}_pc_list`
-    if (this.cache.has(key)) return this.cache.get(key)
     const { body } = await httpFetch(`http://www.kugou.com/share/${chain}.html`, {
       signal: this.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36',
       },
     }).promise
-    let result = body.match(/var\sdataFromSmarty\s=\s(\[.+?\])/)
-    if (result) result = JSON.parse(result[1])
-    this.cache.set(chain, result)
-    result = await this.getMusicInfos(result)
-    // console.log(info, songInfo)
-    return result
+    const result = body.match(/var\sdataFromSmarty\s=\s(\[.*?\])/)
+    if (!result) throw new Error('酷狗分享歌曲列表缺失')
+    return this.getMusicInfos(JSON.parse(result[1]))
   },
 
   async getUserListDetail4(songInfo, chain, page) {
@@ -724,6 +721,8 @@ export default {
   async getListDetail(id, page, options) {
     // 分享链接、分页和批量歌曲详情共用本次请求的信号，避免写入 SDK 单例。
     const context = Object.create(this)
+    // 分享页元数据只供本次请求的备用接口复用，跨请求缓存由歌单 store 管理。
+    context.chainInfo = null
     context.signal = options?.signal
     return context.loadDetail(id, page)
   },

@@ -1,6 +1,7 @@
 import { httpFetch } from '../platformRequest'
 import { formatPlayTime, sizeFormate } from '../../index'
 import { formatSingerName } from '../utils'
+import { isCompleteSnapshot } from './utils'
 
 let boardList = [{ id: 'tx__4', name: '流行指数榜', bangid: '4' }, { id: 'tx__26', name: '热歌榜', bangid: '26' }, { id: 'tx__27', name: '新歌榜', bangid: '27' }, { id: 'tx__62', name: '飙升榜', bangid: '62' }, { id: 'tx__58', name: '说唱榜', bangid: '58' }, { id: 'tx__57', name: '喜力电音榜', bangid: '57' }, { id: 'tx__28', name: '网络歌曲榜', bangid: '28' }, { id: 'tx__5', name: '内地榜', bangid: '5' }, { id: 'tx__3', name: '欧美榜', bangid: '3' }, { id: 'tx__59', name: '香港地区榜', bangid: '59' }, { id: 'tx__16', name: '韩国榜', bangid: '16' }, { id: 'tx__60', name: '抖快榜', bangid: '60' }, { id: 'tx__29', name: '影视金曲榜', bangid: '29' }, { id: 'tx__17', name: '日本榜', bangid: '17' }, { id: 'tx__52', name: '腾讯音乐人原创榜', bangid: '52' }, { id: 'tx__36', name: 'K歌金曲榜', bangid: '36' }, { id: 'tx__61', name: '台湾地区榜', bangid: '61' }, { id: 'tx__63', name: 'DJ舞曲榜', bangid: '63' }, { id: 'tx__64', name: '综艺新歌榜', bangid: '64' }, { id: 'tx__65', name: '国风热歌榜', bangid: '65' }, { id: 'tx__67', name: '听歌识曲榜', bangid: '67' }, { id: 'tx__72', name: '动漫音乐榜', bangid: '72' }, { id: 'tx__73', name: '游戏音乐榜', bangid: '73' }, { id: 'tx__75', name: '有声榜', bangid: '75' }, { id: 'tx__131', name: '校园音乐人排行榜', bangid: '131' }]
 
@@ -163,20 +164,23 @@ export default {
     })
   },
   getPeriods(bangid, options) {
+    const request = this.periodRequest = Symbol('period')
     return this.getData(this.periodUrl, options).then(({ body: html }) => {
-      let result = html.match(this.regExps.periodList)
+      options?.signal?.throwIfAborted()
+      const periods = {}
+      const result = html.match(this.regExps.periodList)
       if (!result) return Promise.reject(new Error('get data failed'))
       result.forEach(item => {
         let result = item.match(this.regExps.period)
         if (!result) return
-        this.periods[result[2]] = {
+        periods[result[2]] = {
           name: result[1],
           bangid: result[2],
           period: result[3],
         }
       })
-      const info = this.periods[bangid]
-      return info && info.period
+      if (this.periodRequest === request) this.periods = periods
+      return periods[bangid]?.period
     })
   },
   filterBoardsData(rawList) {
@@ -224,14 +228,18 @@ export default {
   },
   getList(bangid, page, options) {
     bangid = parseInt(bangid)
-    let info = this.periods[bangid]
+    const info = !options?.force && this.periods[bangid]
     let p = info ? Promise.resolve(info.period) : this.getPeriods(bangid, options)
     return p.then(period => {
       return this.listDetailRequest(bangid, period, this.limit, options).then(resp => {
-        if (resp.body.code !== 0) throw new Error('获取排行榜失败')
+        const { code, toplist } = resp.body
+        if (code !== 0 || (toplist?.code != null && toplist.code !== 0)) throw new Error('获取排行榜失败')
+        const { songInfoList, data, totalNum } = toplist.data
+        const missingDetails = Array.isArray(data?.song) && data.song.length > songInfoList.length
         return {
-          total: resp.body.toplist.data.songInfoList.length,
-          list: this.filterData(resp.body.toplist.data.songInfoList),
+          total: songInfoList.length,
+          snapshotComplete: !missingDetails && isCompleteSnapshot(songInfoList, totalNum, data?.totalNum),
+          list: this.filterData(songInfoList),
           limit: this.limit,
           page: 1,
           source: 'tx',

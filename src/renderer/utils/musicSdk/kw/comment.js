@@ -2,12 +2,9 @@ import { httpFetch } from '../../request'
 import { dateFormat2 } from '../../index'
 
 export default {
-  _requestObj: null,
-  _requestObj2: null,
-  async getComment({ songmid }, page = 1, limit = 20) {
-    if (this._requestObj) this._requestObj.cancelHttp()
-
+  async getComment({ songmid }, page = 1, limit = 20, { signal } = {}) {
     const _requestObj = httpFetch(`http://ncomment.kuwo.cn/com.s?f=web&type=get_comment&aapiver=1&prod=kwplayer_ar_10.5.2.0&digest=15&sid=${songmid}&start=${limit * (page - 1)}&msgflag=1&count=${limit}&newver=3&uid=0`, {
+      signal,
       headers: {
         'User-Agent': 'Dalvik/2.1.0 (Linux; U; Android 9;)',
       },
@@ -26,10 +23,9 @@ export default {
       maxPage: Math.ceil(total / limit) || 1,
     }
   },
-  async getHotComment({ songmid }, page = 1, limit = 100) {
-    if (this._requestObj2) this._requestObj2.cancelHttp()
-
+  async getHotComment({ songmid }, page = 1, limit = 100, { signal } = {}) {
     const _requestObj2 = httpFetch(`http://ncomment.kuwo.cn/com.s?f=web&type=get_rec_comment&aapiver=1&prod=kwplayer_ar_10.5.2.0&digest=15&sid=${songmid}&start=${limit * (page - 1)}&msgflag=1&count=${limit}&newver=3&uid=0`, {
+      signal,
       headers: {
         'User-Agent': 'Dalvik/2.1.0 (Linux; U; Android 9;)',
       },

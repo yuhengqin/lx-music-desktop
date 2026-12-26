@@ -1,7 +1,7 @@
 <template lang="pug">
 div.comment(ref="dom_container" :class="$style.comment" :inert="!show")
   div(:class="$style.commentHeader")
-    h3 {{ $t('comment__title', { name: currentMusicInfo.name }) }}
+    h3 {{ $t('comment__title', { name: currentMusicInfo?.name ?? '' }) }}
     div(:class="$style.commentHeaderBtns")
       div(:class="$style.commentHeaderBtn" :aria-label="$t('comment__refresh')" @click="handleShowComment")
         svg(version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" style="transform: rotate(45deg);" viewBox="0 0 24 24" space="preserve")
@@ -18,7 +18,7 @@ div.comment(ref="dom_container" :class="$style.comment" :inert="!show")
       main(ref="dom_tabMain" :class="$style.tab_main")
         div(:class="$style.tab_content")
           div.scroll(ref="dom_commentHot" :class="$style.tab_content_scroll")
-            p(v-if="hotComment.isLoadError" :class="$style.commentLabel" style="cursor: pointer;" @click="handleGetHotComment(currentMusicInfo, hotComment.nextPage, hotComment.limit)") {{ $t('comment__hot_load_error') }}
+            p(v-if="hotComment.isLoadError" :class="$style.commentLabel" style="cursor: pointer;" @click="handleToggleHotCommentPage(hotComment.nextPage)") {{ $t('comment__hot_load_error') }}
             p(v-else-if="hotComment.isLoading && !hotComment.list.length" :class="$style.commentLabel") {{ $t('comment__hot_loading') }}
             comment-floor(v-if="!hotComment.isLoadError && hotComment.list.length" :class="[$style.commentFloor, hotComment.isLoading ? $style.loading : null]" :comments="hotComment.list")
             p(v-else-if="!hotComment.isLoadError && !hotComment.isLoading" :class="$style.commentLabel") {{ $t('comment__no_content') }}
@@ -26,7 +26,7 @@ div.comment(ref="dom_container" :class="$style.comment" :inert="!show")
               material-pagination(:count="hotComment.total" :btn-length="5" :limit="hotComment.limit" :page="hotComment.page" @btn-click="handleToggleHotCommentPage")
         div(:class="$style.tab_content")
           div.scroll(ref="dom_commentNew" :class="$style.tab_content_scroll")
-            p(v-if="newComment.isLoadError" :class="$style.commentLabel" style="cursor: pointer;" @click="handleGetNewComment(currentMusicInfo, newComment.nextPage, newComment.limit)") {{ $t('comment__new_load_error') }}
+            p(v-if="newComment.isLoadError" :class="$style.commentLabel" style="cursor: pointer;" @click="handleToggleCommentPage(newComment.nextPage)") {{ $t('comment__new_load_error') }}
             p(v-else-if="newComment.isLoading && !newComment.list.length" :class="$style.commentLabel") {{ $t('comment__new_loading') }}
             comment-floor(v-if="!newComment.isLoadError && newComment.list.length" :class="[$style.commentFloor, newComment.isLoading ? $style.loading : null]" :comments="newComment.list")
             p(v-else-if="!newComment.isLoadError && !newComment.isLoading" :class="$style.commentLabel") {{ $t('comment__no_content') }}
@@ -37,8 +37,7 @@ div.comment(ref="dom_container" :class="$style.comment" :inert="!show")
 </template>
 
 <script>
-import { toOldMusicInfo } from '@renderer/utils'
-import music from '@renderer/utils/musicSdk'
+import useComments from './useComments'
 import CommentFloor from './CommentFloor.vue'
 
 export default {
@@ -54,68 +53,13 @@ export default {
     },
   },
   emits: ['close'],
+  setup: useComments,
   data() {
-    return {
-      available: false,
-      currentMusicInfo: {
-        name: '',
-        singer: '',
-      },
-      tabActiveId: 'hot',
-      newComment: {
-        isLoading: false,
-        isLoadError: false,
-        page: 1,
-        total: 0,
-        maxPage: 1,
-        nextPage: 1,
-        limit: 20,
-        list: [
-        // {
-        //   text: ['123123hhh'],
-        //   userName: 'dsads',
-        //   avatar: 'http://img4.kuwo.cn/star/userhead/39/52/1602393411654_512039239s.jpg',
-        //   time: '2020-10-22 22:14:17',
-        //   timeStr: '2020-10-22 22:14:17',
-        //   likedCount: 100,
-        //   reply: [],
-        // },
-        ],
-      },
-      hotComment: {
-        isLoading: true,
-        isLoadError: true,
-        page: 1,
-        total: 0,
-        maxPage: 1,
-        nextPage: 1,
-        limit: 20,
-        list: [
-        // {
-        //   text: ['123123hhh'],
-        //   userName: 'dsads',
-        //   avatar: 'http://img4.kuwo.cn/star/userhead/39/52/1602393411654_512039239s.jpg',
-        //   time: '2020-10-22 22:14:17',
-        //   timeStr: '2020-10-22 22:14:17',
-        //   likedCount: 100,
-        //   reply: [
-        //     {
-        //       text: ['123123hhh'],
-        //       userName: 'dsads',
-        //       avatar: 'http://img4.kuwo.cn/star/userhead/39/52/1602393411654_512039239s.jpg',
-        //       time: '2020-10-22 22:14:17',
-        //       timeStr: '2020-10-22 22:14:17',
-        //       likedCount: 100,
-        //     },
-        //   ],
-        // },
-        ],
-      },
-    }
+    return { tabActiveId: 'hot' }
   },
   watch: {
-    show(n) {
-      if (n) this.handleShowComment()
+    available(value) {
+      if (!value) this.tabActiveId = 'hot'
     },
   },
   mounted() {
@@ -128,6 +72,7 @@ export default {
   methods: {
     setWidth() {
       setTimeout(() => {
+        if (!this.$refs.dom_container) return
         this.$refs.dom_container.style.width = Math.floor(this.$refs.dom_container.parentNode.clientWidth * 0.5) + 'px'
 
         setTimeout(() => {
@@ -135,98 +80,8 @@ export default {
         })
       })
     },
-    async getComment(musicInfo, page, limit, retryNum = 0) {
-      let resp
-      try {
-        resp = await music[musicInfo.source].comment.getComment(musicInfo, page, limit)
-      } catch (error) {
-        if (error.message == '取消请求' || ++retryNum > 2) throw error
-        resp = await this.getComment(musicInfo, page, limit, retryNum)
-      }
-      return resp
-    },
-    async getHotComment(musicInfo, page, limit, retryNum = 0) {
-      let resp
-      try {
-        resp = await music[musicInfo.source].comment.getHotComment(musicInfo, page, limit)
-      } catch (error) {
-        if (error.message == '取消请求' || ++retryNum > 2) throw error
-        resp = await this.getHotComment(musicInfo, page, limit, retryNum)
-      }
-      return resp
-    },
-    handleGetNewComment(musicInfo, page, limit) {
-      this.newComment.isLoadError = false
-      this.newComment.isLoading = true
-      this.getComment(toOldMusicInfo(musicInfo), page, limit).then(comment => {
-        this.newComment.isLoading = false
-        this.newComment.total = comment.total
-        this.newComment.maxPage = comment.maxPage
-        this.newComment.page = page
-        this.newComment.list = comment.comments
-        this.$nextTick(() => {
-          this.$refs.dom_commentNew.scrollTo(0, 0)
-        })
-      }).catch(err => {
-        console.log(err)
-        if (err.message == '取消请求') return
-        this.newComment.isLoadError = true
-        this.newComment.isLoading = false
-      })
-    },
-    handleGetHotComment(musicInfo, page, limit) {
-      this.hotComment.isLoadError = false
-      this.hotComment.isLoading = true
-      this.getHotComment(toOldMusicInfo(musicInfo), page, limit).then(hotComment => {
-        this.hotComment.isLoading = false
-        this.hotComment.total = hotComment.total
-        this.hotComment.maxPage = hotComment.maxPage
-        this.hotComment.page = page
-        this.hotComment.list = hotComment.comments
-        this.$nextTick(() => {
-          this.$refs.dom_commentHot.scrollTo(0, 0)
-        })
-      }).catch(err => {
-        console.log(err)
-        if (err.message == '取消请求') return
-        this.hotComment.isLoadError = true
-        this.hotComment.isLoading = false
-      })
-    },
-    handleShowComment() {
-      this.currentMusicInfo = 'progress' in this.musicInfo ? this.musicInfo.metadata.musicInfo : this.musicInfo
-
-      if (this.currentMusicInfo.source == 'local' || !music[this.currentMusicInfo.source].comment) {
-        this.available = false
-        return
-      }
-      this.available = true
-      // if (this.musicInfo.songmid != this.currentMusicInfo.songmid) {
-      this.hotComment.page = 1
-      this.hotComment.total = 0
-      this.hotComment.maxPage = 1
-      this.hotComment.nextPage = 1
-
-      this.newComment.page = 1
-      this.newComment.total = 0
-      this.newComment.maxPage = 1
-      this.newComment.nextPage = 1
-      // }
-      this.isShowComment = true
-
-      this.handleGetHotComment(this.currentMusicInfo, this.hotComment.page, this.hotComment.limit)
-      this.handleGetNewComment(this.currentMusicInfo, this.newComment.page, this.newComment.limit)
-    },
-    handleToggleHotCommentPage(page) {
-      this.hotComment.nextPage = page
-      this.handleGetHotComment(this.currentMusicInfo, page, this.hotComment.limit)
-    },
-    handleToggleCommentPage(page) {
-      this.newComment.nextPage = page
-      this.handleGetNewComment(this.currentMusicInfo, page, this.newComment.limit)
-    },
     handleToggleTab(id, force) {
-      if (!this.available || (!force && this.tabActiveId == id)) return
+      if (!this.$refs.dom_tabMain || (!force && this.tabActiveId == id)) return
       switch (id) {
         case 'hot':
           this.$refs.dom_tabMain.scrollLeft = 0

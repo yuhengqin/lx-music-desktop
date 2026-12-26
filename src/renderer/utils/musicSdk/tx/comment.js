@@ -75,24 +75,26 @@ const songIdMap = new Map()
 const promises = new Map()
 
 export default {
-  _requestObj: null,
-  _requestObj2: null,
   async getSongId({ songId, songmid }) {
     if (songId) return songId
     if (songIdMap.has(songmid)) return songIdMap.get(songmid)
     if (promises.has(songmid)) return (await promises.get(songmid)).songId
     const promise = getMusicInfo(songmid)
-    promises.set(promise)
-    const info = await promise
-    songIdMap.set(songmid, info.songId)
-    promises.delete(songmid)
-    return info.songId
+    promises.set(songmid, promise)
+    try {
+      const info = await promise
+      songIdMap.set(songmid, info.songId)
+      return info.songId
+    } finally {
+      promises.delete(songmid)
+    }
   },
-  async getComment(mInfo, page = 1, limit = 20) {
-    if (this._requestObj) this._requestObj.cancelHttp()
+  async getComment(mInfo, page = 1, limit = 20, { signal } = {}) {
     const songId = await this.getSongId(mInfo)
+    signal?.throwIfAborted()
 
     const _requestObj = httpFetch('http://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg', {
+      signal,
       method: 'POST',
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)',
@@ -123,7 +125,7 @@ export default {
       maxPage: Math.ceil(comment.commenttotal / limit) || 1,
     }
   },
-  async getHotComment(mInfo, page = 1, limit = 20) {
+  async getHotComment(mInfo, page = 1, limit = 20, { signal } = {}) {
     // const _requestObj2 = httpFetch('http://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg', {
     //   method: 'POST',
     //   headers: {
@@ -142,10 +144,11 @@ export default {
     //     pagesize: limit,
     //   },
     // })
-    if (this._requestObj2) this._requestObj2.cancelHttp()
     const songId = await this.getSongId(mInfo)
+    signal?.throwIfAborted()
 
     const _requestObj2 = httpFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+      signal,
       method: 'POST',
       body: {
         comm: {

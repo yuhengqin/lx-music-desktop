@@ -18,7 +18,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from '@common/utils/vueTools'
+import { computed } from '@common/utils/vueTools'
 import useList from './useList'
 import { useRefreshHandler, runRefresh } from '@renderer/utils/refreshView'
 import { boardListLoading } from '@renderer/store/leaderboard/state'
@@ -44,10 +44,9 @@ const {
   loading,
   refreshing,
   feedback,
-  getList,
   refresh,
   handlePlayList,
-} = useList()
+} = useList(props)
 
 const notice = computed(() => feedback.value
   ? { text: t(feedback.value.textKey), kind: feedback.value.kind, retry: feedback.value.retry }
@@ -59,17 +58,6 @@ useRefreshHandler({
   busy: () => loading.value || refreshing.value || boardListLoading.value,
   run: async() => { await refresh(props.source, props.boardId ?? '', props.page) },
 })
-
-watch(() => [props.source, props.boardId, props.page], ([source, boardId, page]) => {
-  if (!source || !boardId) {
-    feedback.value = null
-    return
-  }
-  getList(boardId as string, page as number).catch(error => { console.warn('排行榜加载失败', error) })
-}, {
-  immediate: true,
-})
-
 
 const hideListsMenu = () => {
   emit('show-menu')

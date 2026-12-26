@@ -61,7 +61,7 @@ export const getListDetail = async(
 
   const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
   return runDedupedRequest(key, async signal => {
-    const result: ListDetailInfo = await musicSdk[source].leaderboard.getList(bangId, page, { signal })
+    const result: ListDetailInfo = await musicSdk[source].leaderboard.getList(bangId, page, { signal, force: isRefresh })
     validatePage(result)
     const list = markRawList(deduplicationList(result.list.map(m => toNewMusicInfo(m)) as LX.Music.MusicInfoOnline[]))
     return { ...result, list }
@@ -79,7 +79,7 @@ export const getListDetailAll = async(id: string, isRefresh = false, requireComp
   const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
   if (requireComplete) {
     return runDedupedRequest(JSON.stringify(['complete-board', id]), async signal =>
-      loadCompleteSourceList(async page => musicSdk[source].leaderboard.getList(bangId, page, { signal })),
+      loadCompleteSourceList(async page => musicSdk[source].leaderboard.getList(bangId, page, { signal, force: true })),
     { force: isRefresh, timeoutMs: 10_000 })
   }
   const loadData = async(page: number) => getListDetail(id, page, isRefresh)

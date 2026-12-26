@@ -1,6 +1,7 @@
 import { httpFetch } from '../platformRequest'
 import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import { formatSingerName, playlistPlayCount } from '../utils'
+import { isCompleteSnapshot } from './utils'
 
 export default {
   limit_list: 36,
@@ -277,6 +278,7 @@ export default {
       page: 1,
       limit: this.limit_song,
       total: result.total_song_num,
+      snapshotComplete: isCompleteSnapshot(result.songlist, result.total_song_num, result.songnum, dirinfo.songnum),
       source: 'tx',
       info: {
         name: dirinfo.title,
@@ -309,6 +311,7 @@ export default {
       page: 1,
       limit: cdlist.songlist.length + 1,
       total: cdlist.songlist.length,
+      snapshotComplete: isCompleteSnapshot(cdlist.songlist, cdlist.songnum, cdlist.total_song_num),
       source: 'tx',
       info: {
         name: cdlist.dissname,
