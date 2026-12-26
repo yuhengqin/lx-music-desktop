@@ -2,7 +2,7 @@ import { startUrlRequest } from './urlCache'
 import { checkCancelled } from './cancellation'
 import { encodePath } from '@common/utils/common'
 import { updateListMusics } from '@renderer/store/list/action'
-import { saveLyric } from '@renderer/utils/ipc'
+import { getLyricEdited, saveLyric } from '@renderer/utils/ipc'
 import { getLocalFilePath } from '@renderer/utils/music'
 
 import {
@@ -21,7 +21,7 @@ import {
 const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handler: (infos: LX.Music.MusicInfoOnline[]) => Promise<T>, signal?: AbortSignal) => {
   let result: LX.Music.MusicInfoOnline[] = []
   result = await getOtherSource(musicInfo, false, undefined, signal)
-  if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
+  if (result.length) try { return await handler(result) } catch (err) { checkCancelled(signal, err) }
   if (musicInfo.name.includes('-')) {
     const [name, singer] = musicInfo.name.split('-').map(val => val.trim())
     result = await getOtherSource({
@@ -29,13 +29,13 @@ const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handl
       name,
       singer,
     }, true, undefined, signal)
-    if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
+    if (result.length) try { return await handler(result) } catch (err) { checkCancelled(signal, err) }
     result = await getOtherSource({
       ...musicInfo,
       name: singer,
       singer: name,
     }, true, undefined, signal)
-    if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
+    if (result.length) try { return await handler(result) } catch (err) { checkCancelled(signal, err) }
   }
   let fileName = musicInfo.meta.filePath.split(/\/|\\/).at(-1)
   if (fileName) {
@@ -48,7 +48,7 @@ const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handl
           name,
           singer,
         }, true, undefined, signal)
-        if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
+        if (result.length) try { return await handler(result) } catch (err) { checkCancelled(signal, err) }
         result = await getOtherSource({
           ...musicInfo,
           name: singer,
@@ -61,7 +61,7 @@ const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handl
           singer: '',
         }, true, undefined, signal)
       }
-      if (result.length) try { return await handler(result) } catch { checkCancelled(signal) }
+      if (result.length) try { return await handler(result) } catch (err) { checkCancelled(signal, err) }
     }
   }
 
@@ -85,8 +85,8 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
   const cache = await startUrlRequest(isRefresh, signal)
   try {
     return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, cache, signal).then(cache.finish)
-  } catch {
-    checkCancelled(signal)
+  } catch (err) {
+    checkCancelled(signal, err)
   }
 
   if (!allowToggleSource) throw new Error('failed')
@@ -97,10 +97,11 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
   }, signal)
 }
 
-export const getPicUrl = async({ musicInfo, listId, isRefresh, onToggleSource = () => {} }: {
+export const getPicUrl = async({ musicInfo, listId, isRefresh, isCurrent = () => true, onToggleSource = () => {} }: {
   musicInfo: LX.Music.MusicInfoLocal
   listId?: string | null
   isRefresh: boolean
+  isCurrent?: () => boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
 }): Promise<string> => {
   if (!isRefresh) {
@@ -119,7 +120,7 @@ export const getPicUrl = async({ musicInfo, listId, isRefresh, onToggleSource = 
   onToggleSource()
   return getOtherSourceByLocal(musicInfo, async(otherSource) => {
     return getOnlineOtherSourcePicUrl({ musicInfos: [...otherSource], onToggleSource, isRefresh }).then(({ url, musicInfo: targetMusicInfo, isFromCache }) => {
-      if (listId) {
+      if (listId && isCurrent()) {
         musicInfo.meta.picUrl = url
         void updateListMusics([{ id: listId, musicInfo }])
       }
@@ -129,27 +130,28 @@ export const getPicUrl = async({ musicInfo, listId, isRefresh, onToggleSource = 
   })
 }
 
-export const getLyricInfo = async({ musicInfo, isRefresh, onToggleSource = () => {} }: {
+export const getLyricInfo = async({ musicInfo, isRefresh, isCurrent = () => true, onToggleSource = () => {} }: {
   musicInfo: LX.Music.MusicInfoLocal
   isRefresh: boolean
+  isCurrent?: () => boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
 }): Promise<LX.Player.LyricInfo> => {
   if (!isRefresh) {
-    const [lyricInfo, fileLyricInfo] = await Promise.all([getCachedLyricInfo(musicInfo), window.lx.worker.main.getMusicFileLyric(musicInfo.meta.filePath)])
-    // console.log(lyricInfo, fileLyricInfo)
-    if (lyricInfo?.lyric && lyricInfo.lyric != fileLyricInfo?.lyric) {
-      // 存在已编辑歌词
-      return buildLyricInfo({ ...lyricInfo, rawlrcInfo: fileLyricInfo ?? lyricInfo.rawlrcInfo })
+    const fileLyricInfo = await window.lx.worker.main.getMusicFileLyric(musicInfo.meta.filePath)
+    if (fileLyricInfo?.lyric) {
+      // 路径不变时在线原词可能属于旧文件，只有用户编辑可以覆盖当前文件的歌词。
+      const edited = await getLyricEdited(musicInfo)
+      return buildLyricInfo(edited.lyric ? { ...edited, rawlrcInfo: fileLyricInfo } : fileLyricInfo)
     }
 
-    if (fileLyricInfo) return buildLyricInfo(fileLyricInfo)
+    const lyricInfo = await getCachedLyricInfo(musicInfo)
     if (lyricInfo?.lyric) return buildLyricInfo(lyricInfo)
   }
 
   try {
     // eslint-disable-next-line @typescript-eslint/promise-function-async
     return await getOnlineOtherSourceLyricByLocal(musicInfo, isRefresh).then(({ lyricInfo, isFromCache }) => {
-      if (!isFromCache) void saveLyric(musicInfo, lyricInfo)
+      if (!isFromCache && isCurrent()) void saveLyric(musicInfo, lyricInfo)
       return buildLyricInfo(lyricInfo)
     })
   } catch {}
@@ -157,10 +159,10 @@ export const getLyricInfo = async({ musicInfo, isRefresh, onToggleSource = () =>
   onToggleSource()
   return getOtherSourceByLocal(musicInfo, async(otherSource) => {
     return getOnlineOtherSourceLyricInfo({ musicInfos: [...otherSource], onToggleSource, isRefresh }).then(async({ lyricInfo, musicInfo: targetMusicInfo, isFromCache }) => {
-      void saveLyric(musicInfo, lyricInfo)
-
-      if (isFromCache) return buildLyricInfo(lyricInfo)
-      void saveLyric(targetMusicInfo, lyricInfo)
+      if (isCurrent()) {
+        void saveLyric(musicInfo, lyricInfo)
+        if (!isFromCache) void saveLyric(targetMusicInfo, lyricInfo)
+      }
 
       return buildLyricInfo(lyricInfo)
     })

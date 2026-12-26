@@ -1,8 +1,10 @@
 import type { MusicUrlCacheEntry, MusicUrlCacheKey } from '@common/ipcNames'
 import { appSetting } from '@renderer/store/setting'
 import { getMusicUrlCache, saveMusicUrl, saveMusicUrlCache } from '@renderer/utils/ipc'
+import { requestMsg } from '@renderer/utils/message'
 import { checkCancelled, waitForRequest } from './cancellation'
 
+const SOURCE_INIT_TIMEOUT = 20_000
 type Provider = Pick<MusicUrlCacheKey, 'providerId' | 'providerRevision'>
 let provider: Provider | undefined
 let revision = 0
@@ -75,9 +77,21 @@ export const writeUrlCache = async(entry: MusicUrlCacheEntry, signal?: AbortSign
 // 首次启动时，等音源完成初始化后再固定版本，否则读不到上次启动写入的缓存。
 export const startUrlRequest = async(isRefresh: boolean, signal?: AbortSignal) => {
   checkCancelled(signal)
-  if (!await waitForRequest({ promise: window.lx.apiInitPromise[0] }, signal)) throw new Error('source init failed')
-  checkCancelled(signal)
-  return createUrlRequest(isRefresh, signal)
+  const [init, initialized] = window.lx.apiInitPromise
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    // 初始化没有主进程取址请求的超时保护。只结束本次等待，保留迟到的初始化供手动重试。
+    const promise = initialized ? init : Promise.race([init, new Promise<boolean>(resolve => {
+      timer = setTimeout(() => { resolve(false) }, SOURCE_INIT_TIMEOUT)
+    })])
+    const ready = await waitForRequest({ promise }, signal)
+    checkCancelled(signal)
+    if (init !== window.lx.apiInitPromise[0]) throw new Error(requestMsg.cancelRequest)
+    if (!ready) throw new Error('source init failed')
+    return createUrlRequest(isRefresh, signal)
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // 同一次解析的所有换源尝试共用发起时的版本和序号。
@@ -85,11 +99,17 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal) => {
   const snapshot = getCurrentUrlProvider()
   const seq = nextUrlRequestSeq()
   const key = ({ id, source }: LX.Music.MusicInfo, quality: LX.Quality) => ({ ...snapshot, musicId: id, source, quality })
+  // 清理缓存只阻止回写，切换音源或脚本版本还必须中止播放旧地址。
+  const checkProvider = () => {
+    if (!isActive(snapshot)) throw new Error(requestMsg.cancelRequest)
+  }
   return {
     async read(song: LX.Music.MusicInfo, quality: LX.Quality) {
+      checkProvider()
       if (snapshot !== getCurrentUrlProvider()) return null
       const url = isRefresh ? null : await readUrlCache(key(song, quality))
       checkCancelled(signal)
+      checkProvider()
       return url
     },
     finish: async({ musicInfo, quality, url, expiresAt, isFromCache }: {
@@ -99,6 +119,7 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal) => {
       expiresAt?: number
       isFromCache: boolean
     }) => {
+      checkProvider()
       if (isFromCache || snapshot !== getCurrentUrlProvider() || signal?.aborted) return url
       if (!saveMusicUrlCache && saveMusicUrl) {
         // 旧 IPC 仅保留写入通知，不复用缺少解析源信息的地址。
@@ -117,6 +138,7 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal) => {
           console.error('Failed to cache music URL', error)
         })
       }
+      checkProvider()
       return url
     },
   }

@@ -51,9 +51,10 @@ export const getPicUrl = async({ musicInfo, isRefresh, listId, onToggleSource = 
   })
 }
 
-export const getLyricInfo = async({ musicInfo, isRefresh, onToggleSource = () => {} }: {
+export const getLyricInfo = async({ musicInfo, isRefresh, isCurrent, onToggleSource = () => {} }: {
   musicInfo: LX.Download.ListItem
   isRefresh: boolean
+  isCurrent?: () => boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
 }): Promise<LX.Player.LyricInfo> => {
   if (!isRefresh) {
@@ -64,6 +65,7 @@ export const getLyricInfo = async({ musicInfo, isRefresh, onToggleSource = () =>
   return getOnlineLyricInfo({
     musicInfo: musicInfo.metadata.musicInfo,
     isRefresh,
+    isCurrent,
     onToggleSource,
   }).catch(async() => {
     // 尝试读取文件内歌词

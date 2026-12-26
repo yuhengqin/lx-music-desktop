@@ -147,6 +147,9 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
 
 type ResumeProgress = Pick<LX.Player.SavedPlayInfo, 'time' | 'maxTime'>
 
+// 同一首歌可以反复选中。刷新地址会改变播放尝试编号，但仍需接收本次选曲的歌词和封面。
+let selectionRevision = 0
+
 // 恢复时只装载歌曲、进度和媒体信息，是否开始取源由启动播放设置决定。
 const handlePlay = (resume?: ResumeProgress, usePreload = false) => {
   window.lx.isPlayedStop &&= false
@@ -157,6 +160,8 @@ const handlePlay = (resume?: ResumeProgress, usePreload = false) => {
   const musicInfo = playMusicInfo.musicInfo
 
   if (!musicInfo) return
+  const revision = ++selectionRevision
+  const isCurrent = () => revision === selectionRevision && musicInfo.id === playMusicInfo.musicInfo?.id
 
   if (resume) window.app_event.setProgress(appSetting['player.isSavePlayTime'] ? resume.time : 0, resume.maxTime)
   else if (!usePreload) setStop()
@@ -167,14 +172,14 @@ const handlePlay = (resume?: ResumeProgress, usePreload = false) => {
   if (!resume) setMusicUrl(musicInfo, false, { usePreload })
   queueRevision.value++
 
-  void getPicPath({ musicInfo, listId: playMusicInfo.listId }).then((url: string) => {
-    if (musicInfo.id != playMusicInfo.musicInfo?.id || url == _musicInfo.pic) return
+  void getPicPath({ musicInfo, listId: playMusicInfo.listId, isCurrent }).then((url: string) => {
+    if (!isCurrent() || url == _musicInfo.pic) return
     setMusicInfo({ pic: url })
     window.app_event.picUpdated()
   }).catch(_ => _)
 
-  void getLyricInfo({ musicInfo }).then((lyricInfo) => {
-    if (musicInfo.id != playMusicInfo.musicInfo?.id) return
+  void getLyricInfo({ musicInfo, isCurrent }).then((lyricInfo) => {
+    if (!isCurrent()) return
     setMusicInfo({
       lrc: lyricInfo.lyric,
       tlrc: lyricInfo.tlyric,
@@ -184,8 +189,8 @@ const handlePlay = (resume?: ResumeProgress, usePreload = false) => {
     })
     window.app_event.lyricUpdated()
   }).catch((err) => {
+    if (!isCurrent()) return
     console.log(err)
-    if (musicInfo.id != playMusicInfo.musicInfo?.id) return
     setAllStatus(window.i18n.t('lyric__load_error'))
   })
 }

@@ -1,6 +1,7 @@
 import { requestMsg } from '@renderer/utils/message'
 
-export const checkCancelled = (signal?: AbortSignal) => {
+export const checkCancelled = (signal?: AbortSignal, error?: unknown) => {
+  if (error instanceof Error && error.message === requestMsg.cancelRequest) throw error
   if (signal?.aborted) throw new Error(requestMsg.cancelRequest)
 }
 

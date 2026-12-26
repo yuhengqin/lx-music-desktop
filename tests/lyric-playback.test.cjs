@@ -7,9 +7,20 @@ const { getMusicFilePic, getMusicFileLyric } = require('@renderer/worker/main/mu
 const { tranditionalize } = require('@renderer/utils/simplify-chinese-main')
 const appSetting = {}
 const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+const db = new (require('better-sqlite3'))(':memory:')
+db.exec(require('@main/worker/dbService/tables').default.get('lyric'))
+test.after(() => db.close())
+stub('@main/worker/dbService/db', { getDB: () => db })
+const lyrics = require('@main/worker/dbService/modules/lyric')
+global.window = { lx: { worker: { main: { getMusicFileLyric } } } }
 stub('@renderer/store/setting', { appSetting })
 stub('@renderer/utils', { langS2T: async text => tranditionalize(text) })
-for (const id of ['@renderer/store', '@renderer/store/utils', '@renderer/utils/ipc', '@renderer/utils/musicSdk', '@renderer/utils/musicSdk/api-source']) stub(id, {})
+stub('@renderer/utils/ipc', {
+  getPlayerLyric: async song => lyrics.getPlayerLyric(song.id),
+  getLyricEdited: async song => lyrics.getEditedLyric(song.id),
+})
+for (const id of ['@renderer/store', '@renderer/store/utils', '@renderer/store/list/action', '@renderer/store/download/utils', '@renderer/utils/musicSdk', '@renderer/utils/musicSdk/api-source']) stub(id, {})
+const { getLyricInfo } = require('@renderer/core/music')
 const { buildLyricInfo } = require('@renderer/core/music/utils')
 
 test('简繁转换分别保留编辑和原始歌词的偏移、译文、罗马音与逐字歌词', async() => {
@@ -22,7 +33,8 @@ test('简繁转换分别保留编辑和原始歌词的偏移、译文、罗马�
   const input = { ...lines(240, '编辑'), rawlrcInfo: lines(-80, '原词') }
   appSetting['player.isS2t'] = true
   assert.deepEqual(await buildLyricInfo(input), {
-    ...lines(240, '編輯'), tlyric: '[00:01.00]譯文編輯',
+    ...lines(240, '編輯'),
+    tlyric: '[00:01.00]譯文編輯',
     rawlrcInfo: { ...lines(-80, '原詞'), tlyric: '[00:01.00]譯文原詞' },
   })
   const noRaw = await buildLyricInfo(lines(10, '原词'))
@@ -77,6 +89,34 @@ test('同路径等长文件替换且修改时间相同，封面与歌词读取�
   assert.equal(await getMusicFileLyric(file), null)
   writeTags(file, 3)
   await checkTags(file, 3)
+})
+
+const loadLocal = file => getLyricInfo({ musicInfo: { id: file, source: 'local', meta: { filePath: file } } })
+test('同路径替换后播放新文件的歌词，文件缺失时仍能回退到在线缓存', async t => {
+  const file = fixture(t)
+  const cached = { lyric: '[00:00.00]Sample 1', tlyric: '[00:00.00]旧译文' }
+  lyrics.rawLyricAdd(file, cached)
+  assert.equal((await loadLocal(file)).lyric, cached.lyric)
+  writeTags(file + '.tmp', 2)
+  fs.renameSync(file + '.tmp', file)
+  const local = { lyric: '[00:00.00]Sample 2' }
+  assert.deepEqual(await loadLocal(file), { ...local, rawlrcInfo: local })
+  fs.unlinkSync(file)
+  assert.deepEqual(await loadLocal(file), { ...cached, rawlrcInfo: cached })
+})
+
+test('本地歌词保留实际编辑，包括正文与文件或在线缓存相同的译文编辑，重置以文件为准', async t => {
+  const file = fixture(t)
+  const local = { lyric: '[00:00.00]Sample 1' }
+  const cached = { lyric: '[00:00.00]在线原文' }
+  lyrics.rawLyricAdd(file, cached)
+  for (const lyric of [local.lyric, cached.lyric, '[offset:350]\n' + local.lyric]) {
+    const edited = { lyric, tlyric: '[00:00.00]自定义译文' }
+    lyrics.editedLyricAdd(file, edited)
+    assert.deepEqual(await loadLocal(file), { ...edited, rawlrcInfo: local })
+  }
+  lyrics.editedLyricRemove([file])
+  assert.deepEqual(await loadLocal(file), { ...local, rawlrcInfo: local })
 })
 
 test('同一文件首次解析失败后可重试，成功后封面和歌词复用元数据', async t => {

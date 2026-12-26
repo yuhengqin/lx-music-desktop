@@ -30,6 +30,7 @@ const ipc = require('@renderer/utils/ipc')
 stub('@renderer/utils/music', { getLocalFilePath: async() => '' })
 const { getMusicUrl } = require('@renderer/core/music/online')
 const local = require('@renderer/core/music/local')
+const { requestMsg } = require('@renderer/utils/message')
 const { getCurrentUrlProvider, bumpProviderRevision, createUrlRequest, nextUrlRequestSeq, readUrlCache, writeUrlCache } = require('@renderer/core/music/urlCache')
 const key = (musicId, quality = '128k', source = 'wy') => ({ musicId, source, quality, ...getCurrentUrlProvider() })
 const entry = (requestSeq, url) => ({ ...key('track'), requestSeq, url, resolvedAt: 10, expiresAt: null, lastUsedAt: 10 })
@@ -185,10 +186,23 @@ test('切换解析源和同 ID 重载均隔离旧缓存并拒绝在途写入', a
   await flush()
   bumpProviderRevision('user_api_b')
   pending.resolve({ type: '128k', url: 'late' })
-  await refresh
+  await assert.rejects(refresh, { message: requestMsg.cancelRequest })
   assert.notEqual(current.providerRevision, key('a').providerRevision)
   assert.equal(await readUrlCache(key('a')), null)
   assert.equal(urls.getMusicUrlCache(current).url, 'a128k')
+})
+
+test('本地文件走在线取址时切换音源，旧地址不能继续播放或触发模糊换源', async t => {
+  const saving = Promise.withResolvers()
+  const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise)
+  const switched = []
+  const pending = local.getMusicUrl({ musicInfo: song('file', 'local'), isRefresh: false, onToggleSource: () => switched.push(true) })
+  await flush()
+  assert.equal(save.mock.callCount(), 1)
+  appSetting['common.apiSource'] = 'user_api_b'
+  saving.resolve(true)
+  await assert.rejects(pending, { message: requestMsg.cancelRequest })
+  assert.deepEqual(switched, [])
 })
 
 test('取消后迟到的响应不提交', async t => {
