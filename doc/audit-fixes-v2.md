@@ -28,8 +28,8 @@
 | CT | 窗口和系统控制 | — | 进行中 | 独立工作树 |
 | PQ | 退出保存与临时队列 | PL、CT | 待办 | — |
 | MU | 取址与歌词封面 | PL、AU | 待办 | — |
-| PK | Windows 打包 | — | 进行中 | 主仓 |
-| TS | Vue 类型检查 | PK | 待办 | — |
+| PK | Windows 打包 | — | 已接入 | [V2-PK] |
+| TS | Vue 类型检查 | PK | 进行中 | 主仓 |
 | QA | 集成验证 | 全部 | 待办 | — |
 
 ## 范围、复现和验收
@@ -188,3 +188,5 @@
 - DM 会话 `01a2b03f-d683-7e20-b2af-06d8d892b01d`，工作树 `/Users/laoq/.codex/worktrees/fb46/lx-music-desktop`。
 - LS 会话 `01a2b03f-d736-7731-9909-0d8182fd9709`，工作树 `/Users/laoq/.codex/worktrees/c6e9/lx-music-desktop`。
 - CM 会话 `01a2b03f-d83a-7c80-b713-004c8648238b`，工作树 `/Users/laoq/.codex/worktrees/f3e0/lx-music-desktop`。
+
+- [V2-PK] R49 新用例执行聚合命令，先在 win32-ia32 缺失处失败。安装、便携和 7z 均按 x64 与 arm64 生成，保留显式 x86 入口的缺库报错。node --test tests/build-sqlite.test.cjs 全部 5 项通过，使用模拟 builder，未生成真实安装包。
