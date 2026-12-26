@@ -354,7 +354,7 @@ test('字段边界跨越、大小写转换长度变化与上下文相关的小�
 })
 
 test('超出搜索索引预算时只保留命中位置，翻页不再全量读取字段', async() => {
-  const title = '长标题' + 'x'.repeat(15000)
+  const title = '长标题' + 'x'.repeat(30000)
   insert('list', Array.from({ length: 300 }, (_, i) => song(String(i), title)))
   const first = await search('长标题', 0, 1)
   assert.equal(first.total, 300)
@@ -364,4 +364,19 @@ test('超出搜索索引预算时只保留命中位置，翻页不再全量读�
   assert.ok(!trace.some(sql => sql.includes('json_extract')))
   await search('其他')
   assert.ok(trace.some(sql => sql.includes('json_extract')))
+})
+
+test('搜索框预热与首个关键词共用分块索引，换词不再读取长标题，跨块换序保持原文', async() => {
+  const name = 'Acoustic ' + '长标题'.repeat(500)
+  insert('list', Array.from({ length: 2500 }, (_, i) => song(String(i), name + i)))
+  trace = []
+  const [ready, result] = await Promise.all([query('prepareSearch'), search('acoustic')])
+  assert.equal(ready.indexed, 2500)
+  assert.equal(result.total, 2500)
+  assert.equal(trace.filter(sql => sql.includes('json_extract')).length, 5)
+  trace = []
+  assert.equal((await search('标题2499')).rows[0].id, '2499')
+  db.exec('UPDATE my_list_music_info_order SET "order"=-1 WHERE musicInfoId=\'2499\'')
+  assert.equal((await search('acoustic')).rows[0].id, '2499')
+  assert.ok(!trace.some(sql => sql.includes('json_extract')))
 })

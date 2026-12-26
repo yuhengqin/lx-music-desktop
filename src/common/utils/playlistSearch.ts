@@ -12,12 +12,8 @@ export interface SearchListMusicMatch {
   index: number
 }
 
-export const indexSearchItem = ({ id, name, singer, albumName }: SearchListMusicField, index: number, previous?: CachedSearchItem): CachedSearchItem => {
+export const indexSearchItem = ({ id, name, singer, albumName }: SearchListMusicField, index: number): CachedSearchItem => {
   const combined = name + singer + albumName
-  // 顺序变化时按 ID 复用标准化结果。字段边界不同的拼接同文仍需重建。
-  if (previous?.id === id && previous.combined === combined && previous.nameLength === name.length && previous.singerLength === singer.length) {
-    return previous.index === index ? previous : { ...previous, index }
-  }
   // 只保留一份小写文本和两个字段边界。大小写转换可能改变长度，或像希腊字母 Σ 那样依赖上下文。
   const nameLower = name.toLowerCase()
   const singerLower = singer.toLowerCase()
@@ -25,8 +21,6 @@ export const indexSearchItem = ({ id, name, singer, albumName }: SearchListMusic
   const combinedLower = combined.toLowerCase()
   return {
     id,
-    nameLength: name.length,
-    singerLength: singer.length,
     index,
     nameEnd: nameLower.length,
     singerEnd: nameLower.length + singerLower.length,
@@ -37,8 +31,6 @@ export const indexSearchItem = ({ id, name, singer, albumName }: SearchListMusic
 }
 
 export interface CachedSearchItem extends SearchListMusicMatch {
-  nameLength: number
-  singerLength: number
   nameEnd: number
   singerEnd: number
   fieldsLower: string

@@ -1,10 +1,11 @@
 import { setImmediate } from 'node:timers/promises'
 import type Database from 'better-sqlite3'
 import { LIST_IDS, SPLIT_CHAR } from '@common/constants'
-import { createPlaylistSearch, indexSearchItem, type CachedSearchItem, type SearchListMusicField, type SearchListMusicMatch } from '@common/utils/playlistSearch'
+import { createPlaylistSearch, type SearchListMusicMatch } from '@common/utils/playlistSearch'
 import { getDB } from '../db'
 import { getPlaylistRevision, getTrackChanges } from '../libraryRevision'
 import { createListExistsStatement } from './list/statements'
+import { SearchBlock, blockSize } from './query/searchBlock'
 import { PlaylistOrder, readSearchField, readTrack, type TrackRow } from './query/playlistOrder'
 
 const validId = (id: string) => typeof id === 'string' && id.length > 0 && !id.includes('\0')
@@ -13,6 +14,7 @@ const validCount = (count: number) => Number.isSafeInteger(count) && count > 0 &
 const validRequest = (query: LX.Playlist.Query) => {
   if (!query || !validId(query.listId) || (query.revision !== undefined && !validId(query.revision))) return false
   switch (query.type) {
+    case 'prepareSearch':
     case 'summary': return true
     case 'track':
     case 'index': return validId(query.id)
@@ -85,19 +87,16 @@ class IndexCache<T> {
   }
 }
 
-interface SearchCache {
+interface SearchIndex {
   revision: string
   last?: { text: string, matches: SearchListMusicMatch[] }
-}
-
-interface SearchIndex extends SearchCache {
   bytes: number
-  items: CachedSearchItem[]
+  blocks: SearchBlock[]
 }
 
 const connections = new WeakMap<Database.Database, {
   orders: IndexCache<PlaylistOrder>
-  searches: IndexCache<SearchCache | SearchIndex>
+  searches: IndexCache<SearchIndex>
 }>()
 const caches = (db: Database.Database) => {
   let cache = connections.get(db)
@@ -123,7 +122,7 @@ const assertCurrent = ({ db, listId, revision }: PlaylistOrder) => {
 }
 
 const inBatches = async(order: PlaylistOrder, run: (offset: number, size: number) => void) => {
-  const size = 512
+  const size = blockSize
   for (let offset = 0; offset < order.total; offset += size) {
     if (offset) {
       // 不跨事件循环持有游标或读事务，允许插队的写入提交。换版后整次作废。
@@ -194,41 +193,46 @@ const readIds = async(order: PlaylistOrder, rules = '') => {
   return { ids: ids.slice(), blockedIds: blockedIds.slice() }
 }
 
+const readSearchBlock = (order: PlaylistOrder, offset: number, size: number) => {
+  const rows = order.read('search', offset, size)
+  for (const row of rows) {
+    if (typeof row.albumName !== 'string') throw new Error('PLAYLIST_INVALID_META: ' + row.id)
+  }
+  return new SearchBlock(rows)
+}
+
 const buildSearch = async(order: PlaylistOrder, previous?: SearchIndex): Promise<SearchIndex> => {
-  const old = new Map<string, CachedSearchItem>()
-  if (previous) for (const item of previous.items) old.set(item.id, item)
   const delta = previous && getTrackChanges(order.listId, previous.revision, order.revision)
-  // 对相邻版本只遍历有序 ID。纯排序、删除复用旧字段，单曲变更只取该曲的新字段。
   const updated = delta?.updated == null ? undefined : readSearchField(order.db, order.listId, delta.updated)
-  const items: CachedSearchItem[] = []
-  let bytes = 512 + order.listId.length * 2
+  const old = new Map<string, number>()
+  if (delta && previous) {
+    for (const block of previous.blocks) for (const id of block.ids) old.set(id, old.size)
+  }
+  const index: SearchIndex = { revision: order.revision, blocks: [], bytes: 512 + order.listId.length * 2 }
   await inBatches(order, (offset, size) => {
-    const rows = delta ? order.read('id', offset, size) : order.read('search', offset, size)
-    for (const row of rows) {
-      const cached = old.get(row.id)
-      let item: CachedSearchItem
-      if (delta && cached && row.id !== delta.updated) {
-        item = cached.index === items.length ? cached : { ...cached, index: items.length }
-      } else {
-        const fields = delta ? updated : row as SearchListMusicField
-        if (!fields || fields.id !== row.id) throw new Error('PLAYLIST_INCONSISTENT')
-        if (typeof fields.albumName !== 'string') throw new Error('PLAYLIST_INVALID_META: ' + row.id)
-        item = indexSearchItem(fields, items.length, cached)
-      }
-      items.push(item)
-      bytes += 152 + 2 * (item.id.length + item.combined.length + item.combinedLower.length +
-        (item.fieldsLower === item.combinedLower ? 0 : item.fieldsLower.length))
-    }
+    if (offset !== index.blocks.length * blockSize) return
+    let block: SearchBlock
+    if (delta && previous) {
+      const rows = order.read('id', offset, size).map(({ id }) => {
+        const position = old.get(id)
+        if (position != null && id !== delta.updated) return previous.blocks[Math.floor(position / blockSize)].at(position)
+        const fields = id === delta.updated ? updated : readSearchField(order.db, order.listId, id)
+        if (!fields || typeof fields.albumName !== 'string') throw new Error('PLAYLIST_INVALID_META: ' + id)
+        return fields
+      })
+      block = new SearchBlock(rows)
+    } else block = readSearchBlock(order, offset, size)
+    if (index.bytes + block.bytes > INDEX_BUDGET) return
+    index.bytes += block.bytes
+    index.blocks.push(block)
   })
   assertCurrent(order)
-  const index: SearchIndex = { revision: order.revision, items, bytes }
-  caches(order.db).searches.set(order.listId, index, bytes)
+  caches(order.db).searches.set(order.listId, index, index.bytes)
   return index
 }
 
 const searchIndex = async(order: PlaylistOrder) => {
-  const entry = caches(order.db).searches.get(order.listId)
-  const cached = entry && 'items' in entry ? entry : undefined
+  const cached = caches(order.db).searches.get(order.listId)
   if (cached?.revision === order.revision) return cached
   const pending = building.get(order)
   if (pending) return pending
@@ -246,22 +250,16 @@ const findMatches = async(order: PlaylistOrder, text: string) => {
   assertCurrent(order)
   const search = createPlaylistSearch(text)
   await inBatches(order, (offset, size) => {
-    for (let i = offset; i < offset + size; i++) search.add(index.items[i])
+    // 超预算时只重新读取未缓存的尾部，不让长文本把整张歌单挤出缓存。
+    const block = index.blocks[offset / blockSize] ?? readSearchBlock(order, offset, size)
+    for (let i = offset; i < offset + size; i++) search.add(block.at(i))
   })
   assertCurrent(order)
-  const matches = search.results()
-  const { searches } = caches(order.db)
-  if (index.bytes + text.length * 2 <= INDEX_BUDGET) {
+  const matches = search.results().map(({ id, index }) => ({ id, index }))
+  const bytes = index.bytes + text.length * 2 + matches.length * 32
+  if (bytes <= INDEX_BUDGET) {
     index.last = { text, matches }
-    searches.set(order.listId, index, index.bytes + text.length * 2)
-  } else {
-    // 长文本大单超出索引预算时，至少让同一关键词的后续页只读命中的歌曲。
-    let bytes = 512 + (order.listId.length + text.length) * 2
-    const compact = matches.map(({ id, index }) => {
-      bytes += 80 + id.length * 2
-      return { id, index }
-    })
-    searches.set(order.listId, { revision: order.revision, last: { text, matches: compact } }, bytes)
+    caches(order.db).searches.set(order.listId, index, bytes)
   }
   return matches
 }
@@ -310,6 +308,10 @@ export const queryPlaylist = async(request: LX.Playlist.Query): Promise<LX.Playl
     cacheOrder(order)
   }
   switch (type) {
+    case 'prepareSearch': {
+      const index = await searchIndex(order)
+      return { type, revision, indexed: Math.min(order.total, index.blocks.length * blockSize) }
+    }
     case 'summary': return { type, revision, total: order.total }
     case 'index': return { type, revision, index: order.indexOf(request.id) }
     case 'track': {

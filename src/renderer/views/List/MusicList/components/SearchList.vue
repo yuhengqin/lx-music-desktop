@@ -7,7 +7,7 @@
             <input
               ref="dom_input" v-model.trim="text" class="ignore-esc" :placeholder="placeholder || $t('list__search')" :aria-label="$t('list__search')"
               @keydown.arrow-down.arrow-up.prevent @keyup.arrow-down.prevent.exact="handleKeyDown" @keyup.arrow-up.prevent.exact="handleKeyUp"
-              @keyup.enter="handleTemplistClick(resultAt(selectIndex), $event)"
+              @keyup.enter="!$event.isComposing && handleTemplistClick(resultAt(selectIndex), $event)"
               @keyup.escape.prevent.exact="handleKeyEsc" @keydown.control.prevent="handle_key_mod_down" @keydown.meta.prevent="handle_key_mod_down"
               @blur="handle_key_mod_up" @keyup.control.prevent="handle_key_mod_up" @keyup.meta.prevent="handle_key_mod_up" @contextmenu="handleContextMenu"
             >
@@ -145,7 +145,7 @@ export default {
     },
   },
   created() {
-    this.handleDelaySearch = debounce(this.handleSearch)
+    this.handleDelaySearch = debounce(this.handleSearch, 25)
     this.isShow = this.visible
   },
   mounted() {
@@ -159,6 +159,7 @@ export default {
   methods: {
     init() {
       if (!this.visible) return
+      if (this.pages?.ready) void this.pages.prepareSearch()
       this.queueSearch()
       this.$nextTick(() => {
         if (!this.visible || !this.dom_input) return

@@ -23,6 +23,7 @@ export interface PlaylistPages extends SongPages {
   firstPage: () => FirstPage | undefined
   load: () => Promise<void>
   index: (id: string) => Promise<number>
+  prepareSearch: () => Promise<void>
   search: (text: string) => PlaylistPages
   dispose: () => void
 }
@@ -200,6 +201,14 @@ export function createPlaylistPages(listId: string, onStale: () => void, onError
     ids,
     tracks,
     fail,
+    async prepareSearch() {
+      try {
+        await queryPlaylist({ ...request(), type: 'prepareSearch' })
+      } catch (error) {
+        // 预热失败不改变歌单页面，用户正式输入时由结果页提供重试。
+        if (!disposed && !isStalePlaylistError(error)) console.warn('歌单搜索预热失败', error)
+      }
+    },
     search(text: string): PlaylistPages {
       return createPlaylistPages(listId, onStale, onError, { text, revision: request().revision })
     },

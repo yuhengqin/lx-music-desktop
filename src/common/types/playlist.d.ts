@@ -36,6 +36,7 @@ declare namespace LX.Playlist {
 
   type Query = Request & (
     | { type: 'summary' }
+    | { type: 'prepareSearch' }
     | { type: 'page', offset: number, limit: number, cursor?: Cursor }
     | { type: 'ids', rules?: string }
     | { type: 'track', id: string }
@@ -53,6 +54,7 @@ declare namespace LX.Playlist {
 
   interface Responses {
     summary: { total: number }
+    prepareSearch: { indexed: number }
     page: Page
     ids: { ids: string[], blockedIds: string[] }
     track: { track: LX.Music.MusicInfo | null, index: number }
