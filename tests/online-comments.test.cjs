@@ -52,9 +52,9 @@ test('网易云迟到的翻页成功及同页失败不改变下一页游标', as
 
 const mg = require('@renderer/utils/musicSdk/mg/comment').default
 sdk.mg = { comment: mg }
-const mgComments = id => {
+const mgComments = (id, total = 42) => {
   const comments = [{ commentId: id, user: {}, opNumItem: {}, replyComments: [] }]
-  return { code: '000000', data: { commentNums: 42, comments, cfgHotCount: 1, hotComments: comments } }
+  return { code: '000000', data: { commentNums: total, comments, cfgHotCount: 1, hotComments: comments } }
 }
 
 test('旧咪咕歌曲的 songmid 为版权 ID，转换后用真实歌曲 ID 读取最新与热门评论', async t => {
@@ -107,12 +107,10 @@ test('咪咕先后切歌，迟到的第一页不能串用另一首歌的下一�
 test('咪咕只按相同分页大小就近补页，空页、重复游标和末页不能当成下一页起点', async t => {
   const pagination = {}
   const get = (page, limit = 20) => mg.getComment({ songId: 'A' }, page, limit, { pagination })
-  const first = mgComments('A1')
-  first.data.commentNums = 20000
+  const first = mgComments('A1', 20000)
   const empty = mgComments('empty')
   empty.data.comments = []
-  const last = mgComments('last')
-  last.data.commentNums = 40
+  const last = mgComments('last', 40)
   const responses = [first, empty, mgComments('A1'), last, mgComments('A2'), mgComments('A3')]
   const cursors = []
   t.mock.method(request, 'httpFetch', url => {
@@ -121,6 +119,7 @@ test('咪咕只按相同分页大小就近补页，空页、重复游标和末�
   })
   await get(1)
   await assert.rejects(get(3, 10), /获取评论失败/)
+  await assert.rejects(get(12), /获取评论失败/)
   await assert.rejects(get(1000), /获取评论失败/)
   assert.deepEqual(cursors, [''])
   for (let i = 0; i < 3; i++) await assert.rejects(get(3), /获取评论失败/)
@@ -207,6 +206,107 @@ const mountMg = async t => {
   view.scrolls.length = 0
   return { calls, ...view }
 }
+
+// 同时渲染评论栏和通用分页模板，检查实际提供的跳转，不用假总数代替服务端总数。
+const renderComments = async ui => {
+  const vue = require('vue')
+  const ts = require('typescript')
+  const { readFileSync } = require('node:fs')
+  const { parse } = require('vue/compiler-sfc')
+  const read = file => parse(readFileSync(require.resolve('@renderer/components/' + file + '.vue'), 'utf8')).descriptor
+  const pagination = read('material/Pagination')
+  const { outputText } = ts.transpileModule(pagination.script.content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const exports = {}
+  require('node:vm').compileFunction(outputText, ['exports', 'require'])(exports, require)
+  const template = read('layout/PlayDetail/components/MusicComment/index').template
+  const app = vue.createSSRApp({
+    render: vue.compile(require('pug').render(template.content, { doctype: 'html' })),
+    setup: () => ({ ...ui, show: true, tabActiveId: 'new' }),
+  })
+  app.component('material-pagination', { ...exports.default, render: vue.compile(pagination.template.content) })
+  app.component('comment-floor', () => null)
+  app.config.globalProperties.$style = {}
+  app.config.globalProperties.$t = (key, params) => key === 'pagination__page' ? 'page-' + params.num : key
+  return require('vue/server-renderer').renderToString(app)
+}
+
+const mountMgPages = async(t, total = 200) => {
+  const cursors = []
+  const offline = new Set()
+  t.mock.method(request, 'httpFetch', url => {
+    const params = new URL(url).searchParams
+    const cursor = params.get('commentId')
+    if (params.get('queryType') === '1') cursors.push(cursor)
+    const body = mgComments(String(Number(cursor) + 1), total)
+    body.data.cfgHotCount = total
+    if (offline.has(cursor)) body.code = 'failed'
+    return { promise: Promise.resolve({ statusCode: 200, body }) }
+  })
+  const view = mountComments(t, { ...song('A'), source: 'mg' })
+  await flush()
+  view.scrolls.length = 0
+  return { ...view, cursors, offline }
+}
+
+test('咪咕最新第 3 页可以直达第 10 页，只提交并滚动到末页', async t => {
+  const { ui, scrolls, cursors } = await mountMgPages(t)
+  await ui.handleToggleCommentPage(3)
+  assert.equal(ui.newComment.page, 3)
+  assert.equal((await renderComments(ui)).match(/aria-label="page-10"/g).length, 2)
+  scrolls.length = 0
+  await ui.handleToggleCommentPage(10)
+  assert.equal(ui.newComment.page, 10)
+  assert.equal(ui.newComment.list[0].id, '10')
+  assert.equal(ui.newComment.isLoadError, false)
+  assert.deepEqual(cursors, ['', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+  assert.deepEqual(scrolls, ['new'])
+})
+
+test('咪咕末页途中失败后重试从已取得的游标继续，保留原页直到成功', async t => {
+  t.mock.method(console, 'warn', () => {})
+  const { ui, scrolls, cursors, offline } = await mountMgPages(t)
+  await ui.handleToggleCommentPage(3)
+  scrolls.length = 0
+  offline.add('6')
+  await ui.handleToggleCommentPage(10)
+  assert.equal(ui.newComment.isLoadError, true)
+  assert.equal(ui.newComment.nextPage, 10)
+  assert.equal(ui.newComment.page, 3)
+  assert.deepEqual(scrolls, [])
+  offline.clear()
+  await ui.handleToggleCommentPage(ui.newComment.nextPage)
+  assert.equal(ui.newComment.page, 10)
+  assert.equal(ui.newComment.isLoadError, false)
+  assert.deepEqual(cursors.slice(3), ['3', '4', '5', '6', '6', '6', '6', '7', '8', '9'])
+  assert.deepEqual(scrolls, ['new'])
+})
+
+test('咪咕最新隐藏超远末页，仍可翻页，热门和切换平台后的末页不受限', async t => {
+  const { ui, props, cursors } = await mountMgPages(t, 20000)
+  const html = await renderComments(ui)
+  assert.deepEqual([...html.matchAll(/aria-label="page-(\d+)"/g)].map(match => Number(match[1])), [2, 3, 4, 5, 1000, 2, 3, 4, 5])
+  assert.equal(ui.newComment.total, 20000)
+  await ui.handleToggleCommentPage(5)
+  assert.equal(ui.newComment.page, 5)
+  assert.deepEqual(cursors, ['', '1', '2', '3', '4'])
+  const load = async() => ({ total: 20000, comments: [] })
+  sdk.fake.comment = { getHotComment: load, getComment: load }
+  props.musicInfo = song('B')
+  await flush()
+  assert.equal((await renderComments(ui)).match(/aria-label="page-1000"/g).length, 2)
+})
+
+test('咪咕最新连续读取至多 10 页，进入可达范围后恢复末页按钮', async t => {
+  const { ui, cursors } = await mountMgPages(t, 240)
+  assert.equal((await renderComments(ui)).match(/aria-label="page-12"/g).length, 1)
+  await ui.handleToggleCommentPage(2)
+  assert.equal((await renderComments(ui)).match(/aria-label="page-12"/g).length, 2)
+  await ui.handleToggleCommentPage(12)
+  assert.equal(ui.newComment.page, 12)
+  assert.deepEqual(cursors.slice(2), ['2', '3', '4', '5', '6', '7', '8', '9', '10', '11'])
+})
 
 test('咪咕最新第 2 页在途跳第 3 页，从上一游标补齐，只显示并滚动到目标页', async t => {
   const { ui, scrolls, calls } = await mountMg(t)
@@ -350,6 +450,7 @@ test('当前页失败保留重试页码，手动重试可恢复', async t => {
   assert.equal(ui.newComment.isLoading, false)
   assert.equal(ui.newComment.nextPage, 3)
   assert.equal(ui.newComment.page, 1)
+  assert.match(await renderComments(ui), /<button [^>]*type="button"[^>]*>comment__new_load_error<\/button>/)
   const retry = ui.handleToggleCommentPage(ui.newComment.nextPage)
   calls[5].success('恢复')
   await retry

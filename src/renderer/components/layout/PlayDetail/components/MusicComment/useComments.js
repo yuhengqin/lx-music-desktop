@@ -3,7 +3,7 @@ import { toOldMusicInfo } from '@renderer/utils'
 import music from '@renderer/utils/musicSdk'
 import { requestMsg } from '@renderer/utils/message'
 
-const emptyPage = () => ({ page: 1, nextPage: 1, limit: 20, total: 0, list: [], isLoading: false, isLoadError: false })
+const emptyPage = () => ({ page: 1, nextPage: 1, limit: 20, total: 0, list: [], canJumpToLast: true, isLoading: false, isLoadError: false })
 
 export default (props) => {
   const currentMusicInfo = computed(() => {
@@ -19,6 +19,7 @@ export default (props) => {
   const createPage = method => {
     const state = reactive(emptyPage())
     const container = ref(null)
+    const retry = ref(null)
     let controller
     let pagination
     const cancel = () => { controller?.abort() }
@@ -27,6 +28,13 @@ export default (props) => {
       cancel()
       controller = new AbortController()
       const { signal } = controller
+      // 重试按钮会立即移除，先把键盘焦点留在评论区。等待期间用户移走焦点就不再调整。
+      const panel = container.value
+      let trigger = panel?.querySelector?.('button:focus-visible')
+      if (trigger && trigger === retry.value) {
+        panel.focus({ preventScroll: true })
+        trigger = panel
+      }
       state.nextPage = page
       state.isLoading = true
       state.isLoadError = false
@@ -43,11 +51,17 @@ export default (props) => {
           state.isLoading = false
           state.isLoadError = true
           console.warn('评论加载失败', error)
+          if (trigger) {
+            await nextTick()
+            if (!signal.aborted && trigger.matches(':focus-visible')) retry.value?.focus()
+          }
           return
         }
       }
       if (signal.aborted) return
+      if (trigger?.matches(':focus-visible')) panel.focus({ preventScroll: true })
       state.total = result.total
+      state.canJumpToLast = result.canJumpToLast ?? true
       state.page = page
       state.list = result.comments
       state.isLoading = false
@@ -60,7 +74,7 @@ export default (props) => {
       Object.assign(state, emptyPage())
       return load(1)
     }
-    return { state, container, load, cancel, reset }
+    return { state, container, retry, load, cancel, reset }
   }
 
   // 两个标签各自翻页、重试。关闭、切歌和卸载同时作废两边的请求。
@@ -82,6 +96,8 @@ export default (props) => {
     newComment: latest.state,
     dom_commentHot: hot.container,
     dom_commentNew: latest.container,
+    dom_retryHot: hot.retry,
+    dom_retryNew: latest.retry,
     handleShowComment,
     handleToggleHotCommentPage: hot.load,
     handleToggleCommentPage: latest.load,

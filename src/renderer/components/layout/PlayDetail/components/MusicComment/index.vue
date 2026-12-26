@@ -10,28 +10,28 @@ div.comment(ref="dom_container" :class="$style.comment" :inert="!show")
         svg(version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" space="preserve")
           use(xlink:href="#icon-close")
 
-  div(:class="$style.commentMain")
+  div(:class="$style.commentMain" @keydown.space.stop @keyup.space.stop @keydown.enter.stop @keyup.enter.stop)
     template(v-if="available")
       header(:class="$style.tab_header")
         button(type="button" :class="[$style.commentType, { [$style.active]: tabActiveId == 'hot' }]" @click="handleToggleTab('hot')") {{ $t('comment__hot_title') }} ({{ hotComment.total }})
         button(type="button" :class="[$style.commentType, { [$style.active]: tabActiveId == 'new' }]" @click="handleToggleTab('new')") {{ $t('comment__new_title') }} ({{ newComment.total }})
       main(ref="dom_tabMain" :class="$style.tab_main")
-        div(:class="$style.tab_content")
-          div.scroll(ref="dom_commentHot" :class="$style.tab_content_scroll")
-            p(v-if="hotComment.isLoadError" :class="$style.commentLabel" style="cursor: pointer;" @click="handleToggleHotCommentPage(hotComment.nextPage)") {{ $t('comment__hot_load_error') }}
+        div(:class="$style.tab_content" :inert="tabActiveId !== 'hot'")
+          div.scroll(ref="dom_commentHot" :class="$style.tab_content_scroll" tabindex="0" role="region" :aria-label="$t('comment__hot_title')" :aria-busy="hotComment.isLoading")
+            button(v-if="hotComment.isLoadError" ref="dom_retryHot" type="button" :class="$style.commentLabel" @click="handleToggleHotCommentPage(hotComment.nextPage)") {{ $t('comment__hot_load_error') }}
             p(v-else-if="hotComment.isLoading && !hotComment.list.length" :class="$style.commentLabel") {{ $t('comment__hot_loading') }}
             comment-floor(v-if="!hotComment.isLoadError && hotComment.list.length" :class="[$style.commentFloor, hotComment.isLoading ? $style.loading : null]" :comments="hotComment.list")
             p(v-else-if="!hotComment.isLoadError && !hotComment.isLoading" :class="$style.commentLabel") {{ $t('comment__no_content') }}
             div(:class="$style.pagination")
               material-pagination(:count="hotComment.total" :btn-length="5" :limit="hotComment.limit" :page="hotComment.page" @btn-click="handleToggleHotCommentPage")
-        div(:class="$style.tab_content")
-          div.scroll(ref="dom_commentNew" :class="$style.tab_content_scroll")
-            p(v-if="newComment.isLoadError" :class="$style.commentLabel" style="cursor: pointer;" @click="handleToggleCommentPage(newComment.nextPage)") {{ $t('comment__new_load_error') }}
+        div(:class="$style.tab_content" :inert="tabActiveId !== 'new'")
+          div.scroll(ref="dom_commentNew" :class="$style.tab_content_scroll" tabindex="0" role="region" :aria-label="$t('comment__new_title')" :aria-busy="newComment.isLoading")
+            button(v-if="newComment.isLoadError" ref="dom_retryNew" type="button" :class="$style.commentLabel" @click="handleToggleCommentPage(newComment.nextPage)") {{ $t('comment__new_load_error') }}
             p(v-else-if="newComment.isLoading && !newComment.list.length" :class="$style.commentLabel") {{ $t('comment__new_loading') }}
             comment-floor(v-if="!newComment.isLoadError && newComment.list.length" :class="[$style.commentFloor, newComment.isLoading ? $style.loading : null]" :comments="newComment.list")
             p(v-else-if="!newComment.isLoadError && !newComment.isLoading" :class="$style.commentLabel") {{ $t('comment__no_content') }}
             div(:class="$style.pagination")
-              material-pagination(:count="newComment.total" :btn-length="5" :limit="newComment.limit" :page="newComment.page" @btn-click="handleToggleCommentPage")
+              material-pagination(:count="newComment.total" :btn-length="5" :limit="newComment.limit" :page="newComment.page" :show-last-page="newComment.canJumpToLast" @btn-click="handleToggleCommentPage")
     div(v-else :class="$style.unavailable")
       p {{ $t('comment__unavailable') }}
 </template>
@@ -179,11 +179,22 @@ export default {
   padding-left: 15px;
   padding-right: 10px;
   scroll-behavior: smooth;
+  &:focus-visible, button:focus-visible {
+    outline: 2px solid var(--color-accent-text);
+    outline-offset: -2px;
+  }
 }
 .commentLabel {
   padding: 15px;
   color: var(--color-font-label);
   font-size: 14px;
+}
+button.commentLabel {
+  background: none;
+  border: none;
+  color: var(--color-accent-text);
+  cursor: pointer;
+  text-align: start;
 }
 .commentType {
   padding: 5px;

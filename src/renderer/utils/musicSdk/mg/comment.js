@@ -3,8 +3,14 @@ import { requestMsg } from '../../message'
 import getSongId from './songId'
 import { dateFormat2 } from '../../index'
 
-// 评论栏一次展示 5 个页码。允许补齐窗口内的游标，避免点末页发起大量串行请求。
-const maxCursorGap = 4
+// 最新评论只能沿游标向后读。末页按钮和实际跳转共用同一上限，包含目标页。
+const maxPageRequests = 10
+const findStartPage = (ids, page) => {
+  if (page === 1) return 1
+  for (let offset = 0; offset < maxPageRequests && page - offset > 1; offset++) {
+    if (ids.has(page - offset)) return page - offset
+  }
+}
 
 export default {
   async getComment(musicInfo, page = 1, limit = 20, { signal, pagination = this } = {}) {
@@ -14,8 +20,8 @@ export default {
     if (!songId || !Number.isSafeInteger(page) || page < 1) throw new Error('获取评论失败')
     const previous = pagination.position
     const ids = page === 1 || previous?.songId !== songId || previous.limit !== limit ? new Map() : previous.ids
-    let start = page
-    while (start > 2 && !ids.has(start) && page - start < maxCursorGap) start--
+    const start = findStartPage(ids, page)
+    if (!start) throw new Error('获取评论失败')
     // 跳页可能取消了正在取游标的请求。用本次请求补齐中间页，只把目标页交给界面。
     for (let current = start; current <= page; current++) {
       const lastCommentId = ids.get(current) || ''
@@ -38,7 +44,7 @@ export default {
         if (next) ids.set(current + 1, next)
       }
       pagination.position = { songId, limit, ids }
-      if (current === page) return { source: 'mg', comments, total, page, limit, maxPage }
+      if (current === page) return { source: 'mg', comments, total, page, limit, maxPage, canJumpToLast: !!findStartPage(ids, maxPage) }
     }
     throw new Error('获取评论失败')
   },

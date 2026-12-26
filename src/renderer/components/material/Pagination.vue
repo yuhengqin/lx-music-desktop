@@ -26,7 +26,7 @@
         <span v-if="p === page" v-text="page" />
         <button v-else type="button" :aria-label="$t('pagination__page', { num: p })" @click="handleClick(p)" v-text="p" />
       </li>
-      <li v-if="maxPage > btnLength && maxPage - page > pageEvg" :class="$style.last">
+      <li v-if="showLastPage && maxPage > btnLength && maxPage - page > pageEvg" :class="$style.last">
         <button type="button" :aria-label="$t('pagination__page', { num: maxPage })" @click="handleClick(maxPage)">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="100%" viewBox="0 0 451.846 451.847" space="preserve">
             <use xlink:href="#icon-last" />
@@ -70,6 +70,10 @@ export default {
     btnLength: {
       type: Number,
       default: 7,
+    },
+    showLastPage: {
+      type: Boolean,
+      default: true,
     },
   },
   emits: ['btn-click'],
