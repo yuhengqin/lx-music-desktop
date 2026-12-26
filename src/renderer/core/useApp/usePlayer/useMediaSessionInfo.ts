@@ -88,12 +88,13 @@ export default () => {
 
   // const registerMediaSessionHandler = () => {
   navigator.mediaSession.setActionHandler('play', () => {
-    if (canPause.value || !playMusicInfo) return
+    if (canPause.value || !playMusicInfo.musicInfo) return
     console.log('play')
     play()
   })
   navigator.mediaSession.setActionHandler('pause', () => {
-    if (!canPause.value || !playMusicInfo) return
+    // 输出重试尚未触发 playing，系统的明确暂停仍需取消待播放请求。
+    if (!playMusicInfo.musicInfo) return
     console.log('pause')
     pause()
   })

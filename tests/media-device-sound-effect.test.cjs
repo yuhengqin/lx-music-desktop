@@ -4,6 +4,11 @@ const { EventEmitter } = require('node:events')
 const { effectScope, reactive } = require('vue')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const key = 'player.mediaDeviceId'
+const stub = (name, exports) => { require.cache[require.resolve(name)] = { exports, loaded: true } }
+const load = id => {
+  delete require.cache[require.resolve(id)]
+  return require(id)
+}
 
 function setup(t, supported = true) {
   const state = { contexts: 0, saved: [], alerts: [], pauses: 0, devices: ['default', 'usb', 'bt', 'aux'] }
@@ -59,16 +64,11 @@ function setup(t, supported = true) {
   }
   if (!supported) AudioContext.prototype.setSinkId = undefined
   global.window = { Audio, AudioContext, lx: {}, app_event: Object.assign(new EventEmitter(), { playerDeviceChanged() {} }), i18n: { t: key => key } }
-  const load = id => {
-    delete require.cache[require.resolve(id)]
-    return require(id)
-  }
   const player = state.player = load('@renderer/plugins/player')
   player.createAudio()
   state.watch = async(id = 'usb', stop = true, effects) => {
     const scope = effectScope()
     const appSetting = state.settings = reactive({ [key]: id, 'player.isMediaDeviceRemovedStopPlay': stop, ...effects })
-    const stub = (name, exports) => { require.cache[require.resolve(name)] = { exports, loaded: true } }
     stub('@common/utils/vueTools', { ...require('vue'), onBeforeUnmount() {} })
     stub('@renderer/core/player/action', { pause() { state.pauses++; player.setPause() } })
     stub('@renderer/plugins/Dialog', { dialog: async({ message }) => { state.alerts.push(message); await state.dialog } })
@@ -157,6 +157,40 @@ async function failLateCorrection(s, advanced = false) {
 }
 
 for (const advanced of [false, true]) {
+  for (const fail of [false, true]) {
+    test((advanced ? '音效链' : '媒体元素') + '重选 USB 时设备变动先完成枚举，蓝牙迟到后' + (fail ? '纠正失败则暂停提示' : '仍从 USB 播放'), async t => {
+      const s = setup(t)
+      await s.watch('usb')
+      const sink = advanced ? s.player.getAudioContext() : s.audio
+      s.player.setPlay()
+      const bluetooth = Promise.withResolvers()
+      s.switch = id => id === 'bt' ? bluetooth.promise : undefined
+      s.settings[key] = 'bt'
+      await flush()
+      assert.equal(sink.calls.at(-1), 'bt')
+
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const manual = Promise.withResolvers()
+      t.mock.method(navigator.mediaDevices, 'enumerateDevices', () => manual.promise, { times: 1 })
+      s.settings[key] = 'usb'
+      await flush()
+      s.change()
+      await flush()
+      manual.resolve(devices)
+      await flush()
+      if (fail) s.switch = () => { throw new Error('USB disconnected') }
+      bluetooth.resolve()
+      await flush()
+
+      if (!fail) assert.equal(sink.sinkId, 'usb')
+      assert.equal(s.audio.paused, fail)
+      assert.deepEqual(s.alerts, fail ? ['media_device__output_failed'] : [])
+      assert.equal(s.settings[key], 'usb')
+      assert.equal(s.player.getOutputDeviceId(), 'usb')
+      assert.ok(!s.saved.includes('bt'))
+    })
+  }
+
   test((advanced ? '音效链' : '媒体元素') + '蓝牙迟到后无法纠正到 USB，立即暂停提示，重试需确认输出并尊重暂停', async t => {
     const s = setup(t)
     const sink = await failLateCorrection(s, advanced)
@@ -180,6 +214,38 @@ test('纠正失败后同名设备重新接入也会重试，成功后可继续�
   await flush()
   assert.equal(s.audio.sinkId, 'usb')
   s.player.setPlay()
+  assert.equal(s.audio.paused, false)
+})
+
+test('输出重试尚未起播时，系统媒体暂停阻止设备恢复后自动出声', async t => {
+  const s = setup(t)
+  const sink = await failLateCorrection(s, true)
+  const handlers = {}
+  global.Audio = class { async play() {} }
+  navigator.mediaSession = { setActionHandler(name, fn) { handlers[name] = fn } }
+  t.after(() => {
+    delete global.Audio
+    delete navigator.mediaSession
+  })
+  window.lxData = {}
+  const state = load('@renderer/store/player/state')
+  state.playMusicInfo.musicInfo = { id: 'track' }
+  stub('@renderer/assets/medias/Silence02s.mp3', 'silence')
+  stub('@renderer/store/player/playProgress', {})
+  stub('@renderer/core/player', { ...require('@renderer/core/player/action'), play: s.player.setPlay })
+  load('@renderer/core/useApp/usePlayer/useMediaSessionInfo').default()
+
+  const retry = Promise.withResolvers()
+  s.switch = () => retry.promise
+  handlers.play()
+  assert.equal(state.canPause.value, false)
+  assert.equal(s.audio.paused, true)
+  handlers.pause()
+  retry.resolve()
+  await flush()
+  assert.equal(sink.sinkId, 'usb')
+  assert.equal(s.audio.paused, true)
+  handlers.play()
   assert.equal(s.audio.paused, false)
 })
 

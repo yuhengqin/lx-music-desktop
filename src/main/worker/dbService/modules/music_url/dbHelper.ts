@@ -66,13 +66,17 @@ export const deleteMusicUrl = (ids: string[]) => {
 /**
  * 清空歌曲url
  */
-export const clearMusicUrl = () => {
+export const clearMusicUrl = (cutoff?: { session: number, clearedThrough: number }) => {
   const db = getDB()
+  const current = committed.get(db)
+  if (cutoff && current && cutoff.session < current.session) throw new Error('Stale music URL cache session')
   db.transaction(() => {
     clearCacheStatement().run()
     createClearStatement().run()
   })()
-  committed.get(db)?.sequences.clear()
+  // 提交后释放逐曲序号，保留会话内的清理界限，拒绝清理前已发出但仍在途的写入。
+  if (cutoff) committed.set(db, { ...cutoff, sequences: new Map() })
+  else current?.sequences.clear()
 }
 
 /**
@@ -92,16 +96,17 @@ export const getMusicUrlCache = (key: MusicUrlCacheKey & { now?: number }): Musi
 }
 
 // 只保留当前渲染会话的序号。不可按 LRU 逐出单个键，否则迟到写入能覆盖已提交的地址。
-const committed = new WeakMap<Database.Database, { session: number, sequences: Map<string, number> }>()
+const committed = new WeakMap<Database.Database, { session: number, clearedThrough: number, sequences: Map<string, number> }>()
 
 export const saveMusicUrlCache = (entry: MusicUrlCacheEntry, session = 0): boolean => {
   const db = getDB()
   let current = committed.get(db)
   if (current && session < current.session) return false
   if (current?.session !== session) {
-    current = { session, sequences: new Map() }
+    current = { session, clearedThrough: 0, sequences: new Map() }
     committed.set(db, current)
   }
+  if (entry.requestSeq <= current.clearedThrough) return false
   const key = JSON.stringify([entry.musicId, entry.source, entry.quality, entry.providerId, entry.providerRevision])
   const previous = current.sequences.get(key)
   if (previous != null && entry.requestSeq <= previous) return false

@@ -26,6 +26,7 @@ export const nextUrlRequestSeq = () => ++requestSeq
 export const clearUrlCache = () => {
   provider = { ...getCurrentUrlProvider() }
   cache.clear()
+  return requestSeq
 }
 
 const cacheKey = ({ musicId, source, quality, providerId, providerRevision }: MusicUrlCacheKey) =>
@@ -63,6 +64,8 @@ export const writeUrlCache = async(entry: MusicUrlCacheEntry, signal?: AbortSign
   const snapshot = getCurrentUrlProvider()
   const canWrite = () => !signal?.aborted && snapshot === getCurrentUrlProvider() && isActive(entry) && (cache.get(id)?.requestSeq ?? -1) < entry.requestSeq
   if (!canWrite()) return false
+  // 直接写入也可能带有更大的序号，发出 IPC 前就要将它计入清理范围。
+  requestSeq = Math.max(requestSeq, entry.requestSeq)
   if (saveMusicUrlCache && !await saveMusicUrlCache(entry)) return false
   if (!canWrite()) return false
   remember(id, entry)

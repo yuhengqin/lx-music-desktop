@@ -59,15 +59,20 @@ export default () => {
   mainHandle<MusicUrlCacheKey, MusicUrlCacheEntry | null>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url_cache, async({ params }) => {
     return global.lx.worker.dbService.getMusicUrlCache(params)
   })
-  mainHandle<MusicUrlCacheEntry, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url_cache, async({ event, params }) => {
+  const getUrlSession = (event: Electron.IpcMainInvokeEvent) => {
     // 只允许当前主窗口开启写入会话。刷新或重建后，渲染端的请求序号会从头开始。
-    if (!event.senderFrame || event.sender !== getWebContents() || event.senderFrame !== event.sender.mainFrame) return false
+    if (!event.senderFrame || event.sender !== getWebContents() || event.senderFrame !== event.sender.mainFrame) return null
     const frame = `${event.sender.id}:${event.processId}:${event.frameId}`
     if (frame !== lastFrame) {
       lastFrame = frame
       urlSession++
     }
-    return global.lx.worker.dbService.saveMusicUrlCache(params, urlSession)
+    return urlSession
+  }
+  mainHandle<MusicUrlCacheEntry, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url_cache, async({ event, params }) => {
+    const session = getUrlSession(event)
+    if (session == null) return false
+    return global.lx.worker.dbService.saveMusicUrlCache(params, session)
   })
   mainHandle<string, string>(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url, async({ params: id }) => {
     return (await global.lx.worker.dbService.getMusicUrl(id)) ?? ''
@@ -75,8 +80,10 @@ export default () => {
   mainHandle<LX.Music.MusicUrlInfo>(WIN_MAIN_RENDERER_EVENT_NAME.save_music_url, async({ params: { id, url } }) => {
     await global.lx.worker.dbService.musicUrlSave([{ id, url }])
   })
-  mainHandle(WIN_MAIN_RENDERER_EVENT_NAME.clear_music_url, async() => {
-    await global.lx.worker.dbService.musicUrlClear()
+  mainHandle<number>(WIN_MAIN_RENDERER_EVENT_NAME.clear_music_url, async({ event, params: clearedThrough }) => {
+    const session = getUrlSession(event)
+    if (session == null || !Number.isSafeInteger(clearedThrough) || clearedThrough < 0) throw new Error('Invalid music URL cache clear request')
+    await global.lx.worker.dbService.musicUrlClear({ session, clearedThrough })
   })
   mainHandle(WIN_MAIN_RENDERER_EVENT_NAME.get_music_url_count, async() => {
     return global.lx.worker.dbService.musicUrlCount()

@@ -407,9 +407,9 @@ export let activeResourceAttemptId: number | null = null
 const listeners = new Map<string, Set<(attempt: number) => void>>()
 let outputDevice: { id: string, applied?: Promise<void> } = { id: '' }
 let outputNeedsRepair = false
-export const needsOutputRepair = () => outputNeedsRepair
-
 let lastValidDeviceId = ''
+// 设备变化可能抢在手动重选前完成枚举，正在切换的目标和已确认的输出都要匹配。
+export const needsOutputRepair = (id?: string) => outputNeedsRepair || (id != null && (outputDevice.id !== id || lastValidDeviceId !== id))
 export const getActiveMediaDeviceId = (): string => lastValidDeviceId || 'default'
 export const canAudioContextSetSinkId = (): boolean => typeof (window.AudioContext?.prototype as { setSinkId?: unknown } | undefined)?.setSinkId === 'function'
 const normalizeContextSinkId = (id: string) => id === 'default' ? '' : id

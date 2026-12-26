@@ -9,10 +9,14 @@ const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, 
 const appSetting = { 'common.apiSource': 'user_api_a', 'player.playQuality': '128k' }
 const song = (id, source = 'wy') => ({ id, name: '同名曲', source, meta: { _qualitys: { '128k': {}, '320k': {} } } })
 const api = { getMusicUrl: (info, type) => ({ promise: Promise.resolve({ type, url: info.id + type }) }) }
-const ipc = {
-  getMusicUrlCache: async key => urls.getMusicUrlCache(key),
-  saveMusicUrlCache: async entry => urls.saveMusicUrlCache(entry),
-}
+// 保留渲染端、主进程和 SQLite 的真实读写路径，只替换 Electron 传输。
+const handles = new Map()
+let sender = { id: 1, mainFrame: {} }
+const ipcRenderer = { invoke: (name, params) => handles.get(name)({ sender, senderFrame: sender.mainFrame }, params) }
+stub('electron', { ipcMain: { handle: (name, fn) => handles.set(name, fn) }, ipcRenderer })
+stub('@main/modules/winMain/main', { getWebContents: () => sender })
+global.lx = { worker: { dbService: urls } }
+require('@main/modules/winMain/rendererEvent/music').default()
 global.window = { lx: { apiInitPromise: [Promise.resolve(true)] } }
 stub('@common/utils/vueTools', { markRaw: value => value })
 stub('@renderer/store/setting', { appSetting })
@@ -22,11 +26,11 @@ stub('@renderer/store/list/action', {})
 stub('@renderer/utils', { toOldMusicInfo: info => info, toNewMusicInfo: info => info })
 stub('@renderer/utils/musicSdk/api-source', { apis: () => api })
 stub('@renderer/utils/musicSdk', { wy: api, kg: api, findMusic: async() => [song('other', 'kg')] })
-stub('@renderer/utils/ipc', ipc)
+const ipc = require('@renderer/utils/ipc')
 stub('@renderer/utils/music', { getLocalFilePath: async() => '' })
 const { getMusicUrl } = require('@renderer/core/music/online')
 const local = require('@renderer/core/music/local')
-const { getCurrentUrlProvider, bumpProviderRevision, readUrlCache, writeUrlCache } = require('@renderer/core/music/urlCache')
+const { getCurrentUrlProvider, bumpProviderRevision, createUrlRequest, nextUrlRequestSeq, readUrlCache, writeUrlCache } = require('@renderer/core/music/urlCache')
 const key = (musicId, quality = '128k', source = 'wy') => ({ musicId, source, quality, ...getCurrentUrlProvider() })
 const entry = (requestSeq, url) => ({ ...key('track'), requestSeq, url, resolvedAt: 10, expiresAt: null, lastUsedAt: 10 })
 const play = (id, opts) => getMusicUrl({ musicInfo: song(id), isRefresh: false, ...opts })
@@ -59,8 +63,75 @@ test('旧预加载迟到，内存和 SQLite 均拒绝覆盖先完成的正式刷
   assert.equal(saves.mock.calls[0].arguments[0].requestSeq, 2)
   assert.equal(await play('track'), 'new')
   assert.equal(reads.mock.callCount(), 1)
-  assert.equal(urls.saveMusicUrlCache({ ...entry(1, 'old'), resolvedAt: Date.now() + 1000 }), false)
+  assert.equal(await ipc.saveMusicUrlCache({ ...entry(1, 'old'), resolvedAt: Date.now() + 1000 }), false)
   assert.equal(urls.getMusicUrlCache(key('track')).url, 'new')
+})
+
+for (const inTransit of [false, true]) {
+  test('写入和清理回复均未消费时，' + (inTransit ? '已发出的旧写入' : '迟到的旧解析') + '不能恢复已清理的地址', async t => {
+    const delayedWrite = Promise.withResolvers()
+    const saved = Promise.withResolvers()
+    const cleared = Promise.withResolvers()
+    const invoke = ipcRenderer.invoke
+    t.mock.method(ipcRenderer, 'invoke', async(name, params) => {
+      if (params?.url === 'old') await delayedWrite.promise
+      const result = await invoke(name, params)
+      if (params?.url === 'new') await saved.promise
+      if (name === 'winMain_clear_music_url') await cleared.promise
+      return result
+    })
+    const first = createUrlRequest(true)
+    const second = createUrlRequest(true)
+    const result = { musicInfo: song('track'), quality: '128k', isFromCache: false }
+    const finishOld = () => first.finish({ ...result, url: 'old' })
+    const oldWrite = inTransit ? finishOld() : null
+    const newWrite = second.finish({ ...result, url: 'new' })
+    await flush()
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'new')
+
+    const clearing = ipc.clearMusicUrl()
+    await flush()
+    assert.equal(urls.musicUrlCount(), 0)
+    delayedWrite.resolve()
+    await (oldWrite ?? finishOld())
+    assert.equal(urls.getMusicUrlCache(key('track')), null)
+    assert.equal(await readUrlCache(key('track')), null)
+    const replies = [[saved, newWrite], [cleared, clearing]]
+    if (inTransit) replies.reverse()
+    for (const [reply, pending] of replies) {
+      reply.resolve()
+      await pending
+      assert.equal(await readUrlCache(key('track')), null)
+    }
+    await createUrlRequest(true).finish({ ...result, url: 'fresh' })
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'fresh')
+    assert.equal(await readUrlCache(key('track')), 'fresh')
+  })
+}
+
+test('清理覆盖尚未落库的最后一个请求，重开窗口可从序号 1 写入且旧窗口不能清理', async t => {
+  const last = nextUrlRequestSeq()
+  await ipc.clearMusicUrl()
+  assert.equal(await ipc.saveMusicUrlCache(entry(last, 'late')), false)
+  assert.equal(urls.musicUrlCount(), 0)
+
+  const previous = sender
+  sender = { id: previous.id + 1, mainFrame: {} }
+  t.after(() => { sender = previous })
+  assert.equal(await ipc.saveMusicUrlCache(entry(1, 'fresh')), true)
+  const clear = handles.get('winMain_clear_music_url')
+  await assert.rejects(clear({ sender: previous, senderFrame: previous.mainFrame }, last))
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'fresh')
+})
+
+test('显式写入的序号也计入清理范围，后续解析继续使用新序号', async() => {
+  const newer = nextUrlRequestSeq() + 2
+  assert.equal(await writeUrlCache(entry(newer, 'new')), true)
+  await ipc.clearMusicUrl()
+  assert.equal(await writeUrlCache(entry(newer - 1, 'old')), false)
+  assert.equal(await readUrlCache(key('track')), null)
+  await play('track', { isRefresh: true })
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'track128k')
 })
 
 test('同曲不同音质、发行和平台独立，未知有效期为 null', async() => {
@@ -149,9 +220,10 @@ test('清理地址后释放旧序号，清理事务回滚则继续拒绝旧写',
   const save = (seq, url) => urls.saveMusicUrlCache(entry(seq, url), 1)
   assert.equal(save(99, 'old'), true)
   const db = getDB()
-  db.exec(`CREATE TRIGGER fail_clear BEFORE DELETE ON music_url_cache BEGIN SELECT RAISE(ABORT, 'failed'); END`)
-  assert.throws(urls.musicUrlClear, /failed/)
+  db.exec("CREATE TRIGGER fail_clear BEFORE DELETE ON music_url_cache BEGIN SELECT RAISE(ABORT, 'failed'); END")
+  assert.throws(() => urls.musicUrlClear({ session: 1, clearedThrough: 100 }), /failed/)
   assert.equal(save(2, 'late'), false)
+  assert.equal(save(100, 'next'), true)
   db.exec('DROP TRIGGER fail_clear')
   urls.musicUrlClear()
   assert.equal(save(2, 'fresh'), true)

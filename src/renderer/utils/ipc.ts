@@ -694,8 +694,9 @@ export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Qualit
  */
 export const clearMusicUrl = async() => {
   const { clearUrlCache } = await import('@renderer/core/music/urlCache')
-  await rendererInvoke(WIN_MAIN_RENDERER_EVENT_NAME.clear_music_url)
-  clearUrlCache()
+  // 先废弃旧请求，防止等待清理回复时，迟到的读写回复重新填充内存。
+  const clearedThrough = clearUrlCache()
+  await rendererInvoke<number>(WIN_MAIN_RENDERER_EVENT_NAME.clear_music_url, clearedThrough)
 }
 
 export const getMusicUrlCount = async() => {

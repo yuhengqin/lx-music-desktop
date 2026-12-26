@@ -39,9 +39,7 @@ export const musicUrlRemove = (ids: string[]) => {
 /**
  * 清空歌曲url
  */
-export const musicUrlClear = () => {
-  clearMusicUrl()
-}
+export const musicUrlClear = clearMusicUrl
 
 /**
  * 统计歌曲url数量

@@ -80,7 +80,7 @@ export default () => {
         }
       }
       if (!device) throw new Error('Audio output device unavailable')
-      if (!manual && device.deviceId === prevDeviceId && device.label === prevDeviceLabel && !needsOutputRepair()) return
+      if (!manual && device.deviceId === prevDeviceId && device.label === prevDeviceLabel && !needsOutputRepair(device.deviceId)) return
       await setMediaDeviceId(device.deviceId)
       saveSelection(request, device)
     } catch (err) {
