@@ -569,6 +569,220 @@ test('新版只发移动操作，旧客户端核对元数据后校准时间，�
   assert.deepEqual(sent, [action])
 })
 
+test('新客户端移动等待旧服务端回执时，对端改名和取消收藏不能被本地旧信息覆盖', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const { sendListSyncAction, handleRemoteListAction } = require('@main/modules/sync/listEvent')
+  lists.createUserLists(-1, [info])
+  const move = { action: 'list_update_position', data: { ids: [info.id], position: 0, locationUpdateTime: 1200 } }
+  await global.lx.event_list.list_update_position(0, [info.id], false, 1200)
+  const applied = Promise.withResolvers()
+  const reply = Promise.withResolvers()
+  const sent = []
+  let remote = lists.getAllUserList()[0]
+  const socket = {
+    isReady: true,
+    sourceListSync: false,
+    moduleReadys: { list: true },
+    remote: {
+      // v0.0.10 可能已把新名计入设备基线，此时主动合并会把本地旧名当作再次改名。
+      async onFeatureChanged() { remote = lists.getAllUserList()[0] },
+    },
+    close(code) { sent.push(code) },
+    remoteQueueList: {
+      async onListSyncAction(action) {
+        sent.push(action)
+        if (action.action === 'list_update_position') {
+          remote.locationUpdateTime = 2300
+          applied.resolve()
+          await reply.promise
+        } else if (action.action === 'list_update') remote = action.data[0]
+      },
+    },
+  }
+  const pending = sendListSyncAction(socket, move)
+  await applied.promise
+  const renamed = { ...remote, name: '服务端新名', source: null, sourceListId: null }
+  remote = renamed
+  reply.resolve()
+  await pending
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(remote, renamed)
+  assert.deepEqual(sent, [move])
+  await handleRemoteListAction({ action: 'list_update', data: [renamed] }, true)
+  assert.deepEqual(lists.getAllUserList()[0], renamed)
+})
+
+test('旧服务端先改名再处理移动，迟到的空时间不抹掉本次本地移动时间', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const socket = { moduleReadys: { list: true }, sourceListSync: false }
+  const original = lists.getAllUserList()[0]
+  await global.lx.event_list.list_update_position(0, [original.id], false, 1200)
+  await client.onListSyncAction(socket, { action: 'list_update', data: [{ ...original, name: '新名' }] })
+  assert.deepEqual(lists.getAllUserList()[0], { ...original, name: '新名', locationUpdateTime: 1200 })
+})
+
+test('旧客户端移动时收到服务端改名，重新核对后仅为同名同来源的歌单校准时间', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const { updateLegacyListPosition } = require('@main/modules/sync/listEvent')
+  const moved = { ids: [legacyInfo.id], position: 0, locationUpdateTime: 1200 }
+  const before = lists.getAllUserList()[0]
+  const renamed = { ...before, name: '服务端新名' }
+  lists.updateUserLists([renamed])
+  lists.updateUserListsPosition(0, moved.ids, moved.locationUpdateTime)
+  const peer = [{ ...before, locationUpdateTime: 1200 }]
+  const sent = []
+  let current = renamed
+  const socket = {
+    feature: { list: {} },
+    moduleReadys: { list: true },
+    remoteQueueList: {
+      async list_sync_get_list_data() { return { userList: [current] } },
+      async onListSyncAction(action) { sent.push(action) },
+    },
+  }
+  await updateLegacyListPosition(socket, moved, peer)
+  assert.deepEqual(sent.splice(0), [{ action: 'list_update', data: [{ ...renamed, locationUpdateTime: 1200 }] }])
+  current = { ...renamed, name: '旧客户端再次改名' }
+  await updateLegacyListPosition(socket, moved, peer)
+  assert.deepEqual(sent, [])
+})
+
+test('旧服务端发起不带时间的移动，新客户端不回写未经核对的名称和来源', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  lists.createUserLists(-1, [info])
+  const original = lists.getAllUserList()[1]
+  const sent = []
+  const socket = {
+    isReady: true,
+    sourceListSync: false,
+    moduleReadys: { list: true },
+    remoteQueueList: { async onListSyncAction(action) { sent.push(action) } },
+  }
+  t.mock.method(Date, 'now', () => 3400)
+  const time = await client.onListSyncAction(socket, { action: 'list_update_position', data: { ids: [info.id], position: 0 } })
+  assert.equal(time, 3400)
+  assert.deepEqual(lists.getAllUserList()[0], { ...original, locationUpdateTime: 3400 })
+  assert.deepEqual(sent, [])
+})
+
+test('支持条件合并的旧服务端双向移动时取回实际位置时间，不回写旧名称', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const { sendListSyncAction } = require('@main/modules/sync/listEvent')
+  lists.createUserLists(-1, [info])
+  const original = lists.getAllUserList()[1]
+  for (const fromServer of [false, true]) {
+    const done = Promise.withResolvers()
+    const name = '对端改名-' + fromServer
+    const position = fromServer ? 1 : 0
+    const sent = []
+    const socket = {
+      isReady: true,
+      sourceListSync: true,
+      moduleReadys: { list: true },
+      remoteQueueList: { async onListSyncAction(action) { sent.push(action) } },
+      remote: {
+        async onFeatureChanged(features) {
+          const data = structuredClone(await client.list_sync_get_list_data(socket))
+          const expected = digest(data)
+          Object.assign(data.userList[position], { name, locationUpdateTime: 4500 })
+          await client.list_sync_set_list_data(socket, data, expected)
+          await client.list_sync_finished(socket)
+          done.resolve(features)
+        },
+      },
+      close(code) { done.reject(new Error('意外断开 ' + code)) },
+      onClose() { assert.fail('已有连接不能重复注册关闭事件') },
+    }
+    const move = { action: 'list_update_position', data: { ids: [info.id], position } }
+    if (fromServer) await client.onListSyncAction(socket, move)
+    else {
+      move.data.locationUpdateTime = 1200
+      await global.lx.event_list.list_update_position(position, move.data.ids, false, 1200)
+      await sendListSyncAction(socket, move)
+    }
+    assert.deepEqual(sent, fromServer ? [] : [move])
+    assert.deepEqual(await done.promise, { list: { skipSnapshot: false, sourceListSync: true } })
+    assert.deepEqual(lists.getAllUserList()[position], { ...original, name, locationUpdateTime: 4500 })
+  }
+})
+
+test('旧服务端校时期间继续移动，前次合并结束后仍按顺序交付位置操作', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const { sendListSyncAction } = require('@main/modules/sync/listEvent')
+  lists.createUserLists(-1, [info])
+  const done = Promise.withResolvers()
+  const positions = []
+  let refreshes = 0
+  const move = async position => {
+    const ids = [info.id]
+    await global.lx.event_list.list_update_position(position, ids, false, 1200 + position)
+    await sendListSyncAction(socket, { action: 'list_update_position', data: { position, ids, locationUpdateTime: 1200 + position } })
+  }
+  const socket = {
+    isReady: true,
+    sourceListSync: true,
+    moduleReadys: { list: true },
+    remoteQueueList: { async onListSyncAction(action) { positions.push(action.data.position) } },
+    remote: {
+      async onFeatureChanged() {
+        if (++refreshes === 1) await move(1)
+        await client.list_sync_get_list_data(socket)
+        await client.list_sync_finished(socket)
+        if (refreshes === 2) done.resolve()
+      },
+    },
+    close(code) { done.reject(new Error('意外断开 ' + code)) },
+  }
+  await move(0)
+  await done.promise
+  assert.deepEqual(positions, [0, 1])
+})
+
+test('旧服务端校时缺少条件写入版本时保留并发编辑，未完成合并则重新对账', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const closed = Promise.withResolvers()
+  const socket = {
+    isReady: true,
+    sourceListSync: true,
+    moduleReadys: { list: true },
+    remote: {
+      async onFeatureChanged() {
+        const data = structuredClone(await client.list_sync_get_list_data(socket))
+        await global.lx.event_list.list_update([{ ...lists.getAllUserList()[0], name: '读取后编辑' }])
+        await assert.rejects(client.list_sync_set_list_data(socket, data), /list changed during sync/)
+        // 旧服务端在合并失败时也返回成功，但不会调用 list_sync_finished。
+      },
+    },
+    close: closed.resolve,
+  }
+  await client.onListSyncAction(socket, { action: 'list_update_position', data: { ids: [legacyInfo.id], position: 0 } })
+  assert.equal(await closed.promise, 4101)
+  assert.equal(socket.moduleReadys.list, false)
+  assert.equal(lists.getAllUserList()[0].name, '读取后编辑')
+})
+
 test('实时同步快照写入失败时停止就绪连接，未启用该模块的设备不受影响', async t => {
   const { EventEmitter } = require('node:events')
   const userModule = require.resolve('@main/modules/sync/server/user')

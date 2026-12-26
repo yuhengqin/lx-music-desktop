@@ -339,12 +339,18 @@ async function checkPositionSync(label, link, server, client, originalIds, full)
   await client.call('moveOtherList')
   await waitFor(label + ' 仅移动另一歌单', async() => (await server.call('state')).lists[1]?.id === listInfo.id)
   await converged(label + ' 未移动的无来源歌单也能确认快照', server, client, originalIds, full)
+  const locations = state => state.lists.map(({ id, locationUpdateTime }) => [id, locationUpdateTime])
   const checkPosition = async(position, sender) => {
     await sender.call('moveList', position)
     await waitFor(label + ' 移动歌单的时间和位置', async() => {
       const [a, b] = await Promise.all([server.call('state'), client.call('state')])
       const moved = a.lists[position]
-      const locations = state => state.lists.map(({ id, locationUpdateTime }) => [id, locationUpdateTime])
+      // v0.0.10 服务端没有元数据回读和条件合并。在线核对双方位置、名称及各自的时间，重连后再核对精确时间。
+      if (server.revision === 'release') {
+        const names = state => state.lists.map(({ id, name }) => [id, name])
+        const timed = state => state.lists.every(item => Number.isSafeInteger(item.locationUpdateTime) && item.locationUpdateTime > 0)
+        return moved?.id === 'local' && timed(a) && timed(b) && same(names(a), names(b)) ? true : [a.lists, b.lists]
+      }
       return moved?.id === 'local' && moved.locationUpdateTime && same(locations(a), locations(b)) ? true : [a.lists, b.lists]
     })
     await converged(label + ' 歌单位置同步 ' + sender.name, server, client, originalIds, full)
@@ -370,6 +376,8 @@ async function checkPositionSync(label, link, server, client, originalIds, full)
     return local.every(songs => songs.length === 0) ? true : local
   })
   await converged(label + ' 离线删除 X 重连', server, client, originalIds, full)
+  const [a, b] = await Promise.all([server.call('state'), client.call('state')])
+  assert.deepEqual(locations(a), locations(b), '重连后双方歌单位置和时间完全相同')
   if (offlineMove) {
     assert.equal(offlineMove.id, 'local')
     assert.deepEqual((await server.call('state')).lists[0], offlineMove, '重连保留较新的离线移动时间和位置')

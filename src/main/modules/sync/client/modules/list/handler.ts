@@ -1,11 +1,13 @@
 // 这个文件导出的方法将暴露给服务端调用，第一个参数固定为当前 socket 对象
 import {
+  getLegacyPositionSync,
   handleRemoteListAction,
   getLocalListData,
   setLocalListData,
   updateLegacyListPosition,
   withLegacySourceMerge,
 } from '@main/modules/sync/listEvent'
+import { LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { toMD5 } from '@common/utils/nodejs'
 import { removeSelectModeListener, sendCloseSelectMode, sendSelectMode } from '@main/modules/winMain'
 import log from '@main/modules/sync/log'
@@ -39,6 +41,11 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
   async onListSyncAction(socket, action) {
     if (!socket.moduleReadys?.list) return
     if (!socket.sourceListSync && action.action === 'list_music_overwrite') action = { ...action, data: withLegacySourceMerge(action.data) }
+    if (!socket.sourceListSync && action.action === 'list_update' && action.data.some(list => list.locationUpdateTime == null)) {
+      // 旧服务端可能先改名再处理本次移动，改名时的空时间不能清掉已经落库的移动时间。
+      const times = new Map((await global.lx.worker.dbService.getAllUserList()).map(list => [list.id, list.locationUpdateTime]))
+      action = { ...action, data: action.data.map(list => ({ ...list, locationUpdateTime: list.locationUpdateTime ?? times.get(list.id) ?? null })) }
+    }
     const resolved = await handleRemoteListAction(action, true)
     if (resolved?.action === 'list_update_position' && action.action === 'list_update_position') {
       if (action.data.locationUpdateTime === undefined) await updateLegacyListPosition(socket, resolved.data)
@@ -58,16 +65,25 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
 
   async list_sync_get_list_data(socket) {
     logInfo('list:sync:list_sync_get_list_data')
+    const refresh = getLegacyPositionSync(socket)
+    // 已落库的编辑会随本次读取进入合并，不再重复发送。旧端合并不会采用新的移动时间，仍需交付移动操作。
+    if (refresh) refresh.pending = refresh.pending.filter(action => action.action === 'list_update_position')
     return getLocalListData(true)
   },
 
   async list_sync_set_list_data(socket, data, expectedMD5) {
     logInfo('list:sync:list_sync_set_list_data')
+    if (getLegacyPositionSync(socket) && !expectedMD5) throw new Error(LIST_SYNC_CHANGED)
     await setLocalListData(data, expectedMD5)
   },
 
   async list_sync_finished(socket) {
     logInfo('list:sync:finished')
+    const refresh = getLegacyPositionSync(socket)
+    if (refresh) {
+      refresh.finished = true
+      return
+    }
     socket.moduleReadys.list = true
     registerEvent(socket)
     socket.onClose(() => {

@@ -1,4 +1,5 @@
 import { LIST_IDS } from '@common/constants'
+import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { buildUserListInfoFull, isSourceListSyncState } from '@common/utils/listSync'
 
 export { buildUserListInfoFull } from '@common/utils/listSync'
@@ -132,34 +133,104 @@ const wireUpdates = (lists: LX.Sync.List.UpdatedList[]) => lists.map(list => ({
   sourceListId: list.sourceListId ?? null,
 }))
 
-/** 旧端自行生成移动时间，只能通过其已有的列表信息更新接口校准。迟到的回执不能覆盖新移动。 */
-export const updateLegacyListPosition = async(socket: ListSocket, { ids, locationUpdateTime }: LX.List.ListActionUpdatePosition, knownPeer?: LX.List.UserListInfo[]) => {
+interface LegacyPositionSync {
+  sending: number
+  requested: boolean
+  active?: { pending: LX.Sync.List.ActionList[], finished: boolean }
+}
+
+const positionSync = new WeakMap<LX.Sync.Client.Socket, LegacyPositionSync>()
+export const getLegacyPositionSync = (socket: LX.Sync.Client.Socket) => positionSync.get(socket)?.active
+
+// 旧服务端没有读取位置的接口，校时只能让它用共同快照合并歌单。
+// 先归还旧端正在等待的移动回执，并在发出的编辑都返回后合并一次。
+const refreshLegacyPosition = (socket: LX.Sync.Client.Socket, state: LegacyPositionSync) => {
+  if (!state.requested || state.sending || state.active) return
+  setImmediate(() => {
+    if (!state.requested || state.sending || state.active != null || !socket.moduleReadys.list || !socket.isReady) return
+    state.requested = false
+    state.active = { pending: [], finished: false }
+    void socket.remote.onFeatureChanged({ list: { skipSnapshot: false, sourceListSync: true } }).then(async() => {
+      // 旧服务端会吞掉模块错误，只有收到 list_sync_finished 才能继续发送增量。
+      if (!state.active?.finished) {
+        socket.moduleReadys.list = false
+        socket.close(SYNC_CLOSE_CODE.listChanged)
+        return
+      }
+      const { pending } = state.active
+      state.active = undefined
+      await Promise.all(pending.map(async action => sendListSyncAction(socket, action)))
+      refreshLegacyPosition(socket, state)
+    }).catch(error => {
+      socket.moduleReadys.list = false
+      socket.close(SYNC_CLOSE_CODE.failed)
+      console.error('同步旧服务端歌单位置失败', error)
+    })
+  })
+}
+
+const getPositionState = (socket: LX.Sync.Client.Socket) => {
+  let state = positionSync.get(socket)
+  if (!state) positionSync.set(socket, state = { sending: 0, requested: false })
+  return state
+}
+
+const sameList = (local: LX.List.UserListInfo, peer?: LX.List.UserListInfo) => peer?.id === local.id &&
+  peer.name === local.name && peer.source == local.source && peer.sourceListId == local.sourceListId
+
+/** 只有能读取旧客户端当前元数据的服务端才可以发送时间校准。 */
+export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.ListActionUpdatePosition, knownPeer?: LX.List.UserListInfo[]): Promise<void> => {
+  const { ids, locationUpdateTime } = move
   if (locationUpdateTime === undefined || !socket.moduleReadys.list) return
-  // 服务端可以读取旧客户端的当前列表，跳过已并发改名、取消收藏或再次移动的目标。
-  const peer = knownPeer ?? ('feature' in socket ? (await socket.remoteQueueList.list_sync_get_list_data()).userList : undefined)
+  if (!('feature' in socket)) {
+    // v0.0.10 会把未送达的改名直接记入共同快照，主动合并也可能用旧名称反向覆盖。
+    // 仅对支持条件合并的旧服务端重新同步，其他旧端保留各自时间直到正常重连。
+    if (!socket.isReady || !socket.sourceListSync) return
+    const state = getPositionState(socket)
+    state.requested = true
+    refreshLegacyPosition(socket, state)
+    return
+  }
+  const peer = knownPeer ?? (await socket.remoteQueueList.list_sync_get_list_data()).userList
   const local = await global.lx.worker.dbService.getAllUserList()
+  const moved = new Set(ids)
+  // 首次读取在应用移动之前，途中可能向旧客户端发送了改名。回读一次再决定是否校准。
+  if (knownPeer && local.some((list, index) => moved.has(list.id) && !sameList(list, peer[index]))) {
+    return updateLegacyListPosition(socket, move)
+  }
   // 移动后新端回读全部列表，旧端仅在收到元数据更新后回读。未移动的本地歌单也可能从缺省变为 NULL。
-  const refresh = peer?.some((item, index) => {
+  const refresh = peer.some((item, index) => {
     const current = local[index]
     return current?.id === item.id && current.source == null && item.source == null &&
       (current.source !== item.source || current.sourceListId !== item.sourceListId)
   })
-  const moved = new Set(ids)
   const updates = local.filter((list, index) => {
     if (!moved.has(list.id) || list.locationUpdateTime !== locationUpdateTime) return false
-    if (!peer) return true
     const current = peer[index]
-    if (current?.id !== list.id || current.name !== list.name || current.source != list.source || current.sourceListId != list.sourceListId) return false
-    return refresh === true || current.locationUpdateTime !== locationUpdateTime || current.source !== list.source || current.sourceListId !== list.sourceListId
+    if (!sameList(list, current)) return false
+    return refresh || current.locationUpdateTime !== locationUpdateTime || current.source !== list.source || current.sourceListId !== list.sourceListId
   })
   if (updates.length) await socket.remoteQueueList.onListSyncAction({ action: 'list_update', data: wireUpdates(updates) })
 }
 
 export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List.ActionList) => {
   const message = action.action === 'list_update' ? { ...action, data: wireUpdates(action.data) } : action
-  const appliedTime = await socket.remoteQueueList.onListSyncAction(message)
-  // 旧版不返回实际应用的时间戳。新端不需要再发送整份歌单元数据。
-  if (action.action === 'list_update_position' && appliedTime == null) await updateLegacyListPosition(socket, action.data)
+  const state = 'feature' in socket ? undefined : getPositionState(socket)
+  if (state?.active) {
+    // 旧服务端合并中不接收增量，等它重新就绪后再发尚未合并的部分。
+    state.active.pending.push(action)
+    return
+  }
+  if (state) state.sending++
+  try {
+    const appliedTime = await socket.remoteQueueList.onListSyncAction(message)
+    if (action.action === 'list_update_position' && appliedTime == null) await updateLegacyListPosition(socket, action.data)
+  } finally {
+    if (state && !('feature' in socket)) {
+      state.sending--
+      refreshLegacyPosition(socket, state)
+    }
+  }
 }
 
 export const setLocalListData = async(listData: LX.Sync.List.ListData, expectedMD5?: string) => {
