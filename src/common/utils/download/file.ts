@@ -129,10 +129,11 @@ const matchesCopiedPrefix = async(source: FileHandle, output: FileHandle, size: 
 }
 
 // copyFile 只返回路径操作结果，无法证明随后读到的同名文件是本次副本。独占创建并从写入句柄取版本。
-const copyExclusive = async({ tempPath, filePath, fileIdentity }: Required<DownloadPaths>) => {
+const copyExclusive = async({ tempPath, filePath, fileIdentity }: Required<DownloadPaths>, expectedSize: bigint) => {
   const source = await fs.open(tempPath, 'r')
   try {
     const { size } = await checkTemp(source, fileIdentity)
+    if (size !== expectedSize) throw new Error('Incomplete download')
     const copy: LX.Download.FileIdentity = {}
     const { file: output } = await openPartial(filePath, copy)
     let position = 0
@@ -160,7 +161,7 @@ const copyExclusive = async({ tempPath, filePath, fileIdentity }: Required<Downl
 
 export const saveDownload = async(
   paths: Required<DownloadPaths>, skipExisting: boolean, signal: AbortSignal,
-  write: (file: FileHandle, size: number) => Promise<void>,
+  write: (file: FileHandle, size: number) => Promise<number>,
 ): Promise<SavedDownload> => {
   const { filePath, tempPath, fileIdentity } = paths
   const existing = await statFile(filePath)
@@ -170,13 +171,17 @@ export const saveDownload = async(
   else if (fileIdentity.target !== target) throw conflict()
   signal.throwIfAborted()
   const { file, size } = await openPartial(tempPath, fileIdentity)
+  let expectedSize: number
   try {
-    await write(file, size)
+    expectedSize = await write(file, size)
   } finally {
     await file.close()
   }
+  if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0) throw new Error('Incomplete download')
+  const expected = BigInt(expectedSize)
   const source = await statFile(tempPath)
   if (!source || !isTemp(fileIdentity, source)) throw conflict()
+  if (source.size !== expected) throw new Error('Incomplete download')
   if (existing) {
     const current = await statFile(filePath)
     if (!current?.isFile() || targetVersion(current) !== target) throw conflict()
@@ -194,7 +199,7 @@ export const saveDownload = async(
   } catch (err: any) {
     if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(err.code)) throw err
     signal.throwIfAborted()
-    saved.fileVersion = await copyExclusive(paths)
+    saved.fileVersion = await copyExclusive(paths, expected)
     linked = false
   }
   const cleanup = async() => {

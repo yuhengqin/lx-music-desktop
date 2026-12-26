@@ -338,6 +338,42 @@ test('允许覆盖时失败保留原文件，终止重试后清理临时文件�
   assert.deepEqual(fs.readdirSync(dir), [fileName])
 })
 
+for (const publish of ['重命名', '硬链接', '独占复制']) {
+  test(`${publish}提交前临时文件反复从 4096 字节截断到 7 字节，重试耗尽后只清理临时文件`, { timeout: 8000 }, async t => {
+    const { dir, task, target } = await setup(t, (req, res) => reply(res, bytes))
+    const item = task()
+    const overwrite = publish === '重命名'
+    if (overwrite) fs.writeFileSync(target, original)
+    let truncations = 0
+    const truncate = file => {
+      if (file !== item.metadata.tempPath || fs.statSync(file).size !== bytes.length) return
+      fs.truncateSync(file, 7)
+      truncations++
+    }
+    if (publish === '独占复制') {
+      // 首次大小校验已通过，在独占复制打开源文件前截断。
+      t.mock.method(fs.promises, 'link', async file => {
+        truncate(file)
+        throw Object.assign(new Error('不支持硬链接'), { code: 'ENOTSUP' })
+      })
+    } else {
+      const lstat = fs.promises.lstat
+      t.mock.method(fs.promises, 'lstat', async(...args) => {
+        truncate(args[0])
+        return lstat(...args)
+      })
+    }
+    const run = start(item, dir, !overwrite)
+    const result = await run.done
+    assert.equal(result.action, 'error')
+    assert.equal(result.data.message, 'Incomplete download')
+    assert.equal(truncations, 3)
+    assert.equal(run.actions.some(event => event.action === 'complete'), false)
+    assert.deepEqual(fs.readdirSync(dir), overwrite ? [fileName] : [])
+    if (overwrite) assert.deepEqual(fs.readFileSync(target), original)
+  })
+}
+
 test('下载途中出现的同名文件不能被提交步骤覆盖', { timeout: 5000 }, async t => {
   const { dir, task, target } = await setup(t, (req, res) => {
     fs.writeFileSync(target, original)

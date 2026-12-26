@@ -142,6 +142,7 @@ class Task extends EventEmitter {
       }
       if (tail.length) throw new ResumeMismatch()
       if (!response.complete || position !== this.progress.total) throw new Error('Incomplete download')
+      return position
     } finally {
       response.destroy()
     }
@@ -151,13 +152,13 @@ class Task extends EventEmitter {
     this.saved = await saveDownload(this.paths, this.options.skipExisting ?? true, signal, async(file, size) => {
       this.emit('start')
       try {
-        await this.transfer(file, size, signal)
+        return await this.transfer(file, size, signal)
       } catch (err) {
         signal.throwIfAborted()
         // 只对已确认归属的临时文件重试一次全量请求，绝不删除目标文件。
         if (!size || !(err instanceof ResumeMismatch || (err instanceof ResponseError && err.response.statusCode === 416))) throw err
         await this.truncate(file)
-        await this.transfer(file, 0, signal)
+        return await this.transfer(file, 0, signal)
       } finally {
         clearTimeout(this.timeout)
       }
