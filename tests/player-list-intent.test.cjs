@@ -81,6 +81,7 @@ stub('@renderer/plugins/player', {
   async setResource(url) { loaded.push(url) },
   releaseStandbyResource() {},
   isEmpty: () => true,
+  getPlaybackRate: () => 1,
   onTimeupdate() {},
   onVisibilityChange() {},
   setPause() {},
@@ -456,17 +457,43 @@ for (const action of ['顺序播放', '列表循环', '暂停', '停止', '新�
   })
 }
 
-for (const hasSong of [false, true]) {
-  test('playLater 搜索完成前暂停，' + (hasSong ? '保留插播且不打断当前曲目' : '空播时不得起播'), async t => {
-    if (hasSong) playList('list', 0)
-    const search = Promise.withResolvers()
-    t.mock.method(source, 'getOtherSource', () => search.promise)
-    const data = encodeURIComponent(JSON.stringify({ name: 'X', playLater: true }))
-    const pending = useDeeplink()({ deeplink: 'lxmusic://music/searchPlay?data=' + data })
-    await onLink({ params: 'lxmusic://player/pause' })
+const registerMediaSession = t => {
+  const handlers = {}
+  global.Audio = class { async play() {} }
+  window.MediaMetadata = class {}
+  navigator.mediaSession = {
+    setActionHandler(name, fn) { handlers[name] = fn },
+    setPositionState() {},
+  }
+  t.after(() => {
+    delete global.Audio
+    delete window.MediaMetadata
+    delete navigator.mediaSession
+  })
+  stub('@renderer/assets/medias/Silence02s.mp3', 'silence')
+  t.mock.method(require('@common/utils/vueTools'), 'onBeforeUnmount', callback => t.after(callback), { times: 1 })
+  require('@renderer/core/useApp/usePlayer/useMediaSessionInfo').default()
+  return handlers
+}
+
+const playLaterLink = 'lxmusic://music/searchPlay?data=' + encodeURIComponent(JSON.stringify({ name: 'X', playLater: true }))
+const startPlayLaterSearch = t => {
+  const search = Promise.withResolvers()
+  t.mock.method(source, 'getOtherSource', () => search.promise)
+  const pending = useDeeplink()({ deeplink: playLaterLink })
+  return async() => {
     search.resolve(songs('X'))
     await pending
     await flush()
+  }
+}
+
+for (const hasSong of [false, true]) {
+  test('playLater 搜索完成前暂停，' + (hasSong ? '保留插播且不打断当前曲目' : '空播时不得起播'), async t => {
+    if (hasSong) playList('list', 0)
+    const finishSearch = startPlayLaterSearch(t)
+    await onLink({ params: 'lxmusic://player/pause' })
+    await finishSearch()
     assert.equal(playMusicInfo.musicInfo?.id ?? null, hasSong ? 'A' : null)
     assert.equal(state.recovery.paused, true)
     assert.equal(loaded.includes('X'), false)
@@ -476,6 +503,40 @@ for (const hasSong of [false, true]) {
     }
   })
 }
+
+test('空播时 MediaSession 暂停阻止 playLater 搜索结果自动起播，重新点播仍有效', async t => {
+  const handlers = registerMediaSession(t)
+  const finishSearch = startPlayLaterSearch(t)
+  handlers.pause()
+  await finishSearch()
+  assert.deepEqual([...loaded], [])
+  assert.equal(state.recovery.paused, true)
+  assert.equal(playMusicInfo.musicInfo, null)
+  assert.equal(state.tempPlayList.length, 0)
+  await onLink({ params: playLaterLink })
+  await flush()
+  assert.deepEqual(loaded, ['X'])
+})
+
+test('有曲时 MediaSession 暂停后 playLater 只追加，继续时仍播放原曲', async t => {
+  const handlers = registerMediaSession(t)
+  playList('list', 0)
+  await flush()
+  const finishSearch = startPlayLaterSearch(t)
+  handlers.pause()
+  await finishSearch()
+  assert.deepEqual(loaded, ['A'])
+  assert.equal(state.recovery.paused, true)
+  assert.deepEqual(state.tempPlayList.map(item => item.musicInfo.id), ['X'])
+  handlers.play()
+  await flush()
+  assert.equal(state.recovery.paused, false)
+  assert.equal(playMusicInfo.musicInfo.id, 'A')
+  // 模拟的播放器未保留媒体资源，继续播放时应重新加载 A。
+  assert.deepEqual(loaded, ['A', 'A'])
+  await playNext()
+  assert.equal(playMusicInfo.musicInfo.id, 'X')
+})
 
 test('启动参数的本地歌单和搜索点播同样尊重后到的暂停协议', async t => {
   const pending = Promise.withResolvers()

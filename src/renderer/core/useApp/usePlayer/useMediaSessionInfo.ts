@@ -93,8 +93,7 @@ export default () => {
     play()
   })
   navigator.mediaSession.setActionHandler('pause', () => {
-    // 输出重试尚未触发 playing，系统的明确暂停仍需取消待播放请求。
-    if (!playMusicInfo.musicInfo) return
+    // 系统暂停也要阻止空播搜索或设备输出重试完成后自动起播。
     console.log('pause')
     pause()
   })
