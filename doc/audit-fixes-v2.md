@@ -206,3 +206,5 @@
 - TH 会话 `01a2b043-e37d-7842-996d-093087cbef2d`，工作树 `/Users/laoq/.codex/worktrees/afa9/lx-music-desktop`。
 - TV 会话 `01a2b043-e48e-7103-9140-6b5c74bc304a`，工作树 `/Users/laoq/.codex/worktrees/e864/lx-music-desktop`。
 - TG 会话 `01a2b043-e4f2-7d50-8ea7-5c6b48db90a9`，工作树 `/Users/laoq/.codex/worktrees/295a/lx-music-desktop`。
+
+- [V2-TP] R48 的搜索、歌单、榜单视图诊断已清零。JS 中误写的泛型实际执行为数值比较，新增真实组件测试先复现内部点击被误判为外部，再验证触发按钮与外部点击。vue-view-contracts、online-content、search-staged-display 共 21 项、渲染严格类型及改动 ESLint 通过。

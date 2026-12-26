@@ -57,7 +57,7 @@ const source = ref('')
 
 watch(() => props.modelValue, (visible) => {
   if (!visible) return
-  source.value = openSongListInputInfo.source || route.query.source
+  source.value = openSongListInputInfo.source || (typeof route.query.source === 'string' ? route.query.source : '')
   // text.value = openSongListInputInfo.text
 })
 

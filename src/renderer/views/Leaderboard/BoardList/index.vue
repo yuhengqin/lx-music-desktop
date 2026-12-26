@@ -39,7 +39,7 @@ const useSearchReturn = createSearchReturn()
 <script setup>
 const props = defineProps({
   source: {
-    type: String,
+    type: /** @type {import('vue').PropType<LX.OnlineSource>} */ (String),
     required: true,
   },
   boardId: {

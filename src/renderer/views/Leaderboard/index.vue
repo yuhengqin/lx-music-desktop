@@ -4,7 +4,7 @@
       <div :class="$style.listsSelect">
         <base-selection :model-value="source" :class="$style.select" :list="sourceList" item-key="id" item-name="name" @update:model-value="handleToggleSource" />
       </div>
-      <BoardList ref="boardListRef" :board-id="boardId" :source="source" @collect="collect" @show-menu="$refs.musicListRef?.hideMenu()" />
+      <BoardList ref="boardListRef" :board-id="boardId" :source="source" @collect="collect" @show-menu="musicListRef?.hideMenu()" />
     </div>
     <div :class="$style.list">
       <header v-if="board" :class="$style.header">
@@ -15,7 +15,7 @@
           @play="playSongListDetail(board.id)" @collect="collect(board)"
         />
       </header>
-      <MusicList ref="musicListRef" :source="source" :board-id="boardId" :page="page" @show-menu="$refs.boardListRef?.hideMenu()" />
+      <MusicList ref="musicListRef" :source="source" :board-id="boardId" :page="page" @show-menu="boardListRef?.hideMenu()" />
     </div>
   </div>
 </template>
@@ -35,6 +35,8 @@ import { appSetting } from '@renderer/store/setting'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 
 
+const findSource = value => sources.find(id => id === value)
+const defaultSource = findSource(DEFAULT_SETTING.leaderboard.source) ?? sources[0]
 const verifyQueryParams = async function(to, from, next) {
   let _source = to.query.source
   let _boardId = to.query.boardId
@@ -47,8 +49,8 @@ const verifyQueryParams = async function(to, from, next) {
     if (_boardId == null) _boardId = setting.boardId
     changed = true
   }
-  if (typeof _source !== 'string' || !sources.includes(_source)) {
-    _source = DEFAULT_SETTING.leaderboard.source
+  if (!findSource(_source)) {
+    _source = defaultSource
     changed = true
   }
   if (typeof _page !== 'string' || !/^\d+$/.test(_page) || Number(_page) < 1) {
@@ -79,7 +81,7 @@ export default {
     const router = useRouter()
     const musicListRef = ref(null)
     const boardListRef = ref(null)
-    const source = computed(() => typeof route.query.source === 'string' ? route.query.source : DEFAULT_SETTING.leaderboard.source)
+    const source = computed(() => findSource(route.query.source) ?? defaultSource)
     const boardId = computed(() => typeof route.query.boardId === 'string' && route.query.boardId ? route.query.boardId : undefined)
     const board = computed(() => boards[source.value]?.list.find(item => item.id === boardId.value))
     const collect = async(board) => {

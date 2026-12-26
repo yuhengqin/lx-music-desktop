@@ -7,7 +7,7 @@
       <base-tab :model-value="searchType" :list="searchTypes" @change="handleTypeChange" />
       <label :class="$style.source">
         <span :class="$style.srOnly">{{ $t('search__source') }}</span>
-        <select :value="source" :aria-label="$t('search__source')" @change="handleSourceChange($event.target.value)">
+        <select :value="source" :aria-label="$t('search__source')" @change="handleSourceChange">
           <option v-for="id in sources" :key="id" :value="id" @keydown.stop>{{ sourceNames[id] }}</option>
         </select>
       </label>
@@ -36,7 +36,7 @@ import MusicList from './MusicList/index.vue'
 import SongListList from './SongListList/index.vue'
 import BlankView from './components/BlankView.vue'
 
-const defaultSource = DEFAULT_SETTING.search.source
+const defaultSource = searchSources.find(id => id === DEFAULT_SETTING.search.source) ?? 'all'
 const sources = [defaultSource, ...searchSources.filter(id => id != defaultSource)]
 
 const verifyQueryParams = async(to, from, next) => {
@@ -84,7 +84,7 @@ export default {
 
     const source = computed(() => {
       const value = route.query.source
-      return typeof value === 'string' && sources.includes(value) ? value : defaultSource
+      return sources.find(id => id === value) ?? defaultSource
     })
     const searchType = computed(() => route.query.type === 'songlist' ? 'songlist' : 'music')
     const page = computed(() => {
@@ -101,12 +101,12 @@ export default {
     })
     const handleRetry = () => { void runRefresh() }
 
-    const handleSourceChange = (id) => {
+    const handleSourceChange = (event) => {
       void router.replace({
         path: route.path,
         query: {
           ...route.query,
-          source: id,
+          source: event.currentTarget.value,
           page: '1',
         },
       })
