@@ -518,21 +518,20 @@ export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.
   const oldIndex = before.findIndex(music => music.id === oldId)
   const duplicate = before.findIndex(music => music.id === musicInfo.id)
   if (oldIndex < 0 || musicInfo.id === oldId || (duplicate >= 0 && !replaceDuplicate)) throw new Error('list music changed: ' + oldId)
-  const removeIds = duplicate >= 0 ? [oldId, musicInfo.id] : [oldId]
-  const position = duplicate >= 0 && duplicate < oldIndex ? oldIndex - 1 : oldIndex
-  const after = before.filter(music => !removeIds.includes(music.id))
-  // 与对端的移除再加入语义一致。重复项重新加入时也要记为手动添加。
-  const edit = getSourceListEditState(listId, before, after, 'bottom')
+  const existing = duplicate >= 0
+  const position = existing && duplicate < oldIndex ? oldIndex - 1 : oldIndex
+  const after = before.filter(music => music.id !== oldId && music.id !== musicInfo.id)
   after.splice(position, 0, musicInfo)
-  if (edit) edit.state = accountSourceListEdits(edit.state, after.map(music => music.id), 'bottom')
-  const removeEdit = getSourceListEditInfo(listId, [], removeIds)
-  const addEdit = getSourceListEditInfo(listId, [musicInfo.id], [])
+  // 已有目标曲仍是手动选中的歌曲。随原曲移除同步这项意图，无需在对端删除再添加。
+  const removeEdit = getSourceListEditInfo(listId, existing ? [musicInfo.id] : [], [oldId])
+  const addEdit = existing ? undefined : getSourceListEditInfo(listId, [musicInfo.id], [])
+  const edit = getSourceListEditState(listId, before, after, 'bottom', false, removeEdit)
   writeWithSourceListSyncStates([edit], () => {
-    replaceMusicInfo(toDBMusicInfo([musicInfo], listId, position)[0], oldId, duplicate >= 0,
+    replaceMusicInfo(toDBMusicInfo([musicInfo], listId, position)[0], oldId, existing,
       after.map(({ id }, order) => ({ listId, musicInfoId: id, order })))
   })
   setDBMusicList(listId, after)
-  return { position, removeIds, removeEdit, addEdit }
+  return { position, existing, removeEdit, addEdit }
 }
 
 /**

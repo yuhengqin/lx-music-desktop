@@ -356,16 +356,108 @@ test('旧服务端无法补建时停止回放，不把其他数据库错误当�
   assert.deepEqual(peer.service.getListMusics('existing'), [])
 })
 
-test('新端协商批量恢复能力，补建后能确认共同快照，重连保留对端改名、收藏和删除', async t => {
-  const { toMD5 } = require('@common/utils/nodejs')
-  const digest = data => toMD5(JSON.stringify(data))
+const userSpace = {}
+function createListManage(t) {
   const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
   stub('@main/modules/winMain', {})
   stub('@main/modules/sync/log', { info() {}, warn() {}, error() {} })
   const { getUserConfig } = require('@main/modules/sync/server/user/data')
   const { ListManage } = require('@main/modules/sync/server/modules/list/manage')
-  const listManage = new ListManage({ userDir: directory(t), userName: 'test' })
-  stub('@main/modules/sync/server/user', { getUserSpace: () => ({ listManage }), getUserConfig })
+  userSpace.listManage = new ListManage({ userDir: directory(t), userName: 'test' })
+  stub('@main/modules/sync/server/user', { getUserSpace: () => userSpace, getUserConfig })
+  return userSpace.listManage
+}
+
+async function checkBatchImport(t, alreadySynced) {
+  const listManage = createListManage(t)
+  const server = require('@main/modules/sync/server/modules/list/sync/localEvent')
+  const { toMD5 } = require('@common/utils/nodejs')
+  const local = library(t)
+  const peer = library(t)
+  global.lx = local.app
+  global.lx.appSetting = { 'sync.server.maxSsnapshotNum': 2 }
+  const lists = Array.from({ length: 40 }, (_, i) => ({
+    ...list('list-' + i),
+    list: Array.from({ length: 125 }, (_, j) => {
+      const { id, name, singer, ...rest } = track(i + '-' + j)
+      return { id, name, singer, ...rest } // 与 SQLite 回读的字段顺序一致。
+    }),
+  }))
+  const backup = [{ ...list('default'), list: [] }, { ...list('love'), list: [] }, ...lists]
+  if (alreadySynced) peer.service.listDataOverwrite({
+    defaultList: [], loveList: [], userList: [list('existing'), list('unrelated'), ...structuredClone(lists)],
+  })
+  const received = []
+  const done = Promise.withResolvers()
+  const socket = {
+    feature: { list: { sourceListSync: true, listBackupSync: true } },
+    keyInfo: { clientId: 'peer' }, moduleReadys: { list: true },
+    close(code) { done.reject(new Error('意外断开 ' + code)) },
+    remoteQueueList: {
+      async onListSyncAction(action) {
+        received.push(action.data.listId)
+        const resolved = await onDevice(peer, () => handleRemoteListAction(structuredClone(action), true))
+        return resolved.data.backupList
+      },
+      async list_sync_get_md5() { return toMD5(JSON.stringify(peer.service.getListDataForSync(true))) },
+    },
+  }
+  const snapshots = t.mock.method(listManage, 'createSnapshotWithData')
+  const reads = t.mock.method(local.service, 'getListDataForSync')
+  const peerReads = t.mock.method(peer.service, 'getListDataForSync')
+  const confirm = listManage.confirmDeviceSnapshot
+  const confirmations = t.mock.method(listManage, 'confirmDeviceSnapshot', async(...args) => {
+    const ok = await confirm(...args)
+    if (ok) done.resolve()
+    return ok
+  })
+  server.registerEvent({ clients: [socket] })
+  try {
+    await local.event.list_backup_import({ lists: backup })
+    await done.promise
+  } finally { server.unregisterEvent() }
+  assert.deepEqual(received, backup.map(item => item.id))
+  // 确认共同基线前还要复读一次本机，防止发送期间发生并发编辑。
+  assert.deepEqual({
+    snapshots: snapshots.mock.callCount(), serverReads: reads.mock.callCount(),
+    confirmations: confirmations.mock.callCount(), peerReads: peerReads.mock.callCount(),
+  }, { snapshots: 2, serverReads: 2, confirmations: 1, peerReads: 1 })
+  assert.deepEqual(peer.service.getListDataForSync(true), local.service.getListDataForSync(true))
+}
+
+test('对端缺单时一次导入 40 个歌单和两个内置列表只建立一份发送快照、确认一次', t => checkBatchImport(t, false))
+test('对端已有相同内容时一次导入 40 个歌单和两个内置列表只建立一份发送快照、确认一次', t => checkBatchImport(t, true))
+
+test('批量导入中途对端写入失败时断开连接，不再发送后续歌单或确认部分结果', async t => {
+  const listManage = createListManage(t)
+  const server = require('@main/modules/sync/server/modules/list/sync/localEvent')
+  const local = library(t)
+  global.lx.appSetting = { 'sync.server.maxSsnapshotNum': 2 }
+  const closed = Promise.withResolvers()
+  const received = []
+  const socket = {
+    feature: { list: { sourceListSync: true, listBackupSync: true } },
+    moduleReadys: { list: true }, close: closed.resolve,
+    remoteQueueList: { async onListSyncAction({ data }) {
+      received.push(data.listId)
+      if (data.listId === 'b') throw new Error('disk full')
+    } },
+  }
+  const confirm = t.mock.method(listManage, 'confirmDeviceSnapshot', async() => true)
+  t.mock.method(console, 'log', () => {})
+  server.registerEvent({ clients: [socket] })
+  try {
+    await local.event.list_backup_import({ lists: [list('a'), list('b'), list('c')] })
+    assert.equal(await closed.promise, 4100)
+    assert.deepEqual(received, ['a', 'b'])
+    assert.equal(confirm.mock.callCount(), 0)
+  } finally { server.unregisterEvent() }
+})
+
+test('新端协商批量恢复能力，补建后能确认共同快照，重连保留对端改名、收藏和删除', async t => {
+  const { toMD5 } = require('@common/utils/nodejs')
+  const digest = data => toMD5(JSON.stringify(data))
+  const listManage = createListManage(t)
   const { featureVersion } = require('@main/modules/sync/server/modules')
   const { getEnabledFeatures } = require('@main/modules/sync/client/sync/handler').default
   const client = require('@main/modules/sync/client/modules/list/handler').default
@@ -440,11 +532,31 @@ test('新端协商批量恢复能力，补建后能确认共同快照，重连�
 
   // 反方向，本机从备份新建时，对端已有同 ID 的歌单。共同快照尚无此 ID。
   peer.service.createUserLists(0, [{ id: 'new', name: '对端新名', locationUpdateTime: 456 }])
+  peer.app.appSetting = local.app.appSetting
   const server = require('@main/modules/sync/server/modules/list/sync/localEvent')
+  const send = socket.remoteQueueList.onListSyncAction
+  const received = []
+  const spy = t.mock.method(socket.remoteQueueList, 'onListSyncAction', async action => {
+    received.push([action.action, action.data.listId, local.service.getAllUserList()[0].name, action.sourceOrders?.[0].ids])
+    return send(action)
+  })
   server.registerEvent({ clients: [socket] })
   try {
-    await expectConfirmation(() => local.event.list_backup_import({ lists: [{ ...list('new', '备份旧名'), locationUpdateTime: 900 }] }))
-  } finally { server.unregisterEvent() }
+    await expectConfirmation(() => local.event.list_backup_import({ lists: [
+      { ...list('new', '备份旧名'), locationUpdateTime: 900 },
+      { ...list('source'), source: 'kw', sourceListId: '123' },
+      list('next'),
+    ] }))
+  } finally {
+    server.unregisterEvent()
+    spy.mock.restore()
+  }
+  assert.deepEqual(received, [
+    ['list_music_overwrite', 'new', '重连前改名', undefined],
+    ['list_create', undefined, '对端新名', undefined],
+    ['list_music_overwrite', 'source', '对端新名', ['source']],
+    ['list_music_overwrite', 'next', '对端新名', undefined],
+  ])
   assert.equal(peer.service.getAllUserList()[0].name, '对端新名')
   peer.service.musicsRemove('new', ['new'])
   socket.moduleReadys.list = false
@@ -456,7 +568,7 @@ test('新端协商批量恢复能力，补建后能确认共同快照，重连�
 
   // 同一条回执迟到时，不能覆盖本机已经提交的新改名。
   local.service.updateUserLists([{ id: 'new', name: '本机稍后改名', locationUpdateTime: 456 }])
-  await replay(local.actions.slice(-1), true, socket)
+  await replay(local.actions.filter(action => action.data.listId === 'new'), true, socket)
   assert.equal(local.service.getAllUserList()[0].name, '本机稍后改名')
 
   // 从客户端发起时，服务端也要等客户端采纳现有歌单信息之后再核对共同快照。

@@ -111,16 +111,60 @@ test('换源保留顺序并按最新列表校验原曲和重复项，通知兼�
   assert.deepEqual(lists.getSourceListSyncState(source.id).localAddedIds, ['a', 'new'])
 })
 
-test('末尾换源移除前方重复项后，本地与增量同步的来源意图相同', async() => {
+test('末尾换源复用前方重复项，本地与增量同步的来源意图相同', async() => {
   const before = structuredClone(lists.getListDataForSync(true))
   const actions = []
   registerListActionEvent(action => actions.push(structuredClone(action)))
   await replace('c', 'a', true)
   const after = structuredClone(lists.getSourceListData(source.id))
   assert.deepEqual(ids(after.musicInfos), ['b', 'a'])
+  assert.deepEqual(actions[0].data.ids, ['c'])
+  assert.deepEqual(actions[0].sourceEdits[0].removedIds, ['c'])
+  assert.deepEqual(after.sourceSyncState.localAddedIds, ['a'])
+  assert.deepEqual(after.sourceSyncState.localRemovedIds, ['c'])
   lists.listDataOverwrite(before)
   for (const action of actions) await handleRemoteListAction(action)
   assert.deepEqual(lists.getSourceListData(source.id), after)
+})
+
+test('换源复用已有曲目时，渲染端先更新信息再定位，仅定位回执确认缓存', async t => {
+  const { PLAYER_EVENT_NAME: names } = require('@common/ipcNames')
+  const { registerRendererEvents } = require('@main/modules/commonRenderers/list/winRendererEvent')
+  const renderer = require('@renderer/store/list/listManage/rendererListManage')
+  const { setMusicList } = require('@renderer/store/list/listManage/action')
+  const ipc = require('@common/rendererIpc')
+  const listeners = new Map()
+  const messages = []
+  let requestId
+  Object.assign(ipc, {
+    rendererOn: (name, fn) => listeners.set(name, fn),
+    rendererOff: name => listeners.delete(name),
+    async rendererInvoke(name, params) {
+      assert.equal(name, names.list_music_replace)
+      requestId = params.requestId
+      await events.list_music_replace(params, requestId)
+    },
+  })
+  lists.musicsAdd('target', songs('a', 'b', 'c'), 'bottom')
+  const cached = setMusicList('target', songs('a', 'b', 'c'))
+  t.after(renderer.registerListAction({}))
+  const unregister = registerRendererEvents((name, params) => {
+    listeners.get(name)({ params: structuredClone(params) })
+    messages.push([name, params.requestId, ids(cached)])
+  })
+  const musicInfo = { ...song('c'), name: '新版本', meta: { songId: 'c', albumName: '新专辑' } }
+  try {
+    await renderer.replaceListMusic({ listId: 'target', oldId: 'a', musicInfo, replaceDuplicate: true })
+  } finally { unregister() }
+  assert.ok(requestId)
+  assert.deepEqual(messages, [
+    [names.list_music_remove, undefined, ['b', 'c']],
+    [names.list_music_update, undefined, ['b', 'c']],
+    [names.list_music_update_position, requestId, ['c', 'b']],
+  ])
+  assert.deepEqual(cached, [musicInfo, song('b')])
+  reload()
+  assert.deepEqual(lists.getListMusics('target'), cached)
 })
 
 test('迟到的排序结果不能恢复后删的歌曲或覆盖后续加歌及改名', async() => {

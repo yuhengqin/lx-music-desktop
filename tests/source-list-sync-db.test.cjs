@@ -358,17 +358,64 @@ test('设备完整同步的条件写入拒绝覆盖快照读取以后新增的�
   assert.deepEqual(trackIds(lists.getListMusics(info.id)), ['a'])
 })
 
-test('实际重连处理器在对端并发编辑时重新合并，不提前确认旧结果', async () => {
-  setupListEvent()
-  const { accountSourceListEdits, buildUserListInfoFull } = require('@common/utils/listSync')
-  const capture = () => structuredClone(lists.getListDataForSync(true))
-  const manager = new ListManage({})
+function loadSync(manager) {
   stubModule('@main/modules/sync/server/user', {
     getUserSpace: () => ({ listManage: manager }),
     getUserConfig: () => ({ 'list.addMusicLocationType': 'bottom' }),
   })
   stubModule('@main/modules/winMain', {})
-  const { sync } = require('@main/modules/sync/server/modules/list/sync/sync')
+  const module = require.resolve('@main/modules/sync/server/modules/list/sync/sync')
+  delete require.cache[module]
+  return require(module).sync
+}
+
+for (const delivered of [1, 2]) {
+  test('普通歌单换源到已有歌曲，收到第 ' + delivered + ' 条后断线重连仍保留目标曲', async t => {
+    setupListEvent()
+    t.after(() => { delete global.lx })
+    const { registerListActionEvent, handleRemoteListAction } = require('@main/modules/sync/listEvent')
+    const manager = new ListManage({})
+    const sync = loadSync(manager)
+    const capture = () => structuredClone(lists.getListDataForSync(true))
+    lists.listDataOverwrite({ defaultList: [], loveList: [], userList: [
+      { id: 'local', name: 'local', locationUpdateTime: null, list: tracks('A', 'B', 'C') },
+    ] })
+    const common = capture()
+    await manager.updateDeviceSnapshotKey('peer', await manager.createSnapshot())
+    const actions = []
+    registerListActionEvent(action => actions.push(structuredClone(action)))
+    const musicInfo = { ...track('C'), name: '新版本' }
+    await global.lx.event_list.list_music_replace({ listId: 'local', oldId: 'A', musicInfo, replaceDuplicate: true })
+    const server = capture()
+    lists.listDataOverwrite(common)
+    for (const action of actions.slice(0, delivered)) await handleRemoteListAction(action)
+    let remote = capture()
+    lists.listDataOverwrite(server)
+    await sync({
+      keyInfo: { clientId: 'peer' }, userInfo: { name: 'default' }, feature: { list: { sourceListSync: true } },
+      moduleReadys: { list: false }, onClose() {}, broadcast() {}, close() { assert.fail('重连失败') },
+      remoteQueueList: {
+        async list_sync_get_md5() { return digest(remote) },
+        async list_sync_get_list_data() { return structuredClone(remote) },
+        async list_sync_set_list_data(data, expected) {
+          assert.equal(expected, digest(remote))
+          remote = structuredClone(data)
+        },
+        async list_sync_finished() {},
+      },
+    })
+    assert.deepEqual([trackIds(lists.getListMusics('local')), trackIds(remote.userList[0].list)], [['C', 'B'], ['C', 'B']])
+    assert.deepEqual(remote.userList[0].list[0], musicInfo)
+    assert.equal(await manager.getDeviceCurrentSnapshotKey('peer'), digest(capture()))
+  })
+}
+
+test('实际重连处理器在对端并发编辑时重新合并，不提前确认旧结果', async () => {
+  setupListEvent()
+  const { accountSourceListEdits, buildUserListInfoFull } = require('@common/utils/listSync')
+  const capture = () => structuredClone(lists.getListDataForSync(true))
+  const manager = new ListManage({})
+  const sync = loadSync(manager)
   try {
     lists.createUserLists(0, [info])
     update(tracks('a'))

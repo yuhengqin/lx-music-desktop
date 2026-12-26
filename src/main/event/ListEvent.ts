@@ -211,11 +211,12 @@ export class Event extends EventEmitter {
   }
 
   async list_music_replace(data: LX.List.ListActionMusicReplace, requestId?: string) {
-    const { listId, musicInfo } = data
-    const { position, removeIds, removeEdit, addEdit } = await global.lx.worker.dbService.musicReplace(data)
-    // 本地只写一次，提交后沿用旧设备可识别的增删与定位事件。最后一条确认缓存就绪。
-    this.emit('list_music_remove', listId, removeIds, false, removeEdit)
-    this.emit('list_music_add', listId, [musicInfo], 'bottom', false, addEdit)
+    const { listId, oldId, musicInfo } = data
+    const { position, existing, removeEdit, addEdit } = await global.lx.worker.dbService.musicReplace(data)
+    // 断线重连会把暂时缺失的已有曲目判为删除。原地更新它，最后用定位事件确认缓存就绪。
+    this.emit('list_music_remove', listId, [oldId], false, removeEdit)
+    if (existing) this.emit('list_music_update', [{ id: listId, musicInfo }], false)
+    else this.emit('list_music_add', listId, [musicInfo], 'bottom', false, addEdit)
     this.emit('list_music_update_position', listId, position, [musicInfo.id], false, requestId)
     this.list_changed()
   }
