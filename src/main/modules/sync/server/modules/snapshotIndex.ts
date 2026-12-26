@@ -20,12 +20,13 @@ export abstract class SnapshotIndex {
       : { latest: null, time: 0, list: [], clients: {} }
   }
 
+  protected abstract writeSnapshot: (name: string, data: string) => Promise<void>
   abstract removeSnapshot: (name: string) => Promise<void>
 
-  private readonly commit = async(change: (next: SnapshotInfo) => void) => {
+  private readonly commit = async(change: (next: SnapshotInfo) => boolean | Promise<boolean>) => {
     const write = this.pending.then(async() => {
       const next = structuredClone(this.snapshotInfo)
-      change(next)
+      if (!await change(next)) return
       const used = new Set(Object.values(next.clients).map(device => device.snapshotKey))
       const limit = getUserConfig(this.userDataManage.userName).maxSnapshotNum
       const obsolete = new Set(next.list.filter(key => !used.has(key)).slice(limit))
@@ -49,6 +50,7 @@ export abstract class SnapshotIndex {
   updateDeviceSnapshotKey = async(clientId: string, key: string) => {
     await this.commit(next => {
       next.clients[clientId] = { snapshotKey: key, lastSyncDate: Date.now() }
+      return true
     })
   }
 
@@ -56,11 +58,17 @@ export abstract class SnapshotIndex {
 
   getSnapshotInfo = async() => structuredClone(this.snapshotInfo)
 
-  saveSnapshotInfo = async(info: SnapshotInfo) => {
-    await this.commit(next => {
-      next.latest = info.latest
-      next.time = info.time
-      next.list = info.list
+  saveSnapshot = async(key: string, data: string) => {
+    // 上一次设备确认可能刚回收了此版本，必须在同一队列内判断能否复用。
+    await this.commit(async next => {
+      if (next.latest === key) return false
+      const index = next.list.indexOf(key)
+      if (index === -1) await this.writeSnapshot(key, data)
+      else next.list.splice(index, 1)
+      if (next.latest) next.list.unshift(next.latest)
+      next.latest = key
+      next.time = Date.now()
+      return true
     })
   }
 
@@ -68,6 +76,7 @@ export abstract class SnapshotIndex {
     await this.commit(next => {
       // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
       delete next.clients[clientId]
+      return true
     })
   }
 }

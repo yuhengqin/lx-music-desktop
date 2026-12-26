@@ -22,7 +22,7 @@ export class SnapshotDataManage extends SnapshotIndex {
     return listData
   }
 
-  saveSnapshot = async(name: string, data: string) => {
+  protected writeSnapshot = async(name: string, data: string) => {
     syncLog.info('saveSnapshot', this.userDataManage.userName, name)
     const filePath = path.join(this.snapshotDir, `snapshot_${name}`)
     try {

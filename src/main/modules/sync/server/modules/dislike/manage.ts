@@ -39,28 +39,11 @@ export class DislikeManage {
   private readonly saveSnapshot = async() => {
     const listData = await this.getDislikeRules()
     const md5 = toMD5(listData.trim())
-    const snapshotInfo = await this.snapshotDataManage.getSnapshotInfo()
-    if (snapshotInfo.latest == md5) return md5
-    if (snapshotInfo.list.includes(md5)) {
-      snapshotInfo.list.splice(snapshotInfo.list.indexOf(md5), 1)
-    } else await this.snapshotDataManage.saveSnapshot(md5, listData)
-    if (snapshotInfo.latest) snapshotInfo.list.unshift(snapshotInfo.latest)
-    snapshotInfo.latest = md5
-    snapshotInfo.time = Date.now()
-    await this.snapshotDataManage.saveSnapshotInfo(snapshotInfo)
+    await this.snapshotDataManage.saveSnapshot(md5, listData)
     return md5
   }
 
-  getCurrentListInfoKey = async() => {
-    // const snapshotInfo = await this.snapshotDataManage.getSnapshotInfo()
-    // if (snapshotInfo.latest) {
-    //   return snapshotInfo.latest
-    // }
-    // snapshotInfo.latest = toMD5((await this.getDislikeRules()).trim())
-    // this.snapshotDataManage.saveSnapshotInfo(snapshotInfo)
-    // return snapshotInfo.latest
-    return this.createSnapshot()
-  }
+  getCurrentListInfoKey = async() => this.createSnapshot()
 
   getDeviceCurrentSnapshotKey = async(clientId: string) => {
     return this.snapshotDataManage.getDeviceCurrentSnapshotKey(clientId)

@@ -26,16 +26,7 @@ export class ListManage {
     const data = await this.getListData()
     const listData = JSON.stringify(data)
     const md5 = toMD5(listData)
-    const snapshotInfo = await this.snapshotDataManage.getSnapshotInfo()
-    console.log(md5, snapshotInfo.latest)
-    if (snapshotInfo.latest == md5) return { key: md5, data }
-    if (snapshotInfo.list.includes(md5)) {
-      snapshotInfo.list.splice(snapshotInfo.list.indexOf(md5), 1)
-    } else await this.snapshotDataManage.saveSnapshot(md5, listData)
-    if (snapshotInfo.latest) snapshotInfo.list.unshift(snapshotInfo.latest)
-    snapshotInfo.latest = md5
-    snapshotInfo.time = Date.now()
-    await this.snapshotDataManage.saveSnapshotInfo(snapshotInfo)
+    await this.snapshotDataManage.saveSnapshot(md5, listData)
     return { key: md5, data }
   }
 
@@ -74,19 +65,19 @@ export class ListManage {
     if (snapshot) return toMD5(JSON.stringify(withoutSourceSyncState(snapshot)))
   }
 
-  getCurrentListInfoKey = async() => {
-    // const snapshotInfo = await this.snapshotDataManage.getSnapshotInfo()
-    // if (snapshotInfo.latest) {
-    //   return snapshotInfo.latest
-    // }
-    // snapshotInfo.latest = toMD5(JSON.stringify(await this.getListData()))
-    // this.snapshotDataManage.saveSnapshotInfo(snapshotInfo)
-    // return snapshotInfo.latest
-    return this.createSnapshot()
-  }
+  getCurrentListInfoKey = async() => this.createSnapshot()
 
   getDeviceCurrentSnapshotKey = async(clientId: string) => {
     return this.snapshotDataManage.getDeviceCurrentSnapshotKey(clientId)
+  }
+
+  getDeviceSnapshot = async(clientId: string) => {
+    const key = await this.getDeviceCurrentSnapshotKey(clientId)
+    if (!key) return
+    // 已有共同基线时，读取失败不能退回首次合并，否则会把已删除的歌曲当成新增。
+    const snapshot = await this.snapshotDataManage.getSnapshot(key)
+    if (!snapshot) throw new Error('Invalid list snapshot')
+    return snapshot
   }
 
   updateDeviceSnapshotKey = async(clientId: string, key: string) => {

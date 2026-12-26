@@ -350,16 +350,9 @@ const syncList = async(socket: LX.Sync.Server.Socket, selectMode: () => Promise<
   // console.log(socket.keyInfo)
   if (!socket.feature.list) throw new Error('list feature options not available')
   if (!socket.feature.list.skipSnapshot) {
-    const user = getUserSpace(socket.userInfo.name)
-    const userCurrentListInfoKey = await user.listManage.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId)
-    if (userCurrentListInfoKey) {
-      const listData = await user.listManage.snapshotDataManage.getSnapshot(userCurrentListInfoKey)
-      if (listData) {
-        console.log('handleMergeListDataFromSnapshot')
-        await handleMergeListDataFromSnapshot(socket, listData)
-        return
-      }
-    }
+    const { listManage } = getUserSpace(socket.userInfo.name)
+    const snapshot = await listManage.getDeviceSnapshot(socket.keyInfo.clientId)
+    if (snapshot) return handleMergeListDataFromSnapshot(socket, snapshot)
   }
   await handleSyncList(socket, selectMode)
 }

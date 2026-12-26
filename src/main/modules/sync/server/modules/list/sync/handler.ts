@@ -158,8 +158,7 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
       const overwrite = action.data
       const list = (await global.lx.worker.dbService.getAllUserList()).find(list => list.id === overwrite.listId)
       if (list?.source && list.sourceListId) {
-        const key = await userSpace.listManage.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId)
-        const baseline = key ? await userSpace.listManage.snapshotDataManage.getSnapshot(key) : undefined
+        const baseline = await userSpace.listManage.getDeviceSnapshot(socket.keyInfo.clientId)
         const base = baseline?.userList.find(list => list.id === overwrite.listId)
         legacySourceUpdate = overwrite
         const state = overwrite.sourceSyncState ?? restoreSourceListState(list.source, list.sourceListId, overwrite.musicInfos.map(music => music.id), undefined, randomUUID())
