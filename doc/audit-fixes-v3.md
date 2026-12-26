@@ -13,24 +13,24 @@
 
 | 批号 | 模块 | 前置 | 状态 | 主仓定位 |
 |---|---|---|---|---|
-| KG | 酷狗分享与备用请求 | — | 待办 | — |
-| BA | 备份读写契约 | — | 待办 | — |
+| KG | 酷狗分享与备用请求 | — | 进行中 | 独立工作树 |
+| BA | 备份读写契约 | — | 进行中 | 独立工作树 |
 | BI | 备份导入跨设备回放 | BA | 待办 | — |
 | SN | 歌单和不喜欢规则快照 | — | 待办 | — |
 | SY | 旧客户端改名与移动 | SN、BI | 待办 | — |
-| DL | 临时文件、成品及标签 | — | 待办 | — |
+| DL | 临时文件、成品及标签 | — | 进行中 | 独立工作树 |
 | DR | 下载完成状态恢复 | DL | 待办 | — |
-| PQ | 退出及临时队列写入 | — | 待办 | — |
+| PQ | 退出及临时队列写入 | — | 进行中 | 独立工作树 |
 | PL | 主动点播和分页接续 | PQ | 待办 | — |
 | MS | 系统暂停和空播 | PL | 待办 | — |
-| LY | 歌词封面和匹配缓存 | — | 待办 | — |
-| SR | 自定义音源切换与移除 | — | 待办 | — |
-| LC | 本地导入和列表定位 | — | 待办 | — |
+| LY | 歌词封面和匹配缓存 | — | 进行中 | 独立工作树 |
+| SR | 自定义音源切换与移除 | — | 进行中 | 独立工作树 |
+| LC | 本地导入和列表定位 | — | 进行中 | 独立工作树 |
 | LG | QQ 榜单期次 | KG | 待办 | — |
-| CM | 咪咕评论末页 | — | 待办 | — |
+| CM | 咪咕评论末页 | — | 进行中 | 独立工作树 |
 | OS | 首次隐藏启动 | — | 待办 | — |
 | UI | 禁用控件键盘行为 | — | 待办 | — |
-| PK | Windows 便携发布命令 | — | 待办 | — |
+| PK | Windows 便携发布命令 | — | 进行中 | 主仓 |
 | TS | Vue 模板语法检查 | PK | 待办 | — |
 | QA | 全量集成验证 | 全部 | 待办 | — |
 
@@ -176,3 +176,12 @@ build-config/check-vue-js.cjs、tests/build-typecheck.test.cjs 和必要的直�
 ## 会话与接入记录
 
 - 主仓维护本清单，起点为 cf7a6c29，上一版的工作树无需重复接入。
+
+- KG 会话 `01a2b08d-b33d-74f3-a756-8a911cff51fe`，工作树 `/Users/laoq/.codex/worktrees/6b1f/lx-music-desktop`。
+- BA 会话 `01a2b08d-b325-73a3-9fb8-55c7609e4196`，工作树 `/Users/laoq/.codex/worktrees/2979/lx-music-desktop`。
+- DL 会话 `01a2b08d-b321-72f0-b8d5-9030a005e9b1`，工作树 `/Users/laoq/.codex/worktrees/8f64/lx-music-desktop`。
+- PQ 会话 `01a2b08d-b3b0-7e62-8a0c-cbf655b64022`，工作树 `/Users/laoq/.codex/worktrees/1f2c/lx-music-desktop`。
+- LY 会话 `01a2b08d-b3c9-7350-8545-cf412952c8cf`，工作树 `/Users/laoq/.codex/worktrees/d493/lx-music-desktop`。
+- SR 会话 `01a2b08d-b413-7021-8936-fdd849b21873`，工作树 `/Users/laoq/.codex/worktrees/9363/lx-music-desktop`。
+- LC 会话 `01a2b08d-b34f-7651-941a-0bc855fccd30`，工作树 `/Users/laoq/.codex/worktrees/16cb/lx-music-desktop`。
+- CM 会话 `01a2b08d-b575-7a33-aaf1-8a2195c7bce9`，工作树 `/Users/laoq/.codex/worktrees/ba9b/lx-music-desktop`。
