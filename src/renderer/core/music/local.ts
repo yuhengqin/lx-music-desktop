@@ -15,6 +15,7 @@ import {
   getOnlineOtherSourcePicByLocal,
   getOnlineOtherSourcePicUrl,
   getOtherSource,
+  hasTimedLyric,
 } from './utils'
 
 
@@ -138,8 +139,8 @@ export const getLyricInfo = async({ musicInfo, isRefresh, isCurrent = () => true
 }): Promise<LX.Player.LyricInfo> => {
   if (!isRefresh) {
     const fileLyricInfo = await window.lx.worker.main.getMusicFileLyric(musicInfo.meta.filePath)
-    if (fileLyricInfo?.lyric) {
-      // 路径不变时在线原词可能属于旧文件，只有用户编辑可以覆盖当前文件的歌词。
+    if (fileLyricInfo && hasTimedLyric(fileLyricInfo)) {
+      // 旧版已写入的编辑无法区分来源，保留本地编辑，以当前文件的时间歌词为原词。
       const edited = await getLyricEdited(musicInfo)
       return buildLyricInfo(edited.lyric ? { ...edited, rawlrcInfo: fileLyricInfo } : fileLyricInfo)
     }

@@ -604,29 +604,11 @@ export const getLyricEdited = async(musicInfo: LX.Music.MusicInfo): Promise<LX.M
 }
 
 export const saveLyric = async(musicInfo: LX.Music.MusicInfo, lyricInfo: LX.Music.LyricInfo | LX.Player.LyricInfo) => {
-  // console.log(musicInfo)
-  if ('rawlrcInfo' in lyricInfo) {
-    const { rawlrcInfo, ...info } = lyricInfo
-    const tasks = [
-      rendererInvoke<LX.Music.LyricInfoSave>(WIN_MAIN_RENDERER_EVENT_NAME.save_lyric_raw, {
-        id: musicInfo.id,
-        lyrics: rawlrcInfo,
-      }),
-    ]
-    if (info.lyric != rawlrcInfo.lyric) {
-      tasks.push(rendererInvoke<LX.Music.LyricInfoSave>(WIN_MAIN_RENDERER_EVENT_NAME.save_lyric_edited, {
-        id: musicInfo.id,
-        lyrics: info,
-      }))
-    }
-    console.log(tasks)
-    await Promise.all(tasks)
-  } else {
-    await rendererInvoke<LX.Music.LyricInfoSave>(WIN_MAIN_RENDERER_EVENT_NAME.save_lyric_raw, {
-      id: musicInfo.id,
-      lyrics: lyricInfo,
-    })
-  }
+  // 自动缓存只写原词。用户编辑由 saveLyricEdited 单独保存。
+  await rendererInvoke<LX.Music.LyricInfoSave>(WIN_MAIN_RENDERER_EVENT_NAME.save_lyric_raw, {
+    id: musicInfo.id,
+    lyrics: 'rawlrcInfo' in lyricInfo ? lyricInfo.rawlrcInfo : lyricInfo,
+  })
 }
 export const saveLyricEdited = async(musicInfo: LX.Music.MusicInfo, lyricInfo: LX.Music.LyricInfo) => {
   await rendererInvoke<LX.Music.LyricInfoSave>(WIN_MAIN_RENDERER_EVENT_NAME.save_lyric_edited, {

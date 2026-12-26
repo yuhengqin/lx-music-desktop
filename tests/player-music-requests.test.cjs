@@ -24,6 +24,7 @@ const ipc = {
     const raw = savedLyrics.get(song.id) ?? { lyric: '' }
     return { ...raw, rawlrcInfo: raw }
   },
+  async getLyricRaw(song) { return savedLyrics.get(song.id) ?? { lyric: '' } },
   async saveLyric(song, lyric) { savedLyrics.set(song.id, lyric) },
   savePlayInfo() {},
 }
@@ -62,6 +63,7 @@ stub('@renderer/utils/musicSdk', { wy, findMusic: async() => [] })
 
 // 保留选曲、初始化、用户音源请求、缓存读写和播放器重试，仅隔离设备与外部 I/O。
 const player = require('@renderer/core/player')
+const { getOtherSource } = require('@renderer/core/music/utils')
 const state = require('@renderer/store/player/state')
 const { setUserApi } = require('@renderer/core/apiSource')
 require('@renderer/core/useApp/useInitUserApi').default()
@@ -203,6 +205,77 @@ for (const mode of ['在线', '下载回退', '本地匹配']) {
     assert.deepEqual(current(), expected)
   })
 }
+
+test('同路径换歌时歌词和封面共用新查询，旧匹配迟到不会污染显示、缓存或歌单', async t => {
+  const [oldMatch, newMatch] = songs
+  const file = '/synthetic/replaced.mp3'
+  songs[0] = { ...oldMatch, id: file, source: 'local', meta: { filePath: file, picUrl: '', albumName: '专辑' } }
+  const old = Promise.withResolvers()
+  const search = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async info => info.name === 'A' ? old.promise : [newMatch])
+  const updates = t.mock.method(require('@renderer/store/list/action'), 'updateListMusics')
+  player.playList('list', 0)
+  await flush()
+  assert.equal(search.mock.callCount(), 1)
+  songs[0] = { ...songs[0], name: 'B', meta: { ...songs[0].meta } }
+  player.playList('list', 0)
+  await flush()
+  old.resolve([oldMatch])
+  await flush()
+  assert.deepEqual({
+    lyric: state.musicInfo.lrc,
+    raw: state.musicInfo.rawlrc,
+    cover: state.musicInfo.pic,
+    local: savedLyrics.get(file)?.lyric,
+    listCover: songs[0].meta.picUrl,
+  }, {
+    lyric: '[00:01.00]B',
+    raw: '[00:01.00]B',
+    cover: 'cover-B',
+    local: '[00:01.00]B',
+    listCover: 'cover-B',
+  })
+  assert.equal(savedLyrics.has('A'), false)
+  assert.equal(updates.mock.callCount(), 1)
+  assert.deepEqual(search.mock.calls.map(call => call.arguments[0].name), ['A', 'B'])
+})
+
+test('同一对象的歌手、专辑或时长变更会重新匹配，未变的查询仍复用在途和已完成结果', async t => {
+  const file = '/synthetic/metadata.mp3'
+  const song = { ...songs[0], id: file, source: 'local', meta: { filePath: file, albumName: '首版' } }
+  const search = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async({ singer, albumName, interval }) => [
+    { ...songs[0], id: [singer, albumName, interval].join('/') },
+  ])
+  const check = async(expected, count) => {
+    const [first, shared] = await Promise.all([getOtherSource(song), getOtherSource({ ...song })])
+    assert.equal(first[0].id, expected)
+    assert.deepEqual(shared, first)
+    assert.deepEqual(await getOtherSource(song), first)
+    assert.equal(search.mock.callCount(), count)
+  }
+  await check('/首版/01:40', 1)
+  song.singer = '歌手'
+  await check('歌手/首版/01:40', 2)
+  song.meta.albumName = '再版'
+  await check('歌手/再版/01:40', 3)
+  song.interval = '03:12'
+  await check('歌手/再版/03:12', 4)
+})
+
+test('原地更换专辑后旧匹配最后返回，仍能命中新专辑的有效缓存', async t => {
+  const file = '/synthetic/album.mp3'
+  const song = { ...songs[0], id: file, source: 'local', meta: { filePath: file, albumName: '首版' } }
+  const old = Promise.withResolvers()
+  const search = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async info => info.albumName === '首版' ? old.promise : [songs[1]])
+  const first = getOtherSource(song)
+  song.meta.albumName = '再版'
+  const current = getOtherSource(song)
+  await flush()
+  old.resolve([songs[0]])
+  assert.deepEqual(await first, [songs[0]])
+  assert.deepEqual(await current, [songs[1]])
+  assert.deepEqual(await getOtherSource(song), [songs[1]])
+  assert.equal(search.mock.callCount(), 2)
+})
 
 test('A→B→A，旧歌词请求失败不覆盖新一轮播放状态', async t => {
   const first = await delayFirstTrack(t)

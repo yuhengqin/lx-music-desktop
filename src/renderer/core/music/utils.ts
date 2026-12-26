@@ -5,8 +5,7 @@ import { qualityList } from '@renderer/store'
 import { assertApiSupport } from '@renderer/store/utils'
 import musicSdk from '@renderer/utils/musicSdk'
 import {
-  // getOtherSource as getOtherSourceFromStore,
-  // saveOtherSource as saveOtherSourceFromStore,
+  getLyricRaw,
   getPlayerLyric as getStoreLyric,
 } from '@renderer/utils/ipc'
 import { appSetting } from '@renderer/store/setting'
@@ -16,52 +15,37 @@ import { apis } from '@renderer/utils/musicSdk/api-source'
 
 
 const getOtherSourcePromises = new Map<string, Promise<LX.Music.MusicInfoOnline[]>>()
-const otherSourceCache = new Map<LX.Music.MusicInfo | LX.Download.ListItem, LX.Music.MusicInfoOnline[]>()
-export const existTimeExp = /\[\d{1,2}:.*\d{1,4}\]/
+const otherSourceCache = new Map<LX.Music.MusicInfo | LX.Download.ListItem, { key: string, songs: LX.Music.MusicInfoOnline[] }>()
+
+const getMatchQuery = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem) => {
+  const song = 'progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo
+  const query = {
+    name: song.name,
+    singer: song.singer,
+    source: song.source,
+    albumName: song.meta.albumName,
+    interval: song.interval ?? '',
+  }
+  // 本地 ID 是路径，同一路径换歌或按文件名重试时查询条件可能不同。
+  return { query, key: JSON.stringify([musicInfo.id, query]) }
+}
 
 export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, targetSource?: LX.OnlineSource, signal?: AbortSignal): Promise<LX.Music.MusicInfoOnline[]> => {
   checkCancelled(signal)
-  // if (!isRefresh && musicInfo.id) {
-  //   const cachedInfo = await getOtherSourceFromStore(musicInfo.id)
-  //   if (cachedInfo.length) return cachedInfo
-  // }
+  const { query, key: queryKey } = getMatchQuery(musicInfo)
   // 封面、歌词优先使用同组候选。指定平台的心动模式仍沿用下方的定向匹配。
   const sources = !('progress' in musicInfo) && musicInfo.source !== 'local' ? getPlaybackSources(musicInfo) : undefined
-  const cached = sources && !sources[0].allowSearchFallback ? sources.slice(1).map(item => item.song) : otherSourceCache.get(musicInfo)
+  const previous = otherSourceCache.get(musicInfo)
+  const cached = sources && !sources[0].allowSearchFallback
+    ? sources.slice(1).map(item => item.song)
+    : previous?.key === queryKey ? previous.songs : undefined
   if (cached) {
     if (!targetSource) return cached
     const matches = cached.filter(song => song.source === targetSource)
     if (matches.length) return matches
   }
-  let key: string
-  let searchMusicInfo: {
-    name: string
-    singer: string
-    source: string
-    albumName: string
-    interval: string
-  }
-  if ('progress' in musicInfo) {
-    key = `local_${musicInfo.id}`
-    searchMusicInfo = {
-      name: musicInfo.metadata.musicInfo.name,
-      singer: musicInfo.metadata.musicInfo.singer,
-      source: musicInfo.metadata.musicInfo.source,
-      albumName: musicInfo.metadata.musicInfo.meta.albumName,
-      interval: musicInfo.metadata.musicInfo.interval ?? '',
-    }
-  } else {
-    key = `${musicInfo.source}_${musicInfo.id}`
-    searchMusicInfo = {
-      name: musicInfo.name,
-      singer: musicInfo.singer,
-      source: musicInfo.source,
-      albumName: musicInfo.meta.albumName,
-      interval: musicInfo.interval ?? '',
-    }
-  }
   // 指定平台的搜索不能覆盖普通换源所需的完整结果。
-  if (targetSource) key = `${targetSource}:${key}`
+  const key = targetSource ? `${targetSource}:${queryKey}` : queryKey
   // 搜索由多个消费者共享，取消时只结束当前调用的等待。
   const pending = getOtherSourcePromises.get(key)
   if (pending) return waitForRequest({ promise: pending }, signal)
@@ -71,18 +55,16 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
       timeout = null
       reject(new Error('find music timeout'))
     }, 15_000)
-    musicSdk.findMusic({ ...searchMusicInfo, targetSource }).then((otherSource) => {
-      const source = otherSource.map(toNewMusicInfo) as LX.Music.MusicInfoOnline[]
-      if (!targetSource) {
-        if (otherSourceCache.size > 10) otherSourceCache.clear()
-        otherSourceCache.set(musicInfo, source)
-      }
-      resolve(source)
+    musicSdk.findMusic({ ...query, targetSource }).then((otherSource) => {
+      resolve(otherSource.map(toNewMusicInfo) as LX.Music.MusicInfoOnline[])
     }).catch(reject).finally(() => {
       if (timeout) clearTimeout(timeout)
     })
   }).then((otherSource) => {
-    // if (otherSource.length) void saveOtherSourceFromStore(musicInfo.id, otherSource)
+    if (!targetSource && getMatchQuery(musicInfo).key === queryKey) {
+      if (otherSourceCache.size > 10) otherSourceCache.clear()
+      otherSourceCache.set(musicInfo, { key: queryKey, songs: otherSource })
+    }
     return otherSource
   }).finally(() => {
     if (getOtherSourcePromises.has(key)) getOtherSourcePromises.delete(key)
@@ -107,38 +89,27 @@ export const buildLyricInfo = async({ rawlrcInfo, ...info }: MakeOptional<LX.Pla
   return { ...display, rawlrcInfo: raw ?? { ...display } }
 }
 
-export const getCachedLyricInfo = async(musicInfo: LX.Music.MusicInfo): Promise<LX.Player.LyricInfo | null> => {
-  let lrcInfo = await getStoreLyric(musicInfo)
-  // lrcInfo = {} as unknown as LX.Player.LyricInfo
-  if (existTimeExp.test(lrcInfo.lyric)) {
-    if (lrcInfo.tlyric != null) {
-      // if (musicInfo.lrc.startsWith('\ufeff[id:$00000000]')) {
-      //   let str = musicInfo.lrc.replace('\ufeff[id:$00000000]\n', '')
-      //   commit('setLrc', { musicInfo, lyric: str, tlyric: musicInfo.tlrc, lxlyric: musicInfo.tlrc })
-      // } else if (musicInfo.lrc.startsWith('[id:$00000000]')) {
-      //   let str = musicInfo.lrc.replace('[id:$00000000]\n', '')
-      //   commit('setLrc', { musicInfo, lyric: str, tlyric: musicInfo.tlrc, lxlyric: musicInfo.tlrc })
-      // }
-
-      if (lrcInfo.lxlyric == null) {
-        switch (musicInfo.source) { // 以下源支持lxlyric 重新获取
-          case 'kg':
-          case 'kw':
-          case 'mg':
-          case 'wy':
-          case 'tx':
-            break
-          default:
-            return lrcInfo
-        }
-      } else if (lrcInfo.rlyric == null) {
-        // 以下源支持 rlyric 重新获取
-        if (!['wy', 'kg', 'tx'].includes(musicInfo.source)) return lrcInfo
-      } else return lrcInfo
-    }
-    if (musicInfo.source == 'local') return lrcInfo
+export const hasTimedLyric = ({ lyric, lxlyric }: LX.Music.LyricInfo) => {
+  if (!lyric) return false
+  const display = appSetting['player.isPlayLxlrc'] && lxlyric ? lxlyric : lyric
+  // 与 LinePlayer 的行解析一致，跳过行首所有时间标签后还要有正文。
+  for (const [, times, text] of display.matchAll(/^[^\S\r\n]*((?:\[[\d:.]+\])+)(.*)/gm)) {
+    if (text.trim() && /\d{1,3}(?::\d{1,3}){0,2}\.\d{1,3}/.test(times)) return true
   }
-  return null
+  return false
+}
+
+const isCachedLyricUsable = (source: LX.Source, info: LX.Music.LyricInfo) => {
+  if (!hasTimedLyric(info)) return false
+  if (source === 'local') return true
+  // 在线源缺少支持的歌词类型时仍须重新获取，空字符串表示已查过。
+  if (info.tlyric == null || info.lxlyric == null) return false
+  return info.rlyric != null || !['wy', 'kg', 'tx'].includes(source)
+}
+
+export const getCachedLyricInfo = async(musicInfo: LX.Music.MusicInfo): Promise<LX.Player.LyricInfo | null> => {
+  const info = await getStoreLyric(musicInfo)
+  return isCachedLyricUsable(musicInfo.source, info) ? info : null
 }
 
 export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.MusicInfoLocal, cache: ReturnType<typeof createUrlRequest>, signal?: AbortSignal): Promise<{
@@ -176,6 +147,7 @@ export const getOnlineOtherSourceLyricByLocal = async(musicInfo: LX.Music.MusicI
   }
 
   return reqPromise.then((lyricInfo: LX.Music.LyricInfo) => {
+    if (!hasTimedLyric(lyricInfo)) throw new Error('failed')
     return { lyricInfo, isFromCache: false }
   })
 }
@@ -396,7 +368,7 @@ export const getOnlineOtherSourceLyricInfo = async({ musicInfos, onToggleSource,
   isRefresh: boolean
   retryedSource?: LX.OnlineSource[]
 }): Promise<{
-  lyricInfo: LX.Music.LyricInfo | LX.Player.LyricInfo
+  lyricInfo: LX.Music.LyricInfo
   musicInfo: LX.Music.MusicInfoOnline
   isFromCache: boolean
 }> => {
@@ -413,8 +385,9 @@ export const getOnlineOtherSourceLyricInfo = async({ musicInfos, onToggleSource,
   if (!musicInfo) throw new Error(window.i18n.t('toggle_source_failed'))
 
   if (!isRefresh) {
-    const lyricInfo = await getCachedLyricInfo(musicInfo)
-    if (lyricInfo) return { musicInfo, lyricInfo, isFromCache: true }
+    // 备用曲目的编辑只属于它自身，跨曲目匹配时仅使用原词。
+    const lyricInfo = await getLyricRaw(musicInfo)
+    if (isCachedLyricUsable(musicInfo.source, lyricInfo)) return { musicInfo, lyricInfo, isFromCache: true }
   }
 
   let reqPromise
@@ -427,7 +400,7 @@ export const getOnlineOtherSourceLyricInfo = async({ musicInfos, onToggleSource,
   // retryedSource.includes(musicInfo.source)
   // eslint-disable-next-line @typescript-eslint/promise-function-async
   return reqPromise.then((lyricInfo: LX.Music.LyricInfo) => {
-    return existTimeExp.test(lyricInfo.lyric) ? {
+    return hasTimedLyric(lyricInfo) ? {
       lyricInfo,
       musicInfo,
       isFromCache: false,
@@ -462,7 +435,7 @@ export const handleGetOnlineLyricInfo = async({ musicInfo, onToggleSource, isRef
   }
   // eslint-disable-next-line @typescript-eslint/promise-function-async
   return reqPromise.then((lyricInfo: LX.Music.LyricInfo) => {
-    return existTimeExp.test(lyricInfo.lyric) ? {
+    return hasTimedLyric(lyricInfo) ? {
       musicInfo,
       lyricInfo,
       isFromCache: false,
