@@ -4,46 +4,30 @@ import { isFullScreen } from '../winMain/main'
 import { setLrcConfig } from './config'
 import { HOTKEY_DESKTOP_LYRIC } from '@common/hotKey'
 import { closeWindow, createWindow, isExistWindow } from './main'
-// import main from './main'
-// import { Event, EVENT_NAMES } from './event'
+
+const syncWindow = (fullscreen: boolean, reconnect = false) => {
+  const config = global.lx.appSetting
+  if (!config['desktopLyric.enable'] || (fullscreen && config['desktopLyric.fullscreenHide'])) {
+    closeWindow()
+  } else if (!isExistWindow()) {
+    createWindow()
+  } else if (reconnect) sendMainWindowInitedEvent()
+}
 
 export default () => {
   initRendererEvent()
-  // global.lx.event_app.winLyric = new Event()
-  // global.app_event.winMain.
 
   global.lx.event_app.on('main_window_inited', () => {
-    if (global.lx.appSetting['desktopLyric.enable']) {
-      if (global.lx.appSetting['desktopLyric.fullscreenHide'] && isFullScreen()) {
-        closeWindow()
-      } else {
-        if (isExistWindow()) sendMainWindowInitedEvent()
-        else createWindow()
-      }
-    }
+    syncWindow(isFullScreen(), true)
   })
   global.lx.event_app.on('updated_config', (keys, setting) => {
     setLrcConfig(keys, setting)
-    if (keys.includes('desktopLyric.fullscreenHide') && global.lx.appSetting['desktopLyric.enable'] && isFullScreen()) {
-      if (global.lx.appSetting['desktopLyric.fullscreenHide']) closeWindow()
-      else if (!isExistWindow()) createWindow()
-    }
+    if (keys.includes('desktopLyric.enable') || keys.includes('desktopLyric.fullscreenHide')) syncWindow(isFullScreen())
   })
-  global.lx.event_app.on('main_window_close', () => {
-    closeWindow()
+  global.lx.event_app.on('main_window_close', closeWindow)
+  global.lx.event_app.on('main_window_fullscreen', (fullscreen) => {
+    if (global.lx.appSetting['desktopLyric.fullscreenHide']) syncWindow(fullscreen)
   })
-  global.lx.event_app.on('main_window_fullscreen', (isFullscreen) => {
-    if (global.lx.appSetting['desktopLyric.enable'] && global.lx.appSetting['desktopLyric.fullscreenHide']) {
-      if (isFullscreen) closeWindow()
-      else if (!isExistWindow()) createWindow()
-    }
-  })
-
-
-  // global.lx_event.mainWindow.on(MAIN_WINDOW_EVENT_NAME.setLyricInfo, info => {
-  //   if (!global.modules.lyricWindow) return
-  //   mainSend(global.modules.lyricWindow, ipcWinLyricNames.set_lyric_info, info)
-  // })
 
   global.lx.event_app.on('hot_key_down', ({ type, key }) => {
     let info = global.lx.hotKey.config.global.keys[key]

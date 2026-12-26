@@ -26,8 +26,10 @@ export default () => {
     return buildLyricConfig(global.lx.appSetting) as LX.DesktopLyric.Config
   })
 
-  mainOn<LX.DesktopLyric.NewBounds>(WIN_LYRIC_RENDERER_EVENT_NAME.set_win_bounds, ({ params: options }) => {
-    setBounds(getLyricWindowBounds(getBounds()!, options))
+  mainOn<LX.DesktopLyric.NewBounds>(WIN_LYRIC_RENDERER_EVENT_NAME.set_win_bounds, ({ event, params: options }) => {
+    if (!event.senderFrame || event.senderFrame !== getMainFrame()) return
+    const bounds = getBounds()
+    if (bounds) setBounds(getLyricWindowBounds(bounds, options))
   })
 
   mainOn<boolean>(WIN_LYRIC_RENDERER_EVENT_NAME.set_win_resizeable, ({ params: resizable }) => {
@@ -35,7 +37,7 @@ export default () => {
   })
 
   mainOn(WIN_LYRIC_RENDERER_EVENT_NAME.request_main_window_channel, ({ event }) => {
-    if (event.senderFrame !== getMainFrame()) return
+    if (!event.senderFrame || event.senderFrame !== getMainFrame()) return
     // Create a new channel ...
     const { port1, port2 } = new MessageChannelMain()
     // ... send one end to the worker ...
@@ -47,14 +49,10 @@ export default () => {
     console.log('request_main_window_channel')
   })
 
-  mainOn<boolean>(WIN_LYRIC_RENDERER_EVENT_NAME.mouse_enter_leave, ({ params: isEnter }) => {
-    if (isEnter) {
-      mouseCheckTools.setMouseInWindow(true)
-      mouseCheckTools.runCheck(sendMouseLeave)
-    } else {
-      mouseCheckTools.setMouseInWindow(false)
-      mouseCheckTools.cacnelCheck()
-    }
+  mainOn<boolean>(WIN_LYRIC_RENDERER_EVENT_NAME.mouse_enter_leave, ({ event, params: isEnter }) => {
+    if (!event.senderFrame || event.senderFrame !== getMainFrame()) return
+    mouseCheckTools.setMouseInWindow(isEnter)
+    if (isEnter) mouseCheckTools.runCheck(getBounds, sendMouseLeave)
   })
 }
 

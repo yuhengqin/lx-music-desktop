@@ -97,21 +97,27 @@ export const createLocalMusicInfo = async(path: string): Promise<LX.Music.MusicI
 
 let prevFileInfo: {
   path: string
-  promise: Promise<LX.MusicMetadataModule.IAudioMetadata | null>
-} = {
-  path: '',
-  promise: Promise.resolve(null),
-}
+  version: string
+  promise: Promise<IAudioMetadata | null>
+} | undefined
 const getFileMetadata = async(path: string) => {
-  if (prevFileInfo.path == path) return prevFileInfo.promise
-  prevFileInfo.path = path
-  return prevFileInfo.promise = checkPath(path).then(async(isExist) => {
-    return isExist ? import('music-metadata/node').then(async({ parseFile }) => parseFile(path)).catch(err => {
-      console.log(err)
-      return null
-    }) : null
+  const stats = await getFileStats(path)
+  if (!stats?.isFile()) {
+    if (prevFileInfo?.path === path) prevFileInfo = undefined
+    return null
+  }
+  // 封面和歌词共享一次解析。同路径原子替换也可能保留文件大小和修改时间。
+  const version = [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':')
+  if (prevFileInfo?.path === path && prevFileInfo.version === version) return prevFileInfo.promise
+  const promise = import('music-metadata/node').then(async({ parseFile }) => parseFile(path)).catch((err: unknown) => {
+    if (prevFileInfo?.promise === promise) prevFileInfo = undefined
+    console.warn('Failed to read audio metadata', err)
+    return null
   })
+  prevFileInfo = { path, version, promise }
+  return promise
 }
+
 /**
  * 获取歌曲文件封面图片
  * @param path 路径

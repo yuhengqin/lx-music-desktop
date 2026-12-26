@@ -2,6 +2,7 @@ import path from 'node:path'
 import { app, BrowserWindow } from 'electron'
 import { debounce, getPlatform, isLinux, isWin } from '@common/utils'
 import { initWindowSize, minHeight, minWidth } from './utils'
+import { mouseCheckTools } from './mouseCheckTools'
 import { mainSend } from '@common/mainIpc'
 import { encodePath } from '@common/utils/electron'
 
@@ -41,28 +42,28 @@ const moveWindowTop = () => {
   browserWindow.moveTop()
 }
 
+const releaseWindow = (win: Electron.BrowserWindow) => {
+  if (win !== browserWindow) return
+  browserWindow = null
+  isWinBoundsUpdateing = false
+  mouseCheckTools.setMouseInWindow(false)
+  alwaysOnTopTools.clearLoop()
+}
+
 const winEvent = () => {
   if (!browserWindow) return
+  const win = browserWindow
+  win.once('closed', () => { releaseWindow(win) })
 
-  // browserWindow.on('close', () => {
-  //   if (global.lx.appSetting['desktopLyric.enable'] && !global.lx.mainWindowClosed) {
-  //     browserWindow = null
-  //     global.lx.event_app.update_config({ 'desktopLyric.enable': false })
-  //   }
-  // })
-
-  browserWindow.on('closed', () => {
-    browserWindow = null
-  })
-
-  browserWindow.on('move', () => {
+  win.on('move', () => {
+    if (win !== browserWindow) return
     // bounds = browserWindow.getBounds()
     // console.log('move', isWinBoundsUpdateing)
     if (isWinBoundsUpdateing) {
-      saveBoundsConfig(getWindowBoundsConfig(browserWindow!.getBounds()))
+      saveBoundsConfig(getWindowBoundsConfig(win.getBounds()))
     } else if (isWin) { // Linux 不允许将窗口设置出屏幕之外，MacOS未知，故只在Windows下执行强制设置
       // 非主动调整窗口触发的窗口位置变化将重置回设置值
-      browserWindow!.setBounds({
+      win.setBounds({
         x: global.lx.appSetting['desktopLyric.x'] ?? 0,
         y: global.lx.appSetting['desktopLyric.y'] ?? 0,
         width: global.lx.appSetting['desktopLyric.width'],
@@ -71,11 +72,12 @@ const winEvent = () => {
     }
   })
 
-  browserWindow.on('resize', () => {
+  win.on('resize', () => {
+    if (win !== browserWindow) return
     // bounds = browserWindow.getBounds()
     // console.log(bounds)
     isWinBoundsUpdateing = true
-    saveBoundsConfig(getWindowBoundsConfig(browserWindow!.getBounds()))
+    saveBoundsConfig(getWindowBoundsConfig(win.getBounds()))
   })
 
   // browserWindow.on('restore', () => {
@@ -87,7 +89,6 @@ const winEvent = () => {
 
   // https://github.com/electron/electron/issues/48859
   let isWindowShown = false
-  const win = browserWindow
   const showWindowHandle = () => {
     if (isWindowShown || browserWindow !== win) return
     isWindowShown = true
@@ -179,7 +180,10 @@ export const isExistWindow = (): boolean => !!browserWindow
 
 export const closeWindow = () => {
   if (!browserWindow) return
-  browserWindow.close()
+  const win = browserWindow
+  // 原生 closed 可能晚于下一次打开，先解除当前窗口的引用和轮询。
+  releaseWindow(win)
+  win.close()
 }
 
 export const showWindow = () => {

@@ -30,7 +30,15 @@ if (!process.versions.electron) {
   safeStorage.isAsyncEncryptionAvailable = async() => false
   app.commandLine.appendSwitch('disable-renderer-backgrounding')
   app.commandLine.appendSwitch('disable-background-timer-throttling')
-  app.on('browser-window-created', (_, win) => { win.show = () => {} })
+  const ignored = new WeakMap()
+  app.on('browser-window-created', (_, win) => {
+    win.show = () => {}
+    const setIgnoreMouseEvents = win.setIgnoreMouseEvents.bind(win)
+    win.setIgnoreMouseEvents = (value, options) => {
+      setIgnoreMouseEvents(value, options)
+      ignored.set(win, value)
+    }
+  })
   const { MockAgent, setGlobalDispatcher } = require('undici')
   const mock = new MockAgent()
   mock.disableNetConnect()
@@ -104,6 +112,31 @@ if (!process.versions.electron) {
     await wait('同步设置', () => js("!!document.querySelector('#container:not(.hide)')"))
     await push('set_stop')
     await wait('停止后清空歌词', async() => !await hasLine('更新歌词'))
+    const update = patch => main.executeJavaScript(`require('electron').ipcRenderer.invoke('common_set_app_setting', ${JSON.stringify(patch)})`)
+    await update({ 'desktopLyric.isLock': true })
+    await update({ 'desktopLyric.isLock': false })
+    assert.equal(ignored.get(win), false)
+    await update({ 'desktopLyric.enable': false })
+    await wait('停用桌面歌词', () => win.isDestroyed())
+    await update({ 'desktopLyric.isLock': true })
+    // 保持测试窗口不可见，仅模拟主窗口的全屏状态。
+    const mainWindow = BrowserWindow.fromWebContents(main)
+    const isFullScreen = mainWindow.isFullScreen
+    mainWindow.isFullScreen = () => true
+    const created = []
+    global.lx.event_app.on('desktop_lyric_window_created', win => created.push(win))
+    await update({ 'desktopLyric.enable': true, 'desktopLyric.fullscreenHide': true })
+    assert.equal(created.length, 0)
+    mainWindow.isFullScreen = isFullScreen
+    global.lx.event_app.main_window_fullscreen(false)
+    const reopened = await wait('退出全屏恢复锁定歌词', () => ignored.get(created[0]) && created[0])
+    await update({ 'desktopLyric.isLock': false })
+    await wait('解锁后取消鼠标穿透并显示控制栏', async() =>
+      ignored.get(reopened) === false && reopened.webContents.executeJavaScript(`(() => {
+        const bar = document.querySelector('#container:not(.lock) .control-bar')
+        return bar && getComputedStyle(bar).display !== 'none'
+      })()`))
+    assert.equal(created.length, 1)
     assert.deepEqual(errors, [])
     console.log('桌面歌词隔离与通道测试通过')
     app.exit(0)
