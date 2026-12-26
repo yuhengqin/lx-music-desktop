@@ -87,7 +87,7 @@ function setup() {
   window.playerButton = key => document.querySelector('#player [aria-label="' + i18n.t('player__' + key) + '"]')
 }
 
-module.exports = async({ wc, js, wait, key, mod, dir }) => {
+module.exports = async({ wc, js, wait, key, mod, dir, probe }) => {
   if (process.argv.at(-1) === 'seed') return seed(js, dir)
   const win = wc.getOwnerBrowserWindow()
   const memory = async label => {
@@ -96,7 +96,8 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
     const processes = app.getAppMetrics().map(({ pid, type, name, memory }) =>
       ({ pid, type: name ?? type, rssMiB: memory.workingSetSize / 1024 }))
     const background = await js('({ hidden: document.hidden, ...window.background })')
-    console.log(JSON.stringify({ label, mainPrivateMiB: main.private / 1024, rendererPrivateMiB: renderer.private / 1024, background, processes }))
+    const detail = await probe?.sample(dir, js)
+    console.log(JSON.stringify({ label, detail, mainPrivateMiB: main.private / 1024, rendererPrivateMiB: renderer.private / 1024, background, processes }))
   }
   win.showInactive()
   await js('(' + setup.toString() + ')()')
@@ -160,7 +161,22 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
   assert.ok(await js('navigator.mediaSession.playbackState === "playing"'))
   await js("playerButton('pause').click()")
   const result = { firstMs, nextMs }
-  if (!process.argv.includes('--no-search')) {
+  const started = Date.now()
+  if (probe) await memory('paused')
+  if (probe && (process.argv.includes('--index-only') || process.argv.includes('--query-only'))) {
+    const broad = process.argv.includes('--broad')
+    const words = process.argv.includes('--index-only') ? [] : broad
+      ? ['曲', '曲目', '歌手', '专辑', '曲目 ']
+      : Array.from({ length: 21 }, (_, i) => '曲目 ' + (4567 + i))
+    await js(`(async() => {
+      const query = data => require('electron').ipcRenderer.invoke('player_list_query', { listId: 'default', ...data })
+      await query({ type: 'prepareSearch' })
+      for (const text of ${JSON.stringify(words)}) {
+        const result = await query({ type: 'search', text, limit: 100, offset: 0 })
+        if (!result.rows?.length || result.total < ${broad ? 49000 : 1}) throw new Error('数据库搜索缺少匹配')
+      }
+    })()`)
+  } else if (!process.argv.includes('--no-search')) {
     key('F', mod)
     await wait('document.activeElement.matches("input.ignore-esc")')
     // 从打开搜索框到输入，模拟一次输入准备时间。
@@ -172,6 +188,7 @@ module.exports = async({ wc, js, wait, key, mod, dir }) => {
     await js('document.querySelector("input.ignore-esc").parentElement.querySelector("button").click()')
   }
   console.log(JSON.stringify(result))
+  if (probe) await delay(Math.max(0, 1800 - (Date.now() - started)))
   await js('document.querySelector("#my-list [aria-label=我的收藏]").click()')
   await wait('!document.querySelector("#my-list .list-item")')
   await sampleHidden()

@@ -30,6 +30,8 @@ if (!process.versions.electron) {
   const dir = process.env.LX_LIBRARY_DIR
   assert.ok(dir && dir === process.env.HOME && path.basename(dir).startsWith('lx-library-view-'))
   const { app, ipcMain, globalShortcut, safeStorage } = require('electron')
+  const probe = runtime && process.argv.includes('--memory') && process.argv.at(-1) === 'measure'
+    ? require('./runtime-memory.cjs')() : null
   for (const key of ['appData', 'userData', 'sessionData', 'logs', 'downloads']) app.setPath(key, dir)
   app.setAsDefaultProtocolClient = () => false
   globalShortcut.register = () => false
@@ -67,6 +69,7 @@ if (!process.versions.electron) {
   let failPage = false
   const handle = ipcMain.handle.bind(ipcMain)
   ipcMain.handle = (name, fn) => handle(name, async(event, data) => {
+    probe?.record(name, data)
     if (name === 'winMain_get_data' && data === 'viewPrevState') return { url: '/list', query: { id: 'love' } }
     if (recording) {
       if (name === 'player_list_music_get' && data === 'default') fullReads++
@@ -143,7 +146,7 @@ if (!process.versions.electron) {
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
     await js("location.hash = '#/list?id=love'")
     await wait('document.querySelector("#my-list [aria-label=我的收藏][aria-selected=true]")')
-    if (runtime) return require('./runtime-perf.cjs')({ wc, js, wait, key, mod, dir })
+    if (runtime) return require('./runtime-perf.cjs')({ wc, js, wait, key, mod, dir, probe })
     const profile = process.argv.includes('--full')
     if (profile) {
       await delay(700)
