@@ -362,9 +362,31 @@ async function checkPositionSync(label, link, server, client, originalIds, full)
   }
   await checkPosition(0, client)
   await checkPosition(1, server)
+  // 只暂停服务端到客户端的方向，让旧端先提交移动，再在回执到达前改名。
+  const concurrentName = '回执前改名-' + label
+  if (server.revision !== 'new') {
+    link.pauseReplies()
+    try {
+      await client.call('moveList', 0)
+      await waitFor(label + ' 服务端已移动', async() => (await server.call('state')).lists[0]?.id === 'local')
+      await server.call('renameLocalList', concurrentName)
+    } finally {
+      link.resume()
+    }
+    await waitFor(label + ' 等待移动回执期间的改名与时间一致', async() => {
+      const [a, b] = await Promise.all([server.call('state'), client.call('state')])
+      const local = a.lists[0]
+      return local?.id === 'local' && local.name === concurrentName && b.lists[0]?.name === concurrentName &&
+        local.locationUpdateTime === b.lists[0].locationUpdateTime ? true : [a.lists, b.lists]
+    })
+  }
   await client.call('editLocalList', true)
   await waitFor(label + ' 在线加歌', async() => same(await server.call('localSongs'), ['X']))
   await converged(label + ' 在线新增 X 后推进共同快照', server, client, originalIds, full)
+  if (server.revision !== 'new') {
+    for (const peer of [server, client]) assert.equal((await peer.call('state')).lists[0].name, concurrentName)
+    console.log(`PASS ${label} 移动回执不覆盖旧服务端改名`)
+  }
   await disconnected(server, client)
   await client.call('editLocalList', false)
   if (full) await client.call('moveList', 0)
