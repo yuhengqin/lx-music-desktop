@@ -1,10 +1,10 @@
 # 第二轮复审修复清单
 
-基线为本机 `/Users/laoq/Project/lx-music-desktop` 的 `master@2075518a`，第一版 `doc/audit-fixes.md` 仅作历史。用户要求 R01–R49 先补测试复现，再按模块与依赖修复、验证、独立本地提交。可并行批次使用新的 Codex 会话和隔离工作树。未经授权不推送、不合并远端、不发布。
+主仓 `/Users/laoq/Project/lx-music-desktop`，分支 `master`，复审基线 `2075518a`，第一版 `doc/audit-fixes.md` 仅作历史。**R01–R49 已全部完成本地验收，无待接入的修复。** 19 个独立会话均已结束。最终受测提交为 `e382a5eb`，后续 [V2-QA] 只更新本清单。未推送、合并或发布。
 
 ## 接续操作
 
-1. 先看下表及末尾接入日志，执行 `git status -sb`、`git worktree list` 和 `git log --all --oneline 2075518a..`。以主仓通过验证的实际内容为准。进行中先按登记的会话 ID 查状态，在相应工作树核对 git diff、未跟踪文件和提交。仍运行时勿重复派单。已结束时接续其成果，避免重做、覆盖或重复接入。按 `git log --oneline --fixed-strings --grep='[V2-批号]'` 定位，换成实际批号。工作树提交与主仓哈希可能不同。
+1. 新会话先执行 `git status -sb`、`git log --oneline 2075518a..HEAD`，再看文末 QA 记录。用 `git diff --stat e382a5eb..HEAD -- ':!doc/audit-fixes-v2.md'` 判断验收后是否另有改动。按问题编号搜索下方场景，用进度表中的主仓哈希配合 `git show` 查看修复、测试和当批记录。QA 提交用 `git log -1 --oneline --fixed-strings --grep='[V2-QA]'` 定位。历史工作树路径和原提交仅供追溯，不需要再次接入。
 2. 仅在依赖已接入后开工。各批负责人仅修改指定范围和测试，先运行失败用例确认是目标问题，再改生产代码并复跑。测试用 Node 26 及已有依赖，例 `node -r ./tests/heart-mode/register.cjs --test tests/backup.test.cjs`。按实际变更执行 `node_modules/.bin/eslint <文件>`、`node_modules/.bin/tsc -p src/main/tsconfig.json --noEmit` 或对应的 `vue-tsc -p src/renderer/tsconfig.json --noEmit`。隔离临时数据、内存 SQLite、设备与网络替身，不使用真实账户、个人资料或真实下载。
 3. 主会话核对归属、实际差异、失败与通过证据，按依赖顺序逐批将独立工作树提交用 `git cherry-pick -n <提交>` 接入，复验实际内容，更新本表及记录后独立提交。若有冲突先保护已有工作并核实版本。清单由主会话单独维护。状态为待办、进行中、已接入、阻塞或已验收，已接入表示批次验证通过且待最终集成。
 4. 集成时按 QA 行运行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run test:perf`。在临时副本运行 `npm run build` 和 `npm run test:electron`，构建会清空 dist 和 build，不能污染原目录或改变共享原生依赖。检查 `tests/source-list-device-sync.electron.cjs` 等关联入口。最后核实 `git diff --check 2075518a..HEAD`、工作区、全部编号及未验证范围。
@@ -13,37 +13,37 @@
 
 | 批号 | 模块 | 前置 | 状态 | 主仓定位 |
 |---|---|---|---|---|
-| SO | 来源歌单与榜单 | — | 已接入 | [V2-SO] |
-| CM | 评论与红心菜单 | — | 已接入 | [V2-CM] |
-| BA | 备份格式和写盘 | — | 已接入 | [V2-BA] |
-| LS | 歌单操作 | — | 已接入 | [V2-LS] |
-| LI | 侧栏导入反馈 | LS | 已接入 | [V2-LI] |
-| SN | 快照存储 | — | 已接入 | [V2-SN] |
-| SD | 不喜欢连续编辑及双实例重连 | SN | 已接入 | [V2-SD] |
-| SY | 旧版移动与改名 | SN | 已接入 | [V2-SY] |
-| SX | 跨版本移动时序回归 | SY | 已接入 | [V2-SX] |
-| BI | 备份导入范围 | BA、LS | 已接入 | [V2-BI] |
-| DL | 下载文件及续传 | — | 已接入 | [V2-DL] |
-| DR | 下载调度和持久化 | DL | 已接入 | [V2-DR] |
-| DM | 下载选区与封面 | — | 已接入 | [V2-DM] |
-| DF | 下载后写标签的完整等待期 | DM、DR | 已接入 | [V2-DF] |
-| PL | 播放意图与心动选种 | — | 已接入 | [V2-PL] |
-| AU | 音频设备与地址缓存 | — | 已接入 | [V2-AU] |
-| CT | 窗口和系统控制 | — | 已接入 | [V2-CT] |
-| PQ | 退出保存与临时队列 | PL、CT | 已接入 | [V2-PQ] |
-| MU | 取址与歌词封面 | PL、AU | 已接入 | [V2-MU] |
-| PK | Windows 打包 | — | 已接入 | [V2-PK] |
-| TC | 基础控件与弹窗类型 | PK | 已接入 | [V2-TC] |
-| TH | 通用播放控件类型 | PK | 已接入 | [V2-TH] |
-| TV | 本地列表组件类型 | PK | 已接入 | [V2-TV] |
-| TG | 布局与桌面歌词类型 | PK | 已接入 | [V2-TG] |
-| TP | 搜索、榜单与标签浮层 | PK | 已接入 | [V2-TP] |
-| TU | 设置页和主题 | PK | 已接入 | [V2-TU] |
-| TM | 评论与快捷键组件 | CM、CT | 已接入 | [V2-TM] |
-| TX | 定时、播放和排序参数 | BA、PL、LS | 已接入 | [V2-TX] |
-| TS | Vue 类型检查 | TC、TH、TV、TG、TP、TU、TM、TX | 已接入 | [V2-TS] |
-| QC | 全量测试的并发数 | TS、其余关联测试 | 已接入 | [V2-QC] |
-| QA | 集成验证 | 全部 | 进行中 | 主仓 |
+| SO | 来源歌单与榜单 | — | 已验收 | `3a1b73cf` [V2-SO] |
+| CM | 评论与红心菜单 | — | 已验收 | `34a7fe60` [V2-CM] |
+| BA | 备份格式和写盘 | — | 已验收 | `c82d703e` [V2-BA] |
+| LS | 歌单操作 | — | 已验收 | `0d492389` [V2-LS] |
+| LI | 侧栏导入反馈 | LS | 已验收 | `075473f5` [V2-LI] |
+| SN | 快照存储 | — | 已验收 | `11b8da10` [V2-SN] |
+| SD | 不喜欢连续编辑及双实例重连 | SN | 已验收 | `08faf062` [V2-SD] |
+| SY | 旧版移动与改名 | SN | 已验收 | `827644bf` [V2-SY] |
+| SX | 跨版本移动时序回归 | SY | 已验收 | `8c5b5a00` [V2-SX] |
+| BI | 备份导入范围 | BA、LS | 已验收 | `a9e4f4a1` [V2-BI] |
+| DL | 下载文件及续传 | — | 已验收 | `75989aed` [V2-DL] |
+| DR | 下载调度和持久化 | DL | 已验收 | `bcc1c104` [V2-DR] |
+| DM | 下载选区与封面 | — | 已验收 | `6fddc293` [V2-DM] |
+| DF | 下载后写标签的完整等待期 | DM、DR | 已验收 | `f700e7f8` [V2-DF] |
+| PL | 播放意图与心动选种 | — | 已验收 | `88564029` [V2-PL] |
+| AU | 音频设备与地址缓存 | — | 已验收 | `fff2555c` [V2-AU] |
+| CT | 窗口和系统控制 | — | 已验收 | `976ae135` [V2-CT] |
+| PQ | 退出保存与临时队列 | PL、CT | 已验收 | `8b982ce7` [V2-PQ] |
+| MU | 取址与歌词封面 | PL、AU | 已验收 | `526672cc` [V2-MU] |
+| PK | Windows 打包 | — | 已验收 | `239708a1` [V2-PK] |
+| TC | 基础控件与弹窗类型 | PK | 已验收 | `eb7389de` [V2-TC] |
+| TH | 通用播放控件类型 | PK | 已验收 | `e66dcac2` [V2-TH] |
+| TV | 本地列表组件类型 | PK | 已验收 | `c345cf50` [V2-TV] |
+| TG | 布局与桌面歌词类型 | PK | 已验收 | `ecfca7af` [V2-TG] |
+| TP | 搜索、榜单与标签浮层 | PK | 已验收 | `3d0ea517` [V2-TP] |
+| TU | 设置页和主题 | PK | 已验收 | `3b13e691` [V2-TU] |
+| TM | 评论与快捷键组件 | CM、CT | 已验收 | `05ecb59d` [V2-TM] |
+| TX | 定时、播放和排序参数 | BA、PL、LS | 已验收 | `6ef01982` [V2-TX] |
+| TS | Vue 类型检查 | TC、TH、TV、TG、TP、TU、TM、TX | 已验收 | `3bc5b3bf` [V2-TS] |
+| QC | 全量测试的并发数 | TS、其余关联测试 | 已验收 | `e382a5eb` [V2-QC] |
+| QA | 集成验证 | 全部 | 已验收 | [V2-QA] |
 
 ## 范围、复现和验收
 
@@ -192,15 +192,13 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - TV 负责 src/renderer/views/List/index.vue，views/List/MusicList 下的 .vue，views/List/MyList/components/MusicSortModal.vue。不要改 NeteaseLikes、ListSortModal、DuplicateMusicModal 或其他文件。
 - TG 负责 src/renderer/components/layout 下的 .vue 及 src/renderer-lyric/types 下必要的 Vue 属性声明，排除 MusicComment 目录，其他目录不可改。
 
-### QA 集成验证
+### QC、QA 集成验证
 
-主要入口为 主仓最终快照。
-
-核实全部编号、回归与接入状态。依次检查类型、lint、全量测试、性能与隔离构建、Electron、同步兼容及清单。
+使用主仓最终快照。QC 限定并行测试文件数，保留全部用例、样本和性能断言。QA 核对编号、类型、Lint、单测、性能、构建、Electron 和跨版本兼容。各批验证范围有重叠，数量以文末全量结果为准。
 
 ## 会话和接入记录
 
-起点的主仓工作区干净。第一版遗留的其他工作树无需接入。主会话处理 PK、TS 及 QA。
+起点的主仓工作区干净。主会话负责 PK、TS 检查器与部分组件、DF、LI、SX、QC、各批接入及最终验收。以下按操作先后保留当时的状态，当前状态以进度表为准。
 
 - PL 会话 `01a2b03f-b26f-7493-a6d1-72d7e59a4932`，工作树 `/Users/laoq/.codex/worktrees/2c74/lx-music-desktop`。
 - DL 会话 `01a2b03f-d206-72b0-9682-99fa393b8ff2`，工作树 `/Users/laoq/.codex/worktrees/7cb1/lx-music-desktop`。
@@ -287,3 +285,22 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-SX] R09 新增单向延迟回归，修复前 v0.0.10 服务端名称回退。独立构建预验证 66 个检查通过。与预验收的测试脚本逐字节一致，最终构建还需包含 SY 后续保护，重新跑两版双向组合。
 
 - [V2-QC] 全量入口两次有 2 项万首搜索 P95 超过 20 毫秒，单跑 8 项通过，四文件并发全量 919 项通过。npm test 固定四文件并发后复跑仍为 919 项通过，无失败、跳过或取消。保持样本、用例和阈值不变。
+
+## 最终验收
+
+- [V2-QA] macOS arm64、Node 26.15.0、Electron 43.8.13。以 `e382a5eb` 为最终验收点。R01–R49 共 49 项，每项在范围表中恰有一个编号。进度表的 30 个修复、配套和回归批次均已独立提交，每次提交同步维护本文件。
+
+| 验证入口 | 结果 |
+|---|---|
+| `npm run typecheck` 和 `npm run lint` | 均通过。另对 `SettingHotKey.vue` 和桌面歌词 `App.vue` 各注入一处脚本、一处模板错误，4 处全部检出。未把故障样例写入产品。 |
+| `npm test` | 919 项通过，失败、跳过、取消均为 0。QC 复验的同分和混合万首查询含建索引 P95 为 3.57 和 2.64 毫秒，原门槛均为 20 毫秒。 |
+| `npm run test:perf` | 完成。万首缓存搜索 P95 为 4.75 毫秒。60 个合成 WAV 全部导入，15 个各含 5000 首的歌单保留 12 个缓存。均为本机单次采样。 |
+| `npm run build` 和 `npm run test:electron` | 隔离工作树 4 个编译目标成功，播放与心动、搜索、导航、设备同步、歌词窗口、自定义音源取消共 6/6 组通过。 |
+| `node tests/source-list-device-sync.electron.cjs <v0.0.10/dist> <v0.0.11/dist>` | 从本地标签分别构建旧版，双实例互换角色，含新版互连共 66 个检查通过。覆盖回执前改名、规则清空、断线重连、离线删除、旧数据升级。 |
+| Git 与接续 | `git diff --check 2075518a..HEAD` 通过。19 个独立会话均已结束，尚存的 15 个会话工作树无改动。PL、DL、SN、BA 原工作树路径已不存在，修复与测试均在进度表所列主仓提交中。 |
+
+### 兼容性及未验证范围
+
+- v0.0.10 作服务端时不支持条件合并，在线保留名称和位置，精确时间在正常重连后对齐。其余实测组合在线即可对齐。旧协议本身没有原子条件更新能力。
+- 取址初始化单次等待上限为 20 秒。下载完成记录写库失败时会重试并通过本机存储恢复。若数据库和本机存储同时不可写，或退出期间持续写盘失败，未落盘的数据仍可能无法恢复。
+- Windows 聚合打包按现有 SQLite 预构建库选择 x64 和 arm64，单独指定 x86 且缺库时明确失败。验证使用模拟打包器。未在 Windows、Linux 真机安装或运行，未测试真实音频设备切换、第三方账户和线上音源。
