@@ -45,13 +45,18 @@ class BrowserWindow extends EventEmitter {
   }
 }
 stub('electron', {
-  ipcMain, ipcRenderer, app, BrowserWindow, nativeTheme: new EventEmitter(),
+  ipcMain,
+  ipcRenderer,
+  app,
+  BrowserWindow,
+  nativeTheme: new EventEmitter(),
   session: { fromPartition: () => ({ setProxy() {} }) },
   screen: { getPrimaryDisplay: () => ({}) },
 })
 stub('@common/utils', {
   log: { info() {}, error(...args) { warnings.push(args) }, warn(...args) { warnings.push(args) } },
-  getPlatform: () => 'test', getOSVersion: () => 'test',
+  getPlatform: () => 'test',
+  getOSVersion: () => 'test',
 })
 const { Store, flushAllStores, default: getStore } = require('@main/utils/store')
 const create = name => new Store(path.join(dir, name + '.json'))
@@ -162,14 +167,14 @@ global.window = { app_event: Object.assign(new EventEmitter(), { activePlayProgr
 global.document = { documentElement: { classList: { add() {}, remove() {}, contains() {} }, style: {} }, body: { addEventListener() {}, removeEventListener() {} } }
 app.commandLine = { getSwitchValue() {} }
 const unmount = []
-stub('@common/utils/vueTools', { ...vue, onBeforeUnmount: fn => unmount.push(fn) })
+stub('@common/utils/vueTools', { ...require('@common/utils/vueTools'), onBeforeUnmount: fn => unmount.push(fn) })
 stub('@main/utils', { getProxy() {} })
 stub('@main/modules/winMain/utils', { getWindowBounds: () => ({}) })
 for (const id of [
   '@main/event', '@main/worker', '@main/utils/migrate', '@common/config', '@common/defaultSetting',
   '@common/utils/electron', '@common/utils/request', '@main/modules/winMain/rendererEvent',
   '@main/modules/winMain/macTitlebar', '@renderer/store/utils', '@renderer/event',
-  '@renderer/store/player/action', '@renderer/utils/compositions/usePopupEscape', '@renderer/store/list/action',
+  '@renderer/store/player/action', '@renderer/utils/compositions/usePopupEscape', '@renderer/utils/data',
   '@renderer/store/download/action', '@renderer/core/player/action', '@renderer/core/player/heartQueue',
 ]) stub(id)
 stub('@main/modules/winMain')
@@ -181,8 +186,13 @@ stub('@renderer/utils', { getFontSizeWithScreen: () => 12 })
 stub('@renderer/store', { isFullscreen: vue.ref(false) })
 stub('@renderer/store/setting', { appSetting, isShowAnimation: vue.ref(true) })
 stub('@renderer/store/player/state', {
-  attempts: { current: 1 }, recovery: {}, isVirtualPlay: () => false, playInfo: { playIndex: 0 },
-  playMusicInfo: { listId: 'list', musicInfo: { id: 'wy_1' } }, isPlay: vue.ref(true), tempPlayList: [],
+  attempts: { current: 1 },
+  recovery: {},
+  isVirtualPlay: () => false,
+  playInfo: { playIndex: 0 },
+  playMusicInfo: { listId: 'list', musicInfo: { id: 'wy_1' } },
+  isPlay: vue.ref(true),
+  tempPlayList: [],
 })
 stub('@renderer/store/player/recentPlays', { saveRecentSource: () => ({}) })
 stub('@renderer/plugins/i18n', { useI18n: () => key => key })
@@ -263,20 +273,108 @@ test('提交期间清空，以最后一次清空为准', async t => {
   assert.equal(read('data').playInfo, null)
 })
 
-test('心动进度退出时补齐同一两秒区间内的变化，队列独立同步保存', async() => {
-  const stop = watchHeartResume()
+const startHeart = async() => {
   playProgress.nowPlayTime = 60
   session.value = { owner: 1, original: { listId: 'list' }, seed: { musicInfo: {} }, history: [], queue: [], seen: [] }
   await vue.nextTick()
-  const key = read('heart_queue').heartQueue.key
   playProgress.nowPlayTime = 61
   await vue.nextTick()
+}
+
+test('心动进度退出时补齐同一两秒区间内的变化，队列独立同步保存', async() => {
+  const stop = watchHeartResume()
+  await startHeart()
+  const key = read('heart_queue').heartQueue.key
   assert.equal(data.get(DATA_KEYS.heartProgress).time, 60)
   assert.equal(await main.flushBeforeQuit(), true)
   assert.deepEqual(read('data').heartProgress, { key, time: 61, maxTime: 0 })
   assert.equal(read('data').heartQueue, undefined)
   stop()
   session.value = null
+})
+
+for (const fromHeart of [true, false]) {
+  test('退出写盘期间' + (fromHeart ? '从心动切普通 B，保存 B 的最新进度' : '从普通 A 切心动，保存新队列的精确进度'), async t => {
+    const stop = watchHeartResume()
+    t.after(async() => {
+      session.value = null
+      await vue.nextTick()
+      stop()
+      savePlayProgress(null)
+      await flushPlayProgress()
+    })
+    const first = { listId: 'list', musicId: 'A', index: 0, time: 12, maxTime: 100 }
+    const latest = { listId: 'list', musicId: 'B', index: 1, time: 48, maxTime: 100 }
+    if (fromHeart) {
+      await ipc.commitPlayInfo(first)
+      await startHeart()
+    } else savePlayProgress(first)
+    const hold = gate(t, 'rename')
+    const quitting = main.flushBeforeQuit()
+    await hold.entered
+    if (fromHeart) {
+      session.value = null
+      savePlayProgress(latest)
+      await vue.nextTick()
+    } else await startHeart()
+    hold.release()
+    assert.equal(await quitting, true)
+    if (fromHeart) {
+      assert.equal(read('heart_queue').heartQueue, null)
+      assert.deepEqual(read('data').playInfo, latest)
+    } else {
+      const key = read('heart_queue').heartQueue.key
+      assert.deepEqual(read('data').heartProgress, { key, time: 61, maxTime: 0 })
+    }
+  })
+}
+
+test('退出等待心动写盘期间临时点播丢通知并暂停，在主进程默认期限内恢复原队列', async t => {
+  const { PLAYER_EVENT_NAME: lists } = require('@common/ipcNames')
+  const { allMusicList } = require('@renderer/store/list/state')
+  const { setTempList, registerAction } = require('@renderer/store/list/action')
+  const unregister = registerAction(() => {})
+  const stop = watchHeartResume()
+  const original = [{ id: 'A' }, { id: 'B' }]
+  const held = []
+  let stored = original
+  allMusicList.set('temp', original.slice())
+  ipcMain.handle(lists.list_music_overwrite, async(event, params) => {
+    held.push(structuredClone(params))
+    stored = structuredClone(params.musicInfos)
+  })
+  ipcMain.handle(lists.list_source_data_get, async() => ({ musicInfos: stored }))
+  t.after(() => {
+    for (const params of held) contents.send(lists.list_music_overwrite, params)
+    unregister()
+    stop()
+    session.value = null
+    handlers.delete(lists.list_music_overwrite)
+    handlers.delete(lists.list_source_data_get)
+    allMusicList.delete('temp')
+  })
+  await startHeart()
+  const hold = gate(t, 'rename')
+  const quitting = main.flushBeforeQuit()
+  await hold.entered
+  let paused = false
+  const cancel = Promise.withResolvers()
+  const opening = setTempList('online', [{ id: 'X' }], undefined, {
+    index: 0,
+    isCurrent: () => !paused,
+    cancelled: cancel.promise,
+    start: assert.fail,
+  })
+  await nextTurn()
+  assert.deepEqual(stored, [{ id: 'X' }])
+  paused = true
+  cancel.resolve()
+  hold.release()
+  const rejected = assert.rejects(opening, /Missing cache update/)
+  assert.equal(await quitting, false)
+  await rejected
+  assert.match(warnings.at(-1)[1].message, /未确认保存/)
+  assert.deepEqual(stored, original)
 })
 
 test('关闭保存进度时播放 tick 不写盘', async() => {

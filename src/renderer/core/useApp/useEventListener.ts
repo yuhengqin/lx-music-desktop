@@ -34,7 +34,7 @@ import { clearDownKeys } from '@renderer/event'
 import { isShowPlayerDetail, isShowPlayComment } from '@renderer/store/player/state'
 import { setShowPlayerDetail, setShowPlayComment } from '@renderer/store/player/action'
 import { flushPlayProgress } from '@renderer/store/player/playProgress'
-import { flushHeartProgress } from '@renderer/core/player/heartResume'
+import { flushHeartProgress, heartProgress } from '@renderer/core/player/heartResume'
 import { closeLastPopup } from '@renderer/utils/compositions/usePopupEscape'
 
 const handle_key_down = ({ event, type, key }: LX.KeyDownEevent) => {
@@ -114,10 +114,15 @@ export default () => {
     immediate: true,
   })
 
-  const removeQuitFlush = onBeforeQuitFlush(token => {
-    void Promise.all([flushPlayProgress(), flushHeartProgress()]).then(results => {
-      sendBeforeQuitFlushDone({ token, ok: results.every(Boolean) })
-    })
+  const removeQuitFlush = onBeforeQuitFlush(async token => {
+    let ok = true
+    // 等待普通进度或临时队列时仍可能进入心动模式或切歌，确认前核对心动快照。
+    for (;;) {
+      const heart = heartProgress.value
+      if (!await flushPlayProgress(flushHeartProgress())) ok = false
+      if (heart === heartProgress.value) break
+    }
+    sendBeforeQuitFlushDone({ token, ok })
   })
 
   const rSetConfig = onSettingChanged(({ params: setting }) => {

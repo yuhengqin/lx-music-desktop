@@ -498,14 +498,129 @@ test('取消后恢复写入失败，退出不能确认成功，原队列仍可�
   assert.equal(await flushPlayProgress(), true)
 })
 
+test('退出等待临时队列期间普通 A 切 B，恢复失败也要提交 B 的最新进度', async t => {
+  ipc.commitPlayInfo = async info => { saved = structuredClone(info); return true }
+  t.after(() => { delete ipc.commitPlayInfo })
+  playList('list', 0)
+  bus.setProgress(12, 100)
+  reply = Promise.withResolvers()
+  const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
+  await flush()
+  const quitting = flushPlayProgress()
+  await flush()
+  assert.equal(saved.musicId, 'A')
+  t.mock.method(storage, 'musicOverwrite', () => { throw new Error('restore failed') }, { times: 1 })
+  playList('list', 1)
+  bus.setProgress(48, 100)
+  await flush()
+  reply.resolve()
+  await assert.rejects(opening, /restore failed/)
+  assert.equal(await quitting, false)
+  assert.equal(saved.musicId, 'B')
+  assert.equal(saved.time, 48)
+  await resetPlayer()
+  await initData()
+  assert.equal(playMusicInfo.musicInfo?.id, 'B')
+  assert.equal(playProgress.nowPlayTime, 48)
+  assert.equal(await flushPlayProgress(), true)
+})
+
+const holdOverwrites = (count = 1) => {
+  const notify = listeners.get(channels.list_music_overwrite)
+  const held = []
+  listeners.set(channels.list_music_overwrite, event => {
+    held.push(event)
+    if (held.length === count) listeners.set(channels.list_music_overwrite, notify)
+  })
+  return () => held.forEach(notify)
+}
+
+const prepareTempResume = async t => {
+  ipc.commitPlayInfo = async info => { saved = structuredClone(info); return true }
+  t.after(() => { delete ipc.commitPlayInfo })
+  await playTempList({ id: 'original', list: songs('A', 'B'), index: 0 })
+  bus.setProgress(37, 100)
+  await flush()
+}
+
+const checkTempRestart = async() => {
+  assert.equal(saved.musicId, 'A')
+  assert.deepEqual(persistedIds(), ['A', 'B'])
+  await resetPlayer()
+  lists.clear()
+  storage.getListMusics('other')
+  Object.assign(tempListMeta, { id: '', downloads: new Map() })
+  await initData()
+  assert.equal(playMusicInfo.musicInfo?.id, 'A')
+  assert.equal(playProgress.nowPlayTime, 37)
+  assert.equal((await getNextPlayMusicInfo())?.musicInfo.id, 'B')
+  assert.equal(await flushPlayProgress(), true)
+}
+
+test('覆盖已落库但通知超时，未暂停也要恢复原队列，退出重启仍从原曲续播', async t => {
+  await prepareTempResume(t)
+  const late = holdOverwrites()
+  const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
+  await flush()
+  assert.deepEqual(persistedIds(), ['X', 'Y'])
+  t.mock.timers.tick(10_000)
+  await assert.rejects(opening, /Missing cache update/)
+  late()
+  assert.deepEqual(persistedIds(), ['A', 'B'])
+  assert.equal(await flushPlayProgress(), true)
+  await checkTempRestart()
+})
+
+for (const applied of [false, true]) {
+  test('暂停后恢复写入' + (applied ? '应答' : '落库') + '失败已结束，退出核对并报告失败，重启续播原曲', async t => {
+    await prepareTempResume(t)
+    reply = Promise.withResolvers()
+    const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
+    await flush()
+    const write = storage.musicOverwrite
+    t.mock.method(storage, 'musicOverwrite', (...args) => {
+      if (applied) write(...args)
+      throw new Error('restore failed')
+    }, { times: 1 })
+    pause()
+    reply.resolve()
+    await assert.rejects(opening, /restore failed/)
+    assert.equal(list.pendingTempWrite, undefined)
+    assert.deepEqual(persistedIds(), applied ? ['A', 'B'] : ['X', 'Y'])
+    assert.equal(await flushPlayProgress(), false)
+    await checkTempRestart()
+  })
+}
+
+for (const paused of [true, false]) {
+  test((paused ? '覆盖和恢复通知均丢失，暂停' : '覆盖通知丢失，未暂停') + '立即退出，主进程两秒期限前恢复并报告失败', async t => {
+    await prepareTempResume(t)
+    const late = holdOverwrites(paused ? 2 : 1)
+    const opening = assert.rejects(playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 }), /Missing cache update/)
+    await flush()
+    assert.deepEqual(persistedIds(), ['X', 'Y'])
+    if (paused) pause()
+    let confirmed
+    const quitting = flushPlayProgress().then(ok => { confirmed = ok })
+    await flush()
+    t.mock.timers.tick(1999)
+    await flush()
+    assert.deepEqual(persistedIds(), ['A', 'B'])
+    assert.equal(confirmed, false)
+    await Promise.all([opening, quitting])
+    await checkTempRestart()
+    await playTempList({ id: 'next', list: songs('U', 'V'), index: 1 })
+    late()
+    await flush()
+    assert.deepEqual(lists.get('temp'), songs('U', 'V'))
+    assert.equal(playMusicInfo.musicInfo.id, 'V')
+    assert.equal(await flushPlayProgress(), true)
+  })
+}
+
 test('点播已落库但覆盖通知丢失，暂停后仍恢复原队列并报告通知超时', async t => {
   await playTempList({ id: 'original', list: songs('A', 'B'), index: 0 })
-  const notify = listeners.get(channels.list_music_overwrite)
-  let late
-  listeners.set(channels.list_music_overwrite, event => {
-    late = () => notify(event)
-    listeners.set(channels.list_music_overwrite, notify)
-  })
+  const late = holdOverwrites()
   const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
   await flush()
   assert.deepEqual(persistedIds(), ['X', 'Y'])

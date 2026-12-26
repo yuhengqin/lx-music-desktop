@@ -1,6 +1,6 @@
 import { LIST_IDS } from '@common/constants'
 import { heartId } from '@common/utils/heartId'
-import { markRaw, ref, shallowReactive, toRaw, watch } from '@common/utils/vueTools'
+import { computed, markRaw, ref, shallowReactive, toRaw, watch } from '@common/utils/vueTools'
 import { account, accountError, checkAccount, loginOpen } from '@renderer/store/heartMode/account'
 import { session, preparing, exiting, restoring, deferredOwner } from '@renderer/store/heartMode/state'
 import { getListMusics } from '@renderer/store/list/action'
@@ -59,14 +59,14 @@ const saveMusic = (music: Music): SavedMusic => ({
 const saveTrack = ({ musicInfo, ...track }: Track): SavedTrack => ({ ...track, ...saveMusic(musicInfo) })
 
 const key = ref('')
-const currentProgress = () => {
+export const heartProgress = computed(() => {
   if (!key.value || !session.value) return
   const time = appSetting['player.isSavePlayTime'] ? playProgress.nowPlayTime : 0
   return { key: key.value, time, maxTime: playProgress.maxPlayTime }
-}
+})
 
 export const flushHeartProgress = async(): Promise<boolean> => {
-  const progress = currentProgress()
+  const progress = heartProgress.value
   if (!progress) return true
   try {
     return await commitHeartProgress(progress)
@@ -78,7 +78,7 @@ export const flushHeartProgress = async(): Promise<boolean> => {
 
 export const watchHeartResume = () => {
   const saveProgress = () => {
-    const progress = currentProgress()
+    const progress = heartProgress.value
     if (progress) saveHeartProgress(progress)
   }
   // 等本次切歌、历史提交和插播调整全部完成，再一次性保存。请求、播放编号和失败计数只在本进程有效。

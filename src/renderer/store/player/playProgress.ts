@@ -1,5 +1,5 @@
 import { commitPlayInfo, savePlayInfo } from '@renderer/utils/ipc'
-import { pendingTempWrite } from '@renderer/store/list/action'
+import { flushTempWrites, tempWriteRevision } from '@renderer/store/list/action'
 import { reactive } from '@common/utils/vueTools'
 import { formatPlayTime2 } from '@common/utils/common'
 
@@ -26,25 +26,31 @@ export const savePlayProgress = (info: LX.Player.SavedPlayInfo | null) => {
   }, 2000)
 }
 
-export const flushPlayProgress = async(): Promise<boolean> => {
-  try {
-    // 等待 IPC 时仍可能切歌、更新进度或清空。只确认实际提交的那份快照。
-    let writing = pendingTempWrite
-    while (pending !== undefined || writing) {
-      if (pending !== undefined) {
-        cancelTimer()
-        const snapshot = pending
-        if (!await commitPlayInfo(snapshot)) return false
-        if (pending === snapshot) pending = undefined
-      }
-      // 临时队列可能仍在交接或恢复，等它落库后再检查是否产生了新进度。
-      if (writing && !await writing) return false
-      writing = pendingTempWrite
+const commitPending = async(snapshot: typeof pending) => {
+  if (snapshot === undefined) return true
+  cancelTimer()
+  if (!await commitPlayInfo(snapshot)) return false
+  if (pending === snapshot) pending = undefined
+  return true
+}
+
+export const flushPlayProgress = async(heart?: Promise<boolean>): Promise<boolean> => {
+  let ok = true
+  let checkedRevision: number | undefined
+  for (;;) {
+    const snapshot = pending
+    // 心动写盘期间，普通进度和临时队列都可能变化，甚至一次恢复已经失败并结束。
+    const writing = checkedRevision === tempWriteRevision ? true : flushTempWrites()
+    checkedRevision = tempWriteRevision
+    const results = await Promise.allSettled([writing, commitPending(snapshot), heart ?? true])
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        console.error('退出前提交播放进度失败', result.reason)
+        ok = false
+      } else if (!result.value) ok = false
     }
-    return true
-  } catch (err) {
-    console.error('退出前提交播放进度失败', err)
-    return false
+    // 队列失败仍要提交等待期间的新进度。失败的同一快照留给下次退出，不在这里循环重试。
+    if (checkedRevision === tempWriteRevision && (pending === undefined || pending === snapshot)) return ok
   }
 }
 
