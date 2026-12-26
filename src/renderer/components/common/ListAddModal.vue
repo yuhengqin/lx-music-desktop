@@ -1,8 +1,8 @@
 <template>
   <material-modal :show="show" :bg-close="bgClose" :teleport="teleport" max-width="70%" :min-width="musicList ? '280px' : '200px'" @close="handleClose">
     <main :class="$style.main">
-      <h2 v-if="musicList">{{ $t('list_add__multiple_' + (isMove ? 'title_move' : 'title_add'), { num: songs.length }) }}</h2>
-      <h2 v-else>{{ $t('list_add__' + (isMove ? 'title_first_move' : 'title_first_add')) }}&nbsp;<span :class="$style.name">{{ songs[0]?.name }}</span>&nbsp;{{ $t('list_add__title_last') }}</h2>
+      <h2 v-if="musicList">{{ $t(isMove ? 'list_add__multiple_title_move' : 'list_add__multiple_title_add', { num: songs.length }) }}</h2>
+      <h2 v-else>{{ $t(isMove ? 'list_add__title_first_move' : 'list_add__title_first_add') }}&nbsp;<span :class="$style.name">{{ songs[0]?.name }}</span>&nbsp;{{ $t('list_add__title_last') }}</h2>
       <div class="scroll" :class="$style.btnContent">
         <base-btn
           v-for="item in lists" :key="item.id" :class="[$style.btn, $style.target]"
@@ -15,11 +15,11 @@
           <svg v-if="existing.has(item.id)" aria-hidden="true" viewBox="0 0 24 24"><use xlink:href="#icon-collected" /></svg>
           <span>{{ item.name }}</span>
         </base-btn>
-        <base-btn :class="[$style.btn, $style.newList, isEditing ? $style.editing : null]" :aria-label="$t('lists__new_list_btn')" @click="handleEditing($event)">
+        <base-btn :class="[$style.btn, $style.newList, isEditing ? $style.editing : null]" :aria-label="$t('lists__new_list_btn')" @click="handleEditing">
           <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" viewBox="0 0 42 42" space="preserve">
             <use xlink:href="#icon-addTo" />
           </svg>
-          <base-input :class="$style.newListInput" :value="newListName" :placeholder="$t('lists__new_list_input')" @keyup.enter="handleSaveList($event)" @blur="handleSaveList($event)" />
+          <base-input ref="newListInput" :class="$style.newListInput" :value="newListName" :placeholder="$t('lists__new_list_input')" @keyup.enter="handleSaveList($event)" @blur="handleSaveList($event)" />
         </base-btn>
         <span v-for="i in spaceNum" :key="i" :class="$style.btn" />
       </div>
@@ -35,6 +35,8 @@ import useKeyDown from '@renderer/utils/compositions/useKeyDown'
 import { useI18n } from '@root/lang'
 import { dialog } from '@renderer/plugins/Dialog'
 
+/** @typedef {LX.Music.MusicInfo | LX.Download.ListItem} Music */
+
 export default {
   props: {
     show: {
@@ -42,10 +44,12 @@ export default {
       default: false,
     },
     musicInfo: {
+      /** @type {import('vue').PropType<Music>} */
       type: Object,
       default: null,
     },
     musicList: {
+      /** @type {import('vue').PropType<Music[]>} */
       type: Array,
       default: null,
     },
@@ -89,7 +93,10 @@ export default {
       ? props.isMove ? 'list_add__multiple_btn_title_move' : 'list_add__multiple_btn_title'
       : props.isMove ? 'list_add__btn_title_move' : 'list_add__btn_title')
 
+    /** @type {import('vue').ShallowRef<LX.Music.MusicInfo[]>} */
     const songs = shallowRef([])
+    /** @type {import('vue').Ref<InstanceType<typeof import('../base/Input.vue').default> | null>} */
+    const newListInput = ref(null)
     const existing = ref(new Set())
     const pending = ref(new Set())
     const checking = ref(false)
@@ -150,7 +157,7 @@ export default {
       if (props.musicList) emit('confirm')
     }
 
-    return { lists, songs, checking, closing, pending, existing, buttonLabel, handleClick }
+    return { lists, songs, checking, closing, pending, existing, buttonLabel, handleClick, newListInput }
   },
   data() {
     return {
@@ -183,11 +190,10 @@ export default {
     handleClose() {
       this.$emit('update:show', false)
     },
-    handleEditing(event) {
+    handleEditing() {
       if (this.isEditing) return
-      // if (!this.newListName) this.newListName = this.listName
       this.isEditing = true
-      this.$nextTick(() => event.currentTarget.querySelector('.' + this.$style.newListInput).focus())
+      this.$nextTick(() => this.newListInput?.focus())
     },
     async handleSaveList(event) {
       let name = event.target.value

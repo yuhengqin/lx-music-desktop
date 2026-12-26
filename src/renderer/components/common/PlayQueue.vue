@@ -30,7 +30,7 @@
           </button>
         </div>
         <p v-if="preparing || session?.loading || session?.error" role="status">
-          {{ $t(preparing ? 'heart_preparing' : session.loading ? 'heart_loading' : 'heart_' + session.error) }}
+          {{ $t(preparing ? 'heart_preparing' : session.loading ? 'heart_loading' : `heart_${session.error}`) }}
         </p>
       </header>
       <div v-if="rows.length" :class="$style.list">
@@ -211,7 +211,8 @@ watch([add, download, confirming], ([adding, downloading, disliking]) => {
   }
   requestAnimationFrame(() => {
     const modal = document.querySelector('#root > [data-lx-modal]:last-child')
-    modal?.querySelector('button:enabled')?.focus()
+    const button = modal?.querySelector('button:enabled')
+    if (button instanceof HTMLButtonElement) button.focus()
   })
 })
 const remove = row => {
@@ -333,7 +334,8 @@ const menuKeys = event => {
 const close = () => {
   queueOpen.value = false
   const parent = isShowPlayerDetail.value ? '[data-detail-controls]' : '#player'
-  document.querySelector(parent + ' [data-queue-trigger]')?.focus()
+  const trigger = document.querySelector(parent + ' [data-queue-trigger]')
+  if (trigger instanceof HTMLButtonElement) trigger.focus()
 }
 const outside = event => {
   if (menu.value) {
@@ -356,8 +358,9 @@ const escape = event => {
   if (top) {
     if (isShowPlayerDetail.value || top.querySelector('[role=dialog]')) return
     event.stopImmediatePropagation()
-    if (add.value || download.value) top.querySelector('header button')?.click()
-    else if (confirming.value) top.querySelector('footer button')?.click()
+    const dismiss = add.value || download.value ? top.querySelector('header button')
+      : confirming.value ? top.querySelector('footer button') : null
+    if (dismiss instanceof HTMLButtonElement) dismiss.click()
     return
   }
   if (document.querySelector('#root > [aria-hidden="false"]')) return

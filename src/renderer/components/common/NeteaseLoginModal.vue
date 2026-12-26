@@ -5,7 +5,7 @@
       <img v-if="qr" :src="qr" :class="$style.code" :alt="$t('heart_scan')">
       <p role="status">
         <template v-if="scan === 'wait'">{{ hint[0] }}<strong>{{ $t('heart_app') }}</strong>{{ hint[1] }}</template>
-        <template v-else>{{ $t('heart_' + (scan === 'error' ? accountError : scan)) }}</template>
+        <template v-else>{{ $t(`heart_${scan === 'error' ? accountError : scan}`) }}</template>
       </p>
       <base-btn v-if="scan === 'expired' || scan === 'error'" :disabled="accountBusy" @click="retryLogin()">
         {{ $t(account.nickname ? 'heart_refresh' : scan === 'expired' ? 'heart_newCode' : 'heart_retry') }}

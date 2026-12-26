@@ -1,5 +1,5 @@
 <template>
-  <base-btn min :disabled="disabled" :class="[$style.newPreset, {[$style.editing]: isEditing}]" :aria-label="$t('player__sound_effect_biquad_filter_save_btn')" data-tip @click="handleEditing($event)">
+  <base-btn min :disabled="disabled" :class="[$style.newPreset, {[$style.editing]: isEditing}]" :aria-label="$t('player__sound_effect_biquad_filter_save_btn')" data-tip @click="handleEditing">
     <svg-icon name="plus" />
     <base-input ref="input" :class="$style.newPresetInput" :value="newPresetName" :placeholder="$t('player__sound_effect_biquad_filter_save_input')" @keyup.enter="handleSave($event)" @blur="handleSave($event)" />
   </base-btn>
@@ -18,16 +18,14 @@ defineProps({
 })
 
 const isEditing = ref(false)
-const input = ref(false)
+/** @type {import('vue').Ref<InstanceType<typeof import('../../base/Input.vue').default> | null>} */
+const input = ref(null)
 const newPresetName = ref('')
 
 const handleEditing = () => {
   if (isEditing.value) return
-  // if (!this.newPresetName) this.newPresetName = this.listName
   isEditing.value = true
-  void nextTick(() => {
-    input.value.$el.focus()
-  })
+  void nextTick(() => { input.value?.focus() })
 }
 
 const handleSave = (event) => {

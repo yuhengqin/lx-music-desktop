@@ -31,7 +31,7 @@
 | MU | 取址与歌词封面 | PL、AU | 待办 | — |
 | PK | Windows 打包 | — | 已接入 | [V2-PK] |
 | TC | 基础控件与弹窗类型 | PK | 进行中 | 独立工作树 |
-| TH | 通用播放控件类型 | PK | 进行中 | 独立工作树 |
+| TH | 通用播放控件类型 | PK | 已接入 | [V2-TH] |
 | TV | 本地列表组件类型 | PK | 进行中 | 独立工作树 |
 | TG | 布局与桌面歌词类型 | PK | 进行中 | 独立工作树 |
 | TS | Vue 类型检查 | PK、TC、TH、TV、TG，交叠文件等业务批接入 | 进行中 | 主仓 |
@@ -237,3 +237,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-AU] R23 蓝牙覆盖 USB、R24 暂停后重试出声、R26 清缓存后旧地址回写均已先复现。修复后主仓 media-device-sound-effect、music-url-cache、user-api-lifecycle、heart-mode/audio 共 48 项通过，音频为模拟设备。 工作树 4563969c、243d8863。
 
 - [V2-DM] R11 切页误删或行号变化误删、R13 MP3 和 FLAC 同名封面丢失均已复现。菜单跟随任务，封面只在内存暂存，标签更新核验成品版本。主仓 download-view、download-metadata、heart-mode/cover 共 30 项通过。 工作树 711e9903、3dbb26f4。
+
+- [V2-TH] R48 通用播放控件 21 条诊断清零，原新增歌单和音效命名的 3 项焦点失败已修复，主仓 common-playback-controls、search-staged-display、heart-mode/playback 共 130 项通过。 工作树 b9ea59b7。

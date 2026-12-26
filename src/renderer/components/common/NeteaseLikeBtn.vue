@@ -30,10 +30,24 @@ import { useI18n } from '@renderer/plugins/i18n'
 // 只有最后操作的红心显示提示，悬停不移动键盘焦点。
 const hintOwner = shallowRef()
 const likedIndex = computed(() => indexLikedSongs(syncedLikeDetails.value))
+/**
+ * @param {ReturnType<typeof likeLookup>} item
+ * @returns {item is Parameters<typeof findLikeMatch>[0]}
+ */
+const needsMatch = item => item != null && 'query' in item && !!item.query
 </script>
 
 <script setup>
-const props = defineProps({ music: { type: Object, default: null }, compact: Boolean, songRow: Boolean, menuOpen: Boolean })
+const props = defineProps({
+  music: {
+    /** @type {import('vue').PropType<import('@renderer/utils/musicSdk/wy/heartMode').Music>} */
+    type: Object,
+    default: null,
+  },
+  compact: Boolean,
+  songRow: Boolean,
+  menuOpen: Boolean,
+})
 const t = useI18n()
 const song = computed(() => props.music && unwrapMusicInfo(props.music))
 const visible = computed(() => !!song.value && canShowLikes.value)
@@ -43,10 +57,11 @@ const lookup = computed(() => {
   return song.value.source === 'wy' ? song.value : likeLookup(song.value, likedIndex.value)
 })
 const button = ref(null)
+/** @type {import('vue').ShallowRef<LX.Music.MusicInfoOnline | undefined>} */
 const matched = shallowRef()
 const matchState = ref('pending')
 const retry = ref(0)
-const target = computed(() => lookup.value?.query ? matched.value : lookup.value)
+const target = computed(() => needsMatch(lookup.value) ? matched.value : lookup.value)
 const id = computed(() => seedId(target.value))
 
 // 虚拟列表会预渲染屏幕外的歌曲。只为停留在视口内的行补查，换行、离线或退出时取消等待。
@@ -56,7 +71,7 @@ watch(lookup, () => {
 }, { flush: 'sync' })
 const canSearch = computed(() => account.value.ready && !offline.value)
 watch([lookup, button, canSearch, retry], ([item, element, online], _, cleanup) => {
-  if (!element || !item?.query || !online || id.value) return
+  if (!element || !needsMatch(item) || !online || id.value) return
   let disposed = false
   let timer
   let controller
@@ -85,7 +100,7 @@ watch([lookup, button, canSearch, retry], ([item, element, online], _, cleanup) 
   })
 })
 const liked = computed(() => id.value ? likedIds.value?.has(id.value) : undefined)
-const matching = computed(() => !id.value && lookup.value?.query && canSearch.value && matchState.value === 'pending')
+const matching = computed(() => !id.value && needsMatch(lookup.value) && canSearch.value && matchState.value === 'pending')
 const busy = computed(() => !!matching.value || (id.value ? loadingLikes.value || savingLike.value === id.value : false))
 const matchFailed = computed(() => !id.value && matchState.value === 'failed' && canSearch.value)
 const retryMatch = computed(() => matchFailed.value && !likeSearchPaused.value)
@@ -145,7 +160,7 @@ const toggle = async event => {
   if (!id.value) return
   if (!likedIds.value || cachedLikes.value) return loadLikes()
   const error = await toggleLike(target.value)
-  if (error && error !== 'cancel') void dialog(t(error === 'unconfirmed' ? 'likes_unconfirmed' : 'heart_' + error))
+  if (error && error !== 'cancel') void dialog(t(error === 'unconfirmed' ? 'likes_unconfirmed' : `heart_${error}`))
 }
 // 右键菜单沿用该行已经匹配的目标、禁用状态和重试逻辑。
 defineExpose({ visible, label, disabled, activate: () => { void toggle() } })
