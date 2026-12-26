@@ -27,7 +27,7 @@ import { getBackupLists, restoreLists, useBackup } from '@renderer/utils/backup'
 import { appSetting } from '@renderer/store/setting'
 
 const t = useI18n()
-const { run, read, saveFile } = useBackup()
+const { run, read, saveFile, saveBackup } = useBackup()
 const options = {
   lists: { file: 'lx_list.lxmc', type: 'playList_v2', load: 'setting__backup_part_import_list_desc', save: 'setting__backup_part_export_list_desc' },
   settings: { file: 'lx_setting_v2.lxmc', type: 'setting_v2', load: 'setting__backup_part_import_setting_desc', save: 'setting__backup_part_export_setting_desc' },
@@ -71,7 +71,7 @@ const exportBackup = async(kind: keyof typeof options) => run('export', async() 
   const backup = kind === 'all'
     ? { type, setting: { ...appSetting }, playList: await getBackupLists() }
     : { type, data: kind === 'lists' ? await getBackupLists() : { ...appSetting } }
-  await saveFile(result.filePath, async path => window.lx.worker.main.saveLxConfigFile(path, backup))
+  await saveBackup(result.filePath, kind, backup)
 })
 
 const exportText = async(extension: 'csv' | 'txt') => run('export', async() => {

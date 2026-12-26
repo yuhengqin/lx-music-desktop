@@ -1,6 +1,6 @@
 import { rendererInvoke } from '@common/rendererIpc'
 import { PLAYER_EVENT_NAME } from '@common/ipcNames'
-import { parseBackup, type BackupKind } from '@common/utils/backup'
+import { InvalidBackupError, parseBackup, type BackupKind } from '@common/utils/backup'
 import { basename, type BackupSaveResult } from '@common/utils/nodejs'
 import { defaultList, loveList } from '@renderer/store/list/state'
 import { dialog } from '@renderer/plugins/Dialog'
@@ -22,7 +22,8 @@ export const useBackup = () => {
       await task()
     } catch (error) {
       console.warn('Backup failed', error instanceof Error ? error.name : 'Error')
-      await dialog(t(action === 'import' ? 'backup_import_failed' : 'backup_export_failed'))
+      if (action === 'import') await dialog(t('backup_import_failed'))
+      else await dialog(t(error instanceof InvalidBackupError ? 'backup_export_invalid' : 'backup_export_failed'))
     }
   }
   const read = async(file: string, kind: BackupKind) => {
@@ -41,5 +42,10 @@ export const useBackup = () => {
       confirmButtonText: t('backup_export_overwrite'),
     })) await write(existingFile)
   }
-  return { run, read, saveFile }
+  const saveBackup = async(file: string, kind: BackupKind, backup: unknown) => {
+    // 历史库存也可能不完整。整份通过回读校验后才允许创建或替换文件。
+    if (!parseBackup(backup, kind)) throw new InvalidBackupError('Invalid backup type')
+    await saveFile(file, async path => window.lx.worker.main.saveLxConfigFile(path, backup))
+  }
+  return { run, read, saveFile, saveBackup }
 }

@@ -462,6 +462,7 @@
   "setting__about": "关于 LX Music",
   "backup_import_failed": "导入失败，请检查备份文件是否完整、格式是否正确，并确认磁盘可写。",
   "backup_export_failed": "导出失败，请检查目标目录的写入权限和剩余空间。",
+  "backup_export_invalid": "备份中有无法恢复的数据，未写入文件。请检查要导出的歌单或设置后重试。",
   "backup_export_overwrite_confirm": "文件「{file}」已存在。要覆盖它吗？",
   "backup_export_overwrite": "覆盖",
   "backup_settings_failed": "歌单已导入，但设置未能保存。请检查磁盘空间后重试。",

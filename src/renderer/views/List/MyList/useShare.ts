@@ -9,7 +9,7 @@ import { dialog } from '@renderer/plugins/Dialog'
 
 export default () => {
   const t = useI18n()
-  const { run, read, saveFile } = useBackup()
+  const { run, read, saveBackup } = useBackup()
   const handleExportList = (listInfo: LX.List.MyListInfo) => run('export', async() => {
     if (!listInfo) return
     const result = await openSaveDir({
@@ -24,7 +24,7 @@ export default () => {
       type: 'playListPart_v2',
       data: { ...toRaw(listInfo), list: musicInfos, sourceSyncState },
     }
-    await saveFile(result.filePath, async path => window.lx.worker.main.saveLxConfigFile(path, backup))
+    await saveBackup(result.filePath, 'part', backup)
   })
 
   const handleImportList = (_listInfo: LX.List.MyListInfo, index: number) => run('import', async() => {

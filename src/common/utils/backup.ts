@@ -1,7 +1,7 @@
 import { LIST_IDS } from '../constants'
 import defaultSetting from '../defaultSetting'
 import { langList } from '../../lang'
-import { filterMusicList, fixNewMusicInfoQuality, toNewMusicInfo } from './tools'
+import { fixNewMusicInfoQuality, toNewMusicInfo } from './tools'
 import { isSourceListSyncState } from './listSync'
 import migrateSetting from './migrateSetting'
 
@@ -11,8 +11,10 @@ const nonempty = (v: unknown): v is string => typeof v === 'string' && !!v.trim(
 const identifier = (v: unknown) => nonempty(v) || (typeof v === 'number' && Number.isSafeInteger(v))
 const record = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
+export class InvalidBackupError extends Error {}
+
 function check(valid: unknown): asserts valid {
-  if (!valid) throw new Error('Invalid backup')
+  if (!valid) throw new InvalidBackupError('Invalid backup')
 }
 
 const parseTrack = (raw: unknown, legacy: boolean): LX.Music.MusicInfo => {
@@ -34,7 +36,8 @@ const parseTrack = (raw: unknown, legacy: boolean): LX.Music.MusicInfo => {
   if (music.source === 'local') check(nonempty(music.meta.filePath))
   else {
     check(sources.has(music.source) && record(music.meta._qualitys) && Array.isArray(music.meta.qualitys))
-    check(music.meta.qualitys.every(q => record(q) && nonempty(q.type)))
+    // 数组空位序列化后会变成 null，不能用 every 跳过。
+    for (const quality of music.meta.qualitys) check(record(quality) && nonempty(quality.type))
     check(Object.values(music.meta._qualitys).every(record))
     // 旧酷狗用 songmid 和 hash 拼接 ID，缺少 hash 会让不同版本被当成同一首歌。
     if (music.source === 'kg') check(nonempty(music.meta.hash))
@@ -45,6 +48,17 @@ const parseTrack = (raw: unknown, legacy: boolean): LX.Music.MusicInfo => {
     }
   }
   return fixNewMusicInfoQuality(music)
+}
+
+// 来源 SDK 返回旧版字段。收藏和更新时按备份相同的规则逐首转换，避免写入无法恢复的歌曲。
+export const parseSourceTrack = (raw: unknown): LX.Music.MusicInfoOnline => {
+  try {
+    const music = parseTrack(raw, true)
+    check(music.source !== 'local')
+    return music
+  } catch (cause) {
+    throw new Error('incomplete source list', { cause })
+  }
 }
 
 const parseList = (value: unknown, legacy: boolean, defaultOnly = false): LX.List.UserListInfoFull => {
@@ -61,12 +75,21 @@ const parseList = (value: unknown, legacy: boolean, defaultOnly = false): LX.Lis
   check(locationUpdateTime === null || Number.isFinite(locationUpdateTime))
   const sourceSyncState = value.sourceSyncState
   if (sourceSyncState != null) check(isSourceListSyncState(sourceSyncState, source, sourceListId))
-  // 先逐条核对，再按历史格式去重，避免把损坏的非空歌单过滤成空表。
-  const list = filterMusicList(value.list.map((item: unknown) => parseTrack(item, legacy)))
-  return { id, name, list, source, sourceListId, sourceSyncState, locationUpdateTime }
+  // 保留首次出现的歌曲。旧版 ID 不一定包含 hash，不能据此合并酷狗的不同版本。
+  const tracks = new Map<string, LX.Music.MusicInfo>()
+  for (const item of value.list) {
+    const music = parseTrack(item, legacy)
+    const previous = tracks.get(music.id)
+    if (!previous) tracks.set(music.id, music)
+    else if (previous.source === 'kg' || music.source === 'kg') {
+      check(previous.source === 'kg' && music.source === 'kg' && previous.meta.hash === music.meta.hash)
+    }
+  }
+  return { id, name, list: [...tracks.values()], source, sourceListId, sourceSyncState, locationUpdateTime }
 }
 
 const settingOptions: Partial<Record<keyof LX.AppSetting, readonly unknown[]>> = {
+  'common.fontSize': [14, 15, 16, 17, 18, 19],
   'common.langId': [null, ...langList.map(item => item.locale)],
   'download.maxDownloadNum': [1, 2, 3, 4, 5, 6],
   'player.togglePlayMethod': ['listLoop', 'random', 'list', 'singleLoop', 'none'],

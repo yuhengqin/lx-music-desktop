@@ -1,4 +1,5 @@
-import { deduplicationList, toNewMusicInfo } from '@renderer/utils'
+import { parseSourceTrack } from '@common/utils/backup'
+import { deduplicationList } from '@renderer/utils'
 
 interface SourcePage {
   total: number
@@ -21,7 +22,8 @@ export const loadCompleteSourceList = async(loadPage: (page: number) => Promise<
   const limit = count(first.limit)
   if (first.snapshotComplete === false || !Array.isArray(first.list) || first.list.length > total || (total && !limit)) throw new Error('incomplete source list')
 
-  const list = first.list.map(music => toNewMusicInfo(music)) as LX.Music.MusicInfoOnline[]
+  // Array.from 会逐项校验数组空位，避免数量匹配时漏掉缺失的歌曲。
+  const list = Array.from(first.list, parseSourceTrack)
   // 部分来源一次返回完整歌单，数量可能超过其分页大小。
   if (list.length === total) return deduplicationList(list)
   if (list.length !== Math.min(total, limit)) throw new Error('incomplete source list')
@@ -31,7 +33,7 @@ export const loadCompleteSourceList = async(loadPage: (page: number) => Promise<
     const result = await loadPage(page)
     if (result.snapshotComplete === false || count(result.total) !== total || count(result.limit) !== limit || !Array.isArray(result.list) ||
       result.list.length !== Math.min(total - (page - 1) * limit, limit)) throw new Error('incomplete source list')
-    const musics = result.list.map(music => toNewMusicInfo(music)) as LX.Music.MusicInfoOnline[]
+    const musics = Array.from(result.list, parseSourceTrack)
     if (musics.some(music => seen.has(music.id))) throw new Error('overlapping source list pages')
     for (const music of musics) seen.add(music.id)
     list.push(...musics)
