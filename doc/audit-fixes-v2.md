@@ -1,0 +1,179 @@
+# 第二轮复审修复清单
+
+基线为本机 `/Users/laoq/Project/lx-music-desktop` 的 `master@2075518a`，第一版 `doc/audit-fixes.md` 仅作历史。用户要求 R01–R49 先补测试复现，再按模块与依赖修复、验证、独立本地提交。可并行批次使用新的 Codex 会话和隔离工作树。未经授权不推送、不合并远端、不发布。
+
+## 接续操作
+
+1. 先看下表及末尾接入日志，执行 `git status -sb`、`git worktree list` 和 `git log --all --oneline 2075518a..`。以主仓通过验证的实际内容为准。进行中先按登记的会话 ID 查状态，在相应工作树核对 git diff、未跟踪文件和提交。仍运行时勿重复派单。已结束时接续其成果，避免重做、覆盖或重复接入。按 `git log --oneline --fixed-strings --grep='[V2-批号]'` 定位，换成实际批号。工作树提交与主仓哈希可能不同。
+2. 仅在依赖已接入后开工。各批负责人仅修改指定范围和测试，先运行失败用例确认是目标问题，再改生产代码并复跑。测试用 Node 26 及已有依赖，例 `node -r ./tests/heart-mode/register.cjs --test tests/backup.test.cjs`。按实际变更执行 `node_modules/.bin/eslint <文件>`、`node_modules/.bin/tsc -p src/main/tsconfig.json --noEmit` 或对应的 `vue-tsc -p src/renderer/tsconfig.json --noEmit`。隔离临时数据、内存 SQLite、设备与网络替身，不使用真实账户、个人资料或真实下载。
+3. 主会话核对归属、实际差异、失败与通过证据，按依赖顺序逐批将独立工作树提交用 `git cherry-pick -n <提交>` 接入，复验实际内容，更新本表及记录后独立提交。若有冲突先保护已有工作并核实版本。清单由主会话单独维护。状态为待办、进行中、已接入、阻塞或已验收，已接入表示批次验证通过且待最终集成。
+4. 集成时按 QA 行运行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run test:perf`。在临时副本运行 `npm run build` 和 `npm run test:electron`，构建会清空 dist 和 build，不能污染原目录或改变共享原生依赖。检查 `tests/source-list-device-sync.electron.cjs` 等关联入口。最后核实 `git diff --check 2075518a..HEAD`、工作区、全部编号及未验证范围。
+
+## 进度
+
+| 批号 | 模块 | 前置 | 状态 | 主仓定位 |
+|---|---|---|---|---|
+| SO | 来源歌单与榜单 | — | 待办 | — |
+| CM | 评论与红心菜单 | — | 待办 | — |
+| BA | 备份格式和写盘 | — | 待办 | — |
+| LS | 歌单操作 | — | 待办 | — |
+| SN | 快照存储 | — | 待办 | — |
+| SY | 连续编辑与旧版兼容 | SN | 待办 | — |
+| BI | 备份导入范围 | BA、LS | 待办 | — |
+| DL | 下载文件及续传 | — | 待办 | — |
+| DR | 下载调度和持久化 | DL | 待办 | — |
+| DM | 下载选区与封面 | — | 待办 | — |
+| PL | 播放意图与心动选种 | — | 待办 | — |
+| AU | 音频设备与地址缓存 | — | 待办 | — |
+| CT | 窗口和系统控制 | — | 待办 | — |
+| PQ | 退出保存与临时队列 | PL、CT | 待办 | — |
+| MU | 取址与歌词封面 | PL、AU | 待办 | — |
+| PK | Windows 打包 | — | 待办 | — |
+| TS | Vue 类型检查 | PK | 待办 | — |
+| QA | 集成验证 | 全部 | 待办 | — |
+
+## 范围、复现和验收
+
+### SO 来源歌单与榜单
+
+主要入口为 musicSdk/kg、tx，store/leaderboard、loadCompleteSourceList，online-content。
+
+- R01 分享总数 2、主查询失败、备用缺总数且返回空数组，拒绝写空，保留确实为空的歌单。
+- R02 QQ 歌单及榜单两条明细缺 mid 或重复，拒绝伪完整快照，保留原歌。
+- R39 主接口 500 或持续 502 无限流时可访问备用，遵守预算、Retry-After 和取消。
+- R40 QQ 同榜刷新期次 2 晚于收藏期次 3，页面与普通缓存不能回退。
+
+### CM 评论与红心菜单
+
+主要入口为 SongTable、MusicComment、musicSdk/mg，online-comments、search-staged-display。
+
+- R38 最近播放浅引用歌曲经虚拟列表变成代理，右键仍可红心，搜索重组不能写错对象。
+- R41 咪咕第 2 页在途跳第 3 页可恢复缺失游标，切歌要隔离。
+- R42 旧咪咕 songmid 等于 copyrightId，真实转换后评论可读，不重复包装 Promise。
+
+### BA 备份格式和写盘
+
+主要入口为 common/utils/backup、nodejs、SettingBackup、PlayTimeoutModal、备份导出调用方，backup。
+
+- R04 定时停止 30 分钟后导出设置、全量可回读，兼容历史数字。
+- R05 写前拒绝非法语言、零并发、越界音量、缺少来源必要字段等坏备份，防止旧酷狗缺 hash 去重丢歌和咪咕缺 copyrightId。
+- R34 旧虾米 xm 歌曲可从两代格式导入。
+- R37 补后缀后遇已有 lxmc、合并 TXT、CSV 要保护已有文件且保留明确确认覆盖。
+
+### LS 歌单操作
+
+主要入口为 views/List/MyList 排序查重弹窗和导入，dbService/modules/list，list-operations。
+
+- R10 排序或查重 B 关闭切 C 后旧结果不得改 C、误删或关闭新弹窗。
+- R36 导入 201 首解析中删除目标，提交时拒绝且无孤立记录、通知或错误成功，保留万首顺序及内置列表。
+
+### SN 快照存储
+
+主要入口为 sync/server/modules 下 snapshotIndex、list 和 dislike 的存储及加载，快照回归测试。
+
+- R07 保留上限 2，K 被设备引用时依次创建 A B C，设备改指 C 的索引提交等待期间本地回到 K，保证引用的快照可读，覆盖歌单和不喜欢。
+- R08 有共同歌单快照却读取失败或损坏，不能按首次合并复活已删歌曲并确认成功，保留真正首次同步和重试。
+
+### SY 连续编辑与旧版兼容
+
+主要入口为 sync 的 dislike、listEvent 及对应内存测试。
+
+- R06 空基线连续加 X 再清空，首个操作确认时本地已清空，排队和重连后两端必须为空，仍保护其他设备并发更改。
+- R09 新客户端移动歌单等待旧服务端返回时对端改名，不能用旧元数据覆盖新名，尽量保留原位置时间一致性，验证新旧方向。
+
+### BI 备份导入范围
+
+主要入口为 backup、ListEvent、dbService/modules/list，备份导入及同步回放测试。
+
+- R03 旧 defautlList 或 allData.defaultList 只更新默认列表，事件回放保留对端新增收藏，其他部分导入也不扩大覆盖。
+- R35 普通无来源歌单恢复后通过 JSON 到另一端，立即重命名不缺 SQL 参数，含新建和覆盖。
+
+### DL 下载文件及续传
+
+主要入口为 common/utils/download、worker/download、相关类型，download-files。
+
+- R12 运行中退出后原地改写 .part，重启移除或续传不得伤及外来内容，未改写可正常处理。
+- R27 60/100 在刷新 URL 后变 120 且尾部相同，不能拼接。
+- R28 拒绝带部分 Content-Range 的异常 200，正常忽略 Range 可重下。
+- R30 成品提交后 unlink 失败不误报失败，保留安全清理能力。
+- R31 416 截断后等待新响应时暂停，界面和持久化应是实际 0 字节。
+
+### DR 下载调度和持久化
+
+主要入口为 store/download、worker/download、dbService/modules/download，download-scheduler、persistence。
+
+- R29 已提交成品但旧暂停未返回就继续，成功不变失败。
+- R32 冷启先新增 B 再看下载页仍有 A，混入已有任务不回滚新任务。
+- R33 完成写库失败时可诊断、可恢复，重启不出现假暂停及继续同名冲突。
+
+### DM 下载选区与封面
+
+主要入口为 views/Download、common/utils/musicMeta，独立下载界面及元数据测试。
+
+- R11 选中下载中 A 后切已完成右键删 B，只删 B，保护隐藏项及索引变化。
+- R13 MP3、FLAC 内嵌封面成功或失败不覆盖或删除已有同名图，异步等待时目标被替换不写新文件。
+
+### PL 播放意图与心动选种
+
+主要入口为 core/player、store/heartMode、useDeeplink、NeteaseLikes、player-list-intent、heart-mode。
+
+- R16 心动自动下一首已等待推荐或旧曲在新歌单首页加载时结束，不能抢走点播。
+- R17 主动心动选种等待时暂停或点播 90，旧种子不抢播。
+- R18 等在线种子时账号失效再扫码，旧推荐不得取消轮询。
+- R19 歌单首页 A 后 searchPlay 插播 B，完整 A C D 返回后下一首仍为 C。
+- R21 空播时 playLater 搜索未完先暂停不能起播。
+- R22 切账号后红心列表不继承随机历史。
+
+### AU 音频设备与地址缓存
+
+主要入口为 usePlayer/useMediaDevice、useMediaSessionInfo、plugins/player、music_url、urlCache 与相关 IPC，media-device、music-url-cache。
+
+- R23 USB 切蓝牙再选 USB 时 devicechange 抢先枚举，最终输出要正确或暂停提示，含音效路径。
+- R24 输出重试时系统媒体暂停有效。
+- R26 同曲序号 2 写入再清理，两个回复均未消费时序号 1 到达不得回写，防止旧地址再现并保留回收。
+
+### CT 窗口和系统控制
+
+主要入口为 useOpenAPI、main/app、main/index、SettingHotKey 及快捷键存储，app-lifecycle、open-api、setting-hot-key。
+
+- R45 macOS 关窗重开，初始化前关闭开放 API，旧监听和订阅应结束。
+- R46 F2 改 F3 成功，30ms 后改 F4 失败，界面、配置、实际均为 F3。
+- R47 隐藏启动初始化期间正常激活或第二次启动，合并初始化并显示一次，纯隐藏仍隐藏。
+
+### PQ 退出保存与临时队列
+
+主要入口为 store/list/action、store/player/playProgress、useEventListener、heartResume、main/app、退出测试。
+
+- R14 覆盖已落库但无通知，或暂停后恢复写入失败且已结束，退出不能假成功，重启仍为原曲及原队列。
+- R15 丢通知立即暂停退出，恢复在主进程 2 秒预算内完成，不能靠推进 10 秒测试。
+- R25 心动提交阻塞切普通 B 或临时队列失败时仍保存最新普通进度，验证跨模式退出。
+
+### MU 取址与歌词封面
+
+主要入口为 core/player/action、core/music、歌词与播放测试。
+
+- R20 关闭自动跳过且新音源无初始化回复时应有限失败，旧源已解析但缓存未写完时切源不能加载旧地址。
+- R43 同路径替换后本地歌词优先于在线旧缓存，保留真正的用户编辑。
+- R44 A→B→A 旧请求后到不覆盖新歌词、封面或错误状态。
+
+### PK Windows 打包
+
+主要入口为 package、build-config、build-sqlite。
+
+- R49 预构建仅有 x64、arm64 时 Windows 安装和便携聚合命令不再因 ia32 中断，目标与依赖匹配，缺失架构不能打错包。
+
+### TS Vue 类型检查
+
+主要入口为 tsconfig、类型检查入口、build-typecheck、Vue 组件。
+
+- R48 普通未标注 @ts-check 的 JS 单文件组件脚本及 HTML、Pug 模板错误必须在两个渲染项目报告，保留既有 TypeScript 严格检查。涉及其他批次的组件在其接入后处理。
+
+### QA 集成验证
+
+主要入口为 主仓最终快照。
+
+核实全部编号、回归与接入状态。依次检查类型、lint、全量测试、性能与隔离构建、Electron、同步兼容及清单。
+
+## 会话和接入记录
+
+起点的主仓工作区干净。第一版遗留的其他工作树无需接入。主会话处理 PK、TS 及 QA。
