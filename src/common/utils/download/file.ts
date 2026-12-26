@@ -114,6 +114,68 @@ const openPartial = async(filePath: string, fileIdentity: LX.Download.FileIdenti
   }
 }
 
+// 只有库中本次任务的随机路径和提交后的完整文件版本都一致，才认可下载盘上的凭据。
+const completionDigest = (id: string, tempPath: string, fileVersion: string) =>
+  createHash('sha256').update(JSON.stringify([id, tempPath, fileVersion])).digest()
+
+const clearMarker = (marker: string, expected: LX.Download.FileIdentity) => async() => {
+  try {
+    await removePartial(marker, expected)
+  } catch (err: any) {
+    if (err.code === 'ENOENT') return
+    if (err.code !== 'EPERM' && err.code !== 'EBUSY') throw err
+    // 完成状态已入库，后续启动不会再读凭据。遇到临时占用时重新核验原版本，仅重试一次。
+    await removePartial(marker, expected)
+  }
+}
+
+export const writeCompletionMarker = async(id: string, paths: DownloadPaths, fileVersion: string | undefined, downloaded: number) => {
+  if (!isTaskPath(id, paths) || !fileVersion) throw new Error('缺少已核实的下载成品版本')
+  const target = await statFile(paths.filePath)
+  if (!target?.isFile() || targetVersion(target) !== fileVersion || !Number.isSafeInteger(downloaded) || downloaded <= 0 || target.size !== BigInt(downloaded)) {
+    throw new Error('下载成品版本已改变')
+  }
+  const marker = paths.tempPath + '.done'
+  const expected: LX.Download.FileIdentity = {}
+  const { file } = await openPartial(marker, expected)
+  try {
+    await writeChunk(file, expected, completionDigest(id, paths.tempPath, fileVersion), 0)
+  } catch (err) {
+    await removePartial(marker, expected)
+    throw err
+  } finally {
+    await file.close()
+  }
+  return clearMarker(marker, expected)
+}
+
+export const readCompletionMarker = async(id: string, paths: DownloadPaths) => {
+  if (!isTaskPath(id, paths)) return
+  const marker = paths.tempPath + '.done'
+  const stat = await statFile(marker)
+  if (!stat) return
+  // null 表示已有凭据与本次任务或成品冲突，不能回退到缺少版本号的旧记录。
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size !== 32n) return null
+  const expected = { temp: identity(stat), tempVersion: version(stat) }
+  const digest = Buffer.alloc(Number(stat.size))
+  const file = await fs.open(marker, 'r')
+  try {
+    if (!matchesTemp(expected, await file.stat({ bigint: true }))) return null
+    if ((await file.read(digest)).bytesRead !== digest.length) return null
+  } finally {
+    await file.close()
+  }
+  const target = await statFile(paths.filePath)
+  if (!target?.isFile() || target.size <= 0n || !Number.isSafeInteger(Number(target.size))) return null
+  const fileVersion = targetVersion(target)!
+  if (!digest.equals(completionDigest(id, paths.tempPath, fileVersion))) return null
+  return {
+    downloaded: Number(target.size),
+    fileVersion,
+    clear: clearMarker(marker, expected),
+  }
+}
+
 // 重命名和增减硬链接可能改变 ctime。仅在操作后核对原文件身份、内容版本和预期链接数，再保存完整版本。
 const publishedVersion = async(filePath: string, source: BigIntStats, links: bigint) => {
   const stat = await statFile(filePath)

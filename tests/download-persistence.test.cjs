@@ -152,6 +152,7 @@ const openStore = (t, dir, skip = true) => {
   const restart = () => {
     downloadList.splice(0)
     delete require.cache[require.resolve('@renderer/store/download/action')]
+    delete require.cache[require.resolve('@renderer/store/download/completion')]
     return require('@renderer/store/download/action')
   }
   return { appSetting, worker, restart, store: restart(), storage }
@@ -228,8 +229,12 @@ test('冷启动读取失败时不盲写，下一批仍能重新加载并去重',
   assert.deepEqual(ids(await store.getDownloadList()), ['wy_a_ape_ape', 'wy_b_ape_ape'])
 })
 
-const reloadPausedTask = async(t, skip = true) => {
+const reloadPausedTask = async(t, { skip = true, tagged = false, replace = false } = {}) => {
   const bytes = Buffer.from(Array.from({ length: 5000 }, (_, index) => index % 251))
+  if (tagged) {
+    bytes.fill(0)
+    for (let i = 0; i + 417 <= bytes.length; i += 417) bytes.writeUInt32BE(0xfffb9000, i)
+  }
   const ranges = []
   const server = http.createServer((req, res) => {
     ranges.push(req.headers.range)
@@ -269,16 +274,24 @@ const reloadPausedTask = async(t, skip = true) => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
   const a = item('a')
+  if (tagged) {
+    Object.assign(a.metadata, { ext: 'mp3', fileName: 'a.mp3', quality: '320k' })
+    window.lx.worker.download.writeMeta = require('@renderer/worker/download/common').writeMeta
+  }
   a.metadata.url = `http://127.0.0.1:${server.address().port}/file`
+  const target = path.join(dir, '分组', a.metadata.fileName)
+  if (replace) {
+    fs.mkdirSync(path.dirname(target))
+    fs.writeFileSync(target, '允许替换的旧成品')
+  }
   service.downloadInfoSave([a], 'bottom')
   const [first] = await getDownloadList()
   await startDownloadTasks([first])
   await progress.promise
   const running = reopen()[0].metadata.fileIdentity
   assert.equal(typeof running?.temp, 'string')
-  assert.equal(running.target, null)
+  assert.equal(running.target, require('@common/utils/musicMeta/fileVersion')(target))
   await pauseDownloadTasks([first])
-  const target = path.join(dir, '分组', a.metadata.fileName)
   const [{ metadata, progress: persisted }] = reopen()
   assert.equal(persisted, 60)
   assert.equal(metadata.listId, 'origin')
@@ -314,6 +327,274 @@ const rejectCompletion = (t, persistent) => {
     WHEN NEW.isComplate = 1 AND reject_completion() = 1
     BEGIN SELECT RAISE(ABORT, '测试完成写入失败'); END`)
   return errors
+}
+
+const rejectBoth = t => {
+  const errors = rejectCompletion(t, true)
+  t.mock.method(window.localStorage, 'setItem', () => { throw new Error('测试本机存储拒写') })
+  return errors
+}
+
+const waitForUnsaved = (t, task) => t.waitFor(() => {
+  assert.equal(task.statusText, 'download___status_completed_unsaved')
+}, { interval: 5 })
+
+for (const mode of ['硬链接', '硬链接清理重试', '独占复制', '重命名']) {
+  test(`完成写库及本机存储同时拒写，${mode}后连续重启只补写状态，成功才清理凭据`, { timeout: 6000 }, async t => {
+    const replace = mode === '重命名'
+    const { restored, startDownloadTasks, done, restart, target, metadata, bytes, ranges, storage } = await reloadPausedTask(t, { skip: !replace, replace })
+    const errors = rejectBoth(t)
+    if (mode === '硬链接清理重试') {
+      t.mock.method(fs.promises, 'unlink', async file => {
+        assert.equal(file, metadata.tempPath)
+        throw Object.assign(new Error('临时文件被占用'), { code: 'EPERM' })
+      }, { times: 1 })
+    } else if (mode === '独占复制') {
+      t.mock.method(fs.promises, 'link', async() => { throw Object.assign(new Error('不支持硬链接'), { code: 'ENOTSUP' }) })
+    }
+    await startDownloadTasks([restored])
+    assert.equal((await done).action, 'complete')
+    await waitForUnsaved(t, restored)
+    assert.equal(storage.size, 0)
+    assert.ok(errors.some(error => error.includes('测试完成写入失败')))
+    assert.ok(errors.some(error => error.includes('测试本机存储拒写')))
+    assert.equal(reopen()[0].isComplate, false)
+    const [offline] = await restart().getDownloadList()
+    assert.equal(offline.status, 'completed')
+    assert.equal(offline.progress, 100)
+    await waitForUnsaved(t, offline)
+    assert.equal(fs.existsSync(metadata.tempPath), false)
+    assert.equal(fs.readdirSync(path.dirname(target)).length, 2)
+    assert.equal(reopen()[0].isComplate, false)
+    db.exec('DROP TRIGGER reject_completion')
+    const store = restart()
+    const [recovered] = await store.getDownloadList()
+    await store.startDownloadTasks([recovered])
+    assert.equal(recovered.status, 'completed')
+    assert.equal(recovered.downloaded, bytes.length)
+    assert.equal(recovered.total, bytes.length)
+    assert.equal(recovered.metadata.tempPath, undefined)
+    assert.equal(recovered.metadata.fileIdentity, undefined)
+    await t.waitFor(() => assert.deepEqual(fs.readdirSync(path.dirname(target)), [path.basename(target)]))
+    assert.equal(reopen()[0].isComplate, true)
+    assert.deepEqual(fs.readFileSync(target), bytes)
+    assert.deepEqual(ranges, ['bytes=0-', 'bytes=2990-'])
+  })
+}
+
+test('完成写库及本机存储同时拒写，重启点继续不能报同名冲突', { timeout: 6000 }, async t => {
+  const { restored, startDownloadTasks, done, restart, target, bytes, ranges } = await reloadPausedTask(t)
+  rejectBoth(t)
+  await startDownloadTasks([restored])
+  assert.equal((await done).action, 'complete')
+  await waitForUnsaved(t, restored)
+  db.exec('DROP TRIGGER reject_completion')
+  reopen()
+  const store = restart()
+  const [recovered] = await store.getDownloadList()
+  await store.startDownloadTasks([recovered])
+  await t.waitFor(() => assert.ok(['completed', 'error'].includes(recovered.status)))
+  assert.equal(recovered.status, 'completed', recovered.statusText)
+  await t.waitFor(() => assert.deepEqual(fs.readdirSync(path.dirname(target)), [path.basename(target)]))
+  assert.deepEqual(fs.readFileSync(target), bytes)
+  assert.deepEqual(ranges, ['bytes=0-', 'bytes=2990-'])
+})
+
+test('完成写库及本机存储同时拒写，硬链接重试后凭据与实际写入 MP3 标签的版本一致', { timeout: 6000 }, async t => {
+  const { restored, startDownloadTasks, done, restart, target, metadata, bytes } = await reloadPausedTask(t, { tagged: true })
+  rejectBoth(t)
+  t.mock.method(fs.promises, 'unlink', async file => {
+    assert.equal(file, metadata.tempPath)
+    throw new Error('首次清理失败')
+  }, { times: 1 })
+  await startDownloadTasks([restored])
+  assert.equal((await done).action, 'complete')
+  await waitForUnsaved(t, restored)
+  assert.deepEqual(fs.readFileSync(target), bytes)
+  db.exec('DROP TRIGGER reject_completion')
+  reopen()
+  const [recovered] = await restart().getDownloadList()
+  assert.equal(recovered.status, 'completed')
+  const { parseFile } = require('music-metadata/node')
+  await t.waitFor(async() => assert.equal((await parseFile(target)).common.title, '合成样本'))
+  assert.equal(reopen()[0].downloaded, bytes.length)
+  await t.waitFor(() => assert.deepEqual(fs.readdirSync(path.dirname(target)), [path.basename(target)]))
+})
+
+for (const storageFailure of ['静默丢写', '首次读回失败']) {
+  test(`完成写库失败且本机存储${storageFailure}，重启只恢复对应任务，保留已有下载`, { timeout: 6000 }, async t => {
+    const { restored, startDownloadTasks, done, restart, target, bytes, storage } = await reloadPausedTask(t)
+    const previous = item('previous', 10, 10, true)
+    previous.metadata.filePath = path.join(path.dirname(target), previous.metadata.fileName)
+    fs.writeFileSync(previous.metadata.filePath, '0123456789')
+    service.downloadInfoSave([previous], 'top')
+    const before = reopen()[0]
+    rejectCompletion(t, true)
+    if (storageFailure === '静默丢写') t.mock.method(window.localStorage, 'setItem', () => {})
+    else t.mock.method(window.localStorage, 'getItem', () => null, { times: 1 })
+    await startDownloadTasks([restored])
+    assert.equal((await done).action, 'complete')
+    await waitForUnsaved(t, restored)
+    db.exec('DROP TRIGGER reject_completion')
+    reopen()
+    const [old, recovered] = await restart().getDownloadList()
+    assert.equal(recovered.status, 'completed')
+    assert.equal(old.status, 'completed')
+    assert.deepEqual(reopen()[0], before)
+    assert.equal(fs.readFileSync(previous.metadata.filePath, 'utf8'), '0123456789')
+    assert.deepEqual(fs.readFileSync(target), bytes)
+    assert.equal(storage.size, 0)
+    await t.waitFor(() => assert.deepEqual(fs.readdirSync(path.dirname(target)).sort(), ['a.ape', 'previous.ape']))
+  })
+}
+
+for (const change of ['写入中', '替换后', '原地改写后']) {
+  test(`双重拒写后在凭据${change}移除任务，只清理自身凭据，保留成品`, { timeout: 6000 }, async t => {
+    const { restored, startDownloadTasks, removeDownloadTasks, done, target, metadata, bytes } = await reloadPausedTask(t)
+    rejectBoth(t)
+    const marker = metadata.tempPath + '.done'
+    const creating = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const open = fs.promises.open
+    if (change === '写入中') {
+      t.mock.method(fs.promises, 'open', async(file, ...args) => {
+        if (file === marker) {
+          creating.resolve()
+          await release.promise
+        }
+        return open(file, ...args)
+      })
+    }
+    await startDownloadTasks([restored])
+    assert.equal((await done).action, 'complete')
+    if (change === '写入中') {
+      await creating.promise
+      const removing = removeDownloadTasks([restored.id])
+      await tick()
+      release.resolve()
+      await removing
+      assert.equal(fs.existsSync(marker), false)
+    } else {
+      await waitForUnsaved(t, restored)
+      const external = Buffer.alloc(fs.statSync(marker).size, 42)
+      if (change === '替换后') {
+        fs.writeFileSync(marker + '.other', external)
+        fs.renameSync(marker + '.other', marker)
+      } else {
+        fs.writeFileSync(marker, external)
+        fs.utimesSync(marker, 1, 1)
+      }
+      await removeDownloadTasks([restored.id])
+      assert.deepEqual(fs.readFileSync(marker), external)
+    }
+    assert.deepEqual(reopen(), [])
+    assert.deepEqual(fs.readFileSync(target), bytes)
+  })
+}
+
+for (const replaced of [false, true]) {
+  test(`恢复完成状态后凭据清理被占用，仅重试原凭据，已替换=${replaced}`, { timeout: 6000 }, async t => {
+    const { restored, startDownloadTasks, done, restart, target, metadata, bytes } = await reloadPausedTask(t)
+    rejectBoth(t)
+    await startDownloadTasks([restored])
+    assert.equal((await done).action, 'complete')
+    await waitForUnsaved(t, restored)
+    const marker = metadata.tempPath + '.done'
+    const unlink = fs.promises.unlink
+    let calls = 0
+    t.mock.method(fs.promises, 'unlink', async file => {
+      if (file === marker && ++calls === 1) {
+        if (replaced) {
+          fs.writeFileSync(marker + '.other', '外来文件')
+          fs.renameSync(marker + '.other', marker)
+        }
+        throw Object.assign(new Error('凭据被占用'), { code: 'EPERM' })
+      }
+      return unlink(file)
+    })
+    db.exec('DROP TRIGGER reject_completion')
+    reopen()
+    const store = restart()
+    const clearing = t.mock.method(require('@renderer/store/download/completion'), 'clearCompletion')
+    const [recovered] = await store.getDownloadList()
+    assert.equal(recovered.status, 'completed')
+    await clearing.mock.calls[0].result
+    if (replaced) assert.equal(fs.readFileSync(marker, 'utf8'), '外来文件')
+    else assert.equal(fs.existsSync(marker), false)
+    assert.equal(calls, replaced ? 1 : 2)
+    assert.deepEqual(fs.readFileSync(target), bytes)
+    assert.equal(reopen()[0].isComplate, true)
+  })
+}
+
+for (const change of ['换成同名文件', '读回失败后换文件', '等长改写', '替换凭据', '移植到新任务']) {
+  test(`完成记录未入库时${change}，重启不以同名或字节数认领文件，移除保留外来文件`, { timeout: 6000 }, async t => {
+    const { restored, startDownloadTasks, done, restart, target, metadata, bytes } = await reloadPausedTask(t)
+    if (change === '读回失败后换文件') {
+      rejectCompletion(t, true)
+      t.mock.method(window.localStorage, 'getItem', () => null, { times: 1 })
+    } else rejectBoth(t)
+    await startDownloadTasks([restored])
+    assert.equal((await done).action, 'complete')
+    await waitForUnsaved(t, restored)
+    const marker = metadata.tempPath + '.done'
+    assert.equal(fs.existsSync(marker), true)
+    const other = Buffer.alloc(bytes.length, 42)
+    if (change === '换成同名文件' || change === '读回失败后换文件') {
+      fs.writeFileSync(target + '.other', other)
+      fs.renameSync(target + '.other', target)
+    } else if (change === '等长改写') {
+      fs.writeFileSync(target, other)
+      fs.utimesSync(target, 1, 1)
+    } else if (change === '替换凭据') {
+      fs.writeFileSync(marker, '外来文件')
+    } else {
+      service.downloadInfoRemove(['a'])
+      const next = item('a', bytes.length, bytes.length)
+      const { prepareDownloadPaths } = require('@common/utils/download/file')
+      Object.assign(next.metadata, prepareDownloadPaths('a', path.dirname(target), next.metadata.fileName))
+      fs.copyFileSync(marker, next.metadata.tempPath + '.done')
+      service.downloadInfoSave([next], 'bottom')
+    }
+    db.exec('DROP TRIGGER reject_completion')
+    reopen()
+    const store = restart()
+    const [recovered] = await store.getDownloadList()
+    assert.equal(recovered.status, 'pause')
+    assert.equal(recovered.isComplate, false)
+    assert.equal(recovered.progress, 99.99)
+    await store.removeDownloadTasks([recovered.id])
+    assert.deepEqual(fs.readFileSync(target), ['替换凭据', '移植到新任务'].includes(change) ? bytes : other)
+    if (change === '替换凭据') assert.equal(fs.readFileSync(marker, 'utf8'), '外来文件')
+  })
+}
+
+for (const occupied of [true, false]) {
+  test(`完成记录三处均不可写，保留成品、报告未保存，凭据路径已占用=${occupied}`, { timeout: 6000 }, async t => {
+    const { restored, startDownloadTasks, done, restart, target, metadata, bytes } = await reloadPausedTask(t)
+    const errors = rejectBoth(t)
+    const marker = metadata.tempPath + '.done'
+    if (occupied) fs.writeFileSync(marker, '已有文件')
+    else {
+      const open = fs.promises.open
+      t.mock.method(fs.promises, 'open', async(file, ...args) => {
+        if (file === marker) throw Object.assign(new Error('下载盘只读'), { code: 'EROFS' })
+        return open(file, ...args)
+      })
+    }
+    await startDownloadTasks([restored])
+    assert.equal((await done).action, 'complete')
+    await waitForUnsaved(t, restored)
+    assert.equal(restored.status, 'completed')
+    assert.ok(errors.some(error => error.includes(occupied ? 'EEXIST' : '下载盘只读')))
+    assert.equal(reopen()[0].isComplate, false)
+    const store = restart()
+    const [reloaded] = await store.getDownloadList()
+    assert.equal(reloaded.status, 'pause')
+    await store.removeDownloadTasks([reloaded.id])
+    if (occupied) assert.equal(fs.readFileSync(marker, 'utf8'), '已有文件')
+    assert.deepEqual(fs.readFileSync(target), bytes)
+  })
 }
 
 test('提交硬链接后立即暂停再继续，仅持久化成品，不重新下载或报同名冲突', { timeout: 6000 }, async t => {
@@ -400,7 +681,7 @@ test('未保存的完成记录不能把同 ID 和同名的新下载误恢复为�
 })
 
 test('重载后关闭跳过同名仍不能覆盖暂停期间新出现的成品', { timeout: 6000 }, async t => {
-  const { restored, metadata, ranges, target, startDownloadTasks, done } = await reloadPausedTask(t, false)
+  const { restored, metadata, ranges, target, startDownloadTasks, done } = await reloadPausedTask(t, { skip: false })
   fs.writeFileSync(target, '外来文件')
   await startDownloadTasks([restored])
   assert.equal((await done).data?.error, 'download_status_error_check_path_exist')
