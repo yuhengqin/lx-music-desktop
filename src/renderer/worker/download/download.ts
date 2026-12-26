@@ -106,7 +106,7 @@ const download = (task: Task, paths: Required<DownloadPaths>, skipExistFile: boo
     },
     onProgress(status) {
       Object.assign(info, status)
-      if (active(task)) callback({ action: 'progress', data: { ...status, fileIdentity: { ...paths.fileIdentity } } })
+      if (active(task)) callback({ action: 'progress', data: status })
     },
   })
 }

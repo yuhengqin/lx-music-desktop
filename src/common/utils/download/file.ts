@@ -26,11 +26,11 @@ const isTaskPath = (id: string, paths: DownloadPaths): paths is DownloadPaths & 
 export const prepareDownloadPaths = (id: string, savePath: string, fileName: string, previous?: DownloadPaths): Required<DownloadPaths> => {
   if (!fileName || fileName !== path.basename(fileName) || fileName === '.' || fileName === '..') throw new Error('Invalid download file name')
   const resume = previous && isTaskPath(id, previous) && path.basename(previous.filePath) === fileName
-  if (resume && previous.fileIdentity && (!previous.fileIdentity.temp || previous.fileIdentity.tempVersion)) {
+  if (resume && previous.fileIdentity) {
     return { filePath: previous.filePath, tempPath: previous.tempPath, fileIdentity: previous.fileIdentity }
   }
   if (!resume && !savePath) throw new Error('Download directory is empty')
-  // 旧任务缺少文件身份或写入版本时保留原目录，另建临时文件，也没有覆盖现有成品的依据。
+  // 旧任务缺少文件身份时保留原目录，另建临时文件，也没有覆盖现有成品的依据。
   const filePath = resume ? previous.filePath : path.resolve(savePath, fileName)
   return { filePath, tempPath: `${tempPrefix(id, filePath)}${randomUUID()}.part`, fileIdentity: resume ? { target: null } : {} }
 }
@@ -44,19 +44,17 @@ const statFile = async(file: string) => {
   }
 }
 
-// 用字符串无损保存大文件号和纳秒时间。原地修改不会改变文件身份，还需核对上次保存进度时的版本。
+// 用字符串无损保存大文件号和纳秒时间。成品还需核对内容版本。
 const identity = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
 const version = (stat: BigIntStats) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
 const targetVersion = (stat: BigIntStats | null) => stat ? `${identity(stat)}:${version(stat)}` : null
 
 const isTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) =>
   stat.isFile() && stat.nlink === 1n && identity(stat) === expected.temp
-const matchesTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) =>
-  isTemp(expected, stat) && expected.tempVersion === version(stat)
 
-const removePartial = async(filePath: string, expected: LX.Download.FileIdentity) => {
+const removePartial = async(filePath: string, expected: LX.Download.FileIdentity, copied?: BigIntStats) => {
   const stat = await statFile(filePath)
-  if (stat && matchesTemp(expected, stat)) await fs.unlink(filePath)
+  if (stat && isTemp(expected, stat) && (!copied || version(stat) === version(copied))) await fs.unlink(filePath)
 }
 
 export const removeDownloadTemp = async(id: string, paths: DownloadPaths) => {
@@ -68,111 +66,39 @@ const conflict = () => Object.assign(new Error('Download file already exists'), 
 
 const checkTemp = async(file: FileHandle, expected: LX.Download.FileIdentity) => {
   const stat = await file.stat({ bigint: true })
-  if (!matchesTemp(expected, stat)) throw conflict()
+  if (!isTemp(expected, stat)) throw conflict()
   return stat
-}
-
-// 只在自己的写入或截断完成后更新版本，不能在暂停或关闭时按路径重新认领文件。
-const recordTempWrite = async(file: FileHandle, expected: LX.Download.FileIdentity, size: number) => {
-  const stat = await file.stat({ bigint: true })
-  if (!isTemp(expected, stat) || stat.size !== BigInt(size)) throw conflict()
-  expected.tempVersion = version(stat)
 }
 
 export const truncateTemp = async(file: FileHandle, expected: LX.Download.FileIdentity) => {
   await checkTemp(file, expected)
   await file.truncate(0)
-  await recordTempWrite(file, expected, 0)
 }
 
-export const writeChunk = async(file: FileHandle, expected: LX.Download.FileIdentity, chunk: Buffer, position: number) => {
+export const writeChunk = async(file: FileHandle, chunk: Buffer, position: number) => {
   while (chunk.length) {
-    await checkTemp(file, expected)
     const { bytesWritten } = await file.write(chunk, 0, chunk.length, position)
     if (!bytesWritten) throw new Error('Failed to write download data')
     position += bytesWritten
-    await recordTempWrite(file, expected, position)
     chunk = chunk.subarray(bytesWritten)
   }
   return position
 }
 
-// 只打开单链接普通文件。再次检查打开的描述符，避免检查与写入之间路径被替换。
+// 拒绝符号链接，在打开的描述符上核对文件身份和链接数。
 const openPartial = async(filePath: string, fileIdentity: LX.Download.FileIdentity) => {
   const existing = fileIdentity.temp && await statFile(filePath)
-  if (existing && !matchesTemp(fileIdentity, existing)) throw conflict()
+  if (existing && !existing.isFile()) throw conflict()
   const file = await fs.open(filePath, existing ? 'r+' : 'wx+')
   try {
     const stat = await file.stat({ bigint: true })
-    if (existing ? !matchesTemp(fileIdentity, stat) : !stat.isFile() || stat.nlink !== 1n || stat.size !== 0n) throw conflict()
+    if (existing ? !isTemp(fileIdentity, stat) : !stat.isFile() || stat.nlink !== 1n || stat.size !== 0n) throw conflict()
     fileIdentity.temp = identity(stat)
-    fileIdentity.tempVersion = version(stat)
+    delete fileIdentity.tempVersion
     return { file, size: Number(stat.size) }
   } catch (err) {
     await file.close()
     throw err
-  }
-}
-
-// 只有库中本次任务的随机路径和提交后的完整文件版本都一致，才认可下载盘上的凭据。
-const completionDigest = (id: string, tempPath: string, fileVersion: string) =>
-  createHash('sha256').update(JSON.stringify([id, tempPath, fileVersion])).digest()
-
-const clearMarker = (marker: string, expected: LX.Download.FileIdentity) => async() => {
-  try {
-    await removePartial(marker, expected)
-  } catch (err: any) {
-    if (err.code === 'ENOENT') return
-    if (err.code !== 'EPERM' && err.code !== 'EBUSY') throw err
-    // 完成状态已入库，后续启动不会再读凭据。遇到临时占用时重新核验原版本，仅重试一次。
-    await removePartial(marker, expected)
-  }
-}
-
-export const writeCompletionMarker = async(id: string, paths: DownloadPaths, fileVersion: string | undefined, downloaded: number) => {
-  if (!isTaskPath(id, paths) || !fileVersion) throw new Error('缺少已核实的下载成品版本')
-  const target = await statFile(paths.filePath)
-  if (!target?.isFile() || targetVersion(target) !== fileVersion || !Number.isSafeInteger(downloaded) || downloaded <= 0 || target.size !== BigInt(downloaded)) {
-    throw new Error('下载成品版本已改变')
-  }
-  const marker = paths.tempPath + '.done'
-  const expected: LX.Download.FileIdentity = {}
-  const { file } = await openPartial(marker, expected)
-  try {
-    await writeChunk(file, expected, completionDigest(id, paths.tempPath, fileVersion), 0)
-  } catch (err) {
-    await removePartial(marker, expected)
-    throw err
-  } finally {
-    await file.close()
-  }
-  return clearMarker(marker, expected)
-}
-
-export const readCompletionMarker = async(id: string, paths: DownloadPaths) => {
-  if (!isTaskPath(id, paths)) return
-  const marker = paths.tempPath + '.done'
-  const stat = await statFile(marker)
-  if (!stat) return
-  // null 表示已有凭据与本次任务或成品冲突，不能回退到缺少版本号的旧记录。
-  if (!stat.isFile() || stat.nlink !== 1n || stat.size !== 32n) return null
-  const expected = { temp: identity(stat), tempVersion: version(stat) }
-  const digest = Buffer.alloc(Number(stat.size))
-  const file = await fs.open(marker, 'r')
-  try {
-    if (!matchesTemp(expected, await file.stat({ bigint: true }))) return null
-    if ((await file.read(digest)).bytesRead !== digest.length) return null
-  } finally {
-    await file.close()
-  }
-  const target = await statFile(paths.filePath)
-  if (!target?.isFile() || target.size <= 0n || !Number.isSafeInteger(Number(target.size))) return null
-  const fileVersion = targetVersion(target)!
-  if (!digest.equals(completionDigest(id, paths.tempPath, fileVersion))) return null
-  return {
-    downloaded: Number(target.size),
-    fileVersion,
-    clear: clearMarker(marker, expected),
   }
 }
 
@@ -189,6 +115,19 @@ const skipTags = (err: unknown) => {
   return undefined
 }
 
+// 复制失败时，只有目标仍是本次写入的前缀才清理。重新读取仅发生在失败路径。
+const matchesCopiedPrefix = async(source: FileHandle, output: FileHandle, size: number) => {
+  const expected = Buffer.alloc(64 * 1024)
+  const actual = Buffer.alloc(expected.length)
+  for (let offset = 0; offset < size; offset += expected.length) {
+    const length = Math.min(expected.length, size - offset)
+    if ((await source.read(expected, 0, length, offset)).bytesRead !== length ||
+      (await output.read(actual, 0, length, offset)).bytesRead !== length ||
+      !expected.subarray(0, length).equals(actual.subarray(0, length))) return false
+  }
+  return true
+}
+
 // copyFile 只返回路径操作结果，无法证明随后读到的同名文件是本次副本。独占创建并从写入句柄取版本。
 const copyExclusive = async({ tempPath, filePath, fileIdentity }: Required<DownloadPaths>) => {
   const source = await fs.open(tempPath, 'r')
@@ -196,16 +135,20 @@ const copyExclusive = async({ tempPath, filePath, fileIdentity }: Required<Downl
     const { size } = await checkTemp(source, fileIdentity)
     const copy: LX.Download.FileIdentity = {}
     const { file: output } = await openPartial(filePath, copy)
+    let position = 0
     try {
-      let position = 0
       for await (const chunk of source.createReadStream({ autoClose: false })) {
-        position = await writeChunk(output, copy, chunk, position)
+        position = await writeChunk(output, chunk, position)
       }
-      await checkTemp(source, fileIdentity)
-      if (BigInt(position) !== size) throw new Error('Incomplete download')
-      return `${copy.temp}:${copy.tempVersion}`
+      const end = await checkTemp(source, fileIdentity)
+      const result = await checkTemp(output, copy)
+      if (BigInt(position) !== size || end.size !== size || result.size !== size) throw new Error('Incomplete download')
+      return targetVersion(result) ?? undefined
     } catch (err) {
-      await removePartial(filePath, copy)
+      const partial = await output.stat({ bigint: true })
+      if (partial.size <= size && await matchesCopiedPrefix(source, output, Number(partial.size))) {
+        await removePartial(filePath, copy, partial)
+      }
       throw err
     } finally {
       await output.close()
@@ -233,7 +176,7 @@ export const saveDownload = async(
     await file.close()
   }
   const source = await statFile(tempPath)
-  if (!source || !matchesTemp(fileIdentity, source)) throw conflict()
+  if (!source || !isTemp(fileIdentity, source)) throw conflict()
   if (existing) {
     const current = await statFile(filePath)
     if (!current?.isFile() || targetVersion(current) !== target) throw conflict()

@@ -20,6 +20,7 @@ declare global {
         // 首次检查前未设置，null 表示首次检查时没有同名成品。
         target?: string | null
         temp?: string
+        // 仅供旧版 SQLite 记录反序列化，打开临时文件后清除。
         tempVersion?: string
       }
 
@@ -43,7 +44,7 @@ declare global {
       | (DownloadTaskAction<'complete'> & { fileVersion?: string })
       | DownloadTaskAction<'refreshUrl'>
       | DownloadTaskAction<'statusText', string>
-      | DownloadTaskAction<'progress', ProgressInfo & { fileIdentity: FileIdentity }>
+      | DownloadTaskAction<'progress', ProgressInfo>
       | DownloadTaskAction<'error', {
         error?: keyof Message
         message?: string

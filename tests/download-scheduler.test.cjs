@@ -107,14 +107,13 @@ test('成品已提交，暂停结果返回前点继续仍只完成一次，不�
   assert.equal(started.length, 1)
 })
 
-test('暂停结果返回前点继续，续传使用关闭文件时的字节数和版本', async t => {
+test('暂停结果返回前点继续，续传使用关闭文件时的字节数和文件身份', async t => {
   const stopped = Promise.withResolvers()
   t.mock.method(window.lx.worker.download, 'pauseTask', () => stopped.promise)
   downloadList.push(item('a', 'pause'))
   const [a] = downloadList
   await startDownloadTasks([a])
-  const fileIdentity = { target: null, temp: 'a', tempVersion: '2' }
-  started[0].callback({ action: 'start', data: { ...fileIdentity, tempVersion: '1' } })
+  const fileIdentity = { target: null, temp: 'a' }
   const pausing = pauseDownloadTasks([a])
   await startDownloadTasks([a])
   stopped.resolve({ completed: false, downloaded: 2048, total: 4096, fileIdentity })

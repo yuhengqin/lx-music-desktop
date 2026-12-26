@@ -190,39 +190,28 @@ test('硬链接首次清理失败，重试成功后仍给本次成品写入标�
 })
 
 for (const operation of ['移除', '续传']) {
-  for (const modified of [true, false]) {
-    test(`运行中退出后用已保存的进度重启${operation}，原地等长改写=${modified}`, { timeout: 5000 }, async t => {
-      const ranges = []
-      const { dir, task, target } = await setup(t, (req, res) => {
-        ranges.push(req.headers.range)
-        if (ranges.length === 1) return sendPartial(res)
-        reply(res, bytes, Number(req.headers.range.match(/bytes=(\d+)/)[1]))
-      })
-      const store = await runInStore(t, task(), dir)
-      const restored = await store.running
-      // 只保留运行中的快照，丢弃暂停时才回传的文件身份。
-      await store.pause()
-      const temporary = restored.metadata.tempPath
-      const replacement = Buffer.from(bytes.subarray(0, 2048))
-      replacement[0] = 0x42
-      if (modified) fs.writeFileSync(temporary, replacement)
-      if (operation === '移除') {
-        await worker.removeTask(restored.id, restored.metadata)
-      } else {
-        const result = await start(restored, dir).done
-        assert.equal(result.action, modified ? 'error' : 'complete')
-      }
-      if (modified) assert.deepEqual(fs.readFileSync(temporary), replacement)
-      else assert.equal(fs.existsSync(temporary), false)
-      if (!modified && operation === '续传') {
-        assert.deepEqual(ranges, ['bytes=0-', 'bytes=2038-'])
-        assert.deepEqual(fs.readFileSync(target), bytes)
-      } else {
-        assert.deepEqual(ranges, ['bytes=0-'])
-        assert.equal(fs.existsSync(target), false)
-      }
+  test(`运行中退出后用已保存的进度重启${operation}`, { timeout: 5000 }, async t => {
+    const ranges = []
+    const { dir, task, target } = await setup(t, (req, res) => {
+      ranges.push(req.headers.range)
+      if (ranges.length === 1) return sendPartial(res)
+      reply(res, bytes, Number(req.headers.range.match(/bytes=(\d+)/)[1]))
     })
-  }
+    const store = await runInStore(t, task(), dir)
+    const restored = await store.running
+    await store.pause()
+    assert.equal(typeof restored.metadata.fileIdentity.temp, 'string')
+    if (operation === '移除') {
+      await worker.removeTask(restored.id, restored.metadata)
+      assert.deepEqual(ranges, ['bytes=0-'])
+      assert.equal(fs.existsSync(target), false)
+    } else {
+      assert.equal((await start(restored, dir).done).action, 'complete')
+      assert.deepEqual(ranges, ['bytes=0-', 'bytes=2038-'])
+      assert.deepEqual(fs.readFileSync(target), bytes)
+    }
+    assert.equal(fs.existsSync(restored.metadata.tempPath), false)
+  })
 }
 
 for (const skip of [true, false]) {
@@ -243,6 +232,20 @@ for (const skip of [true, false]) {
     assert.deepEqual(fs.readdirSync(dir), [fileName])
   })
 }
+
+test('跳过已有文件时不发起请求，也不创建临时文件或改写成品', { timeout: 5000 }, async t => {
+  let requests = 0
+  const { dir, task, target } = await setup(t, (req, res) => {
+    requests++
+    reply(res, bytes)
+  })
+  fs.writeFileSync(target, original)
+  const result = await start(task(), dir, true).done
+  assert.equal(result.data?.error, 'download_status_error_check_path_exist')
+  assert.equal(requests, 0)
+  assert.deepEqual(fs.readdirSync(dir), [fileName])
+  assert.deepEqual(fs.readFileSync(target), original)
+})
 
 test('旧版续传不认领历史路径和新目录的同名短文件，移除时也不删除它们', { timeout: 5000 }, async t => {
   let requests = 0
@@ -464,29 +467,26 @@ for (const scenario of ['200', '416', '移除']) {
   })
 }
 
-for (const missing of ['文件身份', '运行时版本']) {
-  test(`历史任务缺失${missing}时保留旧临时文件，在原目录从头下载`, { timeout: 5000 }, async t => {
-    const ranges = []
-    const { dir, task, target } = await setup(t, (req, res) => {
-      ranges.push(req.headers.range)
-      if (ranges.length === 1) return sendPartial(res)
-      reply(res, other)
-    })
-    const item = task()
-    await start(item, dir).progress
-    await worker.pauseTask(item.id)
-    const temporary = item.metadata.tempPath
-    if (missing === '文件身份') delete item.metadata.fileIdentity
-    else delete item.metadata.fileIdentity.tempVersion
-    await worker.removeTask(item.id, item.metadata)
-    assert.deepEqual(fs.readFileSync(temporary), bytes.subarray(0, 2048))
-    const result = await start(item, path.join(dir, '新目录'), false).done
-    assert.equal(result.action, 'complete')
-    assert.deepEqual(ranges, ['bytes=0-', 'bytes=0-'])
-    assert.deepEqual(fs.readFileSync(target), other)
-    assert.deepEqual(fs.readFileSync(temporary), bytes.subarray(0, 2048))
+test('历史任务缺失文件身份时保留旧临时文件，在原目录从头下载', { timeout: 5000 }, async t => {
+  const ranges = []
+  const { dir, task, target } = await setup(t, (req, res) => {
+    ranges.push(req.headers.range)
+    if (ranges.length === 1) return sendPartial(res)
+    reply(res, other)
   })
-}
+  const item = task()
+  await start(item, dir).progress
+  await worker.pauseTask(item.id)
+  const temporary = item.metadata.tempPath
+  delete item.metadata.fileIdentity
+  await worker.removeTask(item.id, item.metadata)
+  assert.deepEqual(fs.readFileSync(temporary), bytes.subarray(0, 2048))
+  const result = await start(item, path.join(dir, '新目录'), false).done
+  assert.equal(result.action, 'complete')
+  assert.deepEqual(ranges, ['bytes=0-', 'bytes=0-'])
+  assert.deepEqual(fs.readFileSync(target), other)
+  assert.deepEqual(fs.readFileSync(temporary), bytes.subarray(0, 2048))
+})
 
 test('移除暂停任务仅清除该任务的临时文件，不能借用其他任务的路径', { timeout: 5000 }, async t => {
   const { dir, task, target } = await setup(t, (req, res) => sendPartial(res))
@@ -504,62 +504,46 @@ test('移除暂停任务仅清除该任务的临时文件，不能借用其他�
   assert.deepEqual(fs.readdirSync(dir), [fileName])
 })
 
-for (const timing of ['最后一次进度后', '关闭文件时']) {
-  for (const operation of ['暂停后移除', '提交成品']) {
-    test(`${timing}原地等长改写 .part，${operation}不认领外来内容`, { timeout: 5000 }, async t => {
-      const pause = operation === '暂停后移除'
-      const { dir, task, target } = await setup(t, (req, res) => pause ? sendPartial(res) : reply(res, bytes))
-      const item = task()
-      const replacement = other.subarray(0, pause ? 2048 : bytes.length)
-      const rewrite = () => {
-        fs.writeFileSync(item.metadata.tempPath, replacement)
-      }
-      if (timing === '关闭文件时') {
-        const open = fs.promises.open
-        t.mock.method(fs.promises, 'open', async(...args) => {
-          const file = await open(...args)
-          const close = file.close.bind(file)
-          file.close = async() => {
-            await close()
-            rewrite()
-          }
-          return file
-        }, { times: 1 })
-      }
-      const run = start(item, dir)
-      const progress = await run.progress
-      assert.equal(progress.downloaded, replacement.length)
-      if (timing === '最后一次进度后') rewrite()
-      if (pause) {
-        const paused = await worker.pauseTask(item.id)
-        assert.equal(paused.completed, false)
-        await worker.removeTask(item.id, { ...item.metadata, fileIdentity: paused.fileIdentity })
-      } else {
-        assert.equal((await run.done).data?.error, 'download_status_error_check_path_exist')
-      }
-      assert.equal(fs.existsSync(target), false)
-      assert.equal(fs.existsSync(item.metadata.tempPath), true)
-      assert.deepEqual(fs.readFileSync(item.metadata.tempPath), replacement)
+for (const copy of [false, true]) {
+  test(`多块下载和短写只在文件边界核对身份，独占复制=${copy}`, { timeout: 5000 }, async t => {
+    let first
+    const { dir, task, target } = await setup(t, (req, res) => {
+      first = res
+      sendPartial(res)
     })
-  }
-}
-
-test('两块数据之间原地改写临时文件，后续写入不能重新认领它', { timeout: 5000 }, async t => {
-  let first
-  const { dir, task, target } = await setup(t, (req, res) => {
-    first = res
-    sendPartial(res)
+    if (copy) t.mock.method(fs.promises, 'link', async() => { throw Object.assign(new Error('不支持硬链接'), { code: 'ENOTSUP' }) })
+    const open = fs.promises.open
+    const handles = []
+    t.mock.method(fs.promises, 'open', async(...args) => {
+      const file = await open(...args)
+      const calls = { stats: 0, writes: 0 }
+      handles.push(calls)
+      const stat = file.stat.bind(file)
+      const write = file.write.bind(file)
+      file.stat = async(...args) => {
+        calls.stats++
+        return stat(...args)
+      }
+      file.write = async(chunk, offset, length, position) => {
+        calls.writes++
+        return write(chunk, offset, Math.min(length, 256), position)
+      }
+      return file
+    })
+    const run = start(task(), dir)
+    await run.progress
+    assert.deepEqual(handles, [{ stats: 1, writes: 8 }])
+    first.end(bytes.subarray(2048))
+    const result = await run.done
+    assert.equal(result.action, 'complete')
+    assert.equal(result.fileVersion, getFileVersion(target))
+    assert.deepEqual(fs.readFileSync(target), bytes)
+    assert.deepEqual(handles, [
+      { stats: 1, writes: 16 },
+      ...(copy ? [{ stats: 2, writes: 0 }, { stats: 2, writes: 16 }] : []),
+    ])
   })
-  const item = task()
-  const run = start(item, dir)
-  await run.progress
-  const replacement = other.subarray(0, 2048)
-  fs.writeFileSync(item.metadata.tempPath, replacement)
-  first.end(bytes.subarray(2048))
-  assert.equal((await run.done).data?.error, 'download_status_error_check_path_exist')
-  assert.equal(fs.existsSync(target), false)
-  assert.deepEqual(fs.readFileSync(item.metadata.tempPath), replacement)
-})
+}
 
 test('暂停时最后一块尚未上报进度，仍能按实际字节数续传', { timeout: 5000 }, async t => {
   const ranges = []

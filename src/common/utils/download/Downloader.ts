@@ -84,7 +84,7 @@ class Task extends EventEmitter {
 
   private async truncate(file: FileHandle, total = 0) {
     await truncateTemp(file, this.paths.fileIdentity)
-    // 等待新响应期间也可能暂停或退出，立即同步截断后的字节数与文件版本。
+    // 等待新响应期间也可能暂停或退出，立即同步截断后的字节数。
     this.progress.total = total
     this.lastBytes = this.lastUpdate = 0
     this.reportProgress(0)
@@ -137,7 +137,7 @@ class Task extends EventEmitter {
           chunk = chunk.subarray(count)
         }
         // 按实际落盘字节推进，暂停时等本次写入完成后才释放文件。
-        position = await writeChunk(file, this.paths.fileIdentity, chunk, position)
+        position = await writeChunk(file, chunk, position)
         this.reportProgress(position)
       }
       if (tail.length) throw new ResumeMismatch()

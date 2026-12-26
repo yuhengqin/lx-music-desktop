@@ -19,7 +19,7 @@ import { getDownloadProgress } from '@common/utils/download/progress'
 import { DOWNLOAD_STATUS } from '@common/constants'
 import { proxy } from '../index'
 import { buildSavePath } from './utils'
-import { clearCompletion, readCompletion, recordCompletion, recordDiskCompletion } from './completion'
+import { clearCompletion, readCompletion, recordCompletion } from './completion'
 
 const waitingUpdateTasks = new Map<string, LX.Download.ListItem>()
 let timer: NodeJS.Timeout | null = null
@@ -44,19 +44,7 @@ const throttleUpdateTask = (tasks: LX.Download.ListItem[]) => {
 const runningTasks = new Map<string, symbol>()
 const pausingTasks = new Set<LX.Download.ListItem>()
 
-const saveCompletion = async(task: LX.Download.ListItem, fileVersion?: string | Promise<string | undefined>, recovered = false) => {
-  const { tempPath } = task.metadata
-  const local = !recovered && recordCompletion(task)
-  // 释放任务重试删除硬链接后 ctime 可能改变。写库不等待清理，凭据与标签共用清理后的版本。
-  const version = Promise.resolve(fileVersion).catch(err => {
-    console.warn('无法核实下载成品版本', task.id, err)
-    return undefined
-  })
-  const writeTags = () => {
-    void version.then(value => {
-      if (value) saveMeta(task, value)
-    }).catch(err => { console.warn('Skipping download tags', err) })
-  }
+const saveCompletion = async(task: LX.Download.ListItem) => {
   waitingUpdateTasks.delete(task.id)
   task.isComplate = true
   task.progress = 100
@@ -65,46 +53,36 @@ const saveCompletion = async(task: LX.Download.ListItem, fileVersion?: string | 
   delete task.metadata.tempPath
   delete task.metadata.fileIdentity
 
-  // 写标签会替换成品。依靠下载盘恢复时，等完成状态入库后再写，避免凭据失效。
-  if (local) writeTags()
   // 完成记录单独提交，出错只补写记录，绝不重启文件下载。
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await downloadTasksUpdate([toRaw(task)])
-      if (downloadList.includes(task)) {
-        void clearCompletion(task)
-        if (!local) writeTags()
-      }
+      if (downloadList.includes(task)) clearCompletion(task.id)
       return
     } catch (err) {
       console.error('保存下载完成状态失败', task.id, err)
       if (!downloadList.includes(task)) return
     }
   }
-  if (!local && !recovered) {
-    const confirmed = await version
-    if (!downloadList.includes(task)) return
-    await recordDiskCompletion(task, tempPath, confirmed)
-  }
   task.statusText = window.i18n.t('download___status_completed_unsaved')
 }
 
 const initDownloadList = async() => {
   const list = await downloadTasksGet()
-  const receipts = await Promise.all(list.map(readCompletion))
+  const receipts = list.map(readCompletion)
   for (const [index, downloadInfo] of list.entries()) {
     markRaw(downloadInfo.metadata)
-    const receipt = receipts[index]
-    if (receipt) {
-      downloadInfo.total = downloadInfo.downloaded = receipt.downloaded
+    const downloaded = receipts[index]
+    if (downloaded) {
+      downloadInfo.total = downloadInfo.downloaded = downloaded
     } else if (downloadInfo.status === DOWNLOAD_STATUS.RUN || downloadInfo.status === DOWNLOAD_STATUS.WAITING) {
       downloadInfo.status = DOWNLOAD_STATUS.PAUSE
       downloadInfo.statusText = window.i18n.t('download___status_paused')
     }
   }
   arrPush(downloadList, list)
-  for (const [index, receipt] of receipts.entries()) {
-    if (receipt) void saveCompletion(downloadList[index], receipt.fileVersion, true)
+  for (const [index, downloaded] of receipts.entries()) {
+    if (downloaded) void saveCompletion(downloadList[index])
   }
   return downloadList
 }
@@ -293,7 +271,13 @@ const handleError = (downloadInfo: LX.Download.ListItem, message?: string) => {
 
 const handleComplete = (downloadInfo: LX.Download.ListItem, fileVersion?: string | Promise<string | undefined>) => {
   runningTasks.delete(downloadInfo.id)
-  void saveCompletion(downloadInfo, fileVersion)
+  recordCompletion(downloadInfo)
+  void saveCompletion(downloadInfo)
+  // 释放任务时重试清理硬链接可能改变 ctime，写标签使用清理后的版本。
+  void Promise.resolve(fileVersion).then(value => {
+    if (value) saveMeta(downloadInfo, value)
+  }).catch(err => { console.warn('Skipping download tags', err) })
+
   downloadLyric(downloadInfo)
   void checkStartTask()
 }
@@ -346,9 +330,7 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
         setStatusText(downloadInfo, event.data)
         break
       case 'progress':
-        metadata.fileIdentity = event.data.fileIdentity
         setProgress(downloadInfo, event.data)
-        // 工作线程已限制进度上报频率，收到后即提交同一批字节数和版本，避免退出时只留下打开时的版本。
         flushInBackground()
         break
       case 'error':
@@ -510,7 +492,7 @@ export const removeDownloadTasks = async(ids: string[]) => {
   const pending: Array<Promise<unknown>> = []
   const newList = downloadList.filter(task => {
     if (!idsSet.has(task.id)) return true
-    pending.push(clearCompletion(task))
+    clearCompletion(task.id)
     waitingUpdateTasks.delete(task.id)
     const { filePath, tempPath, fileIdentity } = task.metadata
     if (runningTasks.delete(task.id) || (!task.isComplate && tempPath)) {
