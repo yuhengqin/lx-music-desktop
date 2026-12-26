@@ -15,11 +15,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, nextTick, watch } from '@common/utils/vueTools'
+import { computed, ref, shallowRef, nextTick, watch, watchEffect } from '@common/utils/vueTools'
 import { assertApiSupport } from '@renderer/store/utils'
 import { playListById } from '@renderer/core/player'
 import { addTempPlayList } from '@renderer/store/player/action'
 import { removeListMusics, updateListMusicsPosition } from '@renderer/store/list/action'
+import { keepSearchIndex } from '@renderer/store/list/listManage/cache'
 import { isStalePlaylistError } from '@renderer/store/list/playlistQuery'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
@@ -90,6 +91,10 @@ const { isShowSearchBar, handleMusicSearchAction } = useSearch({
   setSelectedIndex,
   listRef,
   handlePlayMusic: (id: string) => { void playListById(props.listId, id) },
+})
+
+watchEffect(onCleanup => {
+  if (isShowSearchBar.value) onCleanup(keepSearchIndex(props.listId))
 })
 
 const showSort = ref(false)

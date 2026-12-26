@@ -253,3 +253,16 @@ test('后台只释放可重建的非活动歌单，保留播放、当前页面�
   assert.equal(allMusicList.has('writing'), false)
   assert.deepEqual(await getListMusics('old'), tracks('old'))
 })
+
+test('关闭搜索框只释放搜索保护，当前歌单和新打开的搜索互不影响', () => {
+  cache.setActiveDisplayListId('view')
+  assert.equal(cache.getActiveSearchId(), null)
+  const release = cache.keepSearchIndex('view')
+  assert.equal(cache.getActiveSearchId(), 'view')
+  const close = cache.keepSearchIndex('another')
+  release()
+  assert.equal(cache.getActiveSearchId(), 'another')
+  close()
+  assert.equal(cache.getActiveSearchId(), null)
+  assert.equal(cache.trimListCache(), 'view')
+})

@@ -111,10 +111,10 @@ const caches = (db: Database.Database) => {
   if (!cache) connections.set(db, cache = { orders: new IndexCache(), searches: new IndexCache() })
   return cache
 }
-export const trimPlaylistIndexes = (playing: string | null, display: string | null) => {
+export const trimPlaylistIndexes = (playing: string | null, search: string | null) => {
   const db = getDB()
   const cache = connections.get(db)
-  cache?.searches.trim(display)
+  cache?.searches.trim(search)
   cache?.orders.trim(playing)
   db.pragma('shrink_memory')
 }

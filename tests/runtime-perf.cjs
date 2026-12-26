@@ -6,8 +6,8 @@ const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 const { statistics } = require('./library-perf.cjs')
 
-function signal() {
-  const wav = Buffer.alloc(44 + 16000 * 120)
+function signal(seconds = 120) {
+  const wav = Buffer.alloc(44 + 16000 * seconds)
   wav.write('RIFF')
   wav.writeUInt32LE(wav.length - 8, 4)
   wav.write('WAVEfmt ', 8)
@@ -25,7 +25,7 @@ function signal() {
 }
 
 async function seed(js, dir) {
-  const wav = signal()
+  const wav = signal(process.argv.includes('--playing') ? 180 : 120)
   const files = ['a.wav', 'b.wav'].map(name => path.join(dir, name))
   for (const file of files) fs.writeFileSync(file, wav)
   await js(`
@@ -159,10 +159,13 @@ module.exports = async({ wc, js, wait, key, mod, dir, probe }) => {
   const nextMs = await timed(`timeTrack(${title(1)}, () => playerButton('next').click())`)
   await delay(500)
   assert.ok(await js('navigator.mediaSession.playbackState === "playing"'))
-  await js("playerButton('pause').click()")
+  const playing = process.argv.includes('--playing')
+  const searchOpen = process.argv.includes('--search-open')
+  const stay = searchOpen || process.argv.includes('--stay')
+  if (!playing) await js("playerButton('pause').click()")
   const result = { firstMs, nextMs }
   const started = Date.now()
-  if (probe) await memory('paused')
+  if (probe) await memory(playing ? 'playing' : 'paused')
   if (probe && (process.argv.includes('--index-only') || process.argv.includes('--query-only'))) {
     const broad = process.argv.includes('--broad')
     const words = process.argv.includes('--index-only') ? [] : broad
@@ -185,13 +188,26 @@ module.exports = async({ wc, js, wait, key, mod, dir, probe }) => {
     const samples = []
     for (let i = 0; i < 20; i++) samples.push(await timed(`timeSearch("曲目 ${4568 + i}")`))
     result.changed = statistics(samples)
-    await js('document.querySelector("input.ignore-esc").parentElement.querySelector("button").click()')
+    if (!searchOpen) await js('document.querySelector("input.ignore-esc").parentElement.querySelector("button").click()')
   }
   console.log(JSON.stringify(result))
   if (probe) await delay(Math.max(0, 1800 - (Date.now() - started)))
-  await js('document.querySelector("#my-list [aria-label=我的收藏]").click()')
-  await wait('!document.querySelector("#my-list .list-item")')
+  if (!stay) {
+    await js('document.querySelector("#my-list [aria-label=我的收藏]").click()')
+    await wait('!document.querySelector("#my-list .list-item")')
+  }
   await sampleHidden()
+  if (!stay) return
+  if (playing) assert.ok(await js('navigator.mediaSession.playbackState === "playing"'))
+  win.showInactive()
+  await delay(350)
+  if (!searchOpen) {
+    key('F', mod)
+    await wait('document.activeElement.matches("input.ignore-esc")')
+    await delay(180)
+  }
+  const resumedSearchMs = await timed('timeSearch("曲目 4511")')
+  console.log(JSON.stringify({ resumedSearchMs, playing, searchOpen }))
 }
 
 // 真实音源隔离窗口，媒体请求由测试会话直接应答。只允许合成信号，禁止其他 HTTP 请求。

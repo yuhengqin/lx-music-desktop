@@ -8,9 +8,9 @@ import { queryPlaylist, trimPlaylistIndexes } from './modules/playlistQueries'
 const common = {
   init,
   queryPlaylist,
-  trimPlaylistCaches(playing: string | null, display: string | null) {
+  trimPlaylistCaches(playing: string | null, display: string | null, search: string | null) {
     list.trimMusicLists(playing, display)
-    trimPlaylistIndexes(playing, display)
+    trimPlaylistIndexes(playing, search)
   },
   getLibraryRevision,
   // 同一 Worker 中同步取数，防止版本与数据之间插入另一次提交。

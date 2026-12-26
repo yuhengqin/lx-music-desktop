@@ -404,6 +404,12 @@ test('后台释放非活动的搜索和顺序索引，再次查询可按原版�
   await search('track-6')
   await query('ids')
   assert.ok(!trace.some(sql => sql.includes('json_extract') || sql.includes('EXCEPT')))
+  trimPlaylistIndexes('list', null)
+  trace = []
+  assert.deepEqual(await search('track'), first)
+  await query('ids')
+  assert.ok(trace.some(sql => sql.includes('json_extract')))
+  assert.ok(!trace.some(sql => sql.includes('EXCEPT')))
   trimPlaylistIndexes(null, null)
   trace = []
   assert.deepEqual(await search('track'), first)

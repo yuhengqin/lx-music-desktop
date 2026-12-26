@@ -13,7 +13,8 @@ test('短暂隐藏不清缓存，持续隐藏分时回收，显示和卸载取�
   stub('@common/utils/vueTools', { onBeforeUnmount(fn) { unmount = fn } })
   stub('@common/rendererIpc', { async rendererInvoke(name, params) { events.push([name, params]) } })
   stub('@renderer/store/player/state', { playInfo: { playerListId: 'playing' } })
-  stub('@renderer/store/list/listManage/cache', { trimListCache: () => 'view' })
+  let search = 'view'
+  stub('@renderer/store/list/listManage/cache', { trimListCache: () => 'view', getActiveSearchId: () => search })
   stub('@renderer/worker/utils', { async releaseIdleWorker(name) { events.push(name) } })
   require('@renderer/core/useApp/useBackground').default()
   const hide = hidden => {
@@ -27,10 +28,12 @@ test('短暂隐藏不清缓存，持续隐藏分时回收，显示和卸载取�
   assert.deepEqual(events, [])
   hide(true)
   t.mock.timers.tick(30000)
-  const trim = [PLAYER_EVENT_NAME.list_trim, { playing: 'playing', display: 'view' }]
+  const trim = [PLAYER_EVENT_NAME.list_trim, { playing: 'playing', display: 'view', search: 'view' }]
   assert.deepEqual(events, [trim])
+  search = null
   t.mock.timers.tick(90000)
-  assert.deepEqual(events, [trim, trim, 'main', 'download'])
+  const closed = [PLAYER_EVENT_NAME.list_trim, { playing: 'playing', display: 'view', search: null }]
+  assert.deepEqual(events, [trim, closed, 'main', 'download'])
   unmount()
   t.mock.timers.tick(120000)
   assert.equal(events.length, 4)

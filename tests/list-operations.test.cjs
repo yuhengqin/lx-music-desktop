@@ -469,7 +469,7 @@ test('调整位置弹窗跟随打开时的歌单和选曲，跳转或同步删�
     '@renderer/store/list/action': { updateListMusicsPosition: data => changes.push(data) },
     '@renderer/plugins/i18n': { useI18n: () => key => key },
     './useListInfo': { default: () => ({ list }) },
-    './useSearch': { default: () => ({}) },
+    './useSearch': { default: () => ({ isShowSearchBar: ref(false) }) },
     './useMusicToggle': { default: () => ({}) },
     './useListScroll': { default: () => ({}) },
   })

@@ -2,7 +2,7 @@ import { onBeforeUnmount } from '@common/utils/vueTools'
 import { PLAYER_EVENT_NAME } from '@common/ipcNames'
 import { rendererInvoke } from '@common/rendererIpc'
 import { playInfo } from '@renderer/store/player/state'
-import { trimListCache } from '@renderer/store/list/listManage/cache'
+import { getActiveSearchId, trimListCache } from '@renderer/store/list/listManage/cache'
 import { PlatformLruCache } from '@renderer/store/search/platformCache'
 import { releaseIdleWorker } from '@renderer/worker/utils'
 
@@ -13,7 +13,7 @@ export default () => {
     if (!document.hidden) return
     PlatformLruCache.trimExpired()
     const display = trimListCache()
-    void rendererInvoke(PLAYER_EVENT_NAME.list_trim, { playing: playInfo.playerListId, display })
+    void rendererInvoke(PLAYER_EVENT_NAME.list_trim, { playing: playInfo.playerListId, display, search: getActiveSearchId() })
       .catch(err => { console.warn('释放歌单缓存失败', err) })
     if (deep) {
       for (const worker of [window.lx.worker.main, window.lx.worker.download]) {

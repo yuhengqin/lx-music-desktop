@@ -8,6 +8,7 @@ type ProtectedIds = Iterable<string | null | undefined>
 
 let cacheLimit = DEFAULT_LIST_CACHE_LIMIT
 let activeDisplay: { id: string } | null = null
+let activeSearch: { id: string } | null = null
 let protectedIdsProvider: (() => ProtectedIds) | null = null
 const pins = new Map<string, number>()
 
@@ -16,6 +17,7 @@ export const getListCacheLimit = () => cacheLimit
 export const resetListCacheState = () => {
   pins.clear()
   activeDisplay = null
+  activeSearch = null
   protectedIdsProvider = null
   cacheLimit = DEFAULT_LIST_CACHE_LIMIT
 }
@@ -79,6 +81,16 @@ export const setActiveDisplayListId = (listId: string | null) => {
   // 旧页面卸载时不能清除新页面的保护，即使两者展示同一歌单。
   return () => {
     if (activeDisplay === display) setActiveDisplayListId(null)
+  }
+}
+
+// 仍在浏览歌单不代表搜索框还开着。仅让未结束的搜索保留索引。
+export const getActiveSearchId = () => activeSearch?.id ?? null
+
+export const keepSearchIndex = (id: string) => {
+  const current = activeSearch = { id }
+  return () => {
+    if (activeSearch === current) activeSearch = null
   }
 }
 
