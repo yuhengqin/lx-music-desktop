@@ -1,6 +1,19 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { getUserConfig, type UserDataManage } from '../user/data'
+import syncLog from '../../log'
+
+const replaceFile = async(file: string, data: string) => {
+  const tmp = `${file}.${randomUUID()}.tmp`
+  try {
+    await fs.promises.writeFile(tmp, data, { flag: 'wx', mode: 0o600 })
+    await fs.promises.rename(tmp, file)
+  } catch (error) {
+    await fs.promises.rm(tmp, { force: true })
+    throw error
+  }
+}
 
 interface SnapshotInfo {
   latest: string | null
@@ -20,7 +33,7 @@ export abstract class SnapshotIndex {
       : { latest: null, time: 0, list: [], clients: {} }
   }
 
-  protected abstract writeSnapshot: (name: string, data: string) => Promise<void>
+  abstract readonly snapshotDir: string
   abstract removeSnapshot: (name: string) => Promise<void>
 
   private readonly commit = async(change: (next: SnapshotInfo) => boolean | Promise<boolean>) => {
@@ -31,14 +44,7 @@ export abstract class SnapshotIndex {
       const limit = getUserConfig(this.userDataManage.userName).maxSnapshotNum
       const obsolete = new Set(next.list.filter(key => !used.has(key)).slice(limit))
       next.list = next.list.filter(key => !obsolete.has(key))
-      const tmp = `${this.snapshotInfoFilePath}.${randomUUID()}.tmp`
-      try {
-        await fs.promises.writeFile(tmp, JSON.stringify(next), { flag: 'wx', mode: 0o600 })
-        await fs.promises.rename(tmp, this.snapshotInfoFilePath)
-      } catch (error) {
-        await fs.promises.rm(tmp, { force: true })
-        throw error
-      }
+      await replaceFile(this.snapshotInfoFilePath, JSON.stringify(next))
       this.snapshotInfo = next
       for (const key of obsolete) await this.removeSnapshot(key)
     })
@@ -61,10 +67,23 @@ export abstract class SnapshotIndex {
   saveSnapshot = async(key: string, data: string) => {
     // 上一次设备确认可能刚回收了此版本，必须在同一队列内判断能否复用。
     await this.commit(async next => {
-      if (next.latest === key) return false
       const index = next.list.indexOf(key)
-      if (index === -1) await this.writeSnapshot(key, data)
-      else next.list.splice(index, 1)
+      const file = path.join(this.snapshotDir, 'snapshot_' + key)
+      // 索引存在不代表文件可读。只用此次实际生成的同版本内容修复，不能猜测其他共同基线。
+      let reusable = false
+      if (next.latest === key || index !== -1) {
+        try {
+          reusable = (await fs.promises.readFile(file)).equals(Buffer.from(data))
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+        }
+      }
+      if (!reusable) {
+        syncLog.info('saveSnapshot', this.userDataManage.userName, key)
+        await replaceFile(file, data)
+      }
+      if (next.latest === key) return false
+      if (index !== -1) next.list.splice(index, 1)
       if (next.latest) next.list.unshift(next.latest)
       next.latest = key
       next.time = Date.now()

@@ -22,17 +22,6 @@ export class SnapshotDataManage extends SnapshotIndex {
     return listData
   }
 
-  protected writeSnapshot = async(name: string, data: string) => {
-    syncLog.info('saveSnapshot', this.userDataManage.userName, name)
-    const filePath = path.join(this.snapshotDir, `snapshot_${name}`)
-    try {
-      await fs.promises.writeFile(filePath, data)
-    } catch (err) {
-      syncLog.error(err)
-      throw err
-    }
-  }
-
   removeSnapshot = async(name: string) => {
     syncLog.info('removeSnapshot', this.userDataManage.userName, name)
     const filePath = path.join(this.snapshotDir, `snapshot_${name}`)

@@ -8,7 +8,7 @@ let db, manager, selected
 stub('@main/worker/dbService/db', { getDB: () => db })
 stub('@main/modules/winMain', { sendSelectMode(name, type, fn) { fn(selected) }, removeSelectModeListener() {} })
 stub('@main/modules/sync/server/user', { getUserSpace: () => ({ dislikeManage: manager }) })
-stub('@main/modules/sync/log', { info() {} })
+stub('@main/modules/sync/log', { info() {}, warn() {}, error() {} })
 stub('@main/modules/sync/server/user/data', { getUserConfig: () => ({ maxSnapshotNum: 2 }) })
 const { DislikeManage } = require('@main/modules/sync/server/modules/dislike/manage')
 const { mkdtempSync, rmSync, renameSync, readFileSync, mkdirSync } = require('node:fs')
@@ -47,8 +47,13 @@ function peer(remote, base) {
     async updateDeviceSnapshotKey(id, current) { last = current },
   }
   const socket = {
-    feature: { dislike: { guarded: true } }, keyInfo: { clientId: 'a' }, userInfo: { name: 'test' },
-    moduleReadys: {}, onClose: () => () => {}, broadcast() {}, close(code) { this.code = code },
+    feature: { dislike: { guarded: true } },
+    keyInfo: { clientId: 'a' },
+    userInfo: { name: 'test' },
+    moduleReadys: {},
+    onClose: () => () => {},
+    broadcast() {},
+    close(code) { this.code = code },
     remoteQueueDislike: {
       dislike_sync_get_md5: async() => key(remote),
       dislike_sync_get_list_data: async() => remote,
@@ -284,6 +289,21 @@ test('实时并发新增顺序不同时重新对账，再离线删除不会复�
   assert.equal(rules(), 'y')
 })
 
+test('重建同一版本的不喜欢规则后，首次确认和下次重连都保留删除', async t => {
+  const p = peer('x\ny')
+  manager = temporaryManager(t)
+  await service.dislikeInfoOverwrite('x\ny')
+  const version = await manager.createSnapshot()
+  const file = path.join(manager.snapshotDataManage.snapshotDir, 'snapshot_' + version)
+  rmSync(file)
+  await sync(p.socket)
+  assert.equal(await manager.getDeviceCurrentSnapshotKey('a'), version)
+  p.edit('y')
+  await sync(p.socket)
+  assert.equal(rules(), 'y')
+  assert.equal(p.remote(), 'y')
+})
+
 test('索引替换失败时保留已确认版本和原文件，恢复后可以重试', async t => {
   manager = temporaryManager(t)
   const file = manager.snapshotDataManage.snapshotInfoFilePath
@@ -302,14 +322,20 @@ test('索引替换失败时保留已确认版本和原文件，恢复后可以�
 
 test('模块失败不能触发整体完成，主动取消只跳过相应模块', async() => {
   let failure, completed, other
-  stub('@main/modules/sync/server/modules', { featureVersion: {}, modules: {
-    list: { sync: async() => { throw new Error(failure) } },
-    dislike: { sync: async() => { other = true } },
-  } })
+  stub('@main/modules/sync/server/modules', {
+    featureVersion: {},
+    modules: {
+      list: { sync: async() => { throw new Error(failure) } },
+      dislike: { sync: async() => { other = true } },
+    },
+  })
   const startup = require('@main/modules/sync/server/server/sync/sync').sync
   const feature = require('@main/modules/sync/server/server/sync/handler').default
   const socket = {
-    feature: {}, moduleReadys: {}, onClose() {}, close(code) { this.code = code },
+    feature: {},
+    moduleReadys: {},
+    onClose() {},
+    close(code) { this.code = code },
     remote: { getEnabledFeatures: async() => ({ list: {}, dislike: {} }), finished: async() => { completed = true } },
   }
   failure = 'disk full'

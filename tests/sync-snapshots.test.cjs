@@ -49,6 +49,28 @@ for (const [name, Manager, data, change] of [
   ['歌单', ListManage, listData, id => service.listDataOverwrite(listData(id))],
   ['不喜欢', DislikeManage, id => id.toLowerCase(), id => service.dislikeInfoOverwrite(id)],
 ]) {
+  for (const history of [false, true]) {
+    for (const remove of [false, true]) {
+      test(name + (history ? '历史' : '最新') + '快照' + (remove ? '丢失' : '损坏') + '时从相同版本重建再确认', async() => {
+        const manager = new Manager(user)
+        change('A')
+        const key = await manager.createSnapshot()
+        const file = path.join(manager.snapshotDataManage.snapshotDir, 'snapshot_' + key)
+        if (history) {
+          change('B')
+          await manager.createSnapshot()
+          change('A')
+        }
+        if (remove) fs.unlinkSync(file)
+        else fs.writeFileSync(file, 'x')
+        await manager.updateDeviceSnapshotKey('new', await manager.createSnapshot())
+        const reopened = new Manager(user)
+        assert.equal(await reopened.getDeviceCurrentSnapshotKey('new'), key)
+        assert.deepEqual(await reopened.snapshotDataManage.getSnapshot(key), data('A'))
+      })
+    }
+  }
+
   test(name + '设备释放旧快照时本地回到同一版本，重开后最新、设备和历史快照都可读', async t => {
     const manager = new Manager(user)
     const save = id => {
@@ -211,4 +233,28 @@ test('设备没有共同快照时仍可选择首次合并并确认新基线', as
   await sync(socket)
   assert.equal(selections, 1)
   await assertMerged(socket, 'local', 'remote')
+})
+
+test('首次合并重建同版本丢失的歌单，修复写入失败不确认，恢复后可重连', async t => {
+  const socket = listPeer()
+  service.listDataOverwrite(listData('local'))
+  const key = await listManage.createSnapshot()
+  const dir = listManage.snapshotDataManage.snapshotDir
+  const file = path.join(dir, 'snapshot_' + key)
+  fs.unlinkSync(file)
+  const { rename } = fs.promises
+  const replace = t.mock.method(fs.promises, 'rename', async(src, dest) => {
+    if (dest === file) throw new Error('snapshot unavailable')
+    await rename(src, dest)
+  })
+  await assert.rejects(sync(socket), /snapshot unavailable/)
+  assert.equal(socket.finished, 0)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), undefined)
+  assert.deepEqual(fs.readdirSync(dir), [])
+  replace.mock.restore()
+  await sync(socket)
+  await assertMerged(socket, 'local')
+  socket.moduleReadys.list = false
+  await sync(socket)
+  assert.equal(socket.finished, 2)
 })
