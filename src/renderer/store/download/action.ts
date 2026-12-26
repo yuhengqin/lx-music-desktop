@@ -19,6 +19,7 @@ import { getDownloadProgress } from '@common/utils/download/progress'
 import { DOWNLOAD_STATUS } from '@common/constants'
 import { proxy } from '../index'
 import { buildSavePath } from './utils'
+import { clearCompletion, readCompletion, recordCompletion } from './completion'
 
 const waitingUpdateTasks = new Map<string, LX.Download.ListItem>()
 let timer: NodeJS.Timeout | null = null
@@ -41,30 +42,58 @@ const throttleUpdateTask = (tasks: LX.Download.ListItem[]) => {
 }
 
 const runningTasks = new Map<string, symbol>()
+const pausingTasks = new Set<LX.Download.ListItem>()
 
-// const initDownloadList = (list: LX.Download.ListItem[]) => {
-//   downloadList.splice(0, downloadList.length, ...list)
-// }
+const saveCompletion = async(task: LX.Download.ListItem) => {
+  recordCompletion(task)
+  waitingUpdateTasks.delete(task.id)
+  task.isComplate = true
+  task.progress = 100
+  task.status = DOWNLOAD_STATUS.COMPLETED
+  task.statusText = window.i18n.t('download___status_completed')
+  delete task.metadata.tempPath
+  delete task.metadata.fileIdentity
 
-export const getDownloadList = async(): Promise<LX.Download.ListItem[]> => {
-  if (!downloadList.length) {
-    const list = await downloadTasksGet()
-    // 启动恢复与下载页可能同时请求同一列表，只装载一次。
-    if (downloadList.length) return downloadList
-    for (const downloadInfo of list) {
-      markRaw(downloadInfo.metadata)
-      switch (downloadInfo.status) {
-        case DOWNLOAD_STATUS.RUN:
-        case DOWNLOAD_STATUS.WAITING:
-          downloadInfo.status = DOWNLOAD_STATUS.PAUSE
-          downloadInfo.statusText = window.i18n.t('download___status_paused')
-        default:
-          break
-      }
+  // 完成记录单独提交，出错只补写记录，绝不重启文件下载。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await downloadTasksUpdate([toRaw(task)])
+      if (downloadList.includes(task)) clearCompletion(task.id)
+      return
+    } catch (err) {
+      console.error('保存下载完成状态失败', task.id, err)
+      if (!downloadList.includes(task)) return
     }
-    arrPush(downloadList, list)
   }
+  task.statusText = window.i18n.t('download___status_completed_unsaved')
+}
+
+const initDownloadList = async() => {
+  const list = await downloadTasksGet()
+  const recovered: number[] = []
+  for (const [index, downloadInfo] of list.entries()) {
+    markRaw(downloadInfo.metadata)
+    const downloaded = readCompletion(downloadInfo)
+    if (downloaded !== undefined) {
+      downloadInfo.total = downloadInfo.downloaded = downloaded
+      recovered.push(index)
+    } else if (downloadInfo.status === DOWNLOAD_STATUS.RUN || downloadInfo.status === DOWNLOAD_STATUS.WAITING) {
+      downloadInfo.status = DOWNLOAD_STATUS.PAUSE
+      downloadInfo.statusText = window.i18n.t('download___status_paused')
+    }
+  }
+  arrPush(downloadList, list)
+  for (const index of recovered) void saveCompletion(downloadList[index])
   return downloadList
+}
+
+// 恢复播放、首次添加和下载页共享初始化结果，空列表也只装载一次。
+let initialList: Promise<LX.Download.ListItem[]> | undefined
+export const getDownloadList = async() => {
+  return initialList ??= initDownloadList().catch(err => {
+    initialList = undefined
+    throw err
+  })
 }
 
 const addTasks = async(list: LX.Download.ListItem[]) => {
@@ -104,7 +133,7 @@ const setProgress = (downloadInfo: LX.Download.ListItem, progress: Omit<LX.Downl
   throttleUpdateTask([downloadInfo])
 }
 
-const setStatus = (downloadInfo: LX.Download.ListItem, status: LX.Download.DownloadTaskStatus, statusText?: string) => { // 设置状态及状态文本
+const setStatus = (downloadInfo: LX.Download.ListItem, status: Exclude<LX.Download.DownloadTaskStatus, 'completed'>, statusText?: string) => { // 设置状态及状态文本
   if (statusText == null) {
     switch (status) {
       case DOWNLOAD_STATUS.RUN:
@@ -119,9 +148,6 @@ const setStatus = (downloadInfo: LX.Download.ListItem, status: LX.Download.Downl
       case DOWNLOAD_STATUS.ERROR:
         statusText = window.i18n.t('download___status_error')
         break
-      case DOWNLOAD_STATUS.COMPLETED:
-        statusText = window.i18n.t('download___status_completed')
-        break
       default:
         statusText = ''
         break
@@ -130,7 +156,6 @@ const setStatus = (downloadInfo: LX.Download.ListItem, status: LX.Download.Downl
 
   if (downloadInfo.statusText == statusText && downloadInfo.status == status) return
 
-  if (status == DOWNLOAD_STATUS.COMPLETED) downloadInfo.isComplate = true
   downloadInfo.statusText = statusText
   downloadInfo.status = status
   throttleUpdateTask([downloadInfo])
@@ -243,12 +268,8 @@ const handleError = (downloadInfo: LX.Download.ListItem, message?: string) => {
 }
 
 const handleComplete = (downloadInfo: LX.Download.ListItem) => {
-  downloadInfo.progress = 100
-  delete downloadInfo.metadata.tempPath
-  delete downloadInfo.metadata.fileIdentity
   runningTasks.delete(downloadInfo.id)
-  setStatus(downloadInfo, DOWNLOAD_STATUS.COMPLETED)
-  flushInBackground()
+  void saveCompletion(downloadInfo)
   saveMeta(downloadInfo)
   downloadLyric(downloadInfo)
   void checkStartTask()
@@ -335,7 +356,7 @@ const startTask = async(downloadInfo: LX.Download.ListItem) => {
 const getStartTask = (list: LX.Download.ListItem[]): LX.Download.ListItem | null => {
   let downloadCount = 0
   const waitList = list.filter(item => {
-    if (item.status == DOWNLOAD_STATUS.WAITING) return true
+    if (item.status == DOWNLOAD_STATUS.WAITING) return !pausingTasks.has(toRaw(item))
     if (item.status == DOWNLOAD_STATUS.RUN) ++downloadCount
     return false
   })
@@ -367,6 +388,9 @@ const filterTask = (list: LX.Download.ListItem[]) => {
     return true
   })
 }
+
+let pendingAdd = Promise.resolve()
+
 /**
  * 创建下载任务
  * @param list 要下载的歌曲
@@ -374,13 +398,20 @@ const filterTask = (list: LX.Download.ListItem[]) => {
  */
 export const createDownloadTasks = async(list: LX.Music.MusicInfoOnline[], quality: LX.Quality, listId?: string) => {
   if (!list.length) return
-  const tasks = filterTask(await window.lx.worker.download.createDownloadTasks(list, quality,
+  const tasks = await window.lx.worker.download.createDownloadTasks(list, quality,
     appSetting['download.fileName'],
-    toRaw(qualityList.value), listId),
+    toRaw(qualityList.value), listId,
   )
 
-  if (tasks.length) await addTasks(tasks)
-  void checkStartTask()
+  // 上一批写库并更新列表后再去重，失败也不阻塞后续批次。
+  const add = async() => {
+    await getDownloadList()
+    const fresh = filterTask(tasks)
+    if (fresh.length) await addTasks(fresh)
+    void checkStartTask()
+  }
+  pendingAdd = pendingAdd.then(add, add)
+  return pendingAdd
 }
 
 /**
@@ -392,7 +423,7 @@ export const startDownloadTasks = async(list: LX.Download.ListItem[]) => {
     switch (downloadInfo.status) {
       case DOWNLOAD_STATUS.PAUSE:
       case DOWNLOAD_STATUS.ERROR:
-        if (runningTasks.size < appSetting['download.maxDownloadNum']) void startTask(downloadInfo)
+        if (!pausingTasks.has(toRaw(downloadInfo)) && runningTasks.size < appSetting['download.maxDownloadNum']) void startTask(downloadInfo)
         else setStatus(downloadInfo, DOWNLOAD_STATUS.WAITING)
       default:
         break
@@ -411,8 +442,10 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
     switch (downloadInfo.status) {
       case DOWNLOAD_STATUS.RUN: {
         runningTasks.delete(downloadInfo.id)
+        // 暂停期间点继续只排队，等文件关闭后再决定完成还是续传。
+        pausingTasks.add(toRaw(downloadInfo))
         pending.push(window.lx.worker.download.pauseTask(downloadInfo.id).then(result => {
-          if (!result || downloadInfo.status !== DOWNLOAD_STATUS.PAUSE || !downloadList.includes(downloadInfo)) return
+          if (!result || !downloadList.includes(downloadInfo)) return
           // 最后一次写入可能已经提交，按工作线程关闭文件时的实际状态更新。
           if (result.completed) {
             downloadInfo.downloaded = result.downloaded
@@ -427,7 +460,7 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
             speed: '',
             writeQueue: 0,
           })
-        }))
+        }).finally(() => { pausingTasks.delete(toRaw(downloadInfo)) }))
       }
       case DOWNLOAD_STATUS.WAITING:
       case DOWNLOAD_STATUS.ERROR:
@@ -455,6 +488,7 @@ export const removeDownloadTasks = async(ids: string[]) => {
   const pending: Array<Promise<void>> = []
   const newList = downloadList.filter(task => {
     if (!idsSet.has(task.id)) return true
+    clearCompletion(task.id)
     waitingUpdateTasks.delete(task.id)
     const { filePath, tempPath, fileIdentity } = task.metadata
     if (runningTasks.delete(task.id) || (!task.isComplate && tempPath)) {

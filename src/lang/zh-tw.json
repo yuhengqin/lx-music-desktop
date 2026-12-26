@@ -150,6 +150,7 @@
   "desktop_lyric__win_top_on": "置頂歌詞視窗",
   "download": "下載",
   "download___status_completed": "下載完成",
+  "download___status_completed_unsaved": "下載完成，紀錄儲存失敗",
   "download___status_error": "任務出錯",
   "download___status_paused": "暫停下載",
   "download___status_running": "正在下載",

@@ -150,6 +150,7 @@
   "desktop_lyric__win_top_on": "Un-top",
   "download": "Downloads",
   "download___status_completed": "Download is complete",
+  "download___status_completed_unsaved": "Downloaded. Status not saved",
   "download___status_error": "Error",
   "download___status_paused": "Paused",
   "download___status_running": "Downloading",

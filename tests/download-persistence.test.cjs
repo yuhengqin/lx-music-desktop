@@ -7,6 +7,7 @@ const path = require('node:path')
 const os = require('node:os')
 const http = require('node:http')
 const { once } = require('node:events')
+const { setImmediate: tick } = require('node:timers/promises')
 
 let db
 let service
@@ -29,11 +30,23 @@ test.afterEach(() => {
 })
 
 const item = (id, downloaded = 0, total = 0, completed = false) => ({
-  id, status: completed ? 'completed' : 'pause', statusText: '', isComplate: completed,
-  downloaded, total, progress: 0, speed: '', writeQueue: 0,
+  id,
+  status: completed ? 'completed' : 'pause',
+  statusText: '',
+  isComplate: completed,
+  downloaded,
+  total,
+  progress: 0,
+  speed: '',
+  writeQueue: 0,
   metadata: {
     musicInfo: { id: 'wy_' + id, source: 'wy', name: '合成样本', singer: '', meta: { albumName: '' } },
-    quality: 'ape', ext: 'ape', url: null, filePath: '', fileName: id + '.ape', listId: 'origin',
+    quality: 'ape',
+    ext: 'ape',
+    url: null,
+    filePath: '',
+    fileName: id + '.ape',
+    listId: 'origin',
   },
 })
 const ids = list => list.map(task => task.id)
@@ -96,6 +109,125 @@ test('多批置顶、删除后追加与当前列表顺序一致，冲突回滚�
   assert.deepEqual(reopen(), [])
 })
 
+const openStore = (t, dir, skip = true) => {
+  const worker = require('@renderer/worker/download/download')
+  const { downloadList } = require('@renderer/store/download/state')
+  const appSetting = {
+    'download.fileName': '歌名',
+    'list.addMusicLocationType': 'bottom',
+    'download.savePath': dir,
+    'download.isSavePathGroupByListName': true,
+    'download.skipExistFile': skip,
+    'download.maxDownloadNum': 1,
+  }
+  const { arrPush, arrUnshift } = require('@common/utils/common')
+  stub('@renderer/store/setting', { appSetting })
+  stub('@renderer/store/list/listManage', { userLists: [{ id: 'origin', name: '分组' }], loveList: { id: 'love' }, defaultList: { id: 'default', name: '默认' } })
+  stub('@renderer/store/index', { proxy: {}, qualityList: { value: { wy: ['ape'] } } })
+  stub('@renderer/core/music/online', { getMusicUrl: async() => 'test' })
+  stub('@renderer/utils', { arrPush, arrUnshift })
+  stub('@renderer/utils/ipc', {
+    downloadTasksGet: async() => structuredClone(service.getDownloadList()),
+    downloadTasksCreate: async(list, location) => service.downloadInfoSave(structuredClone(list), location),
+    downloadTasksUpdate: async list => service.downloadInfoUpdate(structuredClone(list)),
+    downloadTasksRemove: async ids => service.downloadInfoRemove(ids),
+  })
+  stub('@renderer/worker/utils', { proxyCallback: callback => callback })
+  t.after(() => {
+    downloadList.splice(0)
+    delete require.cache[require.resolve('@renderer/store/download/action')]
+    delete require.cache[require.resolve('@renderer/store/download/utils')]
+  })
+  const storage = new Map()
+  global.window = {
+    localStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key),
+    },
+    i18n: { t: key => key },
+    app_event: { downloadListUpdate() {} },
+    lx: { worker: { download: { ...worker, startTask: async() => {} } } },
+  }
+  const restart = () => {
+    downloadList.splice(0)
+    delete require.cache[require.resolve('@renderer/store/download/action')]
+    return require('@renderer/store/download/action')
+  }
+  return { appSetting, worker, restart, store: restart(), storage }
+}
+
+const music = id => ({
+  id: 'wy_' + id, source: 'wy', name: id, singer: '', meta: { albumName: '', _qualitys: { ape: {} } },
+})
+
+for (const mixed of [false, true]) {
+  test(`冷启动先新增下载再打开列表，保留已有记录与新任务，批内混入已有任务=${mixed}`, async t => {
+    const { store, appSetting } = openStore(t, '/virtual')
+    const a = item('wy_a_ape_ape', 60, 100)
+    a.metadata.musicInfo = music('a')
+    a.status = 'run'
+    service.downloadInfoSave([a], 'bottom')
+    reopen()
+    appSetting['list.addMusicLocationType'] = mixed ? 'top' : 'bottom'
+    await store.createDownloadTasks((mixed ? ['b', 'a', 'b', 'c'] : ['b']).map(music), 'ape')
+    await tick()
+    const tasks = await store.getDownloadList()
+    const expected = mixed ? ['wy_b_ape_ape', 'wy_c_ape_ape', a.id] : [a.id, 'wy_b_ape_ape']
+    assert.deepEqual(ids(tasks), expected)
+    assert.deepEqual(ids(reopen()), expected)
+    const previous = tasks.find(task => task.id === a.id)
+    assert.equal(previous.status, 'pause')
+    assert.equal(previous.progress, 60)
+    assert.equal(tasks.find(task => task.id === 'wy_b_ape_ape').status, 'run')
+  })
+}
+
+test('冷启动并发添加两批相交的任务，两批新任务都保留且不重复', async t => {
+  const { store } = openStore(t, '/virtual')
+  const results = await Promise.allSettled([
+    store.createDownloadTasks(['a', 'b'].map(music), 'ape'),
+    store.createDownloadTasks(['b', 'c'].map(music), 'ape'),
+  ])
+  await tick()
+  assert.deepEqual(results.map(result => result.status), ['fulfilled', 'fulfilled'])
+  const expected = ['wy_a_ape_ape', 'wy_b_ape_ape', 'wy_c_ape_ape']
+  assert.deepEqual(ids(await store.getDownloadList()), expected)
+  assert.deepEqual(ids(reopen()), expected)
+})
+
+test('空库首批任务已入库但添加回执尚未返回，打开下载页不会重复装载', async t => {
+  const { store } = openStore(t, '/virtual')
+  const saved = Promise.withResolvers()
+  const ack = Promise.withResolvers()
+  const ipc = require('@renderer/utils/ipc')
+  const create = ipc.downloadTasksCreate
+  t.mock.method(ipc, 'downloadTasksCreate', async(...args) => {
+    await create(...args)
+    saved.resolve()
+    await ack.promise
+  })
+  const adding = store.createDownloadTasks([music('a')], 'ape')
+  await saved.promise
+  const view = store.getDownloadList()
+  await tick()
+  ack.resolve()
+  await adding
+  await tick()
+  assert.deepEqual(ids(await view), ['wy_a_ape_ape'])
+})
+
+test('冷启动读取失败时不盲写，下一批仍能重新加载并去重', async t => {
+  const { store } = openStore(t, '/virtual')
+  service.downloadInfoSave([item('wy_a_ape_ape')], 'bottom')
+  t.mock.method(require('@renderer/utils/ipc'), 'downloadTasksGet', async() => { throw new Error('读取失败') }, { times: 1 })
+  await assert.rejects(store.createDownloadTasks([music('b')], 'ape'), /读取失败/)
+  assert.deepEqual(ids(reopen()), ['wy_a_ape_ape'])
+  await store.createDownloadTasks(['a', 'b'].map(music), 'ape')
+  await tick()
+  assert.deepEqual(ids(await store.getDownloadList()), ['wy_a_ape_ape', 'wy_b_ape_ape'])
+})
+
 const reloadPausedTask = async(t, skip = true) => {
   const bytes = Buffer.from(Array.from({ length: 5000 }, (_, index) => index % 251))
   const ranges = []
@@ -116,45 +248,21 @@ const reloadPausedTask = async(t, skip = true) => {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-download-resume-'))
-  const worker = require('@renderer/worker/download/download')
-  const { downloadList } = require('@renderer/store/download/state')
-  const appSetting = {
-    'download.savePath': dir, 'download.isSavePathGroupByListName': true,
-    'download.skipExistFile': skip, 'download.maxDownloadNum': 1,
-  }
-  const { arrPush, arrUnshift } = require('@common/utils/common')
-  stub('@renderer/store/setting', { appSetting })
-  stub('@renderer/store/list/listManage', { userLists: [{ id: 'origin', name: '分组' }], loveList: { id: 'love' }, defaultList: { id: 'default', name: '默认' } })
-  stub('@renderer/store/index', { proxy: {} })
-  stub('@renderer/core/music/online', {})
-  stub('@renderer/utils', { arrPush, arrUnshift })
-  stub('@renderer/utils/ipc', {
-    downloadTasksGet: async() => structuredClone(service.getDownloadList()),
-    downloadTasksUpdate: async list => service.downloadInfoUpdate(structuredClone(list)),
-    downloadTasksRemove: async ids => service.downloadInfoRemove(ids),
-  })
-  stub('@renderer/worker/utils', { proxyCallback: callback => callback })
+  const { appSetting, worker, restart, store, storage } = openStore(t, dir, skip)
   const progress = Promise.withResolvers()
   const done = Promise.withResolvers()
-  global.window = {
-    i18n: { t: key => key },
-    app_event: { downloadListUpdate() {} },
-    lx: { worker: { download: {
-      ...worker,
-      startTask: async(info, savePath, skip, callback) => {
-        return worker.startTask(structuredClone(info), savePath, skip, event => {
-          callback(structuredClone(event))
-          if (event.action === 'progress') progress.resolve()
-          if (['complete', 'error'].includes(event.action)) done.resolve(event)
-        })
-      },
-    } } },
+  window.lx.worker.download = {
+    ...worker,
+    startTask: async(info, savePath, skip, callback) => {
+      return worker.startTask(structuredClone(info), savePath, skip, event => {
+        callback(structuredClone(event))
+        if (event.action === 'progress') progress.resolve()
+        if (['complete', 'error'].includes(event.action)) done.resolve(event)
+      })
+    },
   }
-  const { getDownloadList, startDownloadTasks, pauseDownloadTasks, removeDownloadTasks } = require('@renderer/store/download/action')
+  const { getDownloadList, startDownloadTasks, pauseDownloadTasks } = store
   t.after(async() => {
-    downloadList.splice(0)
-    delete require.cache[require.resolve('@renderer/store/download/action')]
-    delete require.cache[require.resolve('@renderer/store/download/utils')]
     server.close()
     server.closeAllConnections()
     await worker.removeTask('a')
@@ -178,10 +286,10 @@ const reloadPausedTask = async(t, skip = true) => {
   assert.equal(metadata.fileIdentity.temp, running.temp)
   assert.equal(typeof metadata.fileIdentity.tempVersion, 'string')
   assert.deepEqual(fs.readFileSync(metadata.tempPath), bytes.subarray(0, 3000))
-  downloadList.splice(0)
   appSetting['download.savePath'] = path.join(dir, '新目录')
-  const [restored] = await getDownloadList()
-  return { restored, metadata, bytes, ranges, target, appSetting, startDownloadTasks, removeDownloadTasks, done: done.promise }
+  const restoredStore = restart()
+  const [restored] = await restoredStore.getDownloadList()
+  return { restored, metadata, bytes, ranges, target, appSetting, ...restoredStore, restart, storage, done: done.promise }
 }
 
 test('暂停后立即重载分组下载任务，改目录后仍续写原临时文件', { timeout: 6000 }, async t => {
@@ -195,6 +303,100 @@ test('暂停后立即重载分组下载任务，改目录后仍续写原临时�
   const [completed] = reopen()
   assert.equal(completed.progress, 100)
   assert.equal(completed.metadata.fileIdentity, undefined)
+})
+
+const rejectCompletion = (t, persistent) => {
+  const errors = []
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')))
+  let attempts = 0
+  db.function('reject_completion', () => ++attempts === 1 || persistent ? 1 : 0)
+  db.exec(`CREATE TEMP TRIGGER reject_completion BEFORE UPDATE ON download_list
+    WHEN NEW.isComplate = 1 AND reject_completion() = 1
+    BEGIN SELECT RAISE(ABORT, '测试完成写入失败'); END`)
+  return errors
+}
+
+test('提交硬链接后立即暂停再继续，仅持久化成品，不重新下载或报同名冲突', { timeout: 6000 }, async t => {
+  const { restored, startDownloadTasks, pauseDownloadTasks, bytes, target, ranges } = await reloadPausedTask(t)
+  const published = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const link = fs.promises.link
+  t.mock.method(fs.promises, 'link', async(from, to) => {
+    await link(from, to)
+    published.resolve()
+    await finish.promise
+  })
+  await startDownloadTasks([restored])
+  await published.promise
+  const paused = pauseDownloadTasks([restored])
+  await startDownloadTasks([restored])
+  finish.resolve()
+  await paused
+  assert.equal(restored.status, 'completed')
+  assert.equal(reopen()[0].isComplate, true)
+  assert.deepEqual(fs.readFileSync(target), bytes)
+  assert.deepEqual(ranges, ['bytes=0-', 'bytes=2990-'])
+})
+
+for (const persistent of [false, true]) {
+  test(`成品已提交但完成状态写库失败，重启不再暂停或重新下载，持续失败=${persistent}`, { timeout: 6000 }, async t => {
+    const { restored, startDownloadTasks, done, restart, target, bytes, ranges, storage } = await reloadPausedTask(t)
+    const errors = rejectCompletion(t, persistent)
+    await startDownloadTasks([restored])
+    assert.equal((await done).action, 'complete')
+    await tick()
+    assert.equal(restored.status, 'completed')
+    assert.ok(errors.some(error => error.includes('测试完成写入失败')))
+    assert.deepEqual(fs.readFileSync(target), bytes)
+    if (persistent) {
+      assert.equal(reopen()[0].isComplate, false)
+      const [offline] = await restart().getDownloadList()
+      assert.equal(offline.status, 'completed')
+      assert.equal(offline.progress, 100)
+      await tick()
+      assert.equal(offline.statusText, 'download___status_completed_unsaved')
+      db.exec('DROP TRIGGER reject_completion')
+    } else {
+      assert.equal(reopen()[0].isComplate, true)
+    }
+    reopen()
+    const store = restart()
+    const [recovered] = await store.getDownloadList()
+    await store.startDownloadTasks([recovered])
+    await tick()
+    assert.equal(recovered.status, 'completed')
+    assert.equal(recovered.statusText, 'download___status_completed')
+    assert.equal(recovered.progress, 100)
+    const [saved] = reopen()
+    assert.equal(saved.isComplate, true)
+    assert.equal(saved.downloaded, bytes.length)
+    assert.equal(saved.metadata.tempPath, undefined)
+    assert.equal(saved.metadata.fileIdentity, undefined)
+    assert.equal(storage.size, 0)
+    assert.deepEqual(ranges, ['bytes=0-', 'bytes=2990-'])
+  })
+}
+
+test('未保存的完成记录不能把同 ID 和同名的新下载误恢复为已完成', { timeout: 6000 }, async t => {
+  const { restored, startDownloadTasks, done, restart, target, bytes, storage } = await reloadPausedTask(t)
+  rejectCompletion(t, true)
+  await startDownloadTasks([restored])
+  assert.equal((await done).action, 'complete')
+  await tick()
+  assert.equal(restored.statusText, 'download___status_completed_unsaved')
+  db.exec('DROP TRIGGER reject_completion')
+  service.downloadInfoRemove(['a'])
+  const next = item('a', 3000, 5000)
+  const { prepareDownloadPaths } = require('@common/utils/download/file')
+  Object.assign(next.metadata, prepareDownloadPaths('a', path.dirname(target), next.metadata.fileName))
+  service.downloadInfoSave([next], 'bottom')
+  reopen()
+  const [reloaded] = await restart().getDownloadList()
+  assert.equal(reloaded.status, 'pause')
+  assert.equal(reloaded.progress, 60)
+  assert.equal(reloaded.metadata.tempPath, next.metadata.tempPath)
+  assert.deepEqual(fs.readFileSync(target), bytes)
+  assert.equal(storage.size, 0)
 })
 
 test('重载后关闭跳过同名仍不能覆盖暂停期间新出现的成品', { timeout: 6000 }, async t => {

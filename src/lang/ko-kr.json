@@ -150,6 +150,7 @@
   "desktop_lyric__win_top_on": "항상 위 해제",
   "download": "다운로드",
   "download___status_completed": "다운로드 완료",
+  "download___status_completed_unsaved": "다운로드 완료, 기록 저장 실패",
   "download___status_error": "오류",
   "download___status_paused": "일시정지됨",
   "download___status_running": "다운로드 중",

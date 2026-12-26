@@ -22,16 +22,25 @@ stub('@renderer/store/download/utils', { buildSavePath: () => savePath })
 global.window = {
   app_event: { downloadListUpdate() {} },
   i18n: { t: key => key },
-  lx: { worker: { download: {
-    startTask: async(task, path, skip, callback) => { started.push({ task, callback }) },
-    pauseTask: async() => {},
-    removeTask: async id => removed.push(id),
-  } } },
+  lx: {
+    worker: {
+      download: {
+        startTask: async(task, path, skip, callback) => { started.push({ task: structuredClone(task), callback }) },
+        pauseTask: async() => {},
+        removeTask: async id => removed.push(id),
+      },
+    },
+  },
 }
 
 const { startDownloadTasks, removeDownloadTasks, pauseDownloadTasks } = require('@renderer/store/download/action')
 const item = (id, status) => ({
-  id, isComplate: status === 'completed', status, downloaded: 0, total: 0, progress: 0,
+  id,
+  isComplate: status === 'completed',
+  status,
+  downloaded: 0,
+  total: 0,
+  progress: 0,
   metadata: { fileName: id + '.mp3', filePath: '', url: 'test', musicInfo: { meta: {} }, quality: 'ape' },
 })
 test.afterEach(async() => {
@@ -79,6 +88,42 @@ test('暂停再继续后，前一次下载的进度和错误不能改写新任�
   started[0].callback({ action: 'error', data: { message: 'late' } })
   assert.equal(a.status, 'run')
   assert.equal(a.progress, 0)
+})
+
+test('成品已提交，暂停结果返回前点继续仍只完成一次，不再启动同名下载', async t => {
+  const stopped = Promise.withResolvers()
+  t.mock.method(window.lx.worker.download, 'pauseTask', () => stopped.promise)
+  downloadList.push(item('a', 'pause'))
+  const [a] = downloadList
+  await startDownloadTasks([a])
+  const pausing = pauseDownloadTasks([a])
+  await startDownloadTasks([a])
+  stopped.resolve({ completed: true, downloaded: 4096, total: 4096 })
+  await pausing
+  assert.equal(a.status, 'completed')
+  assert.equal(a.progress, 100)
+  assert.equal(a.downloaded, 4096)
+  assert.equal(a.metadata.tempPath, undefined)
+  assert.equal(started.length, 1)
+})
+
+test('暂停结果返回前点继续，续传使用关闭文件时的字节数和版本', async t => {
+  const stopped = Promise.withResolvers()
+  t.mock.method(window.lx.worker.download, 'pauseTask', () => stopped.promise)
+  downloadList.push(item('a', 'pause'))
+  const [a] = downloadList
+  await startDownloadTasks([a])
+  const fileIdentity = { target: null, temp: 'a', tempVersion: '2' }
+  started[0].callback({ action: 'start', data: { ...fileIdentity, tempVersion: '1' } })
+  const pausing = pauseDownloadTasks([a])
+  await startDownloadTasks([a])
+  stopped.resolve({ completed: false, downloaded: 2048, total: 4096, fileIdentity })
+  await pausing
+  await tick()
+  assert.equal(started.length, 2)
+  assert.equal(started[1].task.downloaded, 2048)
+  assert.deepEqual(started[1].task.metadata.fileIdentity, fileIdentity)
+  assert.equal(a.status, 'run')
 })
 
 test('写库失败时不启动下载，任务显示失败并释放名额', async t => {
