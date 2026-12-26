@@ -63,6 +63,24 @@ count.toUpperCase()
     assert.match(result.output, /Plain\.vue\(5,\d+\): error TS2339/)
     for (const file of [pug, setup]) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('toUpperCase', 'toFixed'))
   }
+  const invalid = []
+  for (const project of ['renderer', 'renderer-lyric']) {
+    for (const [name, template] of [
+      ['Expression', '<template>{{ count + }}</template>'],
+      ['Indent', '<template lang="pug">\nspan {{ count + }}\n</template>'],
+      ['Closing', '<template><span>{{ count }}</template>'],
+    ]) {
+      const file = path.join(dir, 'src', project, name + '.vue')
+      fs.writeFileSync(file, '<script setup>const count = 7</script>\n' + template)
+      invalid.push(file)
+    }
+  }
+  const syntax = check()
+  assert.notEqual(syntax.status, 0, '模板语法错误必须让 typecheck 失败')
+  for (const file of invalid) {
+    assert.ok(syntax.output.replaceAll('\\', '/').includes(path.relative(dir, file).replaceAll('\\', '/')), syntax.output)
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('count +', 'count + 1').replace('<span>{{ count }}', '<span>{{ count }}</span>'))
+  }
   const result = check()
   assert.equal(result.status, 0, result.output)
 })

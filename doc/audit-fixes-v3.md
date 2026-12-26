@@ -28,10 +28,10 @@
 | LC | 本地导入和列表定位 | — | 进行中 | 独立工作树 |
 | LG | QQ 榜单期次 | KG | 待办 | — |
 | CM | 咪咕评论末页 | — | 进行中 | 独立工作树 |
-| OS | 首次隐藏启动 | — | 待办 | — |
+| OS | 首次隐藏启动 | — | 进行中 | 主仓 |
 | UI | 禁用控件键盘行为 | — | 待办 | — |
 | PK | Windows 便携发布命令 | — | 已接入 | [V3-PK] |
-| TS | Vue 模板语法检查 | PK | 进行中 | 主仓 |
+| TS | Vue 模板语法检查 | PK | 已接入 | [V3-TS] |
 | QA | 全量集成验证 | 全部 | 待办 | — |
 
 ## 复现场景与验收
@@ -187,3 +187,5 @@ build-config/check-vue-js.cjs、tests/build-typecheck.test.cjs 和必要的直�
 - CM 会话 `01a2b08d-b575-7a33-aaf1-8a2195c7bce9`，工作树 `/Users/laoq/.codex/worktrees/ba9b/lx-music-desktop`。
 
 - [V3-PK] B04 先用替身 builder 运行真实聚合脚本，在缺少 win32-ia32 时失败。聚合便携发布改用 x64、arm64，校验架构、SQLite 库和发布参数。build-sqlite 的 5 项通过，未实际发布。
+
+- [V3-TS] B03 两端 HTML、Pug 和未闭合标签原先漏报。使用 Vue 编译器补足 JS 组件原始模板校验。隔离回归、全项目 typecheck 和定向 ESLint 通过，内存注入真实两端组件的 2 个语法及 8 个类型错误均被捕获。

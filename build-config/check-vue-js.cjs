@@ -1,6 +1,7 @@
 const path = require('node:path')
 const ts = require('typescript')
 const vue = require('@vue/language-core')
+const { parse, compileTemplate } = require('vue/compiler-sfc')
 const { proxyCreateProgram } = require('@volar/typescript')
 
 // 主类型检查仍按各项目的严格 TS 配置运行。对普通 JS 组件再启用 checkJs，
@@ -12,6 +13,26 @@ const host = {
   onUnRecoverableConfigFileDiagnostic(diagnostic) {
     throw new Error(ts.formatDiagnostic(diagnostic, host))
   },
+}
+
+// Volar 生成虚拟脚本时会恢复部分不完整表达式，单独检查原始模板。
+function checkTemplate(filename) {
+  const { descriptor: { template }, errors } = parse(ts.sys.readFile(filename), { filename, sourceMap: false })
+  if (template && !template.src && !errors.length) {
+    const result = compileTemplate({
+      filename,
+      id: filename,
+      source: template.content,
+      preprocessLang: template.lang,
+      preprocessOptions: { doctype: 'html' },
+      sourceMap: false,
+    })
+    errors.push(...result.errors)
+  }
+  for (const error of errors) {
+    process.stderr.write(path.relative(process.cwd(), filename) + ': ' + error + '\n')
+    process.exitCode = 1
+  }
 }
 
 function check(project) {
@@ -36,6 +57,7 @@ function check(project) {
     const file = program.getSourceFile(name)
     if (!file) throw new Error('Vue component not loaded: ' + name)
     if (file.scriptKind !== ts.ScriptKind.JS && file.scriptKind !== ts.ScriptKind.JSX) continue
+    checkTemplate(name)
     diagnostics.push(...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file))
   }
   if (diagnostics.length) {
