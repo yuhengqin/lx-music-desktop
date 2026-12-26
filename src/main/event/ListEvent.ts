@@ -63,6 +63,14 @@ export class Event extends EventEmitter {
     return result
   }
 
+  async list_align_position(expected: number, times: Array<{ id: string, index: number, time: number }>) {
+    const changed = await global.lx.worker.dbService.alignListPositionTimes(expected, times)
+    if (!changed.length) return false
+    this.emit('list_update', changed, true)
+    this.list_changed()
+    return true
+  }
+
   async list_backup_reply(sent: LX.Sync.List.BackupList, reply: LX.Sync.List.BackupList) {
     const result = await global.lx.worker.dbService.applyBackupListReply(sent, reply)
     if (!result) return false

@@ -8,7 +8,7 @@ let unregisterLocalListAction: (() => void) | null
 
 export const sendListActions = (client: LX.Sync.Server.Socket, actions: LX.Sync.List.ActionList[], listManage: ListManage, key: string) => {
   void Promise.all(actions.map(async item => sendListSyncAction(client, item))).then(async metadataChanges => {
-    // 导入时采纳了对端现有名称或位置，发送前的快照已过期。
+    // 导入或校时时采纳了对端名称、位置或时间，发送前的快照已过期。
     const current = metadataChanges.some(Boolean) ? await listManage.createSnapshot() : key
     await listManage.confirmDeviceSnapshot(client, current)
   }).catch(err => {

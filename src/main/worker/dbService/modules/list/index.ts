@@ -176,6 +176,18 @@ export const updateUserLists = (lists: LX.List.UserListInfo[]) => {
   userLists &&= queryAllUserList()
 }
 
+// 与其他歌单编辑在同一数据库线程内串行执行。回执过期时不改变顺序或时间。
+export const alignListPositionTimes = (expected: number, times: Array<{ id: string, index: number, time: number }>) => {
+  const current = getAllUserList()
+  const changed: LX.List.UserListInfo[] = []
+  for (const { id, index, time } of times) {
+    const list = current[index]
+    if (list?.id === id && list.locationUpdateTime === expected) changed.push({ ...list, locationUpdateTime: time })
+  }
+  if (changed.length) updateUserLists(changed)
+  return changed
+}
+
 /**
  * 批量更新列表位置
  * @param position 列表位置

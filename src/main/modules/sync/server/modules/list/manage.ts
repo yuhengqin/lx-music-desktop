@@ -1,7 +1,7 @@
 import { type UserDataManage } from '../../user'
 import { SnapshotDataManage } from './snapshotDataManage'
 import { toMD5 } from '../../utils'
-import { getLocalListData, withoutSourceSyncState } from '@main/modules/sync/listEvent'
+import { getLegacyTimes, getLocalListData, withoutSourceSyncState } from '@main/modules/sync/listEvent'
 
 const getLegacySourceMembershipKey = (data: LX.Sync.List.ListData) => {
   const legacy = withoutSourceSyncState(data)
@@ -48,7 +48,17 @@ export class ListManage {
     const expected = includeState ? key : legacy && toMD5(JSON.stringify(withoutSourceSyncState(legacy)))
     if (!expected) return false
     const actual = includeState ? await socket.remoteQueueList.list_sync_get_md5(true) : await socket.remoteQueueList.list_sync_get_md5()
-    const exact = actual === expected
+    let exact = actual === expected
+    const times = !exact && allowLegacyMembership && getLegacyTimes(socket)
+    if (times) {
+      const data = legacy ? withoutSourceSyncState(legacy) : await this.snapshotDataManage.getSnapshot(key)
+      if (!data) return false
+      const userList = data.userList.map(list => {
+        const pair = times.get(list.id)
+        return pair && list.locationUpdateTime === pair.local ? { ...list, locationUpdateTime: pair.remote } : list
+      })
+      exact = actual === toMD5(JSON.stringify({ ...data, userList }))
+    }
     let sameMembership = false
     if (!exact && legacy && allowLegacyMembership) {
       const remote = await socket.remoteQueueList.list_sync_get_list_data()

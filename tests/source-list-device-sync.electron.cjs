@@ -89,6 +89,27 @@ async function runInstance() {
   global.lx.appSetting['list.addMusicLocationType'] = 'bottom'
   const database = global.lx.worker.dbService
   const events = global.lx.event_list
+  // 将旧客户端在移动后的改名延迟到下一次同步读取之后再通知对端。
+  // v0.0.10 逐表读取，v0.0.11 一次读取完整快照。
+  let positionReads = 0
+  const renameAfterPositionRead = name => {
+    positionReads = 0
+    const read = revision === 'release' ? 'getAllUserList' : 'getListDataForSync'
+    global.lx.worker.dbService = new Proxy(database, {
+      get(target, key) {
+        if (key !== read) return target[key]
+        return async(...args) => {
+          const result = await target[key](...args)
+          if (++positionReads === 1) {
+            const list = (read === 'getAllUserList' ? result : result.userList).find(item => item.id === 'local')
+            const { id, source, sourceListId, locationUpdateTime } = list
+            await events.list_update([{ id, name, source, sourceListId, locationUpdateTime }], true)
+          } else global.lx.worker.dbService = database
+          return result
+        }
+      },
+    })
+  }
   let beforeRuleWrite
   const dislike = global.lx.event_dislike
   const replaceRules = dislike.dislike_data_overwrite.bind(dislike)
@@ -131,6 +152,8 @@ async function runInstance() {
       }
       return result
     },
+    async renameAfterPositionRead(name) { renameAfterPositionRead(name) },
+    async positionReads() { return positionReads },
     async addRule(name) { await dislike.dislike_music_add([{ name, singer: '' }]) },
     async clearRules() { await dislike.dislike_music_clear() },
     async editBeforeRuleWrite(name) { beforeRuleWrite = name },
@@ -376,6 +399,19 @@ async function checkPositionSync(label, link, server, client, originalIds, full)
   }
   await checkPosition(0, client)
   await checkPosition(1, server)
+  if (server.revision === 'new' && client.revision !== 'new') {
+    const name = '旧客户端回读后改名-' + label
+    await client.call('renameAfterPositionRead', name)
+    await server.call('moveList', 0)
+    await waitFor(label + ' 对端在改名后再次读取', async() => (await client.call('positionReads')) >= 2)
+    const list = (await client.call('state')).lists[0]
+    assert.equal(list.id, 'local')
+    assert.equal(list.name, name, '旧客户端刚改的名字不能被移动校时覆盖')
+    await client.call('renameLocalList', list.name)
+    await waitFor(label + ' 改名送达', async() => (await server.call('state')).lists[0].name === name)
+    await converged(label + ' 移动后不覆盖旧客户端改名', server, client, originalIds, full)
+    await checkPosition(1, server)
+  }
   // 只暂停服务端到客户端的方向，让旧端先提交移动，再在回执到达前改名。
   const concurrentName = '回执前改名-' + label
   if (server.revision !== 'new') {

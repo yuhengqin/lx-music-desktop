@@ -183,13 +183,17 @@ const getPositionState = (socket: LX.Sync.Client.Socket) => {
 const sameList = (local: LX.List.UserListInfo, peer?: LX.List.UserListInfo) => peer?.id === local.id &&
   peer.name === local.name && peer.source == local.source && peer.sourceListId == local.sourceListId
 
-/** 只有能读取旧客户端当前元数据的服务端才可以发送时间校准。 */
-export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.ListActionUpdatePosition, knownPeer?: LX.List.UserListInfo[]): Promise<void> => {
+// 旧客户端会自行给移动计时。多台设备在线时一份本机时间无法匹配各端的独立时钟。
+// 只记本次连接、该次移动确实读到的时间对，后续仍核对完整顺序、名称、来源和歌曲。
+type LegacyTimes = Map<string, { local: number, remote: number }>
+const legacyTimes = new WeakMap<LX.Sync.Server.Socket, LegacyTimes>()
+export const getLegacyTimes = (socket: LX.Sync.Server.Socket) => legacyTimes.get(socket)
+
+export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.ListActionUpdatePosition, knownPeer?: LX.List.UserListInfo[]) => {
   const { ids, locationUpdateTime } = move
   if (locationUpdateTime === undefined || !socket.moduleReadys.list) return
   if (!('feature' in socket)) {
-    // v0.0.10 会把未送达的改名直接记入共同快照，主动合并也可能用旧名称反向覆盖。
-    // 仅对支持条件合并的旧服务端重新同步，其他旧端保留各自时间直到正常重连。
+    // 只有支持条件合并的旧服务端才能主动校时，其他旧端在正常重连时对齐。
     if (!socket.isReady || !socket.sourceListSync) return
     const state = getPositionState(socket)
     state.requested = true
@@ -198,24 +202,37 @@ export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.
   }
   const peer = knownPeer ?? (await socket.remoteQueueList.list_sync_get_list_data()).userList
   const local = await global.lx.worker.dbService.getAllUserList()
-  const moved = new Set(ids)
-  // 首次读取在应用移动之前，途中可能向旧客户端发送了改名。回读一次再决定是否校准。
-  if (knownPeer && local.some((list, index) => moved.has(list.id) && !sameList(list, peer[index]))) {
-    return updateLegacyListPosition(socket, move)
-  }
-  // 移动后新端回读全部列表，旧端仅在收到元数据更新后回读。未移动的本地歌单也可能从缺省变为 NULL。
-  const refresh = peer.some((item, index) => {
+  // 旧端更新后会从 SQLite 重新读取可空字段。空更新能刷新缺省值，不会覆盖并发改名或来源。
+  if (peer.some((item, index) => {
     const current = local[index]
     return current?.id === item.id && current.source == null && item.source == null &&
       (current.source !== item.source || current.sourceListId !== item.sourceListId)
-  })
-  const updates = local.filter((list, index) => {
-    if (!moved.has(list.id) || list.locationUpdateTime !== locationUpdateTime) return false
+  })) await socket.remoteQueueList.onListSyncAction({ action: 'list_update', data: [] })
+  if (knownPeer) return
+  const moved = new Set(ids)
+  const times: Array<{ id: string, index: number, time: number }> = []
+  for (const [index, list] of local.entries()) {
+    if (!moved.has(list.id) || list.locationUpdateTime !== locationUpdateTime) continue
     const current = peer[index]
-    if (!sameList(list, current)) return false
-    return refresh || current.locationUpdateTime !== locationUpdateTime || current.source !== list.source || current.sourceListId !== list.sourceListId
+    if (!sameList(list, current)) continue
+    const time = current.locationUpdateTime
+    if (time != null && Number.isSafeInteger(time) && time >= 0 && time !== locationUpdateTime) {
+      times.push({ id: list.id, index, time })
+    }
+  }
+  if (!times.length || !socket.moduleReadys.list) return
+  let multiple = false
+  socket.broadcast(client => {
+    if (client !== socket && client.moduleReadys?.list && client.userInfo.name === socket.userInfo.name) multiple = true
   })
-  if (updates.length) await socket.remoteQueueList.onListSyncAction({ action: 'list_update', data: wireUpdates(updates) })
+  if (multiple) {
+    let offsets = legacyTimes.get(socket)
+    if (!offsets) legacyTimes.set(socket, offsets = new Map())
+    for (const { id, time } of times) offsets.set(id, { local: locationUpdateTime, remote: time })
+    return
+  }
+  // 单个旧端只在本机有条件地采用其时间，旧协议没有原子校准元数据的能力。
+  return global.lx.event_list.list_align_position(locationUpdateTime, times)
 }
 
 // 旧客户端能回读歌单，旧服务端只提供写接口。单条创建只有目标 ID 冲突时才可继续覆盖歌曲。
@@ -273,7 +290,7 @@ export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List
     }
     if (previous) await previous
     const reply = await socket.remoteQueueList.onListSyncAction(message)
-    if (action.action === 'list_update_position' && reply == null) await updateLegacyListPosition(socket, action.data)
+    if (action.action === 'list_update_position' && reply == null) return await updateLegacyListPosition(socket, action.data)
     if (backupList?.created && reply && typeof reply === 'object' && !reply.created && !reply.info.source) {
       return await global.lx.event_list.list_backup_reply(backupList, reply)
     }

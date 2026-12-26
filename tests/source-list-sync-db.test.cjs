@@ -540,7 +540,7 @@ test('旧版无时间戳的移动仍可处理，拒绝无效时间戳且不污�
   assert.deepEqual(lists.getAllUserList(), after)
 })
 
-test('新版只发移动操作，旧客户端核对元数据后校准时间，迟到的回执或改名不触发覆盖', async t => {
+test('新版只发移动操作，与单个旧端采用相同的移动时间，迟到回执不覆盖本地移动', async t => {
   setupListEvent()
   t.after(() => { delete global.lx })
   const { sendListSyncAction } = require('@main/modules/sync/listEvent')
@@ -550,7 +550,10 @@ test('新版只发移动操作，旧客户端核对元数据后校准时间，�
   let time = 1000
   let peerName = legacyInfo.name
   const socket = {
-    feature: { list: {} }, moduleReadys: { list: true }, remoteQueueList: {
+    feature: { list: {} },
+    moduleReadys: { list: true },
+    broadcast() {},
+    remoteQueueList: {
       async onListSyncAction(action) { sent.push(action); return time },
       async list_sync_get_list_data() { return { userList: [{ ...legacyInfo, name: peerName, locationUpdateTime: 1200, list: [] }] } },
     },
@@ -559,7 +562,8 @@ test('新版只发移动操作，旧客户端核对元数据后校准时间，�
   assert.deepEqual(sent.splice(0), [action])
   time = undefined
   await sendListSyncAction(socket, action)
-  assert.deepEqual(sent.splice(0), [action, { action: 'list_update', data: [{ ...legacyInfo, locationUpdateTime: 1000 }] }])
+  assert.deepEqual(sent.splice(0), [action])
+  assert.equal(lists.getAllUserList()[0].locationUpdateTime, 1200)
   peerName = '对端修改'
   await sendListSyncAction(socket, action)
   assert.deepEqual(sent.splice(0), [action])
@@ -567,6 +571,7 @@ test('新版只发移动操作，旧客户端核对元数据后校准时间，�
   lists.updateUserListsPosition(0, action.data.ids, 2000)
   await sendListSyncAction(socket, action)
   assert.deepEqual(sent, [action])
+  assert.equal(lists.getAllUserList()[0].locationUpdateTime, 2000)
 })
 
 test('新客户端移动等待旧服务端回执时，对端改名和取消收藏不能被本地旧信息覆盖', async t => {
@@ -626,7 +631,7 @@ test('旧服务端先改名再处理移动，迟到的空时间不抹掉本次�
   assert.deepEqual(lists.getAllUserList()[0], { ...original, name: '新名', locationUpdateTime: 1200 })
 })
 
-test('旧客户端移动时收到服务端改名，重新核对后仅为同名同来源的歌单校准时间', async t => {
+test('旧客户端先移动时已采纳其时间，服务端不回写可能过期的元数据', async t => {
   setupListEvent()
   t.after(() => { delete global.lx })
   const { updateLegacyListPosition } = require('@main/modules/sync/listEvent')
@@ -647,7 +652,8 @@ test('旧客户端移动时收到服务端改名，重新核对后仅为同名�
     },
   }
   await updateLegacyListPosition(socket, moved, peer)
-  assert.deepEqual(sent.splice(0), [{ action: 'list_update', data: [{ ...renamed, locationUpdateTime: 1200 }] }])
+  assert.deepEqual(sent, [])
+  assert.deepEqual(lists.getAllUserList()[0], { ...renamed, locationUpdateTime: 1200 })
   current = { ...renamed, name: '旧客户端再次改名' }
   await updateLegacyListPosition(socket, moved, peer)
   assert.deepEqual(sent, [])
@@ -821,3 +827,109 @@ test('旧端省略来源字段的改名能落库，发往旧端时两个 SQL 参
   await sendListSyncAction({ remoteQueueList: { async onListSyncAction(action) { sent.push(JSON.parse(JSON.stringify(action))) } } }, message)
   assert.deepEqual(sent[0].data, [{ ...message.data[0], source: null, sourceListId: null }])
 })
+
+test('旧客户端在回读后改名并解除收藏，移动时不再写回该客户端的整份旧信息', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const { sendListSyncAction } = require('@main/modules/sync/listEvent')
+  const move = { action: 'list_update_position', data: { ids: [legacyInfo.id], position: 0, locationUpdateTime: 1000 } }
+  lists.updateUserListsPosition(0, move.data.ids, 1000)
+  let remote = { ...legacyInfo, locationUpdateTime: 1300 }
+  const changed = { ...remote, name: '刚改名', source: null, sourceListId: null }
+  const sent = []
+  const socket = {
+    feature: { list: {} },
+    moduleReadys: { list: true },
+    broadcast() {},
+    remoteQueueList: {
+      async onListSyncAction(action) {
+        sent.push(action)
+        if (action.action === 'list_update' && action.data.length) remote = structuredClone(action.data[0])
+      },
+      async list_sync_get_list_data() {
+        const result = structuredClone(remote)
+        remote = changed
+        return { userList: [result] }
+      },
+    },
+  }
+  await sendListSyncAction(socket, move)
+  assert.deepEqual(remote, changed)
+  assert.deepEqual(sent, [move])
+  assert.equal(lists.getAllUserList()[0].locationUpdateTime, 1300)
+})
+
+test('采用旧端移动时间时保留本地并发改名，不覆盖更新的移动，也不广播整行', async t => {
+  setupListEvent()
+  const { registerListActionEvent, sendListSyncAction } = require('@main/modules/sync/listEvent')
+  const move = { action: 'list_update_position', data: { ids: [legacyInfo.id], position: 0, locationUpdateTime: 1000 } }
+  const delivered = []
+  const notifications = []
+  const remove = registerListActionEvent(action => delivered.push(action))
+  t.after(() => { remove(); delete global.lx })
+  global.lx.event_list.on('list_update', items => notifications.push(...items))
+  const socket = {
+    feature: { list: {} },
+    moduleReadys: { list: true },
+    broadcast() {},
+    remoteQueueList: {
+      async onListSyncAction(action) { assert.deepEqual(action, move) },
+      async list_sync_get_list_data() { return { userList: [{ ...legacyInfo, locationUpdateTime: 1300 }] } },
+    },
+  }
+  lists.getAllUserList()
+  for (const newerMove of [false, true]) {
+    lists.updateUserLists([{ ...legacyInfo, locationUpdateTime: 1000 }])
+    const actual = { ...legacyInfo, name: '本地新名', source: null, sourceListId: null, locationUpdateTime: newerMove ? 2000 : 1000 }
+    t.mock.method(global.lx.worker.dbService, 'getAllUserList', async() => {
+      const previous = lists.getAllUserList()
+      lists.updateUserLists([actual])
+      return previous
+    }, { times: 1 })
+    await sendListSyncAction(socket, move)
+    const expected = { ...actual, locationUpdateTime: newerMove ? 2000 : 1300 }
+    assert.deepEqual(lists.getAllUserList()[0], expected)
+    if (!newerMove) assert.deepEqual(notifications, [expected])
+    assert.equal(notifications.length, 1)
+    assert.deepEqual(delivered, [])
+  }
+})
+
+for (const sourceListSync of [false, true]) {
+  test('多端在线只认可自己观察到的旧客户端移动时间，其他改动仍不能提前确认 ' + sourceListSync, async t => {
+    setupListEvent()
+    t.after(() => { delete global.lx })
+    const { sendListSyncAction } = require('@main/modules/sync/listEvent')
+    const manager = new ListManage({})
+    const move = { action: 'list_update_position', data: { ids: [legacyInfo.id], position: 0, locationUpdateTime: 1000 } }
+    lists.updateUserListsPosition(0, move.data.ids, 1000)
+    const key = await manager.createSnapshot()
+    const remote = structuredClone(lists.getListDataForSync(sourceListSync))
+    remote.userList[0].locationUpdateTime = 1300
+    const socket = {
+      keyInfo: { clientId: 'legacy' },
+      userInfo: { name: 'default' },
+      feature: { list: { sourceListSync } },
+      moduleReadys: { list: true },
+      broadcast(cb) { cb({ moduleReadys: { list: true }, userInfo: this.userInfo, keyInfo: { clientId: 'other' } }) },
+      remoteQueueList: {
+        async onListSyncAction(action) { assert.deepEqual(action, move) },
+        async list_sync_get_list_data() { return structuredClone(remote) },
+        async list_sync_get_md5() { return digest(remote) },
+      },
+    }
+    await sendListSyncAction(socket, move)
+    assert.equal(lists.getAllUserList()[0].locationUpdateTime, 1000)
+    assert.equal(await manager.confirmDeviceSnapshot(socket, key), true)
+    assert.equal(await manager.getDeviceCurrentSnapshotKey('legacy'), key)
+    for (const change of [{ name: '另一名称' }, { locationUpdateTime: 1301 }, { source: null, sourceListId: null }]) {
+      const peer = remote.userList[0]
+      remote.userList[0] = { ...peer, ...change }
+      assert.equal(await manager.confirmDeviceSnapshot(socket, key), false)
+      remote.userList[0] = peer
+    }
+    lists.musicsAdd(legacyInfo.id, tracks('new'), 'bottom')
+    assert.equal(await manager.confirmDeviceSnapshot(socket, await manager.createSnapshot()), false)
+    assert.equal(await manager.getDeviceCurrentSnapshotKey('legacy'), key)
+  })
+}
