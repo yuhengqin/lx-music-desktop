@@ -26,7 +26,7 @@ import { addDislikeInfo } from '@renderer/core/dislikeList'
 import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { allowed, cancelPreparation, exitHeart, replenish } from './heartMode'
 import { peekNext, consumeNext, failed, previous, type Selection, type Session, type Track } from './heartQueue'
-import { cancelPendingListPlayback, listPlaybackRevision, pendingPlayback, retainListPlaybackOnRetry } from './listPlayback'
+import { cancelPendingListPlayback, listPlaybackRevision, pendingPlayback, pendingTempPages, retainListPlaybackOnRetry } from './listPlayback'
 
 const URL_TIMEOUT = 100000
 let gettingUrlId = ''
@@ -363,11 +363,22 @@ const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false)
   const original = exiting.value
   // 同一事件中可能紧接着点播、编辑队列或切换模式。提交前读取最新顺序。
   await Promise.resolve()
-  if (automatic) {
-    while (pendingPlayback?.isCurrent()) await pendingPlayback.done
+  let result
+  while (true) {
+    if (superseded() || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
+    const pending = pendingList()
+    if (pending) {
+      await pending.done
+      continue
+    }
+    result = ordinaryCandidate(next, automatic)
+    // 首页耗尽后再等补页，避免插播结束时提前停播或回绕。等待期间仍可暂停、换歌或重新点播。
+    const mode = appSetting['player.togglePlayMethod']
+    const autoAdvance = automatic && next && mode !== 'none' && mode !== 'singleLoop'
+    const atPageEnd = playInfo.playerListId === LIST_IDS.TEMP && !result.plan.pending.length
+    if (!autoAdvance || !atPageEnd || !pendingTempPages) break
+    await pendingTempPages.promise
   }
-  if (superseded() || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
-  const result = ordinaryCandidate(next, automatic)
   if (result.item?.isTempPlay) return toggleTrack(next, automatic, usePreload)
   exiting.value = null
   if (!result.item) {

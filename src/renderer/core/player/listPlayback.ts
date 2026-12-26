@@ -5,22 +5,22 @@ import { playList } from './action'
 
 interface PendingPlayback {
   isCurrent: () => boolean
-  cancel: () => void
+  finish: () => void
   done: Promise<void>
 }
 
-// 外部入口自行等待搜索、滚动或本地列表，自动切歌应直接让行。
-// 临时歌单有明确的完成信号，自动切歌可以等待并在失败时继续。
+// 滚动定位等入口没有完成信号，仍由版本号撤销已发起的自动切歌。
 export let listPlaybackRevision = 0
-let latestTempList = 0
 let intent: { attempt: number } | undefined
-// 自动切歌从加载首页开始等待，列表监听只在实际覆盖缓存时忽略变更通知。
+// 自动切歌等待主动搜索或歌单首页，列表监听只在实际覆盖缓存时忽略变更通知。
 export let pendingPlayback: PendingPlayback | null = null
 export let pendingTempList: PendingPlayback | null = null
+export let pendingTempPages: PromiseWithResolvers<undefined> | undefined
+
 // 暂停只撤销尚未起播的点播，已起播的歌单仍需补齐后续页。
 export const cancelPendingListPlayback = () => {
   intent = undefined
-  pendingPlayback?.cancel()
+  pendingPlayback?.finish()
 }
 
 // 同曲自动重试只替换媒体资源。已经被切歌、停止或暂停撤销的点播不能重新生效。
@@ -45,6 +45,20 @@ export const beginListPlayback = () => {
   return replacePlayback()
 }
 
+export const beginPendingPlayback = (): PendingPlayback => {
+  const isCurrent = replacePlayback()
+  const done = Promise.withResolvers<undefined>()
+  const pending = pendingPlayback = {
+    isCurrent,
+    finish: () => {
+      if (pendingPlayback === pending) pendingPlayback = null
+      done.resolve(undefined)
+    },
+    done: done.promise,
+  }
+  return pending
+}
+
 interface TempPlayback {
   id: string
   list: LX.Music.MusicInfo[] | Promise<LX.Music.MusicInfo[]>
@@ -55,20 +69,9 @@ interface TempPlayback {
 }
 
 export const playTempList = async({ id, list, index, downloads, canPlay, loadAll }: TempPlayback) => {
-  // 插播只替换当前曲目，只有新的临时歌单才会取代原队列的分页请求。
-  const request = ++latestTempList
-  const isCurrent = replacePlayback()
-  const valid = () => isCurrent() && (canPlay?.() ?? true)
-  const done = Promise.withResolvers<undefined>()
-  const cancelled = Promise.withResolvers<undefined>()
-  const pending = pendingPlayback = {
-    isCurrent,
-    cancel: () => {
-      cancelled.resolve(undefined)
-      done.resolve(undefined)
-    },
-    done: done.promise,
-  }
+  const pending = beginPendingPlayback()
+  const valid = () => pending.isCurrent() && (canPlay?.() ?? true)
+  let pages: PromiseWithResolvers<undefined> | undefined
   try {
     let songs = Array.isArray(list) ? list : await list
     if (!valid()) return
@@ -80,22 +83,36 @@ export const playTempList = async({ id, list, index, downloads, canPlay, loadAll
       loadAll = undefined
     }
     if (!songs[index]) return
+    if (loadAll) pages = Promise.withResolvers<undefined>()
     pendingTempList = pending
     const started = await setTempList(id, [...songs], downloads, {
       index,
       isCurrent: valid,
-      cancelled: cancelled.promise,
-      start: () => { playList(LIST_IDS.TEMP, index) },
+      // 写入返回前只有取消点播会结束等待。
+      cancelled: pending.done,
+      start: () => {
+        // 仅在新队列实际接手时释放旧队列的等待，插播、空列表和写入失败都保留原补页。
+        playList(LIST_IDS.TEMP, index)
+        pendingTempPages?.resolve(undefined)
+        pendingTempPages = pages
+      },
     })
     if (!started) return
   } finally {
     if (pendingTempList === pending) pendingTempList = null
-    if (pendingPlayback === pending) pendingPlayback = null
-    done.resolve(undefined)
+    pending.finish()
   }
 
-  // 翻页补全只更新本次队列，不重新起播。
-  if (!loadAll || request !== latestTempList) return
-  const full = await loadAll()
-  if (request === latestTempList && full.length) await setTempList(id, [...full], downloads)
+  const ownsQueue = () => pendingTempPages === pages
+  if (!loadAll || !pages || !ownsQueue()) return
+  try {
+    const full = await loadAll()
+    if (!full.length) return
+    // 新首页可能已经排队写入，等交接结果确定后再决定是否提交旧补页。
+    while (ownsQueue() && pendingTempList?.isCurrent()) await pendingTempList.done
+    if (ownsQueue()) await setTempList(id, [...full], downloads)
+  } finally {
+    if (ownsQueue()) pendingTempPages = undefined
+    pages.resolve(undefined)
+  }
 }

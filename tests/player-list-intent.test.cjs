@@ -69,6 +69,7 @@ const ipc = {
   getHeartQueue: async() => null,
   onDeeplink(fn) { onLink = fn },
   clearEnvParamsDeeplink() {},
+  focusWindow() {},
   onUserApiStatus(fn) { apiStatus = fn },
   onShowUserApiUpdateAlert() {},
   getUserApiList: async() => [],
@@ -96,7 +97,7 @@ const state = require('@renderer/store/player/state')
 const { playMusicInfo, attempts, playedList } = state
 const { playProgress, flushPlayProgress } = require('@renderer/store/player/playProgress')
 const { setPlayMusicInfo } = require('@renderer/store/player/action')
-const { playList, play, playNext, getNextPlayMusicInfo, pause } = require('@renderer/core/player')
+const { playList, play, playNext, getNextPlayMusicInfo, pause, stop } = require('@renderer/core/player')
 const { playTempList } = require('@renderer/core/player/listPlayback')
 const initData = require('@renderer/core/useApp/useDataInit').default()
 const useDeeplink = require('@renderer/core/useApp/useDeeplink').default
@@ -322,6 +323,138 @@ test('歌单首页 A 后通过 searchPlay 插播 B，分页补齐后回到 C', a
   assert.deepEqual(loaded, ['A', 'B', 'C'])
   assert.deepEqual(persistedIds(), ['A', 'C', 'D'])
 })
+
+for (const result of ['命中', '空', '失败']) {
+  test('先 searchPlay 再结束原曲，搜索' + result + '后才决定下一首', async t => {
+    playList('list', 0)
+    await flush()
+    const search = Promise.withResolvers()
+    t.mock.method(source, 'getOtherSource', () => search.promise)
+    const dialog = t.mock.method(require('@renderer/plugins/Dialog'), 'dialog', () => {})
+    const focus = t.mock.method(ipc, 'focusWindow')
+    const opening = useDeeplink()({ deeplink: 'lxmusic://music/searchPlay/X' })
+    const ended = playNext(true, { naturalEnd: true })
+    await flush()
+    const beforeSearch = loaded.slice()
+    if (result === '失败') search.reject(new Error('search failed'))
+    else search.resolve(result === '命中' ? songs('X') : [])
+    await Promise.all([opening, ended])
+    await flush()
+    assert.deepEqual(beforeSearch, ['A'])
+    assert.deepEqual(loaded, ['A', result === '命中' ? 'X' : 'B'])
+    assert.equal(dialog.mock.callCount(), Number(result === '失败'))
+    assert.equal(focus.mock.callCount(), dialog.mock.callCount())
+    if (result === '失败') assert.equal(dialog.mock.calls[0].arguments[0].message, 'deep_link__handle_error_tip')
+  })
+}
+
+test('曲尾等待期间连续 searchPlay，旧搜索命中不抢播也不提前结束新搜索的等待', async t => {
+  playList('list', 0)
+  await flush()
+  const old = Promise.withResolvers()
+  const latest = Promise.withResolvers()
+  t.mock.method(source, 'getOtherSource', ({ name }) => (name === 'X' ? old : latest).promise)
+  const first = useDeeplink()({ deeplink: 'lxmusic://music/searchPlay/X' })
+  const ended = playNext(true, { naturalEnd: true })
+  const second = onLink({ params: 'lxmusic://music/searchPlay/Y' })
+  old.resolve(songs('X'))
+  await first
+  await flush()
+  assert.deepEqual(loaded, ['A'])
+  latest.resolve([])
+  await Promise.all([second, ended])
+  await flush()
+  assert.deepEqual(loaded, ['A', 'B'])
+})
+
+for (const result of ['空', '加载失败', '写入失败', '暂停取消', '成功']) {
+  test('新临时歌单' + result + '，只有起播才取代原队列的补页', async() => {
+    const full = Promise.withResolvers()
+    const first = playTempList({ id: 'pages', list: songs('A'), index: 0, loadAll: () => full.promise })
+    await flush()
+    if (result === '空' || result === '加载失败') {
+      const list = result === '空' ? [] : Promise.reject(new Error('page failed'))
+      const second = playTempList({ id: 'new', list, index: 0 })
+      if (result === '空') await second
+      else await assert.rejects(second, /page failed/)
+      full.resolve(songs('A', 'C', 'D'))
+    } else {
+      const gate = reply = Promise.withResolvers()
+      const second = playTempList({ id: 'new', list: songs('X', 'Y'), index: 0 })
+      await flush()
+      reply = null
+      assert.deepEqual(persistedIds(), ['X', 'Y'])
+      full.resolve(songs('A', 'C', 'D'))
+      await flush()
+      if (result === '写入失败') {
+        gate.reject(new Error('write failed'))
+        await assert.rejects(second, /write failed/)
+      } else {
+        if (result === '暂停取消') pause()
+        gate.resolve()
+        await second
+      }
+    }
+    await first
+    await flush()
+    const replaced = result === '成功'
+    assert.deepEqual(persistedIds(), replaced ? ['X', 'Y'] : ['A', 'C', 'D'])
+    assert.equal(tempListMeta.id, replaced ? 'new' : 'pages')
+    assert.equal((await getNextPlayMusicInfo())?.musicInfo.id, replaced ? 'Y' : 'C')
+    assert.deepEqual(loaded, replaced ? ['A', 'X'] : ['A'])
+  })
+}
+
+test('首页仍有下一首时直接切歌，到达页尾后补页失败才按列表循环回绕', async() => {
+  appSetting['player.togglePlayMethod'] = 'listLoop'
+  const full = Promise.withResolvers()
+  const opening = playTempList({ id: 'pages', list: songs('A', 'C'), index: 0, loadAll: () => full.promise })
+  await flush()
+  await playNext(true, { naturalEnd: true })
+  await flush()
+  assert.deepEqual(loaded, ['A', 'C'])
+  const ended = playNext(true, { naturalEnd: true })
+  await flush()
+  assert.deepEqual(loaded, ['A', 'C'])
+  full.reject(new Error('page failed'))
+  await assert.rejects(opening, /page failed/)
+  await ended
+  await flush()
+  assert.deepEqual(loaded, ['A', 'C', 'A'])
+})
+
+for (const action of ['顺序播放', '列表循环', '暂停', '停止', '新点播']) {
+  test('首页 A 后插播 B 先结束，完整歌单迟到时尊重' + action, async t => {
+    if (action === '列表循环') appSetting['player.togglePlayMethod'] = 'listLoop'
+    const full = Promise.withResolvers()
+    t.mock.method(source, 'getOtherSource', async() => songs('B'))
+    const opening = playTempList({ id: 'pages', list: songs('A'), index: 0, loadAll: () => full.promise })
+    await flush()
+    await useDeeplink()({ deeplink: 'lxmusic://music/searchPlay/B' })
+    await flush()
+    const ended = playNext(true, { naturalEnd: true })
+    await flush()
+    const beforePage = loaded.slice()
+    if (action === '暂停') pause()
+    if (action === '停止') stop()
+    if (action === '新点播') await playTempList({ id: 'new', list: songs('X', 'Y'), index: 0 })
+    full.resolve(songs('A', 'C', 'D'))
+    await Promise.all([opening, ended])
+    t.mock.timers.tick(100)
+    await flush()
+    assert.deepEqual(beforePage, ['A', 'B'])
+    if (action === '暂停' || action === '停止') {
+      assert.deepEqual(loaded, ['A', 'B'])
+      assert.equal(state.recovery.paused, true)
+    } else if (action === '新点播') {
+      assert.deepEqual(loaded, ['A', 'B', 'X'])
+      assert.deepEqual(persistedIds(), ['X', 'Y'])
+    } else {
+      assert.deepEqual(loaded, ['A', 'B', 'C'])
+      assert.equal((await getNextPlayMusicInfo()).musicInfo.id, 'D')
+    }
+  })
+}
 
 for (const hasSong of [false, true]) {
   test('playLater 搜索完成前暂停，' + (hasSong ? '保留插播且不打断当前曲目' : '空播时不得起播'), async t => {

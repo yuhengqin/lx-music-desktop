@@ -38,6 +38,8 @@ const ipc = {
 global.window = { lxData: {}, lx: { worker: {} }, app_event: bus, i18n: { t: k => k }, Audio }
 global.document = { addEventListener() {}, hidden: false }
 stub('@common/utils/vueTools', { ...require('@common/utils/vueTools'), onBeforeUnmount() {} })
+stub('@common/utils/vueRouter', { useRouter() {} })
+stub('@renderer/utils/searchNavigation', {})
 stub('@common/utils', { throttle: fn => fn })
 stub('@common/utils/nodejs', {})
 stub('@renderer/utils/music', {})
@@ -813,6 +815,34 @@ test('心动末曲结束后先得到推荐，新点播加载失败才继续原�
   assert.equal(beforePage, 'wy_24')
   assert.equal(playMusicInfo.musicInfo.id, 'wy_51')
 })
+
+for (const refillFirst of [true, false]) {
+  for (const result of ['空', '失败', '命中']) {
+    test('心动末曲已结束，searchPlay ' + result + '，' + (refillFirst ? '推荐' : '搜索') + '先返回', async t => {
+      const refill = await endDuringRefill()
+      const search = Promise.withResolvers()
+      t.mock.method(sources, 'getOtherSource', () => search.promise)
+      const musicAction = require('@renderer/core/useApp/useDeeplink/useMusicAction').default()
+      const opening = musicAction('searchPlay', { paths: ['T90'] })
+      if (refillFirst) {
+        refill.resolve({ tracks: [raw(51)] })
+        await flush()
+        assert.equal(playMusicInfo.musicInfo.id, 'wy_24')
+      }
+      if (result === '失败') {
+        search.reject(new Error('search failed'))
+        await assert.rejects(opening, /search failed/)
+      } else {
+        search.resolve(result === '空' ? [] : [track(90)])
+        await opening
+      }
+      if (!refillFirst) refill.resolve({ tracks: [raw(51)] })
+      await flush()
+      assert.equal(playMusicInfo.musicInfo.id, result === '命中' ? 'wy_90' : 'wy_51')
+      assert.deepEqual(session.value.queue.map(song => song.id), result === '命中' ? ['51'] : [])
+    })
+  }
+}
 
 test('心动补充期间发起本地列表点播，等待列表可读时不自动切到推荐', async() => {
   const refill = await endDuringRefill()

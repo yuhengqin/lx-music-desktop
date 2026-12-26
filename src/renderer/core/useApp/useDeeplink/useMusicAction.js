@@ -9,7 +9,7 @@ import { setShowPlayerDetail, addTempPlayList } from '@renderer/store/player/act
 import { dataVerify, qualityFilter, sources } from './utils'
 import { focusWindow } from '@renderer/utils/ipc'
 import { playNext } from '@renderer/core/player/action'
-import { beginListPlayback, captureListPlayback } from '@renderer/core/player/listPlayback'
+import { beginPendingPlayback, captureListPlayback } from '@renderer/core/player/listPlayback'
 import { toNewMusicInfo } from '@common/utils/tools'
 import { LIST_IDS } from '@common/constants'
 import { getOtherSource } from '@renderer/core/music/utils'
@@ -194,23 +194,24 @@ const useSearchPlayMusic = () => {
     } else info = data
     info = verifyInfo(info)
     if (!info.name) return
-    const isCurrent = info.playLater ? captureListPlayback() : beginListPlayback()
-    const musicList = await searchMusic(info.name, info.singer || '', info.albumName || '', info.interval || null)
-    const hasTrack = !!playMusicInfo.musicInfo
-    // 空播时加入稍后播放会立即起播。有当前曲时只追加队列，暂停和自然切歌不撤销追加。
-    if ((!info.playLater || !hasTrack) && !isCurrent()) return
-    if (musicList.length) {
-      console.log('find music:', musicList)
-      const musicInfo = musicList[0]
-      markRaw(musicInfo)
-      if (info.playLater) {
-        addTempPlayList([{ listId: LIST_IDS.PLAY_LATER, musicInfo }])
+    const pending = info.playLater ? null : beginPendingPlayback()
+    const isCurrent = pending?.isCurrent ?? captureListPlayback()
+    try {
+      const musicList = await searchMusic(info.name, info.singer || '', info.albumName || '', info.interval || null)
+      const hasTrack = !!playMusicInfo.musicInfo
+      // 空播时加入稍后播放会立即起播。有当前曲时只追加队列，暂停和自然切歌不撤销追加。
+      if ((!info.playLater || !hasTrack) && !isCurrent()) return
+      if (musicList.length) {
+        console.log('find music:', musicList)
+        const musicInfo = musicList[0]
+        markRaw(musicInfo)
+        addTempPlayList([{ listId: LIST_IDS.PLAY_LATER, musicInfo, isTop: !info.playLater }])
+        if (!info.playLater && hasTrack) await playNext()
       } else {
-        addTempPlayList([{ listId: LIST_IDS.PLAY_LATER, musicInfo, isTop: true }])
-        if (hasTrack) playNext()
+        console.log('msuic not found:', info)
       }
-    } else {
-      console.log('msuic not found:', info)
+    } finally {
+      pending?.finish()
     }
   }
 }
