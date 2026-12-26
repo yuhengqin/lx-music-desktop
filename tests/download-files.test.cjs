@@ -70,7 +70,7 @@ const sendPartial = res => {
 }
 
 // 保留真实的调度、进度与暂停流程，在 worker 和写库边界复制数据，避免共享对象掩盖漏存字段。
-const runInStore = async(t, item, dir) => {
+const runInStore = async(t, item, dir, online = {}) => {
   const { downloadList } = require('@renderer/store/download/state')
   const stub = (name, exports) => {
     const key = require.resolve(name)
@@ -83,10 +83,10 @@ const runInStore = async(t, item, dir) => {
   }
   const running = Promise.withResolvers()
   let saved = item
-  stub('@renderer/store/setting', { appSetting: { 'download.maxDownloadNum': 1, 'download.skipExistFile': true } })
+  stub('@renderer/store/setting', { appSetting: { 'download.maxDownloadNum': 1, 'download.skipExistFile': true, 'download.isEmbedPic': !!online.getPicUrl } })
   stub('@renderer/store/index', { proxy: {} })
   stub('@renderer/store/download/utils', { buildSavePath: () => dir })
-  stub('@renderer/core/music/online', {})
+  stub('@renderer/core/music/online', online)
   stub('@renderer/utils', require('@common/utils/common'))
   stub('@renderer/worker/utils', { proxyCallback: callback => callback })
   stub('@renderer/utils/ipc', {
@@ -95,6 +95,7 @@ const runInStore = async(t, item, dir) => {
   })
   const download = {
     ...worker,
+    writeMeta: require('@renderer/worker/download/common').writeMeta,
     startTask: (info, path, skip, callback) => worker.startTask(structuredClone(info), path, skip, event => {
       callback(structuredClone(event))
       if (event.action === 'progress' && event.data.downloaded) running.resolve(saved)
@@ -121,6 +122,33 @@ const runInStore = async(t, item, dir) => {
       return saved
     },
   }
+}
+
+for (const replaced of [true, false]) {
+  test('等待封面地址期间只允许给本次下载的成品写标签，替换=' + replaced, { timeout: 5000 }, async t => {
+    const { dir, task, target } = await setup(t, (req, res) => reply(res, bytes))
+    const lookup = Promise.withResolvers()
+    const item = task()
+    item.metadata.quality = '320k'
+    item.metadata.musicInfo = { name: '新歌', singer: '歌手', meta: { albumName: '专辑' } }
+    const writes = []
+    t.mock.method(require('@common/utils/musicMeta'), 'setMeta', (file, patch) => {
+      writes.push([file, patch.title])
+    })
+    await runInStore(t, item, dir, {
+      getPicUrl: async() => {
+        if (replaced) {
+          fs.writeFileSync(target + '.other', other)
+          fs.renameSync(target + '.other', target)
+        }
+        lookup.resolve()
+        return null
+      },
+    })
+    await lookup.promise
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(writes, replaced ? [] : [[target, '新歌']])
+  })
 }
 
 for (const operation of ['移除', '续传']) {
@@ -521,7 +549,9 @@ test('暂停与最后一步文件提交重叠时，按实际结果返回完成�
   await publishing.promise
   const paused = worker.pauseTask(item.id)
   finish.resolve()
-  assert.deepEqual(await paused, { completed: true, downloaded: 4096, total: 4096 })
+  const { fileVersion, ...progress } = await paused
+  assert.equal(typeof fileVersion, 'string')
+  assert.deepEqual(progress, { completed: true, downloaded: 4096, total: 4096 })
   assert.deepEqual(fs.readFileSync(target), bytes)
   assert.deepEqual(fs.readdirSync(dir), [fileName])
   assert.equal(run.actions.some(action => action.action === 'complete'), false)

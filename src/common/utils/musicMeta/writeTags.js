@@ -1,12 +1,7 @@
-const { lstatSync, renameSync, constants, promises: fs } = require('node:fs')
+const { renameSync, constants, promises: fs } = require('node:fs')
 const path = require('node:path')
 const downloadCover = require('./downloader')
-
-const fileVersion = filePath => {
-  const stat = lstatSync(filePath, { bigint: true, throwIfNoEntry: false })
-  if (!stat?.isFile()) return null
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
-}
+const fileVersion = require('./fileVersion')
 
 module.exports = async(filePath, patch, coverUrl, proxy, options) => {
   // 在首次异步等待前记录下载成品，排除符号链接及已移走的文件。

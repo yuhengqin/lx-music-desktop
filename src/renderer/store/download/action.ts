@@ -177,8 +177,9 @@ const getProxy = () => {
  * 设置歌曲meta信息
  * @param downloadInfo 下载任务信息
  */
-const saveMeta = (downloadInfo: LX.Download.ListItem) => {
+const saveMeta = (downloadInfo: LX.Download.ListItem, fileVersion: string) => {
   if (downloadInfo.metadata.quality === 'ape') return
+  const { filePath } = downloadInfo.metadata
   const isUseOtherSource = appSetting['download.isUseOtherSource']
   const tasks: [Promise<string | null>, Promise<LX.Player.LyricInfo | null>] = [
     appSetting['download.isEmbedPic']
@@ -198,7 +199,8 @@ const saveMeta = (downloadInfo: LX.Download.ListItem) => {
   ]
   void Promise.all(tasks).then(([imgUrl, lyrics]) => {
     const info = {
-      filePath: downloadInfo.metadata.filePath,
+      filePath,
+      fileVersion,
       isEmbedLyricLx: appSetting['download.isEmbedLyricLx'],
       isEmbedLyricT: appSetting['download.isEmbedLyricT'],
       isEmbedLyricR: appSetting['download.isEmbedLyricR'],
@@ -207,8 +209,8 @@ const saveMeta = (downloadInfo: LX.Download.ListItem) => {
       album: downloadInfo.metadata.musicInfo.meta.albumName,
       APIC: imgUrl,
     }
-    void window.lx.worker.download.writeMeta(info, lyrics ?? { lyric: '' }, getProxy())
-  })
+    return window.lx.worker.download.writeMeta(info, lyrics ?? { lyric: '' }, getProxy())
+  }).catch(err => { console.warn('Skipping download tags', err) })
 }
 
 /**
@@ -267,10 +269,10 @@ const handleError = (downloadInfo: LX.Download.ListItem, message?: string) => {
   void checkStartTask()
 }
 
-const handleComplete = (downloadInfo: LX.Download.ListItem) => {
+const handleComplete = (downloadInfo: LX.Download.ListItem, fileVersion?: string) => {
   runningTasks.delete(downloadInfo.id)
   void saveCompletion(downloadInfo)
-  saveMeta(downloadInfo)
+  if (fileVersion) saveMeta(downloadInfo, fileVersion)
   downloadLyric(downloadInfo)
   void checkStartTask()
 }
@@ -311,7 +313,7 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
         break
       case 'complete':
         void window.lx.worker.download.removeTask(downloadInfo.id)
-        handleComplete(downloadInfo)
+        handleComplete(downloadInfo, event.fileVersion)
         break
       case 'refreshUrl':
         void handleRefreshUrl(downloadInfo, isCurrent).catch((err: Error) => {
@@ -450,7 +452,7 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
           if (result.completed) {
             downloadInfo.downloaded = result.downloaded
             downloadInfo.total = result.total
-            handleComplete(downloadInfo)
+            handleComplete(downloadInfo, result.fileVersion)
             return
           }
           if (result.fileIdentity) downloadInfo.metadata.fileIdentity = result.fileIdentity

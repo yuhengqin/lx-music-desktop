@@ -1,8 +1,10 @@
 import { setMeta } from '@common/utils/musicMeta'
+import getFileVersion from '@common/utils/musicMeta/fileVersion'
 import { buildLyrics } from './lrcTool'
 
-export const writeMeta = ({ filePath, isEmbedLyricLx, isEmbedLyricT, isEmbedLyricR, ...meta }: {
+export const writeMeta = ({ filePath, fileVersion, isEmbedLyricLx, isEmbedLyricT, isEmbedLyricR, ...meta }: {
   filePath: string
+  fileVersion: string
   isEmbedLyricLx: boolean
   isEmbedLyricT: boolean
   isEmbedLyricR: boolean
@@ -11,6 +13,7 @@ export const writeMeta = ({ filePath, isEmbedLyricLx, isEmbedLyricT, isEmbedLyri
   album: string
   APIC: string | null
 }, lyric: LX.Music.LyricInfo, proxy?: { host: string, port: number }) => {
+  if (getFileVersion(filePath) !== fileVersion) return
   setMeta(filePath, { ...meta, lyrics: buildLyrics(lyric, isEmbedLyricLx, isEmbedLyricT, isEmbedLyricR) }, proxy)
 }
 

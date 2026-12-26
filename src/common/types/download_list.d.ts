@@ -40,7 +40,7 @@ declare global {
       type DownloadTaskAction<A, D = undefined> = D extends undefined ? DownloadTaskActionBase<A> : DownloadTaskActionData<A, D>
 
       type DownloadTaskActions = DownloadTaskAction<'start', FileIdentity>
-      | DownloadTaskAction<'complete'>
+      | (DownloadTaskAction<'complete'> & { fileVersion?: string })
       | DownloadTaskAction<'refreshUrl'>
       | DownloadTaskAction<'statusText', string>
       | DownloadTaskAction<'progress', ProgressInfo & { fileIdentity: FileIdentity }>
