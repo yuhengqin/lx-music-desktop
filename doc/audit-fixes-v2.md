@@ -29,7 +29,11 @@
 | PQ | 退出保存与临时队列 | PL、CT | 待办 | — |
 | MU | 取址与歌词封面 | PL、AU | 待办 | — |
 | PK | Windows 打包 | — | 已接入 | [V2-PK] |
-| TS | Vue 类型检查 | PK | 进行中 | 主仓 |
+| TC | 基础控件与弹窗类型 | PK | 进行中 | 独立工作树 |
+| TH | 通用播放控件类型 | PK | 进行中 | 独立工作树 |
+| TV | 本地列表组件类型 | PK | 进行中 | 独立工作树 |
+| TG | 布局与桌面歌词类型 | PK | 进行中 | 独立工作树 |
+| TS | Vue 类型检查 | PK、TC、TH、TV、TG，交叠文件等业务批接入 | 进行中 | 主仓 |
 | QA | 集成验证 | 全部 | 待办 | — |
 
 ## 范围、复现和验收
@@ -168,6 +172,13 @@
 
 - R48 普通未标注 @ts-check 的 JS 单文件组件脚本及 HTML、Pug 模板错误必须在两个渲染项目报告，保留既有 TypeScript 严格检查。涉及其他批次的组件在其接入后处理。
 
+已在新夹具看到仅报告 TS、不报告 JS 的失败。临时工作树 `/tmp/lx-v2.mlLXMz3F/checker` 基于 239708a1，暂存于该工作树的 package.json、package-lock.json、tests/build-typecheck.test.cjs 和新增 build-config/check-vue-js.cjs 待全部诊断清零后一起接入，忽略 node_modules 软链。新夹具已通过。接续时在目标目录执行 `node - < /tmp/lx-v2.mlLXMz3F/checker/build-config/check-vue-js.cjs`，初始诊断 208 条，按下列范围消除，禁止过滤错误或关闭原 TS 严格检查。主会话负责其余 views、MusicComment 和各批接入后新增的诊断。
+
+- TC 负责 src/renderer/components/base、components/material、plugins 下的 .vue（排除 SongTable，OnlineList 无需改）。
+- TH 负责 src/renderer/components/common/**/*.vue，含 PlayQueue、ListAddModal、心动及音效控件。
+- TV 负责 src/renderer/views/List/index.vue，views/List/MusicList 下的 .vue，views/List/MyList/components/MusicSortModal.vue。不要改 NeteaseLikes、ListSortModal、DuplicateMusicModal 或其他文件。
+- TG 负责 src/renderer/components/layout 下的 .vue 及 src/renderer-lyric/types 下必要的 Vue 属性声明，排除 MusicComment 目录，其他目录不可改。
+
 ### QA 集成验证
 
 主要入口为 主仓最终快照。
@@ -190,3 +201,8 @@
 - CM 会话 `01a2b03f-d83a-7c80-b713-004c8648238b`，工作树 `/Users/laoq/.codex/worktrees/f3e0/lx-music-desktop`。
 
 - [V2-PK] R49 新用例执行聚合命令，先在 win32-ia32 缺失处失败。安装、便携和 7z 均按 x64 与 arm64 生成，保留显式 x86 入口的缺库报错。node --test tests/build-sqlite.test.cjs 全部 5 项通过，使用模拟 builder，未生成真实安装包。
+
+- TC 会话 `01a2b043-e373-70b0-ae19-485efa4603ae`，工作树 `/Users/laoq/.codex/worktrees/d77e/lx-music-desktop`。
+- TH 会话 `01a2b043-e37d-7842-996d-093087cbef2d`，工作树 `/Users/laoq/.codex/worktrees/afa9/lx-music-desktop`。
+- TV 会话 `01a2b043-e48e-7103-9140-6b5c74bc304a`，工作树 `/Users/laoq/.codex/worktrees/e864/lx-music-desktop`。
+- TG 会话 `01a2b043-e4f2-7d50-8ea7-5c6b48db90a9`，工作树 `/Users/laoq/.codex/worktrees/295a/lx-music-desktop`。
