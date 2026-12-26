@@ -14,12 +14,15 @@ export const importApi = async(script: string): Promise<LX.UserApi.ImportUserApi
   }
 }
 export const removeApi = async(ids: string[]): Promise<LX.UserApi.UserApiInfo[]> => {
+  // 写入成功后再停用当前脚本，失败时原选择仍可继续使用。
+  handleRemoveApi(ids)
   if (userApiId && ids.includes(userApiId)) {
     selection++
     userApiId = null
-    await closeWindow()
+    await closeWindow().catch(error => {
+      console.warn('音源已移除，清理脚本窗口失败', error)
+    })
   }
-  handleRemoveApi(ids)
   return getUserApis()
 }
 

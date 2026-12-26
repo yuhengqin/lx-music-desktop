@@ -25,6 +25,7 @@
 | MS | 系统暂停和空播 | PL | 待办 | — |
 | LY | 歌词封面和匹配缓存 | — | 进行中 | 独立工作树 |
 | SR | 自定义音源切换与移除 | — | 进行中 | 独立工作树 |
+| SG | 音源删除失败时的主进程状态 | — | 已接入 | [V3-SG] |
 | LC | 本地导入和列表定位 | — | 已接入 | [V3-LC] |
 | LG | QQ 榜单期次 | KG | 进行中 | 独立工作树 |
 | CM | 咪咕评论末页 | — | 进行中 | 独立工作树 |
@@ -124,6 +125,10 @@ renderer/core/music/urlCache.ts、core/apiSource.ts、useInitUserApi.ts、Settin
 - 22 旧地址写缓存未完成时音源 A→B→相同脚本 A，迟到旧地址被使用。隔离运行实例，保持普通清缓存与磁盘版本复用。
 - 29 删除当前启用的第一个自定义音源，不能回退到自身。验证还有备选、无备选、删除失败。
 
+### SG 音源删除失败时的主进程状态
+
+第 29 项联查发现主进程在持久化失败前就销毁了脚本窗口、移除了内存脚本。覆盖 main/modules/userApi、main/utils/store.ts 和 tests/user-api-storage.test.cjs。用临时目录验证拒写、批删、重试和清理失败，接入 SR 后复核两端。
+
 ### LC 本地导入和列表定位
 
 renderer/worker/main/list.ts、views/List、导入反馈及四语言、tests/list-operations.test.cjs 和 vue-view-contracts，不修改导出备份逻辑。
@@ -201,3 +206,5 @@ build-config/check-vue-js.cjs、tests/build-typecheck.test.cjs 和必要的直�
 - LG 会话 `01a2b094-7509-7750-a3ec-9c22c23a5165`，工作树 `/Users/laoq/.codex/worktrees/26fa/lx-music-desktop`。
 
 - [V3-LC] 15、30 已复现 201 首全失败和部分失败没有提示、首次定位参数误用。按读取结果提示，保留顺序、去重与删除保护。首次与路由更新共用校验，保留 0。列表、视图、导入 40/40，四语言核对通过。 工作树 1587a410。
+
+- [V3-SG] 29 主进程补查。临时文件和窗口替身复现拒写丢失音源、逆序批删漏项和清理报错。先写盘再更新 Store 与脚本，清理失败仍销毁窗口并记录告警。音源、配置初始化与退出进度共 45/45，主进程 tsc 和定向 ESLint 通过。

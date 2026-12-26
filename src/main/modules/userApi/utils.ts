@@ -6,8 +6,8 @@ import zlib from 'node:zlib'
 let userApis: LX.UserApi.UserApiInfo[] | null
 let scripts = new Map<string, string>()
 
-const saveData = () => {
-  getStore(STORE_NAMES.USER_API).set('userApis', userApis!.map(api => {
+const saveData = (apis = userApis!) => {
+  getStore(STORE_NAMES.USER_API).set('userApis', apis.map(api => {
     return {
       ...api,
       script: scripts.get(api.id),
@@ -129,15 +129,13 @@ export const importApi = async(scriptRaw: string): Promise<LX.UserApi.UserApiInf
 }
 
 export const removeApi = (ids: string[]) => {
-  if (!userApis) return
-  for (let index = userApis.length - 1; index > -1; index--) {
-    if (ids.includes(userApis[index].id)) {
-      scripts.delete(userApis[index].id)
-      userApis.splice(index, 1)
-      ids.splice(index, 1)
-    }
-  }
-  saveData()
+  const current = getUserApis()
+  const removing = new Set(ids)
+  const next = current.filter(api => !removing.has(api.id))
+  if (current.length === next.length) return
+  saveData(next)
+  userApis = next
+  for (const id of removing) scripts.delete(id)
 }
 
 export const setAllowShowUpdateAlert = (id: string, enable: boolean) => {

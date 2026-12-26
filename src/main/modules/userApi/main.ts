@@ -135,14 +135,18 @@ export const closeWindow = async() => {
   global.lx.event_app.off('updated_config', handleUpdateProxy)
   if (!browserWindow) return
   const win = browserWindow
-  await Promise.all([
-    win.webContents.session.clearAuthCache(),
-    win.webContents.session.clearStorageData(),
-    win.webContents.session.clearCache(),
-  ])
-  if (browserWindow !== win) return
-  win.destroy()
-  browserWindow = null
+  try {
+    await Promise.all([
+      win.webContents.session.clearAuthCache(),
+      win.webContents.session.clearStorageData(),
+      win.webContents.session.clearCache(),
+    ])
+  } finally {
+    if (browserWindow === win) {
+      win.destroy()
+      browserWindow = null
+    }
+  }
 }
 
 export const sendEvent = <T = any>(name: string, params?: T) => {

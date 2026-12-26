@@ -24,14 +24,15 @@ class Store {
     return this.filePath + '.' + Math.random().toString().substring(2, 10) + '.temp'
   }
 
-  private writeFile() {
+  private writeFile(next: Record<string, any>) {
     const tempPath = this.tempPath()
     try {
       if (!fs.existsSync(this.dirPath)) fs.mkdirSync(this.dirPath, { recursive: true })
-      fs.writeFileSync(tempPath, JSON.stringify(this.store, null, '\t'), 'utf8')
+      fs.writeFileSync(tempPath, JSON.stringify(next, null, '\t'), 'utf8')
       // 已提交给线程池的 rename 可能尚未执行，先撤掉它的源文件。
       if (this.renaming) fs.rmSync(this.renaming, { force: true })
       fs.renameSync(tempPath, this.filePath)
+      this.store = next
       this.syncRevision++
       this.dirty = false
       this.wake?.()
@@ -133,13 +134,11 @@ class Store {
   }
 
   set(key: string, value: any) {
-    this.store[key] = value
-    this.writeFile()
+    this.writeFile({ ...this.store, [key]: value })
   }
 
   override(value: Record<string, any>) {
-    this.store = value
-    this.writeFile()
+    this.writeFile(value)
   }
 }
 
