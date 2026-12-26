@@ -136,7 +136,8 @@ const wireUpdates = (lists: LX.Sync.List.UpdatedList[]) => lists.map(list => ({
 interface LegacyPositionSync {
   sending: number
   requested: boolean
-  active?: { pending: LX.Sync.List.ActionList[], finished: boolean }
+  backupConflict?: boolean
+  active?: { pending: LX.Sync.List.ActionList[], finished: boolean, backupConflict: boolean, expected?: string }
 }
 
 const positionSync = new WeakMap<LX.Sync.Client.Socket, LegacyPositionSync>()
@@ -147,10 +148,14 @@ export const getLegacyPositionSync = (socket: LX.Sync.Client.Socket) => position
 const refreshLegacyPosition = (socket: LX.Sync.Client.Socket, state: LegacyPositionSync) => {
   if (!state.requested || state.sending || state.active) return
   setImmediate(() => {
-    if (!state.requested || state.sending || state.active != null || !socket.moduleReadys.list || !socket.isReady) return
+    if (!socket.isReady || !socket.moduleReadys.list || !state.requested || state.sending || state.active != null) return
     state.requested = false
-    state.active = { pending: [], finished: false }
-    void socket.remote.onFeatureChanged({ list: { skipSnapshot: false, sourceListSync: true } }).then(async() => {
+    const backupConflict = !!state.backupConflict
+    state.backupConflict = false
+    state.active = { pending: [], finished: false, backupConflict }
+    // v0.0.10 服务端不能回读元数据，且会把未确认的名称当作共同基线。
+    // 仅本次新建碰到对端同 ID 时，交由旧端已有的同步模式选择处理冲突。
+    void socket.remote.onFeatureChanged({ list: { skipSnapshot: backupConflict, sourceListSync: !!socket.sourceListSync } }).then(async() => {
       // 旧服务端会吞掉模块错误，只有收到 list_sync_finished 才能继续发送增量。
       if (!state.active?.finished) {
         socket.moduleReadys.list = false
@@ -164,7 +169,7 @@ const refreshLegacyPosition = (socket: LX.Sync.Client.Socket, state: LegacyPosit
     }).catch(error => {
       socket.moduleReadys.list = false
       socket.close(SYNC_CLOSE_CODE.failed)
-      console.error('同步旧服务端歌单位置失败', error)
+      console.error('重新同步旧服务端歌单失败', error)
     })
   })
 }
@@ -214,7 +219,7 @@ export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.
 }
 
 // 旧客户端能回读歌单，旧服务端只提供写接口。单条创建只有目标 ID 冲突时才可继续覆盖歌曲。
-const ensureLegacyBackupList = async(socket: ListSocket, { info, position }: LX.Sync.List.BackupList) => {
+const ensureLegacyBackupList = async(socket: ListSocket, { info, position, created }: LX.Sync.List.BackupList) => {
   if ('feature' in socket) {
     const peer = await socket.remoteQueueList.list_sync_get_list_data()
     const index = peer.userList.findIndex(list => list.id === info.id)
@@ -227,6 +232,11 @@ const ensureLegacyBackupList = async(socket: ListSocket, { info, position }: LX.
     await socket.remoteQueueList.onListSyncAction({ action: 'list_create', data: { position, listInfos: [info], legacyBackup: true } })
   } catch (error) {
     if (!(error instanceof Error) || error.message !== 'UNIQUE constraint failed: my_list.id') throw error
+    if (created && !('feature' in socket) && !socket.sourceListSync) {
+      const state = getPositionState(socket)
+      state.backupConflict = true
+      state.requested = true
+    }
     // message2call 会在下一轮拒绝同组排队中的请求，等失败的调用退出队列后再写歌曲。
     await new Promise<void>(resolve => setImmediate(resolve))
   }

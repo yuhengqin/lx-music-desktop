@@ -963,3 +963,51 @@ test('保留历史百度来源、未知时长和无标题的本地文件', () =>
   assert.equal(modern.lists[0].list[1].source, 'bd')
   assert.equal(modern.lists[0].list[2].name, '曲目')
 })
+
+test('v0.0.10 服务端只在导入新建撞 ID 后重选一次，客户端拒绝覆盖选择期间的编辑', async t => {
+  const local = library(t)
+  const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+  stub('@main/modules/winMain', {})
+  stub('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const { LIST_SYNC_CHANGED } = require('@common/constants_sync')
+  const modes = []
+  let closed = false
+  let guarded = false
+  const socket = {
+    isReady: true,
+    sourceListSync: false,
+    moduleReadys: { list: true },
+    remoteQueueList: {
+      async onListSyncAction(action) {
+        if (action.action === 'list_create' && action.data.listInfos[0].id !== 'fresh') throw new Error('UNIQUE constraint failed: my_list.id')
+      },
+    },
+    remote: {
+      async onFeatureChanged(features) {
+        modes.push(features.list.skipSnapshot)
+        const data = await client.list_sync_get_list_data(socket)
+        local.service.musicsAdd('love', [track('concurrent')], 'bottom')
+        try {
+          await client.list_sync_set_list_data(socket, data)
+        } catch (err) {
+          guarded = err.message.includes(LIST_SYNC_CHANGED)
+        }
+      },
+    },
+    close() { closed = true },
+  }
+  const send = async ids => {
+    await local.event.list_backup_import({ lists: ids.map(id => list(id)) })
+    await Promise.all(local.actions.splice(0).map(action => sendListSyncAction(socket, action)))
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  await send(['existing', 'fresh'])
+  assert.deepEqual(modes, [])
+  await send(['duplicate', 'another'])
+  assert.deepEqual(modes, [true])
+  assert.equal(guarded, true)
+  assert.deepEqual(local.service.getListMusics('love'), [track('concurrent')])
+  assert.equal(closed, true)
+  assert.equal(socket.moduleReadys.list, false)
+})

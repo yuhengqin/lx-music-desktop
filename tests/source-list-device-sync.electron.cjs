@@ -116,7 +116,21 @@ async function runInstance() {
     if (revision === 'release') return events.list_music_overwrite(listInfo.id, tracks(ids))
     return events.list_source_update({ listId: listInfo.id, source: listInfo.source, sourceListId: listInfo.sourceListId, musicInfos: tracks(ids), mode })
   }
+  const backupItem = id => ({ id, name: id, source: null, sourceListId: null, locationUpdateTime: null })
   const commands = {
+    async createWithoutSending(id, name) { await events.list_create(-1, [{ ...backupItem(id), name }], true) },
+    async importMissingLists(ids) {
+      const lists = ids.map(id => ({ ...backupItem(id), list: tracks(['restored-' + id]) }))
+      await events.list_backup_import({ lists })
+    },
+    async restoredLists(ids) {
+      const lists = await database.getAllUserList()
+      const result = []
+      for (const { id, name } of lists) {
+        if (ids.includes(id)) result.push([id, name, (await database.getListMusics(id)).map(song => song.id)])
+      }
+      return result
+    },
     async addRule(name) { await dislike.dislike_music_add([{ name, singer: '' }]) },
     async clearRules() { await dislike.dislike_music_clear() },
     async editBeforeRuleWrite(name) { beforeRuleWrite = name },
@@ -387,6 +401,28 @@ async function checkPositionSync(label, link, server, client, originalIds, full)
     for (const peer of [server, client]) assert.equal((await peer.call('state')).lists[0].name, concurrentName)
     console.log(`PASS ${label} 移动回执不覆盖旧服务端改名`)
   }
+  // 导入前双方各有一个尚未同步到另一端的普通歌单，分别覆盖缺单和重名 ID。
+  const imports = []
+  for (const sender of [server, client].filter(instance => instance.revision === 'new')) {
+    const receiver = sender === server ? client : server
+    const existing = 'existing-' + sender.name
+    const added = 'added-' + sender.name
+    const ids = [existing, added]
+    const name = '保留的名字-' + receiver.name
+    await sender.call('createWithoutSending', existing, existing)
+    await receiver.call('createWithoutSending', added, name)
+    await sender.call('importMissingLists', ids)
+    const restored = [[existing, existing, ['restored-' + existing]], [added, name, ['restored-' + added]]]
+    imports.push({ ids, restored })
+    await waitFor(label + ' 批量导入后两端歌单和歌曲都可达', async() => {
+      const [a, b] = await Promise.all([receiver.call('restoredLists', ids), sender.call('restoredLists', ids)])
+      // v0.0.11 服务端无回执接口，在正常重连后同步名称。
+      return same(a, restored) && (server.revision === 'previous'
+        ? b.length === restored.length && b.every((item, i) => same(item[2], restored[i][2]))
+        : same(b, restored)) ? true : [a, b]
+    })
+    await converged(label + ' 批量导入补建缺失歌单并保留已有名称 ' + sender.name, server, client, originalIds, full)
+  }
   await disconnected(server, client)
   await client.call('editLocalList', false)
   if (full) await client.call('moveList', 0)
@@ -399,6 +435,9 @@ async function checkPositionSync(label, link, server, client, originalIds, full)
   })
   await converged(label + ' 离线删除 X 重连', server, client, originalIds, full)
   const [a, b] = await Promise.all([server.call('state'), client.call('state')])
+  for (const { ids, restored } of imports) {
+    for (const peer of [server, client]) assert.deepEqual(await peer.call('restoredLists', ids), restored, '重连后保留已导入的普通歌单和原名称')
+  }
   assert.deepEqual(locations(a), locations(b), '重连后双方歌单位置和时间完全相同')
   if (offlineMove) {
     assert.equal(offlineMove.id, 'local')

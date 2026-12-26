@@ -74,12 +74,17 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
     const refresh = getLegacyPositionSync(socket)
     // 已落库的编辑会随本次读取进入合并，不再重复发送。旧端合并不会采用新的移动时间，仍需交付移动操作。
     if (refresh) refresh.pending = refresh.pending.filter(action => action.action === 'list_update_position')
-    return getLocalListData(true)
+    const data = await getLocalListData(true)
+    // 无条件写入的旧服务端只在明确的导入冲突重选流程内，使用它刚读取的本地版本。
+    if (refresh?.backupConflict) refresh.expected = toMD5(JSON.stringify(data))
+    return data
   },
 
   async list_sync_set_list_data(socket, data, expectedMD5) {
     logInfo('list:sync:list_sync_set_list_data')
-    if (getLegacyPositionSync(socket) && !expectedMD5) throw new Error(LIST_SYNC_CHANGED)
+    const refresh = getLegacyPositionSync(socket)
+    if (refresh?.backupConflict) expectedMD5 = refresh.expected
+    if (refresh && !expectedMD5) throw new Error(LIST_SYNC_CHANGED)
     await setLocalListData(data, expectedMD5)
   },
 
