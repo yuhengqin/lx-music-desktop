@@ -60,7 +60,7 @@
     "test:heart:electron": "node tests/heart-mode/electron.cjs",
     "test:heart": "node --require ./tests/heart-mode/register.cjs --test tests/heart-mode/*.test.cjs",
     "typecheck": "tsc -p src/main/tsconfig.json --noEmit && vue-tsc -p src/renderer/tsconfig.json --noEmit && vue-tsc -p src/renderer-lyric/tsconfig.json --noEmit && node build-config/check-vue-js.cjs",
-    "test": "node --require ./tests/heart-mode/register.cjs --test tests/heart-mode/*.test.cjs tests/*.test.cjs",
+    "test": "node --require ./tests/heart-mode/register.cjs --test --test-concurrency=4 tests/heart-mode/*.test.cjs tests/*.test.cjs",
     "test:electron": "node tests/run-electron-tests.cjs",
     "test:perf": "node --require ./tests/heart-mode/register.cjs tests/run-perf-benchmarks.cjs",
     "lint": "eslint --ext .ts,.js,.vue -f node_modules/eslint-formatter-friendly src",
