@@ -1,5 +1,5 @@
 <template>
-  <material-modal :show="show" teleport="#view" @close="handleClose" @after-enter="$refs.input.focus()">
+  <material-modal :show="$props.show" teleport="#view" @close="handleClose" @after-enter="focusInput">
     <main :class="$style.main">
       <h2>{{ $t('user_api_import_online__title') }}</h2>
       <base-input
@@ -47,6 +47,10 @@ export default {
     },
   },
   methods: {
+    focusInput() {
+      const input = this.$refs.input
+      if (input && typeof input === 'object' && 'focus' in input && typeof input.focus === 'function') input.focus()
+    },
     handleClose() {
       this.$emit('update:show', false)
     },

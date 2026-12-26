@@ -66,4 +66,6 @@ export type {
   Message,
 }
 
+export const isMessageKey = (key: string): key is keyof Message => Object.hasOwn(zh_cn, key)
+
 export * from './i18n'

@@ -54,7 +54,7 @@ dd
   div
     base-checkbox.gap-left(
       v-for="item in windowSizeList" :id="`setting_window_size_${item.id}`" :key="item.id"
-      name="setting_window_size" need :model-value="appSetting['common.windowSizeId']" :disabled="isFullscreen" :value="item.id" :label="$t('setting__basic_window_size_' + item.name)"
+      name="setting_window_size" need :model-value="appSetting['common.windowSizeId']" :disabled="isFullscreen" :value="item.id" :label="settingLabel('setting__basic_window_size_' + item.name)"
       @update:model-value="updateSetting({'common.windowSizeId': $event})")
 
 dd
@@ -114,7 +114,7 @@ user-api-modal(v-model="isShowUserApiModal")
 <script>
 import { computed, ref, watch, reactive, shallowReactive } from '@common/utils/vueTools'
 import { windowSizeList, userApi, isFullscreen, themeId } from '@renderer/store'
-import { langList, useI18n } from '@root/lang'
+import { isMessageKey, langList, useI18n } from '@root/lang'
 import { getSystemFonts } from '@renderer/utils/ipc'
 import apiSourceInfo from '@renderer/utils/musicSdk/api-source-info'
 import { useTimeout } from '@renderer/core/player/timeoutStop'
@@ -137,11 +137,12 @@ export default {
   },
   setup() {
     const t = useI18n()
+    const settingLabel = key => isMessageKey(key) ? t(key) : key
 
     const showAllTheme = ref(false)
     const defaultThemesRaw = shallowReactive([])
     const defaultThemes = computed(() => {
-      return defaultThemesRaw.map(theme => ({ ...theme, isDefault: true, name: t('theme_' + theme.id) }))
+      return defaultThemesRaw.map(theme => ({ ...theme, isDefault: true, name: settingLabel('theme_' + theme.id) }))
     })
     const userThemes = shallowReactive([])
     const allThemes = computed(() => {
@@ -264,6 +265,8 @@ export default {
           id: api.id,
           name: api.name,
           label: api.name,
+          desc: '',
+          statusLabel: '',
           disabled: api.disabled,
         })),
         ...userApi.list.map(api => ({
@@ -272,8 +275,6 @@ export default {
           label: `${api.name}${api.id == appSetting['common.apiSource'] ? `[${getApiStatus()}]` : ''}`,
           desc: [/^\d/.test(api.version) ? `v${api.version}` : api.version].filter(Boolean).join(', '),
           statusLabel: api.id == appSetting['common.apiSource'] ? `[${getApiStatus()}]` : '',
-          status: api.status,
-          message: api.message,
           disabled: false,
         })),
       ]
@@ -343,6 +344,7 @@ export default {
       isShowPlayTimeoutModal,
       timeLabel,
       apiSources,
+      settingLabel,
       isShowUserApiModal,
       windowSizeList,
       langList,
