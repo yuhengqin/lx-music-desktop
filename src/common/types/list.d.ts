@@ -100,6 +100,8 @@ declare namespace LX {
        * 位置
        */
       position: number
+      // 旧端移动事件没有时间戳。新版由发起端生成一次并随操作传递。
+      locationUpdateTime?: number
     }
 
     // 只在本机 IPC 中关联写入与对应的缓存更新，不写入数据库或同步协议。

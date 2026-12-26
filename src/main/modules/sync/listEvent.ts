@@ -124,6 +124,44 @@ export const getListSyncActionsForPeer = (action: LX.Sync.List.ActionList, sourc
   return actions
 }
 
+type ListSocket = LX.Sync.Server.Socket | LX.Sync.Client.Socket
+
+const wireUpdates = (lists: LX.Sync.List.UpdatedList[]) => lists.map(list => ({
+  ...list,
+  source: list.source ?? null,
+  sourceListId: list.sourceListId ?? null,
+}))
+
+/** 旧端自行生成移动时间，只能通过其已有的列表信息更新接口校准。迟到的回执不能覆盖新移动。 */
+export const updateLegacyListPosition = async(socket: ListSocket, { ids, locationUpdateTime }: LX.List.ListActionUpdatePosition, knownPeer?: LX.List.UserListInfo[]) => {
+  if (locationUpdateTime === undefined || !socket.moduleReadys.list) return
+  // 服务端可以读取旧客户端的当前列表，跳过已并发改名、取消收藏或再次移动的目标。
+  const peer = knownPeer ?? ('feature' in socket ? (await socket.remoteQueueList.list_sync_get_list_data()).userList : undefined)
+  const local = await global.lx.worker.dbService.getAllUserList()
+  // 移动后新端回读全部列表，旧端仅在收到元数据更新后回读。未移动的本地歌单也可能从缺省变为 NULL。
+  const refresh = peer?.some((item, index) => {
+    const current = local[index]
+    return current?.id === item.id && current.source == null && item.source == null &&
+      (current.source !== item.source || current.sourceListId !== item.sourceListId)
+  })
+  const moved = new Set(ids)
+  const updates = local.filter((list, index) => {
+    if (!moved.has(list.id) || list.locationUpdateTime !== locationUpdateTime) return false
+    if (!peer) return true
+    const current = peer[index]
+    if (current?.id !== list.id || current.name !== list.name || current.source != list.source || current.sourceListId != list.sourceListId) return false
+    return refresh === true || current.locationUpdateTime !== locationUpdateTime || current.source !== list.source || current.sourceListId !== list.sourceListId
+  })
+  if (updates.length) await socket.remoteQueueList.onListSyncAction({ action: 'list_update', data: wireUpdates(updates) })
+}
+
+export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List.ActionList) => {
+  const message = action.action === 'list_update' ? { ...action, data: wireUpdates(action.data) } : action
+  const appliedTime = await socket.remoteQueueList.onListSyncAction(message)
+  // 旧版不返回实际应用的时间戳。新端不需要再发送整份歌单元数据。
+  if (action.action === 'list_update_position' && appliedTime == null) await updateLegacyListPosition(socket, action.data)
+}
+
 export const setLocalListData = async(listData: LX.Sync.List.ListData, expectedMD5?: string) => {
   await global.lx.event_list.list_data_overwrite(listData, true, expectedMD5)
 }
@@ -146,9 +184,9 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
     if (isRemote) return
     await sendListAction({ action: 'list_update', data: lists })
   }
-  const list_update_position = async(position: number, ids: string[], isRemote: boolean = false) => {
+  const list_update_position: typeof global.lx.event_list.list_update_position = async(position, ids, isRemote, locationUpdateTime) => {
     if (isRemote) return
-    await sendListAction({ action: 'list_update_position', data: { position, ids } })
+    await sendListAction({ action: 'list_update_position', data: { position, ids, locationUpdateTime } })
   }
   const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState | null, sourceMerge?: LX.List.ListActionMusicOverwrite['sourceMerge']) => {
     if (isRemote || listId == LIST_IDS.TEMP) return
@@ -223,11 +261,18 @@ export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList,
       await global.lx.event_list.list_remove(data, true)
       break
     case 'list_update':
-      await global.lx.event_list.list_update(data, true)
+      await global.lx.event_list.list_update(data.map(list => ({
+        ...list,
+        source: list.source ?? undefined,
+        sourceListId: list.sourceListId ?? undefined,
+      })), true)
       break
-    case 'list_update_position':
-      await global.lx.event_list.list_update_position(data.position, data.ids, true)
+    case 'list_update_position': {
+      const { position, ids, locationUpdateTime = Date.now() } = data
+      await global.lx.event_list.list_update_position(position, ids, true, locationUpdateTime)
+      resolved = { action, data: { position, ids, locationUpdateTime } }
       break
+    }
     case 'list_music_add':
       await global.lx.event_list.list_music_add(data.id, data.musicInfos, data.addMusicLocationType, true, sourceEdits?.find(edit => edit.listId === data.id))
       break

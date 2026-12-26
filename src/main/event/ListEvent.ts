@@ -98,9 +98,9 @@ export class Event extends EventEmitter {
    * @param ids 列表ids
    * @param isRemote 是否属于远程操作
    */
-  async list_update_position(position: number, ids: string[], isRemote: boolean = false) {
-    await global.lx.worker.dbService.updateUserListsPosition(position, ids)
-    this.emit('list_update_position', position, ids, isRemote)
+  async list_update_position(position: number, ids: string[], isRemote: boolean = false, locationUpdateTime: number = Date.now()) {
+    await global.lx.worker.dbService.updateUserListsPosition(position, ids, locationUpdateTime)
+    this.emit('list_update_position', position, ids, isRemote, locationUpdateTime)
     this.list_changed()
   }
 

@@ -15,8 +15,8 @@ export const registerRendererEvents = (sendEvent: <T = any>(name: string, params
   const list_update = async(lists: LX.List.UserListInfo[]) => {
     sendEvent<LX.List.ListActionUpdate>(PLAYER_EVENT_NAME.list_update, lists)
   }
-  const list_update_position = async(position: number, ids: string[]) => {
-    sendEvent<LX.List.ListActionUpdatePosition>(PLAYER_EVENT_NAME.list_update_position, { position, ids })
+  const list_update_position: typeof global.lx.event_list.list_update_position = async(position, ids, _remote, locationUpdateTime) => {
+    sendEvent<LX.List.ListActionUpdatePosition>(PLAYER_EVENT_NAME.list_update_position, { position, ids, locationUpdateTime })
   }
   const list_music_add: typeof global.lx.event_list.list_music_add = async(id, musicInfos, addMusicLocationType, _remote, _edit, requestId) => {
     sendEvent<LX.List.RendererWrite<LX.List.ListActionMusicAdd>>(PLAYER_EVENT_NAME.list_music_add, { id, musicInfos, addMusicLocationType, requestId })

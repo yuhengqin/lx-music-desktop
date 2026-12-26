@@ -225,8 +225,8 @@ export const registerListAction = (appSetting: LX.AppSetting, onListChanged: (li
   const list_update = ({ params: listInfos }: LX.IpcRendererEventParams<LX.List.ListActionUpdate>) => {
     userListsUpdate(listInfos)
   }
-  const list_update_position = ({ params: { position, ids } }: LX.IpcRendererEventParams<LX.List.ListActionUpdatePosition>) => {
-    userListsUpdatePosition(position, ids)
+  const list_update_position = ({ params: { position, ids, locationUpdateTime } }: LX.IpcRendererEventParams<Required<LX.List.ListActionUpdatePosition>>) => {
+    userListsUpdatePosition(position, ids, locationUpdateTime)
   }
   const list_music_add = ({ params }: LX.IpcRendererEventParams<LX.List.RendererWrite<LX.List.ListActionMusicAdd>>) => {
     const { id, musicInfos, addMusicLocationType } = params

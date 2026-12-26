@@ -5,7 +5,7 @@
 // import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { getUserSpace } from '@main/modules/sync/server/user'
-import { getListSyncActionsForPeer, getSourceListOrders, handleRemoteListAction, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
+import { getListSyncActionsForPeer, getSourceListOrders, handleRemoteListAction, sendListSyncAction, updateLegacyListPosition, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
 import { restoreSourceListState } from '@common/utils/listSync'
 import { randomUUID } from 'node:crypto'
 // import { encryptMsg } from '@/utils/tools'
@@ -166,15 +166,24 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
         action = { ...action, data: withLegacySourceMerge({ ...overwrite, sourceSyncState: state }, base) }
       }
     }
+    let legacyPositions: LX.List.UserListInfo[] | undefined
+    if (action.action === 'list_update_position' && action.data.locationUpdateTime === undefined) {
+      // 旧客户端只发位置和 ID。读取它已提交的时间，避免本端重新计时导致共同快照无法确认。
+      const { data } = action
+      legacyPositions = (await socket.remoteQueueList.list_sync_get_list_data()).userList
+      const time = legacyPositions.find(list => list.id === data.ids[0])?.locationUpdateTime
+      if (time != null) action = { ...action, data: { ...data, locationUpdateTime: time } }
+    }
     const resolved = await handleRemoteListAction(action)
     if (!resolved) return
+    if (legacyPositions && resolved.action === 'list_update_position') await updateLegacyListPosition(socket, resolved.data, legacyPositions)
     const { key, data } = await userSpace.listManage.createSnapshotWithData()
     const orders = getSourceListOrders(resolved, data)
     const currentUserName = socket.userInfo.name
     const currentId = socket.keyInfo.clientId
     const isSourceUpdate = (resolved.action === 'list_music_overwrite' && !!resolved.data.sourceMerge) || !!resolved.sourceEdits?.length
     const send = (client: LX.Sync.Server.Socket, actions: LX.Sync.List.ActionList[]) => {
-      void Promise.all(actions.map(async item => client.remoteQueueList.onListSyncAction(item))).then(async() => {
+      void Promise.all(actions.map(async item => sendListSyncAction(client, item))).then(async() => {
         await userSpace.listManage.confirmDeviceSnapshot(client, key)
       }).catch(err => {
         client.close(SYNC_CLOSE_CODE.failed)
@@ -197,6 +206,7 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
       const actions = getListSyncActionsForPeer(resolved, capable)
       send(client, capable ? withSourceListOrders(actions, orders) : actions)
     })
+    if (resolved.action === 'list_update_position') return resolved.data.locationUpdateTime
   },
 }
 

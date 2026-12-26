@@ -138,6 +138,20 @@ async function runInstance() {
       return { client, server: { status: server.status, count: server.devices.length, clientIds: server.devices.map(device => device.clientId) }, selectModeCount, concurrentWrites }
     },
     async add(songIds) { await events.list_music_add(listInfo.id, tracks(songIds), 'bottom') },
+    async createLocalList() {
+      await events.list_create(-1, [{ id: 'local', name: '测试本地歌单', source: undefined, sourceListId: undefined, locationUpdateTime: null }])
+    },
+    async moveOtherList() { await events.list_update_position(1, [listInfo.id]) },
+    async renameLocalList(name) {
+      const info = (await database.getAllUserList()).find(item => item.id === 'local')
+      await events.list_update([{ ...info, name, source: undefined, sourceListId: undefined }])
+    },
+    async moveList(position) { await events.list_update_position(position, ['local']) },
+    async editLocalList(add) {
+      if (add) await events.list_music_add('local', tracks(['X']), 'bottom')
+      else await events.list_music_remove('local', ['X'])
+    },
+    async localSongs() { return (await database.getListMusics('local')).map(music => music.id) },
     async remove(songIds) { await events.list_music_remove(listInfo.id, songIds) },
     async update(songIds, mode) { await sourceUpdate(songIds, mode) },
     async detach() {
@@ -317,6 +331,49 @@ async function converged(label, server, client, expected, full = true) {
   console.log(`PASS ${label}`)
 }
 
+async function checkPositionSync(label, link, server, client, originalIds, full) {
+  await client.call('createLocalList')
+  await waitFor(label + ' 建立本地歌单', async() => (await server.call('state')).lists.some(list => list.id === 'local'))
+  await client.call('moveOtherList')
+  await waitFor(label + ' 仅移动另一歌单', async() => (await server.call('state')).lists[1]?.id === listInfo.id)
+  await converged(label + ' 未移动的无来源歌单也能确认快照', server, client, originalIds, full)
+  const checkPosition = async(position, sender) => {
+    await sender.call('moveList', position)
+    await waitFor(label + ' 移动歌单的时间和位置', async() => {
+      const [a, b] = await Promise.all([server.call('state'), client.call('state')])
+      const moved = a.lists[position]
+      const locations = state => state.lists.map(({ id, locationUpdateTime }) => [id, locationUpdateTime])
+      return moved?.id === 'local' && moved.locationUpdateTime && same(locations(a), locations(b)) ? true : [a.lists, b.lists]
+    })
+    await converged(label + ' 歌单位置同步 ' + sender.name, server, client, originalIds, full)
+  }
+  for (const sender of [client, server]) {
+    const name = '改名后的本地歌单-' + sender.name
+    await sender.call('renameLocalList', name)
+    await waitFor(label + ' 无来源歌单改名', async() => (await (sender === server ? client : server).call('state')).lists.some(item => item.name === name))
+  }
+  await checkPosition(0, client)
+  await checkPosition(1, server)
+  await client.call('editLocalList', true)
+  await waitFor(label + ' 在线加歌', async() => same(await server.call('localSongs'), ['X']))
+  await converged(label + ' 在线新增 X 后推进共同快照', server, client, originalIds, full)
+  await disconnected(server, client)
+  await client.call('editLocalList', false)
+  if (full) await client.call('moveList', 0)
+  const offlineMove = full && (await client.call('state')).lists[0]
+  await client.call('connect', link.port)
+  await connected(server, client)
+  await waitFor(label + ' 重连不恢复 X', async() => {
+    const local = await Promise.all([server.call('localSongs'), client.call('localSongs')])
+    return local.every(songs => songs.length === 0) ? true : local
+  })
+  await converged(label + ' 离线删除 X 重连', server, client, originalIds, full)
+  if (offlineMove) {
+    assert.equal(offlineMove.id, 'local')
+    assert.deepEqual((await server.call('state')).lists[0], offlineMove, '重连保留较新的离线移动时间和位置')
+  }
+}
+
 async function overlapping(link, server, client, left, right) {
   link.pause()
   try { await Promise.all([server.call('batch', left), client.call('batch', right)]) }
@@ -344,6 +401,7 @@ async function run() {
     await client.call('connect', link.port, code)
     await connected(server, client)
     await converged('新版初始真实同步', server, client, ['a', 'b', 'c', 'd'])
+    await checkPositionSync('新版', link, server, client, ['a', 'b', 'c', 'd'], true)
 
     await disconnected(server, client)
     await server.call('addRule', 'server-rule')
@@ -468,6 +526,7 @@ async function mixed(root, current, older, revision, processes, relays) {
     await client.call('connect', link.port, code)
     await connected(server, client)
     await converged(`${label} 初始同步`, server, client, ['a', 'b', 'c'], false)
+    await checkPositionSync(label, link, server, client, ['a', 'b', 'c'], false)
     await overlapping(link, modern, old,
       [['update', ['a', 'c', 'cloud']]],
       [['add', ['legacy-add']], ['remove', ['c']]])

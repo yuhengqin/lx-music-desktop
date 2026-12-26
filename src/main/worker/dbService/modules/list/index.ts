@@ -181,54 +181,44 @@ export const updateUserLists = (lists: LX.List.UserListInfo[]) => {
  * @param position 列表位置
  * @param ids 列表ids
  */
-export const updateUserListsPosition = (position: number, ids: string[]) => {
+export const updateUserListsPosition = (position: number, ids: string[], locationUpdateTime = Date.now()) => {
+  if (!Number.isSafeInteger(locationUpdateTime) || locationUpdateTime < 0) throw new Error('invalid list locationUpdateTime')
   userLists ??= queryAllUserList()
-
-  const newUserLists = [...userLists]
-
-  const updateLists: LX.DBService.UserListInfo[] = []
-
-  for (let i = newUserLists.length - 1; i >= 0; i--) {
-    if (ids.includes(newUserLists[i].id)) {
-      const list = newUserLists.splice(i, 1)[0]
-      list.locationUpdateTime = Date.now()
-      updateLists.push(list)
-    }
-  }
-  position = Math.min(newUserLists.length, position)
-
-  newUserLists.splice(position, 0, ...updateLists)
-  newUserLists.forEach((list, index) => {
-    list.position = index
-  })
+  const moved = new Set(ids)
+  const newUserLists = moveListItems(userLists, position, ids).map((list, index) => ({
+    ...list,
+    position: index,
+    locationUpdateTime: moved.has(list.id) ? locationUpdateTime : list.locationUpdateTime,
+  }))
   insertUserLists(newUserLists, true)
-  userLists = newUserLists
+  // 补齐新建本地歌单的可空来源字段。旧端更新语句需要显式的 NULL，JSON 会省略 undefined。
+  userLists = queryAllUserList()
   rawPoss.clear()
   for (const list of userLists) rawPoss.set(list.id, list.position)
 }
 
-/**
- * 根据列表ID获取列表内歌曲
- * @param listId 列表ID
- * @returns 列表内歌曲
- */
+const readListMusics = (listId: string): LX.Music.MusicInfo[] => queryMusicInfoByListId(listId).map(info => ({
+  id: info.id,
+  name: info.name,
+  singer: info.singer,
+  source: info.source,
+  interval: info.interval,
+  meta: JSON.parse(info.meta),
+}))
+
+/** 按需读取时维护 LRU。 */
 export const getListMusics = (listId: string): LX.Music.MusicInfo[] => {
-  let targetList: LX.Music.MusicInfo[] | undefined = musicLists.get(listId)
-  if (targetList == null) {
-    targetList = queryMusicInfoByListId(listId).map(info => {
-      return {
-        id: info.id,
-        name: info.name,
-        singer: info.singer,
-        source: info.source,
-        interval: info.interval,
-        meta: JSON.parse(info.meta),
-      }
-    })
+  let targetList = musicLists.get(listId)
+  if (!targetList) {
+    targetList = readListMusics(listId)
     setDBMusicList(listId, targetList)
   } else touchDBMusicList(listId)
-
   return targetList
+}
+
+/** 全量扫描不算访问热度。缓存已满时直接读取缺失歌单，避免顺序扫描逐个挤掉下一项。 */
+const getSnapshotMusics = (listId: string) => {
+  return musicLists.get(listId) ?? (musicLists.size < dbListCacheLimit ? getListMusics(listId) : readListMusics(listId))
 }
 
 /**
@@ -297,8 +287,8 @@ export const getListDataForSync = (includeSourceSyncState: boolean): LX.Sync.Lis
   loveList: getListMusics(LIST_IDS.LOVE),
   userList: getAllUserList().map(list => buildUserListInfoFull({
     ...list,
-    list: getListMusics(list.id),
-    ...(includeSourceSyncState ? { sourceSyncState: getSourceListSyncState(list.id) } : {}),
+    list: getSnapshotMusics(list.id),
+    ...(includeSourceSyncState && list.source && list.sourceListId ? { sourceSyncState: readSourceListSyncState(list) } : {}),
   })),
 })
 
@@ -743,7 +733,8 @@ export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
     for (const { id, list, sourceSyncState } of writes) overwriteMusicInfo(id, toDBMusicInfo(list, id), sourceSyncState)
   })()
   if (changed) {
-    userLists = rows
+    // 覆盖已有单歌单和对端 list_update 一样，回读 SQLite 规范化的可空字段。
+    userLists = part && writes[0].position == null ? queryAllUserList() : rows
     rawPoss = new Map(rows.map(row => [row.id, row.position]))
   }
   for (const { id, list } of writes) setDBMusicList(id, list)

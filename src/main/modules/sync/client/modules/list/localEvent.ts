@@ -1,5 +1,5 @@
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
-import { getListSyncActionsForPeer, registerListActionEvent } from '@main/modules/sync/listEvent'
+import { getListSyncActionsForPeer, sendListSyncAction, registerListActionEvent } from '@main/modules/sync/listEvent'
 
 let unregisterLocalListAction: (() => void) | null
 
@@ -13,7 +13,7 @@ export const registerEvent = (socket: LX.Sync.Client.Socket) => {
   unregisterLocalListAction = registerListActionEvent((action) => {
     if (!socket.moduleReadys?.list) return
     const actions = getListSyncActionsForPeer(action, !!socket.sourceListSync)
-    void Promise.all(actions.map(async item => socket.remoteQueueList.onListSyncAction(item))).catch(err => {
+    void Promise.all(actions.map(async item => sendListSyncAction(socket, item))).catch(err => {
       // TODO send status
       socket.moduleReadys.list = false
       socket.close(SYNC_CLOSE_CODE.failed)

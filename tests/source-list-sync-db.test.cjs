@@ -467,3 +467,143 @@ test('旧端仅来源歌单顺序不同可以推进增删共同基线，集合�
     delete global.lx
   }
 })
+
+test('默认缓存下反复快照不会轮流淘汰 11 个用户歌单，未缓存的歌单仍参与条件写入校验', async t => {
+  assert.equal(lists.DEFAULT_DB_LIST_CACHE_LIMIT, 12)
+  const userList = Array.from({ length: 11 }, (_, i) => ({ ...legacyInfo, id: 'sync-' + i, source: null, sourceListId: null, list: tracks('track-' + i) }))
+  const before = { defaultList: tracks('default'), loveList: tracks('love'), userList }
+  lists.listDataOverwrite(structuredClone(before))
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const helper = require('@main/worker/dbService/modules/list/dbHelper')
+  const read = t.mock.method(helper, 'queryMusicInfoByListId')
+  const manager = new ListManage({})
+  const original = await manager.createSnapshot()
+  assert.equal(original, digest(before))
+  read.mock.resetCalls()
+  for (let i = 0; i < 3; i++) assert.equal(await manager.createSnapshot(), original)
+  assert.ok(read.mock.callCount() <= 3, '三次快照读取歌曲表 ' + read.mock.callCount() + ' 次')
+  assert.equal(lists.getMusicListCacheSize(), 12)
+  assert.deepEqual(lists.getListDataForSync(false), before)
+  lists.musicsAdd('sync-0', tracks('concurrent'), 'bottom')
+  const current = await manager.createSnapshot()
+  assert.notEqual(current, original)
+  assert.throws(() => lists.listDataOverwrite(before, original), /list changed during sync/)
+  assert.deepEqual(trackIds(lists.getListMusics('sync-0')), ['track-0', 'concurrent'])
+  assert.equal(await manager.createSnapshot(), current)
+})
+
+test('移动歌单只生成一个时间戳，跨端、渲染通知及重启后保持相同顺序和时间', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const { registerListActionEvent, handleRemoteListAction } = require('@main/modules/sync/listEvent')
+  const { registerRendererEvents } = require('@main/modules/commonRenderers/list/winRendererEvent')
+  lists.createUserLists(-1, [info, { ...info, id: 'third' }])
+  const before = structuredClone(lists.getListDataForSync(true))
+  const actions = []
+  const renderer = []
+  registerListActionEvent(action => actions.push(structuredClone(action)))
+  registerRendererEvents((name, data) => renderer.push(data))
+  const now = t.mock.method(Date, 'now', () => 1200)
+  await global.lx.event_list.list_update_position(0, [info.id, 'third'])
+  const after = structuredClone(lists.getListDataForSync(true))
+  assert.deepEqual(after.userList.map(item => [item.id, item.locationUpdateTime]), [[info.id, 1200], ['third', 1200], [legacyInfo.id, null]])
+  assert.equal(actions[0].data.locationUpdateTime, 1200)
+  assert.deepEqual(renderer[0], actions[0].data)
+  now.mock.mockImplementation(() => 2300)
+  lists.listDataOverwrite(before)
+  await handleRemoteListAction(actions[0])
+  assert.deepEqual(renderer[1], renderer[0])
+  assert.equal(actions.length, 1)
+  reloadWorker()
+  assert.deepEqual(lists.getListDataForSync(true), after)
+  assert.equal(digest(lists.getListDataForSync(true)), digest(after))
+})
+
+test('旧版无时间戳的移动仍可处理，拒绝无效时间戳且不污染缓存', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const { handleRemoteListAction } = require('@main/modules/sync/listEvent')
+  lists.createUserLists(-1, [info])
+  t.mock.method(Date, 'now', () => 5500)
+  const action = { action: 'list_update_position', data: { ids: [info.id], position: 0 } }
+  const resolved = await handleRemoteListAction(action)
+  assert.equal(resolved.data.locationUpdateTime, 5500)
+  const after = lists.getAllUserList()
+  assert.equal(after[0].locationUpdateTime, 5500)
+  for (const time of [-1, NaN, 'invalid']) {
+    await assert.rejects(handleRemoteListAction({ ...action, data: { ...action.data, position: 1, locationUpdateTime: time } }), /locationUpdateTime/)
+  }
+  assert.deepEqual(lists.getAllUserList(), after)
+  db.exec("CREATE TRIGGER reject_move BEFORE INSERT ON my_list BEGIN SELECT RAISE(ABORT, 'move failed'); END")
+  await assert.rejects(global.lx.event_list.list_update_position(1, [info.id], false, 6000), /move failed/)
+  assert.deepEqual(lists.getAllUserList(), after)
+})
+
+test('新版只发移动操作，旧客户端核对元数据后校准时间，迟到的回执或改名不触发覆盖', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const { sendListSyncAction } = require('@main/modules/sync/listEvent')
+  const action = { action: 'list_update_position', data: { ids: [legacyInfo.id], position: 0, locationUpdateTime: 1000 } }
+  lists.updateUserListsPosition(0, action.data.ids, 1000)
+  const sent = []
+  let time = 1000
+  let peerName = legacyInfo.name
+  const socket = {
+    feature: { list: {} }, moduleReadys: { list: true }, remoteQueueList: {
+      async onListSyncAction(action) { sent.push(action); return time },
+      async list_sync_get_list_data() { return { userList: [{ ...legacyInfo, name: peerName, locationUpdateTime: 1200, list: [] }] } },
+    },
+  }
+  await sendListSyncAction(socket, action)
+  assert.deepEqual(sent.splice(0), [action])
+  time = undefined
+  await sendListSyncAction(socket, action)
+  assert.deepEqual(sent.splice(0), [action, { action: 'list_update', data: [{ ...legacyInfo, locationUpdateTime: 1000 }] }])
+  peerName = '对端修改'
+  await sendListSyncAction(socket, action)
+  assert.deepEqual(sent.splice(0), [action])
+  peerName = legacyInfo.name
+  lists.updateUserListsPosition(0, action.data.ids, 2000)
+  await sendListSyncAction(socket, action)
+  assert.deepEqual(sent, [action])
+})
+
+test('实时同步快照写入失败时停止就绪连接，未启用该模块的设备不受影响', async t => {
+  const { EventEmitter } = require('node:events')
+  const userModule = require.resolve('@main/modules/sync/server/user')
+  const original = require.cache[userModule]
+  const previous = global.lx
+  const closed = []
+  const client = ready => ({ moduleReadys: { list: ready }, close: code => closed.push([ready, code]) })
+  require.cache[userModule] = { loaded: true, exports: { getUserSpace: () => ({
+    listManage: { async createSnapshotWithData() { throw new Error('disk full') } },
+  }) } }
+  const local = require('@main/modules/sync/server/modules/list/sync/localEvent')
+  global.lx = { event_list: new EventEmitter() }
+  t.after(() => {
+    local.unregisterEvent()
+    global.lx = previous
+    if (original) require.cache[userModule] = original
+    else delete require.cache[userModule]
+  })
+  t.mock.method(console, 'error', () => {})
+  local.registerEvent({ clients: new Set([client(true), client(false), client(true)]) })
+  global.lx.event_list.emit('list_update_position', 0, ['list'], false, 123)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(closed, [[true, 4100], [true, 4100]])
+})
+
+test('旧端省略来源字段的改名能落库，发往旧端时两个 SQL 参数均存在', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const { handleRemoteListAction, sendListSyncAction } = require('@main/modules/sync/listEvent')
+  const data = { id: 'local', name: 'before', locationUpdateTime: null }
+  lists.createUserLists(-1, [data])
+  const message = { action: 'list_update', data: [{ ...data, name: 'after' }] }
+  await handleRemoteListAction(message)
+  assert.equal(lists.getAllUserList().find(i => i.id === data.id).name, 'after')
+  const sent = []
+  await sendListSyncAction({ remoteQueueList: { async onListSyncAction(action) { sent.push(JSON.parse(JSON.stringify(action))) } } }, message)
+  assert.deepEqual(sent[0].data, [{ ...message.data[0], source: null, sourceListId: null }])
+})

@@ -146,7 +146,7 @@ const mergeList = (socket: LX.Sync.Server.Socket, sourceListData: LX.Sync.List.L
       Object.assign(sourceList, mergeUserListContent(sourceList, list, sourceList.source, sourceList.sourceListId, undefined, addMusicLocationType))
 
       const sourceUpdateTime = sourceList?.locationUpdateTime ?? 0
-      if (targetUpdateTime >= sourceUpdateTime) return
+      if (sourceUpdateTime >= targetUpdateTime) return
       // 调整位置
       const [newList] = newListData.userList.splice(newListData.userList.findIndex(l => l.id == list.id), 1)
       newList.locationUpdateTime = targetUpdateTime
@@ -327,7 +327,7 @@ const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, sna
       if (localUpdateTime >= remoteUpdateTime) return
       // 调整位置
       const [newList] = newUserList.splice(newUserList.findIndex(l => l.id == list.id), 1)
-      newList.locationUpdateTime = localUpdateTime
+      newList.locationUpdateTime = remoteUpdateTime
       newUserList.splice(index, 0, newList)
     } else {
       if (remoteUpdateTime) {

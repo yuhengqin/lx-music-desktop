@@ -10,6 +10,7 @@ export const createListQueryStatement = () => {
   return prepareStatement<[]>(getDB(), `
     SELECT "id", "name", "source", "sourceListId", "position", "locationUpdateTime"
     FROM "main"."my_list"
+    ORDER BY "position" ASC
     `)
 }
 

@@ -193,25 +193,12 @@ export const userListsUpdate = (listInfos: LX.List.UserListInfo[]) => {
   }
 }
 
-export const userListsUpdatePosition = (position: number, ids: string[]) => {
-  const newUserLists = [...userLists]
-
-  // console.log(position, ids)
-
-  const updateLists: LX.List.UserListInfo[] = []
-
-  // const targetItem = list[position]
-  const map = new Map<string, LX.List.UserListInfo>()
-  for (const item of newUserLists) map.set(item.id, item)
-  for (const id of ids) {
-    const listInfo = map.get(id)!
-    listInfo.locationUpdateTime = Date.now()
-    updateLists.push(listInfo)
-    map.delete(id)
+export const userListsUpdatePosition = (position: number, ids: string[], locationUpdateTime: number) => {
+  const moved = new Set(ids)
+  const newUserLists = moveListItems(userLists, position, ids)
+  for (const list of newUserLists) {
+    if (moved.has(list.id)) list.locationUpdateTime = locationUpdateTime
   }
-  newUserLists.splice(0, newUserLists.length, ...newUserLists.filter(mInfo => map.has(mInfo.id)))
-  newUserLists.splice(Math.min(position, newUserLists.length), 0, ...updateLists)
-
   setUserLists(newUserLists)
 }
 

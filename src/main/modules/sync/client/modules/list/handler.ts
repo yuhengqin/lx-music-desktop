@@ -3,6 +3,7 @@ import {
   handleRemoteListAction,
   getLocalListData,
   setLocalListData,
+  updateLegacyListPosition,
   withLegacySourceMerge,
 } from '@main/modules/sync/listEvent'
 import { toMD5 } from '@common/utils/nodejs'
@@ -38,7 +39,11 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
   async onListSyncAction(socket, action) {
     if (!socket.moduleReadys?.list) return
     if (!socket.sourceListSync && action.action === 'list_music_overwrite') action = { ...action, data: withLegacySourceMerge(action.data) }
-    await handleRemoteListAction(action, true)
+    const resolved = await handleRemoteListAction(action, true)
+    if (resolved?.action === 'list_update_position' && action.action === 'list_update_position') {
+      if (action.data.locationUpdateTime === undefined) await updateLegacyListPosition(socket, resolved.data)
+      return resolved.data.locationUpdateTime
+    }
   },
 
   async list_sync_get_md5(socket, includeSourceSyncState = false) {

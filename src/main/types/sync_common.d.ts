@@ -10,7 +10,7 @@ declare namespace LX {
     type ServerSyncHandlerActions<Socket> = WarpSyncHandlerActions<Socket, ServerSyncActions>
 
     type ServerSyncListActions = WarpPromiseRecord<{
-      onListSyncAction: (action: LX.Sync.List.ActionList) => void
+      onListSyncAction: (action: LX.Sync.List.ActionList) => number | undefined
     }>
     type ServerSyncHandlerListActions<Socket> = WarpSyncHandlerActions<Socket, ServerSyncListActions>
 
@@ -26,7 +26,7 @@ declare namespace LX {
     type ClientSyncHandlerActions<Socket> = WarpSyncHandlerActions<Socket, ClientSyncActions>
 
     type ClientSyncListActions = WarpPromiseRecord<{
-      onListSyncAction: (action: LX.Sync.List.ActionList) => void
+      onListSyncAction: (action: LX.Sync.List.ActionList) => number | undefined
       list_sync_get_md5: (includeSourceSyncState?: boolean) => string
       list_sync_get_sync_mode: () => LX.Sync.List.SyncMode
       list_sync_get_list_data: () => LX.Sync.List.ListData

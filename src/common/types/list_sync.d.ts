@@ -7,10 +7,16 @@ declare namespace LX {
         snapshotKey: string
       }
 
+      // SQLite 读出的空来源是 null，旧版设备的更新语句要求两个命名参数都存在。
+      type UpdatedList = Omit<LX.List.UserListInfo, 'source' | 'sourceListId'> & {
+        source?: LX.OnlineSource | null
+        sourceListId?: string | null
+      }
+
       type ActionList = (LX.Sync.SyncAction<'list_data_overwrite', LX.List.ListActionDataOverwrite>
       | SyncAction<'list_create', LX.List.ListActionAdd>
       | SyncAction<'list_remove', LX.List.ListActionRemove>
-      | SyncAction<'list_update', LX.List.ListActionUpdate>
+      | SyncAction<'list_update', UpdatedList[]>
       | SyncAction<'list_update_position', LX.List.ListActionUpdatePosition>
       | SyncAction<'list_music_add', LX.List.ListActionMusicAdd>
       | SyncAction<'list_music_move', LX.List.ListActionMusicMove>

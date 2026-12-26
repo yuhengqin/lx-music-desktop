@@ -221,3 +221,14 @@ test('SQLite 全量覆盖和同步读取保持上限，淘汰后增删、移动�
   assert.equal(get(LIST_IDS.DEFAULT), defaultList)
   assert.equal(get(LIST_IDS.LOVE), loveList)
 })
+
+test('移动歌单的渲染通知沿用写库时间及 ID 顺序，已删除的歌单安全跳过', t => {
+  const listeners = new Map()
+  ipc.rendererOn = (name, fn) => listeners.set(name, fn)
+  ipc.rendererOff = name => listeners.delete(name)
+  t.after(cache.registerListAction({}))
+  const { userLists } = cache
+  userLists.splice(0, userLists.length, ...['a', 'b', 'c'].map(id => ({ id, name: id, locationUpdateTime: null })))
+  listeners.get(PLAYER_EVENT_NAME.list_update_position)({ params: { position: 0, ids: ['b', 'removed', 'c'], locationUpdateTime: 456 } })
+  assert.deepEqual(userLists.map(({ id, locationUpdateTime }) => [id, locationUpdateTime]), [['b', 456], ['c', 456], ['a', null]])
+})

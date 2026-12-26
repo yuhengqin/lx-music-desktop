@@ -1,5 +1,5 @@
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
-import { getListSyncActionsForPeer, getSourceListOrders, registerListActionEvent, withSourceListOrders } from '../../../../listEvent'
+import { getListSyncActionsForPeer, sendListSyncAction, getSourceListOrders, registerListActionEvent, withSourceListOrders } from '../../../../listEvent'
 import { getUserSpace } from '../../../user'
 
 // let socket: LX.Sync.Server.Socket | null
@@ -18,7 +18,7 @@ const sendListAction = async(wss: LX.Sync.Server.SocketServer, action: LX.Sync.L
     const capable = !!(client.feature.list && client.feature.list.sourceListSync)
     const compatible = getListSyncActionsForPeer(action, capable)
     const actions = capable ? withSourceListOrders(compatible, getSourceListOrders(action, data)) : compatible
-    void Promise.all(actions.map(async item => client.remoteQueueList.onListSyncAction(item))).then(async() => {
+    void Promise.all(actions.map(async item => sendListSyncAction(client, item))).then(async() => {
       await userSpace.listManage.confirmDeviceSnapshot(client, key)
     }).catch(err => {
       // TODO send status
@@ -37,7 +37,15 @@ export const registerEvent = (wss: LX.Sync.Server.SocketServer) => {
   // })
   unregisterEvent()
   unregisterLocalListAction = registerListActionEvent((action) => {
-    void sendListAction(wss, action)
+    void sendListAction(wss, action).catch(error => {
+      console.error('歌单同步快照保存失败', error)
+      for (const client of wss.clients) {
+        if (client.moduleReadys?.list) {
+          client.moduleReadys.list = false
+          client.close(SYNC_CLOSE_CODE.failed)
+        }
+      }
+    })
   })
 }
 
