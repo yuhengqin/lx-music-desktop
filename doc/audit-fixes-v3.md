@@ -16,8 +16,9 @@
 | KG | 酷狗分享与备用请求 | — | 已接入 | [V3-KG] |
 | BA | 备份读写契约 | — | 已接入 | [V3-BA] |
 | BI | 备份导入跨设备回放 | BA | 进行中 | 独立工作树 |
+| BC | 导入同 ID 冲突的重连保护 | BI | 待办 | 主仓 |
 | SN | 歌单和不喜欢规则快照 | — | 已接入 | [V3-SN] |
-| SY | 旧客户端改名与移动 | SN、BI | 待办 | — |
+| SY | 旧客户端改名与移动 | SN、BI、BC | 待办 | — |
 | DL | 临时文件、成品及标签 | — | 已接入 | [V3-DL] |
 | DR | 下载完成状态恢复 | DL | 进行中 | 独立工作树 |
 | PQ | 退出及临时队列写入 | — | 已接入 | [V3-PQ] |
@@ -60,6 +61,10 @@ common/utils/backup.ts、renderer/utils/backup.ts 与导出入口、store/list/l
 main/event/ListEvent、dbService/modules/list、歌单变更回放、tests/backup.test.cjs 等。
 
 - 02 批量导入普通歌单两端存在性不同。两种方向分别出现孤立行和 UNIQUE 错误。验证对端可达、一致，已改名、收藏、无关列表及通知范围受保护，考虑重连和旧版能力。
+
+### BC 导入同 ID 冲突的重连保护
+
+02 扩展验证。在 tests/source-list-device-sync.electron.cjs 的 checkPositionSync 断开前，新版一端私下创建 existing、对端私下创建已改名的 added，随后新版导入这两张普通歌单。核实可达、已有名称、共同基线和重连后的离线删除。新端采用对端名称后要按最新实际数据确认。v0.0.10 作服务端时没有可读元数据或条件更新，仅新建撞上已有 ID 时使用旧版同步模式选择。验证接收端选择保留自身名称、普通导入不要求重选、并发改动不被覆盖。涉及 main/modules/sync/listEvent.ts、client/modules/list/handler.ts、server/modules/list/sync/localEvent.ts、备份和双实例测试。
 
 ### SN 歌单和不喜欢规则快照
 
@@ -240,3 +245,5 @@ build-config/check-vue-js.cjs、tests/build-typecheck.test.cjs 和必要的直�
 - 实例复现已确认。02 在导入前两端各有一个对方没有的歌单，原实现接收端只留一张空歌单。10 在旧客户端读取位置后立即改名、暂缓改名通知，v0.0.10 和 v0.0.11 均被校时覆盖。按 BI → SY 顺序保留这些回归。
 
 - [V3-MS] B01 已通过实际 MediaSession 回调复现空播暂停后加载 X。移除提前返回，复用播放器的暂停与撤销逻辑。点播、设备、缓冲、心动 225/225，含有曲时只追加。 工作树 d3083d9d。
+
+- 02 在“同 ID 但已改名”条件下，初版候选重连有四种组合丢失新名。BI 回执修复后仅剩 v0.0.10 作为服务端。BC 已用隔离副本实验重选流程，待 BI 正式接入后合入并复跑。
