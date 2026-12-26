@@ -12,16 +12,5 @@
     "typeRoots": [                                       /* Specify multiple folders that act like './node_modules/@types'. */
       "./types"
     ],
-  },
-  "vueCompilerOptions": {
-    "plugins": [
-      "@vue/language-plugin-pug"
-    ]
   }
-  // "include": [
-	//   "./**/*.ts",
-	//   // "./**/*.js",
-	//   "./**/*.vue",
-	//   "./**/*.json",
-	// ],
 }

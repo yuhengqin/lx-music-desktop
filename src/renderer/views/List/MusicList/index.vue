@@ -10,7 +10,7 @@
       v-model:show="showSort" :music-info="sorting[0]" :selected-num="sorting.length > 1 ? sorting.length : 0"
       @confirm="sortMusic"
     />
-    <MusicToggleModal v-model:show="isShowMusicToggleModal" :music-info="selectedToggleMusicInfo" @toggle="toggleSource" />
+    <MusicToggleModal v-model:show="isShowMusicToggleModal" :music-info="selectedToggleMusicInfo ?? undefined" @toggle="toggleSource" />
   </div>
 </template>
 

@@ -1,6 +1,9 @@
 {
   // https://github.com/tsconfig/bases#recommended-tsconfigjson
   "extends": "@tsconfig/recommended/tsconfig.json",
+  "vueCompilerOptions": {
+    "plugins": ["@vue/language-plugin-pug"]
+  },
   "compilerOptions": {
     "target": "ESNext",
     "allowJs": true,

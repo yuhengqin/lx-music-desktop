@@ -15,8 +15,7 @@ const mainConfig = require('./main/webpack.config.dev')
 const rendererConfig = require('./renderer/webpack.config.dev')
 const rendererLyricConfig = require('./renderer-lyric/webpack.config.dev')
 const rendererScriptConfig = require('./renderer-scripts/webpack.config.dev')
-const { Arch } = require('electron-builder')
-const replaceLib = require('./build-before-pack')
+const { installHostLib } = require('./deps')
 const treeKill = require('tree-kill')
 const { debounce } = require('./utils')
 
@@ -220,6 +219,7 @@ function electronLog(data, color) {
 }
 
 function init() {
+  installHostLib()
   const Spinnies = require('spinnies')
   const spinners = new Spinnies({ color: 'blue' })
   spinners.add('main', { text: 'main compiling' })
@@ -232,8 +232,6 @@ function init() {
   function handleFail(name) {
     spinners.fail(name, { text: name + ' compile fail!' })
   }
-  replaceLib({ electronPlatformName: process.platform, arch: Arch[process.arch] })
-
   Promise.all([
     startRenderer().then(() => handleSuccess('renderer')).catch((err) => {
       console.error(err.message)

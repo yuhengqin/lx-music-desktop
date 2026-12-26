@@ -6,14 +6,14 @@
   >
     <template #source="{ item, index }: RowSlot">
       <SourceSelector
-        v-if="sourceGroups?.has(item.id)" :group="sourceGroups.get(item.id)" :index="index" :expanded="index === expandedIndex"
+        v-if="sourceGroups?.has(item.id)" :group="sourceGroups.get(item.id)!" :index="index" :expanded="index === expandedIndex"
         @toggle="$emit('update:expandedIndex', expandedIndex === index ? -1 : index)"
       />
     </template>
     <template #expanded="{ item, index, height, download }: ExpandedSlot">
       <SourcePanel
-        v-if="sourceGroups"
-        :group="sourceGroups.get(item.id)" :index="index" :height="height"
+        v-if="sourceGroups?.has(item.id)"
+        :group="sourceGroups.get(item.id)!" :index="index" :height="height"
         @choose="$emit('select-source', rowKey(item), $event)" @play="playRelease" @download="download([$event])"
       />
     </template>

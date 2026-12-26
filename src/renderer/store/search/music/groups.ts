@@ -355,7 +355,8 @@ export const resolveGroup = (songs: Song[], supported: LX.QualityList, preferred
     const choices = (qualities.length ? qualities : [undefined]).map(quality => ({
       song, quality, album, key: song.source + ':' + (quality ?? '') + (platforms.get(song.source)!.length > 1 ? ':' + song.id : ''),
     }))
-    const cells = Map.groupBy(choices.filter(c => c.quality), c => qualityTier(c.quality!))
+    const playable = choices.filter((choice): choice is typeof choice & { quality: LX.Quality } => choice.quality !== undefined)
+    const cells = Map.groupBy(playable, c => qualityTier(c.quality))
     return { ...option, choices, cells, lines: Math.max(1, ...Array.from(cells.values(), cell => cell.length)) }
   })
   const choices = releases.flatMap(release => release.choices)

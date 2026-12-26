@@ -1,55 +1,56 @@
-const fs = require('fs')
-const path = require('path')
-const bindingFilePath = path.join(__dirname, '../node_modules/better-sqlite3/binding.gyp')
-const bindingBakFilePath = path.join(__dirname, '../node_modules/better-sqlite3/binding.gyp.bak')
-exports.beforePack = async() => {
-  if (!fs.existsSync(bindingFilePath)) return
-  fs.renameSync(bindingFilePath, bindingBakFilePath)
-  // try {
-  //   fs.writeFileSync(
-  //     bindingFilePath,
-  //     fs.readFileSync(bindingFilePath, 'utf-8').replace('\'force_build%\': 0,', '\'force_build%\': 1,'),
-  //   )
-  // } catch (error) {
-  //   console.error(error)
-  // }
-}
-exports.afterPack = async() => {
-  if (fs.existsSync(bindingFilePath)) return
-  fs.renameSync(bindingBakFilePath, bindingFilePath)
-  // try {
-  //   fs.writeFileSync(
-  //     bindingFilePath,
-  //     fs.readFileSync(bindingFilePath, 'utf-8').replace('\'force_build%\': 1,', '\'force_build%\': 0,'),
-  //   )
-  // } catch (error) {
-  //   console.error(error)
-  // }
+const fs = require('node:fs')
+const path = require('node:path')
+
+const sqliteDir = path.join(__dirname, '../node_modules/better-sqlite3')
+const bindingFile = path.join(sqliteDir, 'binding.gyp')
+const binary = path.join(sqliteDir, 'build/Release/better_sqlite3.node')
+
+function sqliteSource(platform, arch) {
+  if (!['linux', 'win32', 'darwin'].includes(platform)) throw new Error(`Unsupported SQLite platform: ${platform}`)
+  if (!['x64', 'ia32', 'arm64', 'arm'].includes(arch)) throw new Error(`Unsupported SQLite arch: ${arch}`)
+
+  // Linux 沿用项目构建的兼容库，Windows 和 macOS 使用当前依赖的预构建文件。
+  const target = `${platform}-${arch}`
+  const source = platform === 'linux'
+    ? path.join(__dirname, 'lib', `better_sqlite3_${target}.node`)
+    : path.join(sqliteDir, 'prebuilds', `${target}.node`)
+  if (!fs.existsSync(source)) throw new Error(`Missing SQLite prebuild for ${target}: ${source}`)
+  return source
 }
 
-
-const replaceSqliteLib = async(arch) => {
-  // console.log(await fs.readdir(path.join(context.appOutDir, './resources/')))
-  // if (context.electronPlatformName != 'linux' || context.arch != Arch.arm64) return
-  // https://github.com/lyswhut/lx-music-desktop/issues/1102
-  // https://github.com/lyswhut/lx-music-desktop/issues/1161
-  console.log('replace sqlite lib...')
-  const filePath = path.join(__dirname, `./lib/better_sqlite3_${process.platform}-${arch}.node`)
-  console.log(filePath)
-  const targetPath = path.join(__dirname, '../node_modules/better-sqlite3/build/Release/better_sqlite3.node')
-  await fs.promises.unlink(targetPath).catch(_ => _)
-  await fs.promises.copyFile(filePath, targetPath)
+function install(source) {
+  fs.mkdirSync(path.dirname(binary), { recursive: true })
+  fs.copyFileSync(source, binary)
 }
-exports.copyLib = async(arch = process.arch) => {
-  if (process.platform === 'linux') {
-    await replaceSqliteLib(arch)
-    return
+
+exports.installHostLib = () => install(sqliteSource(process.platform, process.arch))
+
+// 打包期间隐藏 binding.gyp 以免重编译，并在每个目标完成或失败后恢复本机库。
+const restore = []
+function save(file) {
+  const backup = file + '.lx-pack'
+  if (fs.existsSync(backup)) throw new Error(`SQLite backup already exists: ${backup}`)
+  fs.renameSync(file, backup)
+  restore.push(() => fs.renameSync(backup, file))
+}
+
+exports.restoreLib = () => {
+  while (restore.length) {
+    restore.at(-1)()
+    restore.pop()
   }
-  const libPath = path.join(__dirname, `../node_modules/better-sqlite3/prebuilds/${process.platform}-${arch}.node`)
-  if (!fs.existsSync(libPath)) {
-    console.error(`Better-sqlite3 prebuild not found for ${process.platform}-${arch}`)
-    return
+}
+
+exports.beforePack = (platform, arch) => {
+  const source = sqliteSource(platform, arch)
+  if (restore.length) throw new Error('SQLite is already being packaged')
+  try {
+    if (fs.existsSync(bindingFile)) save(bindingFile)
+    if (fs.existsSync(binary)) save(binary)
+    else restore.push(() => fs.rmSync(binary, { force: true }))
+    install(source)
+  } catch (error) {
+    exports.restoreLib()
+    throw error
   }
-  const targetPath = path.join(__dirname, '../node_modules/better-sqlite3/build/Release/better_sqlite3.node')
-  await fs.promises.cp(libPath, targetPath, { recursive: true, force: true })
 }

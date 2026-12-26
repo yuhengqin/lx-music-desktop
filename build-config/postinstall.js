@@ -1,3 +1,3 @@
-const { copyLib } = require('./deps')
+const { installHostLib } = require('./deps')
 
-copyLib()
+installHostLib()

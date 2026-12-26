@@ -27,7 +27,7 @@
                 :aria-description="release.album"
                 @click="$emit('choose', option.key)"
               >
-                {{ release.cells.get(tier).length > 1 ? option.quality.toUpperCase() : tierName(tier) }}
+                {{ (release.cells.get(tier)?.length ?? 0) > 1 ? option.quality.toUpperCase() : tierName(tier) }}
                 <span role="tooltip" :class="$style.hint">{{ format(option.quality) }}</span>
               </button>
             </td>

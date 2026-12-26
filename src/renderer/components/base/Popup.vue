@@ -4,7 +4,7 @@
       :class="[$style.popup, {[$style.top]: isShowTop}, {[$style.active]: props.visible}]"
       :style="popupStyle"
       :aria-hidden="!props.visible"
-      :inert="props.visible ? undefined : ''"
+      :inert="!props.visible"
       @click.stop
       @mouseenter="emit('mouseenter', $event)"
       @mouseleave="emit('mouseleave', $event)"

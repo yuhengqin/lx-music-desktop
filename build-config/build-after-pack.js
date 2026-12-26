@@ -1,4 +1,4 @@
-const { afterPack } = require('./deps')
+const { restoreLib } = require('./deps')
 
 const fs = require('fs').promises
 
@@ -6,7 +6,7 @@ const fs = require('fs').promises
 // https://github.com/electron-userland/electron-builder/issues/4630#issuecomment-782020139
 
 module.exports = async(context) => {
-  await afterPack()
+  restoreLib()
   const { electronPlatformName, appOutDir } = context
   if (electronPlatformName !== 'darwin') return
   const {

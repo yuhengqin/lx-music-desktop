@@ -3,6 +3,7 @@
 const builder = require('electron-builder')
 const beforePack = require('./build-before-pack')
 const afterPack = require('./build-after-pack')
+const { restoreLib } = require('./deps')
 
 /**
 * @type {import('electron-builder').Configuration}
@@ -303,4 +304,5 @@ if (params.target != 'dir' && params.arch == null) throw new Error('Missing arch
 if (params.target != 'dir' && params.type == null) throw new Error('Missing type')
 
 console.log(params.target, params.arch, params.type, params.publish ?? '')
-build(params.target, params.arch, params.type, params.publish)
+// electron-builder 在打包中途失败时不会调用 afterPack。
+build(params.target, params.arch, params.type, params.publish).finally(restoreLib)
