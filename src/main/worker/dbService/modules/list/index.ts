@@ -703,12 +703,13 @@ export const getMusicExistListIds = (musicInfoId: string): string[] => {
 export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
   if (!lists.length || (part && lists.length !== 1)) throw new Error('Invalid playlist backup')
   const users = getAllUserList()
-  const existing = new Map(users.map(info => [info.id, info]))
+  const existing = new Map(users.map((info, position) => [info.id, { info, position, created: false }]))
   const writes = lists.map(({ list, sourceSyncState, ...incoming }) => {
     const { id } = incoming
     if (id === LIST_IDS.TEMP || id === LIST_IDS.DOWNLOAD) throw new Error('Invalid playlist ID')
     const builtin = id === LIST_IDS.DEFAULT || id === LIST_IDS.LOVE
-    let info = existing.get(id)
+    const current = existing.get(id)
+    let info = current?.info
     let position: number | undefined
     if (!builtin) {
       if (part && part.expectedName !== (info?.name ?? null)) throw new Error(LIST_SYNC_CHANGED)
@@ -723,8 +724,9 @@ export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
       }
     }
     const state = restoreSourceListState(info?.source, info?.sourceListId, list.map(item => item.id), sourceSyncState, randomUUID())
-    // 批量导入遇到同 ID 的歌单只覆盖歌曲，不同步本地保留的名称和来源。
-    return { id, info: part != null || position != null ? info : undefined, position, list, sourceSyncState: state }
+    const target = info && position != null ? { info, position, created: true } : current
+    const backupList = !part && !state ? target : undefined
+    return { id, info: part != null || position != null ? info : undefined, position, list, sourceSyncState: state, backupList }
   })
   const rows = writes.some(write => write.info) ? users.map((info, position) => ({ ...info, position })) : null
   getDB().transaction(() => {
@@ -737,5 +739,61 @@ export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
     rawPoss = new Map(rows.map(row => [row.id, row.position]))
   }
   for (const { id, list } of writes) setDBMusicList(id, list)
-  return writes
+  // 先补前面的歌单，避免按备份文件的顺序插入时挤错原来的位置。
+  const order = (write: typeof writes[number]) => write.backupList?.position ?? write.position ?? -1
+  return writes.sort((a, b) => order(a) - order(b))
+}
+
+const checkBackupList = (listId: string, { info, position, created }: LX.Sync.List.BackupList) => {
+  if (typeof created !== 'boolean' || !info || info.id !== listId || typeof listId !== 'string' || !listId || Object.values(LIST_IDS).some(id => id === listId) ||
+    typeof info.name !== 'string' || !info.name.trim() || info.source != null || info.sourceListId != null ||
+    (info.locationUpdateTime !== null && !Number.isFinite(info.locationUpdateTime)) || !Number.isSafeInteger(position) || position < 0) {
+    throw new Error('Invalid backup playlist')
+  }
+}
+
+/** 只补缺失的普通歌单。已有目标可能已改名、移动或关联来源，恢复时仅替换歌曲。 */
+export const applyRemoteListBackup = (listId: string, musicInfos: LX.Music.MusicInfo[], backup: LX.Sync.List.BackupList): LX.Sync.List.BackupList => {
+  checkBackupList(listId, backup)
+  userLists ??= queryAllUserList()
+  const index = userLists.findIndex(list => list.id === listId)
+  if (index >= 0) {
+    const { position, ...info } = userLists[index]
+    musicOverwrite(listId, musicInfos)
+    return { info, position: index, created: false }
+  }
+  const position = Math.min(backup.position, userLists.length)
+  const order = userLists[position]?.position ?? (userLists.at(-1)?.position ?? -1) + 1
+  const row = { ...backup.info, position: order }
+  overwriteMusicInfo(listId, toDBMusicInfo(musicInfos, listId), null, row)
+  for (let i = position; i < userLists.length; i++) userLists[i].position++
+  userLists.splice(position, 0, row)
+  rawPoss = new Map(userLists.map(list => [list.id, list.position]))
+  setDBMusicList(listId, musicInfos)
+  return { info: backup.info, position, created: true }
+}
+
+/** 导入方刚从备份创建，另一端已有此歌单时，保留现用的名称和位置。迟到的回执不能改写随后的编辑。 */
+export const applyBackupListReply = (sent: LX.Sync.List.BackupList, reply: LX.Sync.List.BackupList) => {
+  const id = sent.info?.id
+  checkBackupList(id, sent)
+  checkBackupList(id, reply)
+  if (!sent.created || reply.created) return
+  userLists ??= queryAllUserList()
+  const index = userLists.findIndex(list => list.id === id)
+  const current = userLists[index]
+  if (!current || current.source != null || current.sourceListId != null || current.name !== sent.info.name ||
+    current.locationUpdateTime !== sent.info.locationUpdateTime) return
+  const { info } = reply
+  const position = Math.min(reply.position, userLists.length - 1)
+  if (current.name === info.name && current.locationUpdateTime === info.locationUpdateTime && index === position) return
+  const rows = moveListItems(userLists, position, [id])
+  // 复用原位置值（删除歌单后可能有空档），仅移动受影响的区间，不重写其他歌单的元数据。
+  const start = Math.min(index, position)
+  const end = Math.max(index, position)
+  for (let i = start; i <= end; i++) rows[i] = { ...(i === position ? info : rows[i]), position: userLists[i].position }
+  updateUserListsFromDB([rows[position]], start === end ? undefined : rows.slice(start, end + 1))
+  userLists = rows
+  rawPoss = new Map(rows.map(list => [list.id, list.position]))
+  return { info, position, moved: index !== position }
 }

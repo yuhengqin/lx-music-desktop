@@ -3,9 +3,9 @@
 // import { sendSyncActionList } from '@main/modules/winMain'
 // import { SYNC_CLOSE_CODE } from '@/constants'
 // import { SYNC_CLOSE_CODE } from '@common/constants_sync'
-import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { getUserSpace } from '@main/modules/sync/server/user'
-import { getListSyncActionsForPeer, getSourceListOrders, handleRemoteListAction, sendListSyncAction, updateLegacyListPosition, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
+import { getListSyncActionsForPeer, getSourceListOrders, handleRemoteListAction, updateLegacyListPosition, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
+import { sendListActions } from './localEvent'
 import { restoreSourceListState } from '@common/utils/listSync'
 import { randomUUID } from 'node:crypto'
 // import { encryptMsg } from '@/utils/tools'
@@ -154,7 +154,7 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
     const userSpace = getUserSpace(socket.userInfo.name)
     const capable = !!(socket.feature.list && socket.feature.list.sourceListSync)
     let legacySourceUpdate: LX.List.ListActionMusicOverwrite | undefined
-    if (!capable && action.action === 'list_music_overwrite' && !action.data.sourceMerge) {
+    if (!capable && action.action === 'list_music_overwrite' && !action.data.sourceMerge && !action.data.backupList) {
       const overwrite = action.data
       const list = (await global.lx.worker.dbService.getAllUserList()).find(list => list.id === overwrite.listId)
       if (list?.source && list.sourceListId) {
@@ -175,20 +175,17 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
     }
     const resolved = await handleRemoteListAction(action)
     if (!resolved) return
+    // 客户端刚从备份新建同 ID 歌单，先让它有条件地采纳服务端现有信息，再核对共同快照。
+    if (socket.feature.list && socket.feature.list.listBackupSync && action.action === 'list_music_overwrite' && action.data.backupList?.created &&
+      resolved.action === 'list_music_overwrite' && resolved.data.backupList && !resolved.data.backupList.created) {
+      await socket.remoteQueueList.list_sync_backup_reply(action.data.backupList, resolved.data.backupList)
+    }
     if (legacyPositions && resolved.action === 'list_update_position') await updateLegacyListPosition(socket, resolved.data, legacyPositions)
     const { key, data } = await userSpace.listManage.createSnapshotWithData()
     const orders = getSourceListOrders(resolved, data)
     const currentUserName = socket.userInfo.name
     const currentId = socket.keyInfo.clientId
     const isSourceUpdate = (resolved.action === 'list_music_overwrite' && !!resolved.data.sourceMerge) || !!resolved.sourceEdits?.length
-    const send = (client: LX.Sync.Server.Socket, actions: LX.Sync.List.ActionList[]) => {
-      void Promise.all(actions.map(async item => sendListSyncAction(client, item))).then(async() => {
-        await userSpace.listManage.confirmDeviceSnapshot(client, key)
-      }).catch(err => {
-        client.close(SYNC_CLOSE_CODE.failed)
-        console.log(err.message)
-      })
-    }
     let echo = isSourceUpdate && capable
       ? resolved.sourceEdits?.length
         ? getListSyncActionsForPeer(resolved, false).filter(item => item.sourceEdits?.length)
@@ -198,12 +195,12 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
       // 老设备已应用自己发来的完整列表，只补发合并结果与它的实际差异。
       echo = getListSyncActionsForPeer({ ...resolved, data: { ...resolved.data, sourceMerge: { ...resolved.data.sourceMerge, ids: legacySourceUpdate.musicInfos.map(music => music.id), mode: 'merge' } } }, false)
     }
-    send(socket, capable ? withSourceListOrders(echo, orders) : echo)
+    sendListActions(socket, capable ? withSourceListOrders(echo, orders) : echo, userSpace.listManage, key)
     socket.broadcast((client) => {
       if (client.keyInfo.clientId == currentId || !client.moduleReadys?.list || client.userInfo.name != currentUserName) return
       const capable = !!(client.feature.list && client.feature.list.sourceListSync)
       const actions = getListSyncActionsForPeer(resolved, capable)
-      send(client, capable ? withSourceListOrders(actions, orders) : actions)
+      sendListActions(client, capable ? withSourceListOrders(actions, orders) : actions, userSpace.listManage, key)
     })
     if (resolved.action === 'list_update_position') return resolved.data.locationUpdateTime
   },

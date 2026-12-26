@@ -123,13 +123,17 @@ export const deleteUserLists = (listIds: string[]) => {
  * 批量更新用户列表
  * @param lists 列表
  */
-export const updateUserLists = (lists: LX.DBService.UserListInfo[]) => {
+export const updateUserLists = (lists: LX.DBService.UserListInfo[], moved?: LX.DBService.UserListInfo[]) => {
   const db = getDB()
   const listUpdateStatement = createListUpdateStatement()
   const deleteSourceSync = db.prepare<[string, LX.OnlineSource | null, string | null]>(`
     DELETE FROM "my_list_source_sync" WHERE "listId"=? AND ("source" IS NOT ? OR "sourceListId" IS NOT ?)
   `)
   db.transaction((lists: LX.DBService.UserListInfo[]) => {
+    if (moved?.length) {
+      const move = db.prepare('UPDATE my_list SET position = ? WHERE id = ?')
+      for (const row of moved) move.run(row.position, row.id)
+    }
     for (const list of lists) {
       // JSON 会省略普通歌单的来源字段，和插入时一样显式绑定两个可空参数。
       const { source, sourceListId } = list
@@ -383,7 +387,7 @@ export const updateMusicInfoOrder = (listId: string, musicInfoOrders: LX.DBServi
  * @param listId 列表id
  * @param musicInfos 歌曲列表
  */
-export const overwriteMusicInfo = (listId: string, musicInfos: LX.DBService.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState | null) => {
+export const overwriteMusicInfo = (listId: string, musicInfos: LX.DBService.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState | null, create?: LX.DBService.UserListInfo) => {
   const db = getDB()
   const musicInfoDeleteByListIdStatement = createMusicInfoDeleteByListIdStatement()
   const musicInfoOrderDeleteByListIdStatement = createMusicInfoOrderDeleteByListIdStatement()
@@ -391,6 +395,10 @@ export const overwriteMusicInfo = (listId: string, musicInfos: LX.DBService.Musi
   const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
   const saveSourceSync = sourceSyncState && sourceSyncUpsert()
   db.transaction((listId: string, musicInfos: LX.DBService.MusicInfo[]) => {
+    if (create) {
+      db.prepare('UPDATE my_list SET position = position + 1 WHERE position >= ?').run(create.position)
+      insertUserLists([create])
+    } else assertListExists(listId)
     musicInfoDeleteByListIdStatement.run(listId)
     musicInfoOrderDeleteByListIdStatement.run(listId)
     for (const musicInfo of musicInfos) {

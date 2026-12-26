@@ -10,20 +10,18 @@ const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'fi
   // const userSpace = getUserSpace(socket.userInfo.name)
     const features: LX.Sync.EnabledFeatures = {}
     socket.sourceListSync = featureVersion.sourceListSync === supportedFeatures.sourceListSync
+    socket.listBackupSync = featureVersion.listBackupSync === supportedFeatures.listBackupSync
+    if (featureVersion.list == supportedFeatures.list) {
+      features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync, listBackupSync: socket.listBackupSync }
+    }
     switch (serverType) {
       case 'server':
-        if (featureVersion.list == supportedFeatures.list) {
-          features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync }
-        }
         if (featureVersion.dislike == supportedFeatures.dislike) {
           features.dislike = { skipSnapshot: false, guarded: supportedFeatures.dislikeGuard === featureVersion.dislikeGuard }
         }
         return features
       case 'desktop-app':
       default:
-        if (featureVersion.list == supportedFeatures.list) {
-          features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync }
-        }
         if (featureVersion.dislike == supportedFeatures.dislike) {
           features.dislike = { skipSnapshot: false, guarded: supportedFeatures.dislikeGuard === featureVersion.dislikeGuard }
         }

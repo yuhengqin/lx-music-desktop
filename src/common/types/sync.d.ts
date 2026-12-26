@@ -72,6 +72,7 @@ declare namespace LX {
     interface ListConfig {
       skipSnapshot: boolean
       sourceListSync?: boolean
+      listBackupSync?: boolean
     }
     interface DislikeConfig {
       guarded?: boolean
@@ -82,6 +83,6 @@ declare namespace LX {
       list?: false | ListConfig
       dislike?: false | DislikeConfig
     }
-    type SupportedFeatures = Partial<{ [k in keyof EnabledFeatures]: number }> & { sourceListSync?: number, dislikeGuard?: number }
+    type SupportedFeatures = Partial<{ [k in keyof EnabledFeatures]: number }> & { sourceListSync?: number, listBackupSync?: number, dislikeGuard?: number }
   }
 }

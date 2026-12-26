@@ -26,7 +26,8 @@ declare namespace LX {
     type ClientSyncHandlerActions<Socket> = WarpSyncHandlerActions<Socket, ClientSyncActions>
 
     type ClientSyncListActions = WarpPromiseRecord<{
-      onListSyncAction: (action: LX.Sync.List.ActionList) => number | undefined
+      onListSyncAction: (action: LX.Sync.List.ActionList) => number | LX.Sync.List.BackupList | undefined
+      list_sync_backup_reply: (sent: LX.Sync.List.BackupList, reply: LX.Sync.List.BackupList) => void
       list_sync_get_md5: (includeSourceSyncState?: boolean) => string
       list_sync_get_sync_mode: () => LX.Sync.List.SyncMode
       list_sync_get_list_data: () => LX.Sync.List.ListData

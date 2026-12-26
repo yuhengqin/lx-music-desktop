@@ -45,14 +45,32 @@ export class Event extends EventEmitter {
 
   async list_backup_import(params: LX.List.BackupImport) {
     const writes = await global.lx.worker.dbService.importListBackup(params)
-    for (const { id, info, position, list, sourceSyncState } of writes) {
+    for (const { id, info, position, list, sourceSyncState, backupList } of writes) {
       if (info) {
         if (position == null) this.emit('list_update', [info], false)
-        else this.emit('list_create', position, [info], false)
+        else this.emit('list_create', position, [info], false, backupList)
       }
-      this.emit('list_music_overwrite', id, list, false, sourceSyncState)
+      this.emit('list_music_overwrite', id, list, false, sourceSyncState, undefined, undefined, backupList)
     }
     this.list_changed()
+  }
+
+  async list_remote_backup(listId: string, musicInfos: LX.Music.MusicInfo[], backup: LX.Sync.List.BackupList) {
+    const result = await global.lx.worker.dbService.applyRemoteListBackup(listId, musicInfos, backup)
+    if (result.created) this.emit('list_create', result.position, [result.info], true)
+    this.emit('list_music_overwrite', listId, musicInfos, true)
+    this.list_changed()
+    return result
+  }
+
+  async list_backup_reply(sent: LX.Sync.List.BackupList, reply: LX.Sync.List.BackupList) {
+    const result = await global.lx.worker.dbService.applyBackupListReply(sent, reply)
+    if (!result) return false
+    const { info, position, moved } = result
+    if (moved) this.emit('list_update_position', position, [info.id], true, info.locationUpdateTime)
+    this.emit('list_update', [info], true)
+    this.list_changed()
+    return true
   }
 
   /**

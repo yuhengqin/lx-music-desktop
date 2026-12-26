@@ -19,4 +19,5 @@ export const featureVersion = {
   dislike: 1,
   dislikeGuard: 1,
   sourceListSync: 1,
+  listBackupSync: 1,
 } as const

@@ -47,10 +47,16 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
       action = { ...action, data: action.data.map(list => ({ ...list, locationUpdateTime: list.locationUpdateTime ?? times.get(list.id) ?? null })) }
     }
     const resolved = await handleRemoteListAction(action, true)
+    if (resolved?.action === 'list_music_overwrite') return resolved.data.backupList
     if (resolved?.action === 'list_update_position' && action.action === 'list_update_position') {
       if (action.data.locationUpdateTime === undefined) await updateLegacyListPosition(socket, resolved.data)
       return resolved.data.locationUpdateTime
     }
+  },
+
+  async list_sync_backup_reply(socket, sent, reply) {
+    if (!socket.moduleReadys.list || !socket.listBackupSync) throw new Error(LIST_SYNC_CHANGED)
+    await global.lx.event_list.list_backup_reply(sent, reply)
   },
 
   async list_sync_get_md5(socket, includeSourceSyncState = false) {

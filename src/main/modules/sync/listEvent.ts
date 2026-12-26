@@ -213,6 +213,27 @@ export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.
   if (updates.length) await socket.remoteQueueList.onListSyncAction({ action: 'list_update', data: wireUpdates(updates) })
 }
 
+// 旧客户端能回读歌单，旧服务端只提供写接口。单条创建只有目标 ID 冲突时才可继续覆盖歌曲。
+const ensureLegacyBackupList = async(socket: ListSocket, { info, position }: LX.Sync.List.BackupList) => {
+  if ('feature' in socket) {
+    const peer = await socket.remoteQueueList.list_sync_get_list_data()
+    const index = peer.userList.findIndex(list => list.id === info.id)
+    if (index >= 0) {
+      const { list, sourceSyncState, ...existing } = peer.userList[index]
+      return { info: existing, position: index, created: false }
+    }
+  }
+  try {
+    await socket.remoteQueueList.onListSyncAction({ action: 'list_create', data: { position, listInfos: [info], legacyBackup: true } })
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'UNIQUE constraint failed: my_list.id') throw error
+    // message2call 会在下一轮拒绝同组排队中的请求，等失败的调用退出队列后再写歌曲。
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+}
+
+const legacyBackupWrites = new WeakMap<ListSocket, Promise<boolean | undefined>>()
+
 export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List.ActionList) => {
   const message = action.action === 'list_update' ? { ...action, data: wireUpdates(action.data) } : action
   const state = 'feature' in socket ? undefined : getPositionState(socket)
@@ -223,8 +244,29 @@ export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List
   }
   if (state) state.sending++
   try {
-    const appliedTime = await socket.remoteQueueList.onListSyncAction(message)
-    if (action.action === 'list_update_position' && appliedTime == null) await updateLegacyListPosition(socket, action.data)
+    const previous = legacyBackupWrites.get(socket)
+    const backupList = action.action === 'list_music_overwrite' ? action.data.backupList : undefined
+    const capable = 'feature' in socket ? socket.feature.list && socket.feature.list.listBackupSync : socket.listBackupSync
+    if (backupList && !capable) {
+      // 后续编辑不能插到旧端的建单与歌曲覆盖之间。
+      const write = (previous ?? Promise.resolve()).then(async() => {
+        const existing = await ensureLegacyBackupList(socket, backupList)
+        await socket.remoteQueueList.onListSyncAction(message)
+        if (backupList.created && existing && !existing.info.source) return global.lx.event_list.list_backup_reply(backupList, existing)
+      })
+      legacyBackupWrites.set(socket, write)
+      try {
+        return await write
+      } finally {
+        if (legacyBackupWrites.get(socket) === write) legacyBackupWrites.delete(socket)
+      }
+    }
+    if (previous) await previous
+    const reply = await socket.remoteQueueList.onListSyncAction(message)
+    if (action.action === 'list_update_position' && reply == null) await updateLegacyListPosition(socket, action.data)
+    if (backupList?.created && reply && typeof reply === 'object' && !reply.created && !reply.info.source) {
+      return await global.lx.event_list.list_backup_reply(backupList, reply)
+    }
   } finally {
     if (state && !('feature' in socket)) {
       state.sending--
@@ -243,8 +285,9 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
     if (isRemote) return
     await sendListAction({ action: 'list_data_overwrite', data: listData })
   }
-  const list_create = async(position: number, listInfos: LX.List.UserListInfo[], isRemote: boolean = false) => {
-    if (isRemote) return
+  const list_create = async(position: number, listInfos: LX.List.UserListInfo[], isRemote: boolean = false, backupList?: LX.Sync.List.BackupList) => {
+    // 普通歌单的批量恢复随歌曲一起回放。单独的创建通知仅供本机渲染进程使用。
+    if (isRemote || backupList) return
     await sendListAction({ action: 'list_create', data: { position, listInfos } })
   }
   const list_remove = async(ids: string[], isRemote: boolean = false) => {
@@ -259,9 +302,9 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
     if (isRemote) return
     await sendListAction({ action: 'list_update_position', data: { position, ids, locationUpdateTime } })
   }
-  const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState | null, sourceMerge?: LX.List.ListActionMusicOverwrite['sourceMerge']) => {
+  const list_music_overwrite = async(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState | null, sourceMerge?: LX.List.ListActionMusicOverwrite['sourceMerge'], _requestId?: string, backupList?: LX.Sync.List.BackupList) => {
     if (isRemote || listId == LIST_IDS.TEMP) return
-    await sendListAction({ action: 'list_music_overwrite', data: { listId, musicInfos, sourceSyncState, sourceMerge } })
+    await sendListAction({ action: 'list_music_overwrite', data: { listId, musicInfos, sourceSyncState, sourceMerge, backupList } })
   }
   const list_music_add = async(id: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false, edit?: LX.List.SourceListManualEdit) => {
     if (isRemote) return
@@ -326,6 +369,8 @@ export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList,
       await global.lx.event_list.list_data_overwrite(data, true)
       break
     case 'list_create':
+      // 旧服务端会转发兼容用的创建操作，新端等后续歌曲一起提交。
+      if (data.legacyBackup) return
       await global.lx.event_list.list_create(data.position, data.listInfos, true)
       break
     case 'list_remove':
@@ -360,7 +405,10 @@ export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList,
       await global.lx.event_list.list_music_update_position(data.listId, data.position, data.ids, true)
       break
     case 'list_music_overwrite':
-      if (data.sourceMerge) {
+      if (data.backupList) {
+        const backupList = await global.lx.event_list.list_remote_backup(data.listId, data.musicInfos, data.backupList)
+        if (!backupList.info.source) resolved = { action, data: { ...data, backupList } }
+      } else if (data.sourceMerge) {
         const result = await global.lx.event_list.list_remote_source_update(data, preferIncoming)
         if (!result) return
         resolved = { action, data: result }

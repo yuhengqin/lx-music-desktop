@@ -13,8 +13,15 @@ declare namespace LX {
         sourceListId?: string | null
       }
 
+      // 批量恢复普通歌单时，仅缺单的一端采用另一端的现有信息。
+      interface BackupList {
+        info: LX.List.UserListInfo
+        position: number
+        created: boolean
+      }
+
       type ActionList = (LX.Sync.SyncAction<'list_data_overwrite', LX.List.ListActionDataOverwrite>
-      | SyncAction<'list_create', LX.List.ListActionAdd>
+      | SyncAction<'list_create', LX.List.ListActionAdd & { legacyBackup?: true }>
       | SyncAction<'list_remove', LX.List.ListActionRemove>
       | SyncAction<'list_update', UpdatedList[]>
       | SyncAction<'list_update_position', LX.List.ListActionUpdatePosition>
@@ -23,7 +30,7 @@ declare namespace LX {
       | SyncAction<'list_music_remove', LX.List.ListActionMusicRemove>
       | SyncAction<'list_music_update', LX.List.ListActionMusicUpdate>
       | SyncAction<'list_music_update_position', LX.List.ListActionMusicUpdatePosition>
-      | SyncAction<'list_music_overwrite', LX.List.ListActionMusicOverwrite>
+      | SyncAction<'list_music_overwrite', LX.List.ListActionMusicOverwrite & { backupList?: BackupList }>
       | SyncAction<'list_music_clear', LX.List.ListActionMusicClear>) & {
         sourceEdits?: LX.List.SourceListManualEdit[]
         sourceOrders?: LX.List.SourceListOrder[]

@@ -1,10 +1,21 @@
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { getListSyncActionsForPeer, sendListSyncAction, getSourceListOrders, registerListActionEvent, withSourceListOrders } from '../../../../listEvent'
 import { getUserSpace } from '../../../user'
+import type { ListManage } from '../manage'
 
 // let socket: LX.Sync.Server.Socket | null
 let unregisterLocalListAction: (() => void) | null
 
+export const sendListActions = (client: LX.Sync.Server.Socket, actions: LX.Sync.List.ActionList[], listManage: ListManage, key: string) => {
+  void Promise.all(actions.map(async item => sendListSyncAction(client, item))).then(async metadataChanges => {
+    // 导入时采纳了对端现有名称或位置，发送前的快照已过期。
+    const current = metadataChanges.some(Boolean) ? await listManage.createSnapshot() : key
+    await listManage.confirmDeviceSnapshot(client, current)
+  }).catch(err => {
+    client.close(SYNC_CLOSE_CODE.failed)
+    console.log(err.message)
+  })
+}
 
 const sendListAction = async(wss: LX.Sync.Server.SocketServer, action: LX.Sync.List.ActionList) => {
   // console.log('sendListAction', action.action)
@@ -18,14 +29,7 @@ const sendListAction = async(wss: LX.Sync.Server.SocketServer, action: LX.Sync.L
     const capable = !!(client.feature.list && client.feature.list.sourceListSync)
     const compatible = getListSyncActionsForPeer(action, capable)
     const actions = capable ? withSourceListOrders(compatible, getSourceListOrders(action, data)) : compatible
-    void Promise.all(actions.map(async item => sendListSyncAction(client, item))).then(async() => {
-      await userSpace.listManage.confirmDeviceSnapshot(client, key)
-    }).catch(err => {
-      // TODO send status
-      client.close(SYNC_CLOSE_CODE.failed)
-      // client.moduleReadys.list = false
-      console.log(err.message)
-    })
+    sendListActions(client, actions, userSpace.listManage, key)
   }
 }
 
