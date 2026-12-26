@@ -35,7 +35,7 @@ export const mergePlatforms = async<T extends { list: unknown[] }, R>(
   platforms: LX.OnlineSource[],
   load: (source: LX.OnlineSource) => Promise<T>,
   signal: AbortSignal,
-  mergeWindowMs: number = 150,
+  mergeWindowMs: number | undefined,
   apply: (results: T[], failed: LX.OnlineSource[], first: boolean) => R,
   fail: () => R,
   stale: () => R,
@@ -55,7 +55,9 @@ export const mergePlatforms = async<T extends { list: unknown[] }, R>(
   }
   const batch = { next: Promise.withResolvers<boolean>() }
   const wake = () => { batch.next.resolve(true) }
-  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(wake, mergeWindowMs)
+  // 默认从发起算最多合并 100 ms。一个有效来源只等 30 ms，第二个有效来源到达即可展示。
+  let firstTimer: ReturnType<typeof setTimeout> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(wake, mergeWindowMs ?? 100)
   signal.addEventListener('abort', wake, { once: true })
   try {
     const done = Promise.all(platforms.map(async source => {
@@ -70,7 +72,14 @@ export const mergePlatforms = async<T extends { list: unknown[] }, R>(
       results.set(source, data)
       if (!hasItems(data)) return
       hasResults = true
-      if (!windowElapsed || signal.aborted || results.size + failed.size === platforms.length) return
+      if (signal.aborted || results.size + failed.size === platforms.length) return
+      if (!windowElapsed) {
+        if (mergeWindowMs == null) {
+          if (firstTimer) wake()
+          else firstTimer = setTimeout(wake, 30)
+        }
+        return
+      }
       // 窗口内全空时，首个有效来源立即解锁。其后以第一个慢源为起点限时合并。
       if (first) wake()
       else timer ??= setTimeout(wake, tailWindowMs)
@@ -78,6 +87,8 @@ export const mergePlatforms = async<T extends { list: unknown[] }, R>(
     while (await Promise.race([done, batch.next.promise]) === true) {
       if (signal.aborted) return stale()
       if (results.size + failed.size === platforms.length) break
+      clearTimeout(firstTimer)
+      clearTimeout(timer)
       timer = undefined
       batch.next = Promise.withResolvers<boolean>()
       windowElapsed = true
@@ -89,6 +100,7 @@ export const mergePlatforms = async<T extends { list: unknown[] }, R>(
   } finally {
     windowElapsed = false
     signal.removeEventListener('abort', wake)
+    clearTimeout(firstTimer)
     clearTimeout(timer)
   }
 }

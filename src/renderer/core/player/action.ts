@@ -122,7 +122,9 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     }
     if (click) {
       try {
-        const url = await click.consume(musicInfo, isFetching)
+        const url = await click.consume(musicInfo, isFetching, () => {
+          if (isFetching()) setAllStatus(window.i18n.t('toggle_source_try'))
+        })
         if (!isFetching() || url) return url
       } finally {
         click.cancel()

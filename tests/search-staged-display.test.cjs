@@ -91,20 +91,45 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
     assert.equal(info.queryToken, token + 1)
   })
 
-  test(kind + ' 默认窗口在 150 ms 发布四个快源，最后一个慢源完成时立即合并', async t => {
+  test(kind + ' 第二个有效来源提前发布，慢源限时合并', async t => {
     const { delays, tick, events } = setup(t)
     delays.splice(0, 5, 800, 120, 100, 75, 60)
     const pending = searchWithOutcome('四快一慢', 1, 'all', { onProgress: outcome => events.push(outcome) })
-    await tick(120)
-    await tick(29)
+    await tick(60)
+    await tick(14)
     assert.equal(events.length, 0)
     await tick(1)
+    assert.equal(events[0].list.length, 2)
+    await tick(25)
+    await tick(20)
     assert.equal(events.length, 1)
-    assert.equal(events[0].list.length, music ? 3 : 4)
+    await tick(30)
+    assert.equal(events[1].list.length, music ? 3 : 4)
     await tick(650)
-    assert.equal((await pending).list, events[1].list)
-    assert.equal(events.length, 2)
+    assert.equal((await pending).list, events[2].list)
+    assert.equal(events.length, 3)
   })
+
+  for (const [first, wait] of [[20, 30], [90, 10], [110, 0]]) {
+    test(kind + ' 只有一个有效来源，首源 ' + first + ' ms 后再等 ' + wait + ' ms', async t => {
+      const { delays, tick, events, empty } = setup(t)
+      delays.splice(0, 5, 800, 600, 500, 5, first)
+      empty.add('wy')
+      const pending = searchWithOutcome('仅首源' + first, 1, 'all', { onProgress: outcome => events.push(outcome) })
+      await tick(5)
+      if (first > 100) await tick(95)
+      await tick(first - (first > 100 ? 100 : 5))
+      if (wait) {
+        await tick(wait - 1)
+        assert.equal(events.length, 0)
+        await tick(1)
+      }
+      assert.equal(events.length, 1)
+      assert.equal(events[0].list.length, 1)
+      await tick(800)
+      await pending
+    })
+  }
 
   test(kind + ' 相邻慢源共用短窗口，最后一批失败时仍保留已返回结果', async t => {
     const { delays, failed, tick, search, events } = setup(t)
@@ -266,11 +291,12 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
       handleMenuClick() { clears++ },
     }
     const pending = ui.search('同一首歌视图', 'all', 1)
-    await tick(40)
-    await tick(109)
+    await tick(10)
     assert.equal(ui.loading.value, true)
-    await tick(1)
+    await tick(10)
     assert.equal(ui.loading.value, false)
+    await tick(20)
+    await tick(50)
     assert.equal(scrolls.length, 1)
     const resets = clears
     let index
@@ -282,7 +308,7 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
       ui.expandedIndex.value = index
       ui.selectSource(group.id, 'wy:128k')
     }
-    await tick(550)
+    await tick(610)
     assert.equal(await pending, true)
     assert.equal(scrolls.length, 1)
     assert.equal(clears, resets)

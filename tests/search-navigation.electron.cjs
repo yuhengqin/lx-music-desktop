@@ -172,7 +172,7 @@ if (!process.versions.electron) {
       // 等待过渡中的加载层退出，再用真实指针命中控件。
       await wait(`(() => {
         const target = ${expr}
-        if (!target) return false
+        if (!target || target.closest('[data-lx-modal] .animated')) return false
         const rect = target.getBoundingClientRect()
         const x = Math.round(rect.x + rect.width / 2)
         const y = Math.round(rect.y + rect.height / 2)

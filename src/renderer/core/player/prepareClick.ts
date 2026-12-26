@@ -1,4 +1,6 @@
 import { getCurrentUrlProvider, startUrlRequest } from '../music/urlCache'
+import { getMusicUrl } from '../music'
+import { getPlaybackSources, tryPlaybackSources, type PlaybackSource } from '../music/playbackSources'
 import { getPlayQuality, handleGetOnlineMusicUrl } from '../music/utils'
 import { account } from '@renderer/store/heartMode/account'
 import { appSetting } from '@renderer/store/setting'
@@ -8,12 +10,14 @@ type Song = LX.Music.MusicInfoOnline
 const identity = (song: Song) => JSON.stringify([song.id, song.source, song.name, song.singer, song.interval, song.meta])
 
 // 只试首选发行，不提前换源、写 URL、操作媒体或推进队列。命中已有缓存时由正式路径复核有效期。
-export const prepareOnlineClick = (song: Song, done: Promise<void>) => {
+export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: PlaybackSource) => {
   const controller = new AbortController()
   const { signal } = controller
   const provider = getCurrentUrlProvider()
   const owner = account.value.revision
-  const quality = getPlayQuality(appSetting['player.playQuality'], song)
+  // 组内播放实际使用选定发行。试听列表的同 ID 旧记录可能已补过封面或时长。
+  if (selected) song = selected.song
+  const quality = selected?.quality ?? getPlayQuality(appSetting['player.playQuality'], song)
   const expected = identity(song)
   let claimed = false
   const cancel = () => { controller.abort() }
@@ -29,17 +33,28 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>) => {
   const prepared = prepare().catch((error: unknown) => ({ error }))
   return {
     cancel,
-    async consume(music: LX.Player.PlayMusicInfo['musicInfo'], valid: () => boolean) {
+    async consume(music: LX.Player.PlayMusicInfo['musicInfo'], valid: () => boolean, onToggleSource?: () => void) {
       claimed = true
-      const matches = () => !signal.aborted && valid() && provider === getCurrentUrlProvider() && account.value.revision === owner &&
-        !('progress' in music) && music.source !== 'local' && identity(music) === expected &&
-        getPlayQuality(appSetting['player.playQuality'], music) === quality
+      const sources = !('progress' in music) && music.source !== 'local' ? getPlaybackSources(music) : undefined
+      const matches = () => {
+        if (signal.aborted || !valid() || provider !== getCurrentUrlProvider() || account.value.revision !== owner ||
+          'progress' in music || music.source === 'local' || music.id !== song.id) return false
+        const first = sources?.[0]
+        if (selected) return first?.quality === quality && identity(first.song) === expected
+        return identity(music) === expected && getPlayQuality(appSetting['player.playQuality'], music) === quality
+      }
       if (!matches()) return null
       const value = await prepared
       if (!value || !matches()) return null
       if ('error' in value) {
-        // 限流沿用播放器重试预算，其余失败由正式取源路径处理（包括备用音源）。
-        if (value.error instanceof Error && value.error.message === requestMsg.tooManyRequests) throw value.error
+        if (value.error instanceof Error && (value.error.message === requestMsg.tooManyRequests || value.error.message === requestMsg.cancelRequest)) throw value.error
+        // 试听写入确认后才能换源。聚合发行的首选已失败，直接按原顺序尝试剩余来源。
+        if (sources && !sources[0].allowSearchFallback) {
+          return tryPlaybackSources(sources, async source => {
+            if (source === sources[0]) throw value.error
+            return getMusicUrl({ musicInfo: source.song, quality: source.quality, signal, allowToggleSource: false })
+          }, onToggleSource)
+        }
         return null
       }
       const { cache, result } = value

@@ -554,3 +554,26 @@ test('大歌单顺序播放共享预览，不读取整轮 ID，自动到尾停�
   assert.ok(sequence.value.positions.size <= 4)
   assert.ok(sequence.value.hot.size <= 4)
 })
+
+for (const fail of [false, true]) {
+  test('聚合点播并行准备手选音质，确认写入后' + (fail ? '按组回退' : '直接播放'), async() => {
+    const gate = Promise.withResolvers()
+    write = () => gate.promise
+    resolveUrl = async({ musicInfo, quality }) => {
+      if (fail) throw new Error('unavailable')
+      return { musicInfo, quality, isFromCache: false, url: 'manual' }
+    }
+    const start = song('c')
+    const playback = [{ song: start, quality: '320k' }, { song: song('d'), quality: '128k' }]
+    usePlay({ list: [start], sourceGroups: new Map([['c', { playback }]]) }, assert.fail).actions.play(0)
+    await flush()
+    assert.equal(preparations[0].quality, '320k')
+    assert.deepEqual(loads, [])
+    assert.deepEqual(cacheWrites, [])
+    gate.resolve()
+    await flush()
+    assert.equal(current(), 'c')
+    assert.deepEqual(loads, [fail ? 'normal-d' : 'manual'])
+    assert.equal(cacheWrites.length, Number(!fail))
+  })
+}

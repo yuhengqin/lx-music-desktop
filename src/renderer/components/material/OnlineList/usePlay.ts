@@ -18,8 +18,9 @@ export default function usePlay(props: { list: Song[], sourceGroups?: Map<string
     const pending = beginTrackPlayback()
     try {
       // 重复添加由写入端原子去重。拿到提交和缓存应答后只解析最终选中的 ID。
-      const prepared = !group && start.source !== 'local' && start.meta._qualitys && !start.meta.toggleMusicInfo && window.lx.apiInitPromise?.[1]
-        ? prepareOnlineClick(start, pending.done)
+      // 仅有单平台结果时可能还要按已存歌曲跨平台查找，沿用正式点播的换源路径。
+      const prepared = !playback?.[0].allowSearchFallback && start.source !== 'local' && start.meta._qualitys && !start.meta.toggleMusicInfo && window.lx.apiInitPromise?.[1]
+        ? prepareOnlineClick(start, pending.done, playback?.[0])
         : undefined
       await addListMusics(defaultList.id, songs)
       if (pending.isCurrent()) await playListById(defaultList.id, start.id, playback, { pending, prepared })
