@@ -4,6 +4,7 @@ import { getLocalDislikeData, setLocalDislikeData } from '@main/modules/sync/dis
 import { DISLIKE_SYNC_CHANGED, SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { toMD5 } from '@common/utils/nodejs'
 import { filterRules } from '../utils'
+import { sendDislikeAction } from './localEvent'
 
 type Socket = LX.Sync.Server.Socket
 const version = (rules: string) => toMD5(rules.trim())
@@ -37,21 +38,10 @@ const merge = (target: string, local: string, remote: string, previousLocal: str
 }
 
 const broadcast = async(socket: Socket, data: string) => {
-  const { dislikeManage } = getUserSpace(socket.userInfo.name)
-  const send = async(client: Socket) => {
-    if (guarded(client)) {
-      const expected = await dislikeManage.getDeviceCurrentSnapshotKey(client.keyInfo.clientId)
-      if (!expected) throw new Error(DISLIKE_SYNC_CHANGED)
-      if (await client.remoteQueueDislike.dislike_sync_set_list_data(data, expected) === false) throw new Error(DISLIKE_SYNC_CHANGED)
-    } else await client.remoteQueueDislike.onDislikeSyncAction({ action: 'dislike_data_overwrite', data })
-    await dislikeManage.confirmDeviceSnapshot(client)
-  }
   const tasks: Array<Promise<void>> = []
   socket.broadcast(client => {
     if (socket.keyInfo.clientId === client.keyInfo.clientId || !client.moduleReadys?.dislike || client.userInfo.name !== socket.userInfo.name) return
-    tasks.push(send(client).catch(error => {
-      client.close(changed(error) ? SYNC_CLOSE_CODE.listChanged : SYNC_CLOSE_CODE.failed)
-    }))
+    tasks.push(sendDislikeAction(client, { action: 'dislike_data_overwrite', data }))
   })
   await Promise.all(tasks)
 }

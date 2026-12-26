@@ -22,6 +22,9 @@ function temporaryManager(t) {
 const service = require('@main/worker/dbService/modules/dislike_list')
 const { Event } = require('@main/event/DislikeEvent')
 const { sync } = require('@main/modules/sync/server/modules/dislike/sync/sync')
+const server = require('@main/modules/sync/server/modules/dislike/sync/handler').default
+const local = require('@main/modules/sync/server/modules/dislike/sync/localEvent')
+const { registerDislikeActionEvent } = require('@main/modules/sync/dislikeEvent')
 const handler = require('@main/modules/sync/client/modules/dislike/handler').default
 const rules = () => service.getDislikeListInfo().rules
 const key = rules => toMD5(rules.trim())
@@ -139,6 +142,131 @@ test('第三端能收到服务端已提交但发起端未确认的规则', async
   await assert.rejects(sync(a), /disconnected/)
   assert.equal(await b.remoteQueueDislike.dislike_sync_get_list_data(), 'x')
   assert.equal(await manager.getDeviceCurrentSnapshotKey('b'), key('x'))
+})
+
+async function queuedEdits(t, beforeFirstRead) {
+  const p = peer('', '')
+  manager = temporaryManager(t)
+  await sync(p.socket)
+  // 先记录客户端两次落库后的事件，服务端处理第一条时，客户端读回的已经是空表。
+  const actions = []
+  const off = registerDislikeActionEvent(action => actions.push(action))
+  await global.lx.event_dislike.dislike_music_add([{ name: 'X', singer: '' }])
+  await global.lx.event_dislike.dislike_music_clear()
+  off()
+  p.edit(rules())
+  assert.equal(p.remote(), '')
+  assert.deepEqual(actions.map(item => item.action), ['dislike_music_add', 'dislike_music_clear'])
+  if (beforeFirstRead) {
+    const peer = p.socket.remoteQueueDislike
+    const read = peer.dislike_sync_get_md5
+    peer.dislike_sync_get_md5 = async() => {
+      peer.dislike_sync_get_md5 = read
+      await beforeFirstRead()
+      return read()
+    }
+  }
+  // 与客户端 RPC 队列一样，等待前一条返回才发送下一条。
+  await server.onDislikeSyncAction(p.socket, actions[0])
+  return { ...p, clear: () => server.onDislikeSyncAction(p.socket, actions[1]) }
+}
+
+test('不喜欢连续新增再清空，首条回执不能截断后续操作，重连仍为空', async t => {
+  const p = await queuedEdits(t)
+  await p.clear()
+  const afterQueue = rules()
+  await sync(p.socket)
+  assert.deepEqual([afterQueue, rules(), p.remote()], ['', '', ''])
+  assert.equal(p.socket.code, undefined)
+  assert.equal(await manager.getDeviceCurrentSnapshotKey('a'), key(''))
+})
+
+test('不喜欢连续编辑在清空送达前断线，重连能识别删除且保留其他设备新增', async t => {
+  const p = await queuedEdits(t)
+  await global.lx.event_dislike.dislike_music_add([{ name: 'Y', singer: '' }])
+  await sync(p.socket)
+  assert.deepEqual([rules(), p.remote()], ['y', 'y'])
+})
+
+test('不喜欢排队的清空不能覆盖其间其他设备的新增', async t => {
+  const p = await queuedEdits(t)
+  await global.lx.event_dislike.dislike_music_add([{ name: 'Y', singer: '' }])
+  await p.clear()
+  assert.ok(rules().split('\n').includes('y'))
+  await sync(p.socket)
+  assert.deepEqual([rules(), p.remote()], ['y', 'y'])
+})
+
+test('不喜欢第一条回执前另一端已新增，只把实际交付的 X 计入共同基线', async t => {
+  const p = await queuedEdits(t, () => global.lx.event_dislike.dislike_music_add([{ name: 'Y', singer: '' }]))
+  await p.clear()
+  assert.equal(p.socket.code, 4101)
+  await sync(p.socket)
+  assert.deepEqual([rules(), p.remote()], ['y', 'y'])
+})
+
+function watchServerEvents(t, socket) {
+  const done = Promise.withResolvers()
+  const confirm = manager.updateDeviceSnapshotKey
+  manager.updateDeviceSnapshotKey = async(id, current) => {
+    await confirm(id, current)
+    if (current === key('')) done.resolve()
+  }
+  const close = socket.close.bind(socket)
+  socket.close = code => { close(code); done.resolve() }
+  local.registerEvent({ clients: [socket] })
+  t.after(local.unregisterEvent)
+  return done.promise
+}
+
+test('服务端清空不喜欢时，不能覆盖另一端尚未送达的新增', async t => {
+  await service.dislikeInfoOverwrite('x')
+  const p = peer('x', 'x')
+  manager = temporaryManager(t)
+  await sync(p.socket)
+  p.edit('x\ny')
+  const done = watchServerEvents(t, p.socket)
+  p.socket.remoteQueueDislike.onDislikeSyncAction = async action => {
+    assert.equal(action.action, 'dislike_music_clear')
+    p.edit('')
+  }
+  await global.lx.event_dislike.dislike_music_clear()
+  await done
+  assert.equal(p.remote(), 'x\ny')
+  assert.equal(p.socket.code, 4101)
+  await sync(p.socket)
+  assert.deepEqual([rules(), p.remote()], ['y', 'y'])
+})
+
+test('服务端连续新增再清空不喜欢，首条读取回执期间的清空按序确认', async t => {
+  const p = peer('', '')
+  manager = temporaryManager(t)
+  await sync(p.socket)
+  const done = watchServerEvents(t, p.socket)
+  const rpc = p.socket.remoteQueueDislike
+  const firstRead = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  rpc.onDislikeSyncAction = async action => {
+    if (action.action === 'dislike_music_add') p.edit('x')
+    else {
+      await release.promise
+      p.edit('')
+    }
+  }
+  rpc.dislike_sync_get_md5 = async() => {
+    const current = key(p.remote())
+    firstRead.resolve()
+    await release.promise
+    return current
+  }
+  await global.lx.event_dislike.dislike_music_add([{ name: 'X', singer: '' }])
+  await firstRead.promise
+  await global.lx.event_dislike.dislike_music_clear()
+  release.resolve()
+  await done
+  assert.equal(p.socket.code, undefined)
+  await sync(p.socket)
+  assert.deepEqual([rules(), p.remote()], ['', ''])
 })
 
 test('实时并发新增顺序不同时重新对账，再离线删除不会复活', async t => {

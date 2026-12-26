@@ -118,6 +118,7 @@ async function runInstance() {
   }
   const commands = {
     async addRule(name) { await dislike.dislike_music_add([{ name, singer: '' }]) },
+    async clearRules() { await dislike.dislike_music_clear() },
     async editBeforeRuleWrite(name) { beforeRuleWrite = name },
     async rules() { return (await database.getDislikeListInfo()).rules.split('\n').sort() },
     async seed(songIds) {
@@ -222,6 +223,7 @@ async function relay(targetPort) {
   return {
     port: server.address().port,
     pause() { paused = true; for (const sockets of connections) for (const socket of sockets) socket.pause() },
+    pauseReplies() { for (const [, upstream] of connections) upstream.pause() },
     resume() { paused = false; for (const sockets of connections) for (const socket of sockets) socket.resume() },
     disconnect() { for (const sockets of connections) for (const socket of sockets) socket.destroy() },
     cut() { offline = true; this.disconnect() },
@@ -402,6 +404,22 @@ async function run() {
     await connected(server, client)
     await converged('新版初始真实同步', server, client, ['a', 'b', 'c', 'd'])
     await checkPositionSync('新版', link, server, client, ['a', 'b', 'c', 'd'], true)
+
+    // 第一项已在服务端落库，但其读回请求还没送达时，客户端继续清空。
+    link.pauseReplies()
+    try {
+      await client.call('addRule', 'queued-rule')
+      await waitFor('服务端已收到第一条规则', async() => same(await server.call('rules'), ['queued-rule']))
+      await client.call('clearRules')
+    } finally {
+      link.resume()
+    }
+    await waitFor('不喜欢规则连续新增后清空', async() => same(await server.call('rules'), ['']))
+    await disconnected(server, client)
+    await client.call('connect', link.port)
+    await connected(server, client)
+    for (const device of [server, client]) assert.deepEqual(await device.call('rules'), [''])
+    console.log('PASS 首条规则回执前清空，重连后仍为空')
 
     await disconnected(server, client)
     await server.call('addRule', 'server-rule')
