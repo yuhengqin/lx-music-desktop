@@ -8,6 +8,24 @@ const path = require('node:path')
 
 const stub = (id, exports = {}) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
 
+test('没有新旧配置的首次隐藏启动能初始化设置、启用并保存托盘', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-hidden-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  global.lxDataPath = dir
+  global.lxOldDataPath = path.join(dir, 'old')
+  stub('electron')
+  const { initSetting, parseEnvParams } = require('@main/utils')
+  const { STORE_NAMES } = require('@common/constants')
+  const defaults = require('@common/defaultSetting').default
+  global.envParams = parseEnvParams(['-hidden'])
+  const { setting } = await initSetting()
+  assert.deepEqual(setting, { ...defaults, 'tray.enable': true })
+  assert.equal(defaults['tray.enable'], false)
+  await require('@main/utils/store').flushAllStores()
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, STORE_NAMES.APP_SETTINGS + '.json'), 'utf8'))
+  assert.equal(saved.setting['tray.enable'], true)
+})
+
 function startup(t, initialArgs = []) {
   for (const id of ['@main/index', '@main/app', '@main/modules/winMain/main']) delete require.cache[require.resolve(id)]
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-startup-'))
