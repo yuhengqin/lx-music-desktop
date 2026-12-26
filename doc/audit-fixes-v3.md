@@ -1,0 +1,178 @@
+# 第三版复审修复清单
+
+主仓 `/Users/laoq/Project/lx-music-desktop`，分支 master，起点 `cf7a6c29` 工作区干净。范围为第二版之后独立复审的 01–30 和四个验证边界 B01–B04。旧清单保留历史。仅本地修复和提交，不推送、合并分支、发布或接触真实账户和用户数据。
+
+## 接续
+
+1. 运行 `git status -sb`、`git log --oneline cf7a6c29..HEAD`、`git worktree list`。先查进度表和文末记录。主仓的 `[V3-批号]` 是接入依据，例如 `git log --fixed-strings --grep='[V3-KG]' --oneline`。历史会话路径可能被回收，已接入的批次不要重复操作。
+2. 待办仅在前置批次接入后启动。进行中的先按会话 ID 查实际状态，核对其独立工作树的 HEAD、差异和未跟踪文件，避免重复派发。主仓直接负责未派发的批次。各会话仅处理所属模块和测试，不能改清单。主仓接入时核对差异，用 `git cherry-pick -n <工作树提交>` 按序接续，冲突先核对双方修改。
+3. 先补能触发原问题的测试并确认以预期原因失败，再修复、复跑。Node 26，使用已有依赖，在工作树可临时链接主仓的 node_modules，测试不得改动共享依赖。例 `node -r ./tests/heart-mode/register.cjs --test tests/backup.test.cjs`。按变化执行 `node_modules/.bin/eslint <变更文件>`、`node_modules/.bin/tsc -p src/main --noEmit` 或 `node_modules/.bin/vue-tsc -p src/renderer --noEmit`。主仓按批独立验证、提交并同步更新进度，已接入表示待最终集成，已验收表示集成通过。
+4. QA 检查编号及依赖、全量类型、Lint、单测、性能。生产构建必须在临时副本使用独立依赖，避免清理原始 dist 和 build。运行 Electron 各套件，并用 v0.0.10、v0.0.11 两个本地标签的单独构建做双向兼容回放。核实 `git diff --check cf7a6c29..HEAD`、工作区和未验证范围。失败要保留复现方式、定位原因，处理完继续。
+
+## 进度
+
+| 批号 | 模块 | 前置 | 状态 | 主仓定位 |
+|---|---|---|---|---|
+| KG | 酷狗分享与备用请求 | — | 待办 | — |
+| BA | 备份读写契约 | — | 待办 | — |
+| BI | 备份导入跨设备回放 | BA | 待办 | — |
+| SN | 歌单和不喜欢规则快照 | — | 待办 | — |
+| SY | 旧客户端改名与移动 | SN、BI | 待办 | — |
+| DL | 临时文件、成品及标签 | — | 待办 | — |
+| DR | 下载完成状态恢复 | DL | 待办 | — |
+| PQ | 退出及临时队列写入 | — | 待办 | — |
+| PL | 主动点播和分页接续 | PQ | 待办 | — |
+| MS | 系统暂停和空播 | PL | 待办 | — |
+| LY | 歌词封面和匹配缓存 | — | 待办 | — |
+| SR | 自定义音源切换与移除 | — | 待办 | — |
+| LC | 本地导入和列表定位 | — | 待办 | — |
+| LG | QQ 榜单期次 | KG | 待办 | — |
+| CM | 咪咕评论末页 | — | 待办 | — |
+| OS | 首次隐藏启动 | — | 待办 | — |
+| UI | 禁用控件键盘行为 | — | 待办 | — |
+| PK | Windows 便携发布命令 | — | 待办 | — |
+| TS | Vue 模板语法检查 | PK | 待办 | — |
+| QA | 全量集成验证 | 全部 | 待办 | — |
+
+## 复现场景与验收
+
+下列路径相对 src 或仓库根目录。每项均须核对相关调用方和兼容路径。
+
+### KG 酷狗分享与备用请求
+
+renderer/utils/musicSdk/kg/songList.js，tests/online-content.test.cjs。
+
+- 01 酷狗转接同时给 info.count=2 和 global_collection_id，主接口 500 或 502 后备用 songcount=0。禁止将两首歌覆盖为空，合法空歌单可更新。
+- 04 歌曲接口先 500，分享元数据稍后 429 含 Retry-After。复用在途元数据，限流和取消后不再访问备用，保留正常故障切换和总时限。
+- 08 主查询成功却和转接总数冲突，或 PC 备用给出空数组且所有来源缺总数。完整更新拒绝不可信结果，保留普通浏览。
+
+### BA 备份读写契约
+
+common/utils/backup.ts、renderer/utils/backup.ts 与导出入口、store/list/loadCompleteSourceList.ts 或必要的来源转换公共逻辑、tests/backup.test.cjs 及独立新测试。不要改 kg/songList.js、tests/online-content.test.cjs、数据库和同步。
+
+- 03 QQ 缺 media_mid、酷狗缺 hash、咪咕缺 copyrightId 时，来源完整更新仍可接收，导出的 v2 备份无法回读。统一入口校验，保留合法旧数据，不允许静默丢歌或写出无法读回的成功备份，覆盖三源及历史坏库存。
+- 13 v2 酷狗同 id 不同 hash 被静默去重。冲突写前拒绝，正常重复处理不变。
+- 14 全量设置 common.fontSize=0 会使根字号为零，写入前拦截并验证可选值及兼容。
+
+### BI 备份导入跨设备回放
+
+main/event/ListEvent、dbService/modules/list、歌单变更回放、tests/backup.test.cjs 等。
+
+- 02 批量导入普通歌单两端存在性不同。两种方向分别出现孤立行和 UNIQUE 错误。验证对端可达、一致，已改名、收藏、无关列表及通知范围受保护，考虑重连和旧版能力。
+
+### SN 歌单和不喜欢规则快照
+
+main/modules/sync/server/modules/snapshotIndex.ts、两类 snapshotDataManage、tests/sync-snapshots.test.cjs。
+
+- 09 快照文件缺失或损坏但索引仍含键，相同内容再次保存时会确认不可读的基线。两类快照都要能安全重建或拒绝，首次确认及重连验证，保留已损坏的共同基线不得回退首次合并。
+
+### SY 旧客户端改名与移动
+
+main/modules/sync/listEvent.ts、server/modules/list、tests/source-list-sync-db.test.cjs 和双实例测试。
+
+- 10 新服务端回读旧客户端后、校时写回前，旧端改名或解除收藏会被整份旧信息覆盖。不能回写未经条件保护的旧元数据，验证双向位置、改名、时间和重连删除。
+
+### DL 临时文件、成品及标签
+
+common/utils/download、common/utils/musicMeta、renderer/worker/download、common/types/download_list.d.ts、必要时 renderer/store/download/action.ts、tests/download-files.test.cjs 和 download-metadata。
+
+- 05 硬链接首次清理失败后重试成功，ctime 改变导致正常标签跳过。成功成品仍应写标签，避免放宽替换保护。
+- 11 最后一次写入进度后或文件关闭时外部原地等长改写 .part，暂停后再移除会误删或提交外来内容。不重新认领，确保正常暂停和续传。
+- 12 硬链接或重命名提交后、清理完成前替换同名成品，不能把替换文件版本作为标签依据。覆盖正常、失败、暂停重叠和独占复制。
+
+### DR 下载完成状态恢复
+
+renderer/store/download、worker/download、common/utils/download、下载持久化与回归测试。
+
+- B02 数据库和 localStorage 同时拒绝完成写入，重启误报暂停并发生同名冲突。在可写下载盘或现有可信任务记录上保留独立可核对的完成依据，避免误认外来同名文件。所有介质不可写时须可诊断，不能承诺不可实现的持久化。
+
+### PQ 退出及临时队列写入
+
+renderer/store/list/action.ts、store/list/cacheWrites、store/player/playProgress、退出事件及 tests/player-list-intent.test.cjs、play-progress-persistence。
+
+- 16 覆盖已落库且通知先到，原 IPC 回复悬挂，未暂停就退出。2 秒内恢复原队列 A B 和 A 的 37 秒进度，确认可诊断，防止迟到回复抢播。
+- 17 首次点播丢通知，第二次排队后暂停退出，后项掩盖前项失败。退出应汇总整批失败。
+- 18 已起播临时歌单补全分页时通知丢失，退出不能等 10 秒，应在 2 秒内完成核对，保留正确已落库分页和进度。
+
+### PL 主动点播和分页接续
+
+renderer/core/player、useDeeplink、相关列表入口及 tests/player-list-intent.test.cjs、heart-mode/playback。
+
+- 06 心动尾曲等待推荐时发起 searchPlay，搜索空或失败导致有推荐也停播。两种返回顺序均能恢复自动播放。
+- 19 搜索先发起、原曲随后结束，命中结果不能被自动下一首抢走，失败后仍可接续。
+- 20 第二次临时点播为空、失败或取消，不能废弃已起播原队列仍在途的补页。
+- 21 首页 A 后插播 B 先播完，完整 A C D 迟到时应接续 C，尊重暂停、停止和新点播。
+
+### MS 系统暂停和空播
+
+renderer/core/useApp/usePlayer/useMediaSessionInfo.ts、播放控制及设备测试。
+
+- B01 空播 playLater 搜索时收到系统暂停，返回 X 仍自动播放。用实际 MediaSession 回调验证，保持正常暂停、继续、设备恢复及有曲时只追加。
+
+### LY 歌词封面和匹配缓存
+
+renderer/core/music/local.ts、utils.ts、online.ts、必要的歌词 IPC、tests/lyric-playback.test.cjs 和 player-music-requests。不要修改 urlCache.ts。
+
+- 07 本地文件只有无时间标签的纯文本，在线有可播放时间歌词时显示零行。保留可用歌词和真实用户编辑。
+- 23 备用曲目的编辑记录不能复制成本地用户编辑并污染同路径替换后的原词；区分新旧记录的可识别范围。
+- 24 同路径换文件且元数据变更，不能复用旧备用请求写入旧歌词或封面。保留相同查询去重及有效缓存。
+
+### SR 自定义音源切换与移除
+
+renderer/core/music/urlCache.ts、core/apiSource.ts、useInitUserApi.ts、Setting/components/UserApiModal.vue，tests/music-url-cache.test.cjs 及独立音源测试，不改 player-music-requests 或 core/music/utils.ts。
+
+- 22 旧地址写缓存未完成时音源 A→B→相同脚本 A，迟到旧地址被使用。隔离运行实例，保持普通清缓存与磁盘版本复用。
+- 29 删除当前启用的第一个自定义音源，不能回退到自身。验证还有备选、无备选、删除失败。
+
+### LC 本地导入和列表定位
+
+renderer/worker/main/list.ts、views/List、导入反馈及四语言、tests/list-operations.test.cjs 和 vue-view-contracts，不修改导出备份逻辑。
+
+- 15 批量选择 201 首全部读取失败或部分失败时反馈真实结果，保持顺序、删除保护和失败恢复。
+- 30 首次进入列表页也要校验 scrollIndex，拒绝数组、负数、溢出和无效值，保留 0，与更新守卫共用规则。
+
+### LG QQ 榜单期次
+
+renderer/store/leaderboard、views/Leaderboard，tests/online-content.test.cjs。
+
+- 25 QQ 榜单 page=2 迟到刷新期次 2 不能覆盖已收藏期次 3，整榜缓存统一且其他平台分页不受影响。
+
+### CM 咪咕评论末页
+
+renderer/utils/musicSdk/mg/comment.js、MusicComment、必要的 Pagination.vue、tests/online-comments.test.cjs。
+
+- 26 咪咕最新从第 3 页跳到第 10 页，末页按钮与重试均报错。正常可点击页均可恢复，避免无上限串行请求，超远不可达目标不提供无效跳转，切歌隔离，其他平台分页保持。
+
+### OS 首次隐藏启动
+
+main/utils/index.ts、tests/app-lifecycle.test.cjs。
+
+- 27 首次 -hidden 无新旧配置，读取 tray.enable 报错。以真实初始化验证，隐藏和激活行为正确。
+
+### UI 禁用控件键盘行为
+
+renderer/components/base/Checkbox.vue、tests/base-controls.test.cjs。
+
+- 28 同步已启用时键盘仍可改变禁用项。禁用时键盘、焦点和事件均受保护，保留正常单选与多选。
+
+### PK Windows 便携发布命令
+
+package.json、tests/build-sqlite.test.cjs。
+
+- B04 publish:win:portable 聚合命令引用已缺库的 ia32。按 x64、arm64 实际可用目标验证命令和依赖，只用模拟 builder，禁止真实发布。
+
+### TS Vue 模板语法检查
+
+build-config/check-vue-js.cjs、tests/build-typecheck.test.cjs 和必要的直接构建依赖。
+
+- B03 普通 JS Vue 的 HTML 和 Pug 插值 {{ 7 + }} 及缺失闭合标签漏报，纳入类型检查入口。两端真组件、脚本与模板类型、合法对照均验证。
+
+### QA 全量集成验证
+
+主仓和隔离构建副本。
+
+执行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run test:perf`、隔离的 `npm run build` 和 `npm run test:electron`、`node tests/source-list-device-sync.electron.cjs <v0.0.10/dist> <v0.0.11/dist>`。
+
+## 会话与接入记录
+
+- 主仓维护本清单，起点为 cf7a6c29，上一版的工作树无需重复接入。
