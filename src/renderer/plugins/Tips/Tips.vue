@@ -10,12 +10,19 @@
 </template>
 
 <script>
+import { ref } from '@common/utils/vueTools'
+
 export default {
   props: {
     afterLeave: {
       type: Function,
       default: () => {},
     },
+  },
+  setup() {
+    /** @type {import('vue').Ref<HTMLDivElement | null>} */
+    const dom_tips = ref(null)
+    return { dom_tips }
   },
   data() {
     return {
@@ -53,8 +60,8 @@ export default {
       return (maxWidth > left ? maxWidth : left - 12) - 30
     },
     handleGetOffsetXY(left, top) {
-      const tipsWidth = this.$refs.dom_tips.clientWidth
-      const tipsHeight = this.$refs.dom_tips.clientHeight
+      const tipsWidth = this.dom_tips.clientWidth
+      const tipsHeight = this.dom_tips.clientHeight
       const dom_container = document.documentElement
       const containerWidth = dom_container.clientWidth
       const containerHeight = dom_container.clientHeight

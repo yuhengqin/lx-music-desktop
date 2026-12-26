@@ -8,8 +8,8 @@
     :disabled="disabled"
     tabindex="0"
     @input="handleInput"
-    @change="$emit('change', $event.target.value.trim())"
-    @keyup.enter="$emit('submit', $event.target.value.trim())"
+    @change="handleCommit('change', $event)"
+    @keyup.enter="handleCommit('submit', $event)"
     @contextmenu="handleContextMenu"
   >
 </template>
@@ -61,6 +61,13 @@ export default {
         event.target.value = value
       }
       this.$emit('update:modelValue', value)
+    },
+    /**
+     * @param {'change' | 'submit'} type
+     * @param {Event} event
+     */
+    handleCommit(type, event) {
+      if (event.target instanceof window.HTMLInputElement) this.$emit(type, event.target.value.trim())
     },
     focus() {
       this.$refs.dom_input.focus()

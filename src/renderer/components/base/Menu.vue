@@ -1,6 +1,6 @@
 <template>
   <teleport to="#root">
-    <ul ref="dom_menu" :class="[$style.list, { [$style.keyboard]: keyboard }]" :style="menuStyles" role="toolbar" :aria-hidden="!modelValue" :inert="modelValue ? undefined : ''" @keydown="navigate">
+    <ul ref="dom_menu" :class="[$style.list, { [$style.keyboard]: keyboard }]" :style="menuStyles" role="toolbar" :aria-hidden="!modelValue" :inert="!modelValue" @keydown="navigate">
       <li
         v-for="item in menus"
         v-show="!item.hide && (item.action == 'download' ? appSetting['download.enable'] : true)"

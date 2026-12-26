@@ -30,7 +30,7 @@
 | PQ | 退出保存与临时队列 | PL、CT | 进行中 | 独立工作树 |
 | MU | 取址与歌词封面 | PL、AU | 进行中 | 独立工作树 |
 | PK | Windows 打包 | — | 已接入 | [V2-PK] |
-| TC | 基础控件与弹窗类型 | PK | 进行中 | 独立工作树 |
+| TC | 基础控件与弹窗类型 | PK | 已接入 | [V2-TC] |
 | TH | 通用播放控件类型 | PK | 已接入 | [V2-TH] |
 | TV | 本地列表组件类型 | PK | 进行中 | 独立工作树 |
 | TG | 布局与桌面歌词类型 | PK | 已接入 | [V2-TG] |
@@ -251,3 +251,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-TG] R48 清除布局组件和桌面歌词的属性、输入及翻译键诊断。主仓复测 hot-search、search-candidates、lyric-playback、lyric-window-lifecycle、lyric-db、lyric-window-isolation 共 24 项通过。 工作树 cc33b0c0。
 
 - [V2-TX] R48 业务批接入后组件检查还报告五处契约问题，已清零。仅随机排序可缺字段的新测试由失败转为通过，download-view、backup、list-operations、player-list-intent 共 99 项，渲染端严格类型及改动 ESLint 通过。
+
+- [V2-TC] R48 的 60 条控件诊断已清零，补测列表空白、下拉定位和提前卸载弹窗的层级残留。主仓 base-controls、common-playback-controls、search-candidates、setting-hot-key 共 28 项通过。 工作树 4e297137。

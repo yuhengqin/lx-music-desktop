@@ -1,9 +1,9 @@
 <template>
   <component :is="containerEl" ref="dom_scrollContainer" :class="containerClass" tabindex="0" style="outline: none; height: 100%; overflow-y: auto; position: relative; display: block; contain: strict;">
     <component :is="contentEl" ref="dom_list" :class="contentClass" :style="contentStyle">
-      <!-- <div v-for="item in views" :key="item.key" :style="item.style">
+      <div v-for="item in views" :key="item.key" :style="item.style">
         <slot name="default" v-bind="{ item: item.item, index: item.index }" />
-      </div> -->
+      </div>
     </component>
     <slot name="footer" />
   </component>
@@ -17,8 +17,6 @@ import {
   watch,
   onMounted,
   onBeforeUnmount,
-  render,
-  // h,
 } from 'vue'
 
 const easeInOutQuad = (t, b, c, d) => {
@@ -104,12 +102,10 @@ export default {
     },
   },
   emits: ['scroll'],
-  setup(props, { emit, slots }) {
+  setup(props, { emit }) {
     const views = ref([])
     const dom_scrollContainer = ref(null)
     const dom_list = ref(null)
-    let startIndex = -1
-    let endIndex = -1
     let scrollTop = -1
     let cachedList = []
     let cancelScroll = null
@@ -118,7 +114,6 @@ export default {
 
     const createList = (startIndex, endIndex) => {
       if (startIndex == endIndex) return []
-      console.log(startIndex, endIndex)
       const cache = cachedList.slice(startIndex, endIndex)
       const list = props.list.slice(startIndex, endIndex).map((item, i) => {
         if (cache[i]) return cache[i]
@@ -135,63 +130,19 @@ export default {
       return list
     }
 
-    const renderListItem = (list, type) => {
-      if (!list.length) return
-      console.log(list)
-      // const dom = document.createDocumentFragment()
-      switch (type) {
-        case 'up':
-          break
-        case 'down':
-          break
-        default:
-          render(null, slots.default(list[0])[0])
-          break
-      }
-    }
-
-    const updateView = (force = false, currentScrollTop = dom_scrollContainer.value.scrollTop) => {
-      // const currentScrollTop = this.$refs.dom_scrollContainer.scrollTop
-      const itemHeight = props.itemHeight
-      const currentStartIndex = Math.floor(currentScrollTop / itemHeight)
-      const scrollContainerHeight = dom_scrollContainer.value.clientHeight
-      const currentEndIndex = currentStartIndex + Math.ceil(scrollContainerHeight / itemHeight)
-      const continuous = currentStartIndex <= endIndex && currentEndIndex >= startIndex
-      const currentStartRenderIndex = Math.max(currentStartIndex, 0)
-      const currentEndRenderIndex = currentEndIndex + 1
-      // console.log(continuous, currentStartIndex, endIndex, currentEndIndex, startIndex)
-      // debugger
-      if (!force && continuous) {
-        // if (Math.abs(currentScrollTop - this.scrollTop) < this.itemHeight * 0.6) return
-        // console.log('update')
-        if (currentScrollTop > scrollTop) { // scroll down
-          console.log('scroll down')
-          renderListItem(createList(endIndex + 1, currentEndRenderIndex))
-        //   // views.value.push(...list.slice(list.indexOf(views.value[views.value.length - 1]) + 1))
-        //   // // if (this.views.length > 100) {
-        //   // nextTick(() => {
-        //   //   views.value.splice(0, views.value.indexOf(list[0]))
-        //   // })
-        //   // }
-        } else if (currentScrollTop < scrollTop) { // scroll up
-          console.log('scroll up')
-          renderListItem(createList(currentStartRenderIndex, startIndex))
-          // views.value = createList(currentStartRenderIndex, currentEndRenderIndex)
-        } else return
-        // if (currentScrollTop == scrollTop && endIndex >= currentEndIndex) return
-        // views.value = createList(currentStartRenderIndex, currentEndRenderIndex)
-      } else {
-        renderListItem(createList(currentStartRenderIndex, currentEndRenderIndex))
-      }
-      startIndex = currentStartIndex
-      endIndex = currentEndIndex
-      scrollTop = currentScrollTop
+    const updateView = () => {
+      const container = dom_scrollContainer.value
+      if (!container) return
+      scrollTop = container.scrollTop
+      const startIndex = Math.max(0, Math.floor(scrollTop / props.itemHeight))
+      const endIndex = startIndex + Math.ceil(container.clientHeight / props.itemHeight)
+      views.value = createList(startIndex, endIndex + 1)
     }
 
     const onScroll = event => {
       const currentScrollTop = dom_scrollContainer.value.scrollTop
       if (Math.abs(currentScrollTop - scrollTop) > props.itemHeight * 0.6) {
-        updateView(false, currentScrollTop)
+        updateView()
       }
       emit('scroll', event)
     }
@@ -243,11 +194,7 @@ export default {
 
     const handleReset = list => {
       cachedList = Array(list.length)
-      startIndex = -1
-      endIndex = -1
-      void nextTick(() => {
-        updateView(true)
-      })
+      void nextTick(updateView)
     }
     watch(() => props.itemHeight, () => {
       handleReset(props.list)
@@ -264,9 +211,7 @@ export default {
         passive: true,
       })
       cachedList = Array(props.list.length)
-      startIndex = -1
-      endIndex = -1
-      updateView(true)
+      updateView()
       window.addEventListener('resize', handleResize)
     })
     onBeforeUnmount(() => {

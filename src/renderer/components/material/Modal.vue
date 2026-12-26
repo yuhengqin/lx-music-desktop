@@ -23,7 +23,7 @@
 
 <script>
 import { getRandom } from '@common/utils/common'
-import { nextTick } from '@common/utils/vueTools'
+import { nextTick, ref } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
 
 let modalCount = 0
@@ -68,6 +68,11 @@ export default {
     },
   },
   emits: ['after-enter', 'after-leave', 'close'],
+  setup() {
+    /** @type {import('vue').Ref<HTMLDivElement | null>} */
+    const dom_container = ref(null)
+    return { dom_container }
+  },
   data() {
     return {
       animates: [
@@ -144,7 +149,7 @@ export default {
       outClass: 'animated slideOutRight',
       showModal: false,
       showContent: false,
-      modalCount: false,
+      modalCount: 0,
       isAddedClass: false,
       // ai: 0,
     }
@@ -173,7 +178,8 @@ export default {
     this.setRandomAnimation()
   },
   beforeUnmount() {
-    this.removeClass()
+    if (this.show) this.handleShowChange(false)
+    else this.removeClass()
   },
   methods: {
     handleShowChange(val) {
@@ -186,7 +192,8 @@ export default {
         this.modalCount = ++modalCount
         this.showModal = true
         void nextTick(() => {
-          const node = this.$refs.dom_container.parentNode
+          const node = this.dom_container?.parentElement
+          if (!node) return
           if (!node.classList.contains('show-modal')) {
             node.classList.add('show-modal')
             this.isAddedClass = true
@@ -201,7 +208,7 @@ export default {
     },
     removeClass() {
       if (!this.isAddedClass) return
-      this.$refs.dom_container?.parentNode.classList.remove('show-modal')
+      this.dom_container?.parentElement?.classList.remove('show-modal')
     },
     setRandomAnimation() {
       if (appSetting['common.randomAnimate']) {

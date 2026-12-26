@@ -20,6 +20,7 @@
 </template>
 
 <script>
+import { ref } from '@common/utils/vueTools'
 
 export default {
   props: {
@@ -43,6 +44,13 @@ export default {
     },
   },
   emits: ['update:modelValue', 'change'],
+  setup() {
+    /** @type {import('vue').Ref<HTMLDivElement | null>} */
+    const dom_btn = ref(null)
+    /** @type {import('vue').Ref<HTMLUListElement | null>} */
+    const dom_list = ref(null)
+    return { dom_btn, dom_list }
+  },
   data() {
     return {
       show: false,
@@ -74,8 +82,7 @@ export default {
   methods: {
     handleHide(e) {
       if (!this.show) return
-      // if (e && e.target.parentNode != this.$refs.dom_list && this.show) return this.show = false
-      if (e && (e.target == this.$refs.dom_btn || this.$refs.dom_btn.contains(e.target))) return
+      if (e && this.dom_btn.contains(e.target)) return
       this.listStyles.transform = 'scaleY(0) translateY(0)'
       setTimeout(() => {
         this.show = false
@@ -90,15 +97,18 @@ export default {
     handleShow() {
       this.show = true
       this.$nextTick(() => {
+        const list = this.dom_list
+        if (!list) return
         this.listStyles.transform = `scaleY(1) translateY(${this.handleGetOffset()}px)`
 
-        const activeItem = this.$refs.dom_list.children[this.activeIndex]
-        if (activeItem) this.$refs.dom_list.scrollTop = activeItem.offsetTop - this.$refs.dom_list.clientHeight * 0.38
+        const activeItem = list.children[this.activeIndex]
+        if (activeItem instanceof window.HTMLElement) list.scrollTop = activeItem.offsetTop - list.clientHeight * 0.38
       })
     },
     handleGetOffset() {
-      const listHeight = this.$refs.dom_list.clientHeight
-      const dom_select = this.$refs.dom_list.offsetParent
+      const listHeight = this.dom_list.clientHeight
+      const dom_select = this.dom_list.offsetParent
+      if (!(dom_select instanceof window.HTMLElement) || !dom_select.offsetParent) return 0
       const dom_container = dom_select.offsetParent
       const containerHeight = dom_container.clientHeight
       if (containerHeight < listHeight) return 0

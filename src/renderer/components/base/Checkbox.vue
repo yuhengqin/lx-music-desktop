@@ -2,7 +2,7 @@
   <div :class="$style.checkbox">
     <input
       :id="id" ref="dom_input" :type="need ? 'radio' : 'checkbox'" :aria-hidden="true" :checked="checked"
-      :class="$style.input" :disabled="disabled" :value="value" :name="name" @input="handleInput($event.target.checked)"
+      :class="$style.input" :disabled="disabled" :value="value" :name="name" @input="handleInput(dom_input.checked)"
     >
     <label :for="id" :class="$style.content">
       <div :class="$style.container" :role="need ? 'radio' : 'checkbox'" tabindex="0" :aria-label="ariaLabel || label" :aria-checked="checked" :aria-disabled="disabled" @keydown.enter.space.stop.prevent="handleToggle">
@@ -19,6 +19,8 @@
 </template>
 
 <script>
+import { ref } from '@common/utils/vueTools'
+
 export default {
   props: {
     modelValue: {
@@ -55,6 +57,11 @@ export default {
     },
   },
   emits: ['update:modelValue', 'change'],
+  setup() {
+    /** @type {import('vue').Ref<HTMLInputElement | null>} */
+    const dom_input = ref(null)
+    return { dom_input }
+  },
   data() {
     return {
       checked: false,
@@ -103,14 +110,10 @@ export default {
     },
     handleToggle(event) {
       event.lx_handled = true
-      if (this.need) {
-        if (this.$refs.dom_input.checked) return
-        this.$refs.dom_input.checked = true
-        this.handleInput(true)
-      } else {
-        this.$refs.dom_input.checked = !this.$refs.dom_input.checked
-        this.handleInput(this.$refs.dom_input.checked)
-      }
+      const input = this.dom_input
+      if (this.need && input.checked) return
+      input.checked = !input.checked
+      this.handleInput(input.checked)
     },
   },
 }

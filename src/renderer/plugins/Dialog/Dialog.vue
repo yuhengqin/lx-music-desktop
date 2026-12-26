@@ -27,7 +27,10 @@
 import Modal from '@renderer/components/material/Modal.vue'
 import Btn from '@renderer/components/base/Btn.vue'
 import { useI18n } from '@renderer/plugins/i18n'
-import { computed } from '@common/utils/vueTools'
+import { computed, shallowRef } from '@common/utils/vueTools'
+
+/** @typedef {import('vue').ShallowRef<{ $el: HTMLButtonElement } | null>} ButtonRef */
+
 export default {
   components: {
     Modal,
@@ -41,6 +44,10 @@ export default {
   },
   setup() {
     const t = useI18n()
+    /** @type {ButtonRef} */
+    const cancel = shallowRef(null)
+    /** @type {ButtonRef} */
+    const confirm = shallowRef(null)
 
     const defaultBtnTexts = computed(() => {
       return {
@@ -50,6 +57,8 @@ export default {
     })
 
     return {
+      cancel,
+      confirm,
       defaultBtnTexts,
     }
   },
@@ -88,7 +97,7 @@ export default {
     handleAlternate() {
     },
     focusChoice() {
-      if (this.visible && this.alternateButtonText) this.$refs.confirm?.$el.focus()
+      if (this.visible && this.alternateButtonText) this.confirm?.$el.focus()
     },
     handleChoiceKeydown(event) {
       if (!this.alternateButtonText) return
@@ -97,8 +106,8 @@ export default {
         event.stopPropagation()
         this.handleCancel()
       } else if (event.key === 'Tab') {
-        const first = this.$refs.cancel?.$el
-        const last = this.$refs.confirm?.$el
+        const first = this.cancel?.$el
+        const last = this.confirm?.$el
         if (event.shiftKey && document.activeElement === first) {
           event.preventDefault()
           last?.focus()

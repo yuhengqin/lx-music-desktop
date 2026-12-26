@@ -69,8 +69,14 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from '@common/utils/vueTools'
 
+/** @typedef {import('@renderer/utils/searchCandidates').SearchCandidateGroup & { label: string }} CandidateGroup */
+
 const props = defineProps({
-  groups: { type: Array, required: true },
+  groups: {
+    /** @type {import('vue').PropType<CandidateGroup[]>} */
+    type: Array,
+    required: true,
+  },
   clearHistoryVisible: Boolean,
 })
 const emit = defineEmits(['select', 'remove', 'clear-history', 'focus-input'])
