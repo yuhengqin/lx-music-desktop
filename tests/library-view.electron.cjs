@@ -6,18 +6,22 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 
+const runtime = process.argv.includes('--runtime')
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-library-view-'))
   try {
-    const run = require('node:child_process').spawnSync(require('electron'), [
-      '--user-data-dir=' + dir, '--mute-audio', __filename, ...(process.argv.includes('--full') ? ['--full'] : []),
+    const launch = pass => require('node:child_process').spawnSync(require('electron'), [
+      '--user-data-dir=' + dir, '--mute-audio', __filename, ...process.argv.slice(2), pass,
     ], {
-      timeout: 90000,
+      timeout: runtime ? 300000 : 90000,
       killSignal: 'SIGKILL',
       stdio: 'inherit',
       env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_LIBRARY_DIR: dir },
     })
-    assert.equal(run.status, 0, run.error?.message ?? run.signal ?? 'library view')
+    for (const pass of runtime ? ['seed', 'measure'] : ['view']) {
+      const run = launch(pass)
+      assert.equal(run.status, 0, run.error?.message ?? run.signal ?? 'library view')
+    }
   } finally {
     fs.rmSync(dir, { force: true, recursive: true })
   }
@@ -29,9 +33,17 @@ if (!process.versions.electron) {
   app.setAsDefaultProtocolClient = () => false
   globalShortcut.register = () => false
   safeStorage.isAsyncEncryptionAvailable = async() => false
-  app.on('browser-window-created', (_, win) => { win.show = () => {} })
-  app.commandLine.appendSwitch('disable-background-timer-throttling')
-  app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  app.on('browser-window-created', (_, win) => {
+    win.show = () => {}
+    if (runtime) {
+      win.setOpacity(0)
+      win.setIgnoreMouseEvents(true)
+    }
+  })
+  if (!runtime) {
+    app.commandLine.appendSwitch('disable-background-timer-throttling')
+    app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  }
   const { MockAgent, setGlobalDispatcher } = require('undici')
   const mock = new MockAgent()
   mock.disableNetConnect()
@@ -93,7 +105,7 @@ if (!process.versions.electron) {
       })
       run(wc).then(() => {
         assert.deepEqual(errors, [])
-        console.log('PASS 50000 首歌单分页、菜单、跨页批量、定位和失败恢复')
+        console.log(runtime ? 'PASS 运行性能采样 ' + process.argv.at(-1) : 'PASS 50000 首歌单分页、菜单、跨页批量、定位和失败恢复')
         app.exit(0)
       }).catch(async error => {
         console.error(error, errors, calls.slice(-6), await wc.executeJavaScript('[location.hash, document.body.innerText.slice(0, 350)]'))
@@ -130,6 +142,7 @@ if (!process.versions.electron) {
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
     await js("location.hash = '#/list?id=love'")
     await wait('document.querySelector("#my-list [aria-label=我的收藏][aria-selected=true]")')
+    if (runtime) return require('./runtime-perf.cjs')({ wc, js, wait, key, mod, dir })
     const profile = process.argv.includes('--full')
     if (profile) {
       await delay(700)
