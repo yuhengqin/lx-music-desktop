@@ -4,6 +4,7 @@ const path = require('node:path')
 
 const suites = [
   ['heart-mode', ['tests/heart-mode/electron.cjs']],
+  ['library-view', ['tests/library-view.electron.cjs']],
   ['search-songs', ['tests/search-navigation.electron.cjs', 'songs']],
   ['toolbar-navigation', ['tests/toolbar-navigation.electron.cjs']],
   ['source-list-device-sync', ['tests/source-list-device-sync.electron.cjs']],

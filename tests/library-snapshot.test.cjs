@@ -1,0 +1,380 @@
+const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
+const fs = require('node:fs')
+const { tmpdir } = require('node:os')
+const path = require('node:path')
+const test = require('node:test')
+const { setImmediate: nextTurn } = require('node:timers/promises')
+const { toMD5 } = require('@main/modules/sync/server/utils')
+const listEvent = require('@main/modules/sync/listEvent')
+
+const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
+let listManage
+stub('@main/modules/sync/log', { info() {}, warn() {}, error() {} })
+stub('@main/modules/sync/server/user', { getUserSpace: () => ({ listManage }) })
+const { ListManage } = require('@main/modules/sync/server/modules/list/manage')
+const server = require('@main/modules/sync/server/modules/list/sync/localEvent')
+
+const digest = data => toMD5(JSON.stringify(data))
+const legacyDigest = data => digest(listEvent.withoutSourceSyncState(data))
+const library = (updatedAt = 1) => ({
+  defaultList: [],
+  loveList: [],
+  userList: [{
+    id: 'source',
+    name: '来源歌单',
+    source: 'kw',
+    sourceListId: '42',
+    locationUpdateTime: 100,
+    list: [{ id: 'a' }, { id: 'b' }],
+    sourceSyncState: { source: 'kw', sourceListId: '42', updatedAt, remoteIds: ['a', 'b'], appliedIds: ['a', 'b'], localAddedIds: [], localRemovedIds: [], preserveLocalOrder: false },
+  }],
+})
+
+function setup(t) {
+  const user = { userDir: fs.mkdtempSync(path.join(tmpdir(), 'lx-library-snapshot-')), userName: 'test' }
+  t.after(() => {
+    server.unregisterEvent()
+    delete global.lx
+    fs.rmSync(user.userDir, { recursive: true, force: true })
+  })
+  const current = { revision: 'session/1', data: library() }
+  const db = {
+    getLibraryRevision: t.mock.fn(async() => current.revision),
+    getVersionedListData: t.mock.fn(async include => {
+      assert.equal(include, true)
+      return structuredClone(current)
+    }),
+    getListDataForSync: t.mock.fn(async include => {
+      assert.equal(include, true)
+      return structuredClone(current.data)
+    }),
+  }
+  global.lx = { worker: { dbService: db }, event_list: new EventEmitter(), appSetting: { 'sync.server.maxSsnapshotNum': 1 } }
+  listManage = new ListManage(user)
+  const storage = listManage.snapshotDataManage
+  const saves = t.mock.method(storage, 'saveSnapshot')
+  const file = key => path.join(storage.snapshotDir, 'snapshot_' + key)
+  return { current, db, storage, saves, file, user }
+}
+
+function peer(t, clientId, sourceListSync, remote) {
+  return {
+    keyInfo: { clientId },
+    feature: { list: { sourceListSync } },
+    moduleReadys: { list: true },
+    remoteQueueList: {
+      onListSyncAction: t.mock.fn(async() => {}),
+      list_sync_get_md5: t.mock.fn(async(...args) => {
+        assert.deepEqual(args, sourceListSync ? [true] : [])
+        return digest(remote)
+      }),
+      list_sync_get_list_data: t.mock.fn(async() => structuredClone(remote)),
+    },
+  }
+}
+
+test('同一批广播的 8 台新旧设备分别确认，整库快照和旧版摘要各生成一次', async t => {
+  const { db, current, storage, saves, user } = setup(t)
+  const key = digest(current.data)
+  const legacy = listEvent.withoutSourceSyncState(current.data)
+  assert.notEqual(key, digest(legacy))
+  const clients = Array.from({ length: 8 }, (_, i) => peer(t, 'peer' + i, i % 2 === 0, i % 2 === 0 ? current.data : legacy))
+  const reads = t.mock.method(storage, 'getSnapshot')
+  const projections = t.mock.method(listEvent, 'withoutSourceSyncState')
+  const results = []
+  const done = Promise.withResolvers()
+  const confirm = listManage.confirmDeviceSnapshot
+  t.mock.method(listManage, 'confirmDeviceSnapshot', async(...args) => {
+    const result = await confirm(...args)
+    results.push(result)
+    if (results.length === clients.length) done.resolve()
+    return result
+  })
+  for (const socket of clients) socket.close = code => done.reject(new Error('意外断开 ' + code))
+  const broadcast = () => {
+    global.lx.event_list.emit('list_music_add', 'source', [{ id: 'b' }], 'bottom')
+    global.lx.event_list.emit('list_changed')
+  }
+  server.registerEvent({ clients })
+  for (const socket of clients) socket.moduleReadys.list = false
+  broadcast()
+  await nextTurn()
+  assert.equal(db.getLibraryRevision.mock.callCount(), 0)
+  assert.equal(saves.mock.callCount(), 0)
+  for (const socket of clients) socket.moduleReadys.list = true
+  broadcast()
+  await done.promise
+  assert.ok(results.every(Boolean))
+  const reopened = new ListManage(user)
+  for (const socket of clients) {
+    assert.equal(socket.remoteQueueList.onListSyncAction.mock.callCount(), 1)
+    assert.equal(socket.remoteQueueList.list_sync_get_md5.mock.callCount(), 1)
+    assert.equal(socket.remoteQueueList.list_sync_get_list_data.mock.callCount(), 0)
+    assert.equal(await reopened.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId), key)
+  }
+  assert.deepEqual({
+    snapshots: saves.mock.callCount(),
+    versionedReads: db.getVersionedListData.mock.callCount(),
+    unversionedReads: db.getListDataForSync.mock.callCount(),
+    fileReads: reads.mock.callCount(),
+    legacyDigests: projections.mock.callCount(),
+  }, { snapshots: 1, versionedReads: 1, unversionedReads: 0, fileReads: 0, legacyDigests: 1 })
+})
+
+test('同版的并发取数、取键和设备确认共用一次落盘，后续广播重新取得独立数据', async t => {
+  const { current, db, saves } = setup(t)
+  const key = digest(current.data)
+  const socket = peer(t, 'peer', true, current.data)
+  const [first, second, saved, confirmed] = await Promise.all([
+    listManage.createSnapshotWithData(), listManage.createSnapshotWithData(),
+    listManage.createSnapshot(), listManage.confirmDeviceSnapshot(socket, key),
+  ])
+  assert.deepEqual(first, { key, data: current.data })
+  assert.deepEqual(second, first)
+  assert.equal(saved, key)
+  assert.equal(confirmed, true)
+  assert.equal(db.getVersionedListData.mock.callCount(), 1)
+  first.data.userList[0].list.reverse()
+  assert.deepEqual(await listManage.createSnapshotWithData(), { key, data: current.data })
+  assert.equal(saves.mock.callCount(), 1)
+})
+
+test('按实际读取视图发布，来源状态和数据库会话变化都不能复用旧版本', async t => {
+  const { current, db, storage, saves } = setup(t)
+  const initial = digest(current.data)
+  const legacy = legacyDigest(current.data)
+  const read = db.getVersionedListData
+  t.mock.method(db, 'getVersionedListData', async include => {
+    current.revision = 'session/2'
+    current.data = library(2)
+    return read(include)
+  }, { times: 1 })
+  const second = await listManage.createSnapshot()
+  assert.notEqual(second, initial)
+  assert.equal(second, digest(current.data))
+  assert.equal(await listManage.getLegacySnapshotKey(second), legacy)
+  assert.equal(await listManage.createSnapshot(), second)
+  assert.equal(saves.mock.callCount(), 1)
+
+  current.revision = 'session/3'
+  current.data = library(3)
+  const third = await listManage.createSnapshot()
+  assert.notEqual(third, second)
+  const history = t.mock.method(storage, 'getSnapshot')
+  assert.equal(await listManage.getLegacySnapshotKey(second), legacy)
+  assert.equal(history.mock.callCount(), 1)
+  assert.equal(await listManage.getLegacySnapshotKey(third), legacy)
+  assert.equal(history.mock.callCount(), 1)
+  current.revision = 'reopened/3'
+  current.data.userList[0].name = '重开后的歌单'
+  assert.equal(await listManage.createSnapshot(), digest(current.data))
+  assert.equal(saves.mock.callCount(), 3)
+  assert.equal(await listManage.getLegacySnapshotKey(second), undefined, '被清理的历史键不能命中缓存')
+})
+
+test('连续编辑积压期间合并到同一读取视图的广播只生成一次最新快照', async t => {
+  const { current, db, saves } = setup(t)
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const { rename } = fs.promises
+  t.mock.method(fs.promises, 'rename', async(...args) => {
+    entered.resolve()
+    await resume.promise
+    await rename(...args)
+  }, { times: 1 })
+  const original = digest(current.data)
+  const first = listManage.createSnapshot()
+  await entered.promise
+  const queued = []
+  for (const revision of [2, 3, 4]) {
+    current.revision = 'session/' + revision
+    current.data = library(revision)
+    queued.push(listManage.createSnapshotWithData())
+    await nextTurn()
+  }
+  resume.resolve()
+  assert.equal(await first, original)
+  for (const snapshot of await Promise.all(queued)) assert.deepEqual(snapshot, { key: digest(current.data), data: current.data })
+  assert.equal(db.getVersionedListData.mock.callCount(), 2)
+  assert.equal(saves.mock.callCount(), 2)
+})
+
+test('确认仍核实对端实际内容，旧端来源顺序不同只确认成员，少歌不能推进基线', async t => {
+  const { current, storage, saves } = setup(t)
+  const key = await listManage.createSnapshot()
+  const legacy = listEvent.withoutSourceSyncState(structuredClone(current.data))
+  const socket = peer(t, 'legacy', false, legacy)
+  const reads = t.mock.method(storage, 'getSnapshot')
+  assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'modern', true, library(2)), key), false)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('modern'), undefined)
+  legacy.userList[0].list.reverse()
+  assert.equal(await listManage.confirmDeviceSnapshot(socket, key, false), false)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('legacy'), undefined)
+  assert.equal(reads.mock.callCount(), 0)
+  assert.equal(await listManage.confirmDeviceSnapshot(socket, key), false)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('legacy'), key)
+  current.revision = 'session/2'
+  current.data.userList[0].list.push({ id: 'c' })
+  const next = await listManage.createSnapshot()
+  assert.equal(await listManage.confirmDeviceSnapshot(socket, next), false)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('legacy'), key)
+  assert.equal(reads.mock.callCount(), 2)
+  assert.equal(socket.remoteQueueList.list_sync_get_list_data.mock.callCount(), 2)
+  assert.equal(saves.mock.callCount(), 2)
+})
+
+test('确认在途提交新版本，旧回复无法推进基线或覆盖同设备的新确认', async t => {
+  const { current, saves } = setup(t)
+  const key = await listManage.createSnapshot()
+  const previous = peer(t, 'peer', true, current.data)
+  const reply = Promise.withResolvers()
+  previous.remoteQueueList.list_sync_get_md5 = async() => reply.promise
+  const confirming = listManage.confirmDeviceSnapshot(previous, key)
+  current.revision = 'session/2'
+  current.data = library(2)
+  reply.resolve(key)
+  assert.equal(await confirming, false)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), undefined)
+  const next = digest(current.data)
+  assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, current.data), next), true)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), next)
+  assert.equal(saves.mock.callCount(), 2)
+})
+
+for (const reason of ['提交新版本', '同设备再次确认', '快照被删除']) {
+  test('写入临时索引时' + reason + '，不得发布过期的共同基线', async t => {
+    const { current, storage, file, user } = setup(t)
+    const key = await listManage.createSnapshot()
+    const { writeFile } = fs.promises
+    const entered = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    t.mock.method(fs.promises, 'writeFile', async(...args) => {
+      await writeFile(...args)
+      entered.resolve()
+      await resume.promise
+    }, { times: 1 })
+    const pending = listManage.confirmDeviceSnapshot(peer(t, 'peer', true, current.data), key)
+    await entered.promise
+    if (reason === '提交新版本') {
+      current.revision = 'session/2'
+      current.data = library(2)
+    } else if (reason === '同设备再次确认') {
+      assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, library(2)), key), false)
+    } else fs.unlinkSync(file(key))
+    resume.resolve()
+    assert.equal(await pending, false)
+    assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), undefined)
+    assert.equal(await new ListManage(user).getDeviceCurrentSnapshotKey('peer'), undefined)
+    assert.ok(!fs.readdirSync(path.dirname(storage.snapshotInfoFilePath)).some(name => name.endsWith('.tmp')))
+    assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, current.data), digest(current.data)), true)
+  })
+}
+
+test('缓存命中前发现文件丢失或同长度损坏，用同版数据重建，修复失败不确认', async t => {
+  const { current, db, storage, file } = setup(t)
+  const key = await listManage.createSnapshot()
+  const socket = peer(t, 'legacy', false, listEvent.withoutSourceSyncState(current.data))
+  fs.unlinkSync(file(key))
+  const fail = t.mock.method(fs.promises, 'rename', async() => { throw new Error('disk full') })
+  await assert.rejects(listManage.confirmDeviceSnapshot(socket, key), /disk full/)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('legacy'), undefined)
+  fail.mock.restore()
+  assert.equal(await listManage.confirmDeviceSnapshot(socket, key), true)
+  assert.deepEqual(await storage.getSnapshot(key), current.data)
+  const damaged = JSON.stringify(library(2))
+  assert.equal(Buffer.byteLength(damaged), fs.statSync(file(key)).size)
+  fs.writeFileSync(file(key), damaged)
+  assert.equal(await listManage.createSnapshot(), key)
+  assert.deepEqual(await storage.getSnapshot(key), current.data)
+  assert.equal(db.getVersionedListData.mock.callCount(), 4)
+})
+
+test('同版并发保存失败不发布缓存，重试重新读取和持久化', async t => {
+  const { current, db, storage, saves } = setup(t)
+  const key = digest(current.data)
+  const { rename } = fs.promises
+  const fail = t.mock.method(fs.promises, 'rename', async(src, dest) => {
+    if (dest === storage.snapshotInfoFilePath) throw new Error('index unavailable')
+    await rename(src, dest)
+  })
+  const results = await Promise.allSettled([listManage.createSnapshot(), listManage.createSnapshotWithData()])
+  for (const result of results) {
+    assert.equal(result.status, 'rejected')
+    assert.match(result.reason.message, /index unavailable/)
+  }
+  assert.equal((await storage.getSnapshotInfo()).latest, null)
+  assert.equal(saves.mock.callCount(), 1)
+  fail.mock.restore()
+  assert.equal(await listManage.createSnapshot(), key)
+  assert.equal(db.getVersionedListData.mock.callCount(), 2)
+  assert.equal((await storage.getSnapshotInfo()).latest, key)
+})
+
+test('版本读取中的无效歌曲不能绕过原有快照校验', async t => {
+  const { current, saves } = setup(t)
+  delete current.data.userList[0].list[0].id
+  await assert.rejects(listManage.createSnapshot(), /Invalid list snapshot data/)
+  assert.equal(saves.mock.callCount(), 0)
+  current.data = library()
+  assert.equal(await listManage.createSnapshot(), digest(current.data))
+})
+
+test('首次保存索引时文件被替换，后续确认只能复用经核实的内容', async t => {
+  const { current, storage, file } = setup(t)
+  const key = digest(current.data)
+  const { rename } = fs.promises
+  const replace = t.mock.method(fs.promises, 'rename', async(src, dest) => {
+    if (dest === storage.snapshotInfoFilePath) fs.writeFileSync(file(key), JSON.stringify(library(2)))
+    await rename(src, dest)
+  })
+  await listManage.createSnapshotWithData()
+  replace.mock.restore()
+  assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, current.data), key), true)
+  assert.deepEqual(await listManage.getDeviceSnapshot('peer'), current.data)
+})
+
+test('旧服务缺少版本读取接口时保持串行全量复核', async t => {
+  const { current, db, saves } = setup(t)
+  delete db.getVersionedListData
+  const key = await listManage.createSnapshot()
+  const socket = peer(t, 'old', false, listEvent.withoutSourceSyncState(current.data))
+  assert.equal(await listManage.confirmDeviceSnapshot(socket, key), true)
+  current.data = library(2)
+  assert.equal(await listManage.confirmDeviceSnapshot(socket, key), false)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('old'), key)
+  assert.equal(db.getListDataForSync.mock.callCount(), 3)
+  assert.equal(saves.mock.callCount(), 3)
+})
+
+test('数据库实际版本接口只为成功提交的变更重建快照，重连保留已确认的基线', async t => {
+  const { saves, user } = setup(t)
+  const Database = require('better-sqlite3')
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  for (const schema of require('@main/worker/dbService/tables').default.values()) db.exec(schema)
+  stub('@main/worker/dbService/db', { getDB: () => db })
+  stub('@main/worker/utils/worker', { exposeWorker(api) { global.lx.worker.dbService = api } })
+  require('@main/worker/dbService')
+  const service = global.lx.worker.dbService
+  const reads = t.mock.method(service, 'getVersionedListData')
+  const info = { id: 'list', name: '歌单', source: null, sourceListId: null, locationUpdateTime: null }
+  service.createUserLists(0, [info])
+  const original = service.getListDataForSync(true)
+  const key = await listManage.createSnapshot()
+  assert.equal(key, digest(original))
+  assert.throws(db.transaction(() => {
+    db.prepare('UPDATE my_list SET name = ? WHERE id = ?').run('回滚', info.id)
+    throw new Error('rollback')
+  }), /rollback/)
+  assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, original), key), true)
+  assert.equal(reads.mock.callCount(), 1)
+  service.updateUserLists([{ ...info, name: '已改名' }])
+  assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, original), key), false)
+  const updated = await listManage.createSnapshot()
+  assert.notEqual(updated, key)
+  assert.equal(updated, digest(service.getListDataForSync(true)))
+  assert.equal(reads.mock.callCount(), 2)
+  assert.equal(saves.mock.callCount(), 2)
+  assert.deepEqual(await new ListManage(user).getDeviceSnapshot('peer'), original)
+})

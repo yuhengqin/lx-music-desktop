@@ -134,24 +134,24 @@ export class Event extends EventEmitter {
    * @param musicInfos 音乐信息
    * @param isRemote 是否属于远程操作
    */
-  async list_music_overwrite(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState | null, sourceMerge?: LX.List.ListActionMusicOverwrite['sourceMerge'], requestId?: string) {
-    await global.lx.worker.dbService.musicOverwrite(listId, musicInfos, sourceSyncState)
-    this.emit('list_music_overwrite', listId, musicInfos, isRemote, sourceSyncState, sourceMerge, requestId)
+  async list_music_overwrite(listId: string, musicInfos: LX.Music.MusicInfo[], isRemote: boolean = false, sourceSyncState?: LX.List.SourceListSyncState | null, sourceMerge?: LX.List.ListActionMusicOverwrite['sourceMerge'], requestId?: string, backupList?: LX.Sync.List.BackupList, expectedRevision?: string) {
+    await global.lx.worker.dbService.musicOverwrite(listId, musicInfos, sourceSyncState, expectedRevision)
+    this.emit('list_music_overwrite', listId, musicInfos, isRemote, sourceSyncState, sourceMerge, requestId, backupList)
     this.list_changed()
   }
 
-  async list_source_update(data: LX.List.SourceListUpdate) {
+  async list_source_update(data: LX.List.SourceListUpdate, requestId?: string) {
     const { listId, musicInfos, sourceSyncState, sourceMerge } = await global.lx.worker.dbService.updateSourceList(data, global.lx.appSetting['list.addMusicLocationType'])
-    this.emit('list_music_overwrite', listId, musicInfos, false, sourceSyncState, sourceMerge)
+    this.emit('list_music_overwrite', listId, musicInfos, false, sourceSyncState, sourceMerge, requestId)
     this.list_changed()
     return sourceSyncState.updatedAt
   }
 
-  async list_source_uncollect(data: LX.List.SourceListUncollect) {
+  async list_source_uncollect(data: LX.List.SourceListUncollect, requestId?: string) {
     const result = await global.lx.worker.dbService.uncollectSourceList(data)
     if (!result) return false
-    if (result === 'removed') this.emit('list_remove', [data.listId], false)
-    else this.emit('list_update', [result], false)
+    if (result === 'removed') this.emit('list_remove', [data.listId], false, requestId)
+    else this.emit('list_update', [result], false, requestId)
     this.list_changed()
     return true
   }
@@ -178,8 +178,12 @@ export class Event extends EventEmitter {
    * @param addMusicLocationType 添加在到列表的位置
    * @param isRemote 是否属于远程操作
    */
-  async list_music_add(listId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false, remoteEdit?: LX.List.SourceListManualEdit, requestId?: string) {
-    const edit = await global.lx.worker.dbService.musicsAdd(listId, musicInfos, addMusicLocationType, remoteEdit)
+  async list_music_add(listId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false, remoteEdit?: LX.List.SourceListManualEdit, requestId?: string, onUnchanged?: () => void) {
+    const { changed, edit } = await global.lx.worker.dbService.musicsAddWithResult(listId, musicInfos, addMusicLocationType, remoteEdit)
+    if (!changed) {
+      onUnchanged?.()
+      return
+    }
     if (remoteEdit) {
       const ids = new Set(edit?.addedIds)
       musicInfos = musicInfos.filter(music => ids.has(music.id))
@@ -196,9 +200,9 @@ export class Event extends EventEmitter {
    * @param addMusicLocationType 添加在到列表的位置
    * @param isRemote 是否属于远程操作
    */
-  async list_music_move(fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false, remoteEdits?: LX.List.SourceListManualEdit[]) {
+  async list_music_move(fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, isRemote: boolean = false, remoteEdits?: LX.List.SourceListManualEdit[], requestId?: string, expectedRevision?: string) {
     if (fromId === toId) return
-    const edits = await global.lx.worker.dbService.musicsMove(fromId, toId, musicInfos, addMusicLocationType, remoteEdits)
+    const edits = await global.lx.worker.dbService.musicsMove(fromId, toId, musicInfos, addMusicLocationType, remoteEdits, expectedRevision)
     if (remoteEdits?.length) {
       const from = remoteEdits.find(edit => edit.listId === fromId)
       const to = remoteEdits.find(edit => edit.listId === toId)
@@ -206,13 +210,13 @@ export class Event extends EventEmitter {
       const added = to ? new Set(edits?.find(edit => edit.listId === toId)?.addedIds) : undefined
       this.emit('list_music_remove', fromId, removed, true)
       this.emit('list_music_add', toId, added ? musicInfos.filter(music => added.has(music.id)) : musicInfos, addMusicLocationType, true)
-    } else this.emit('list_music_move', fromId, toId, musicInfos, addMusicLocationType, isRemote, edits)
+    } else this.emit('list_music_move', fromId, toId, musicInfos, addMusicLocationType, isRemote, edits, requestId)
     this.list_changed()
   }
 
-  async list_music_replace(data: LX.List.ListActionMusicReplace, requestId?: string) {
+  async list_music_replace(data: LX.List.ListActionMusicReplace, requestId?: string, expectedRevision?: string) {
     const { listId, oldId, musicInfo } = data
-    const { position, existing, removeEdit, addEdit } = await global.lx.worker.dbService.musicReplace(data)
+    const { position, existing, removeEdit, addEdit } = await global.lx.worker.dbService.musicReplace(data, expectedRevision)
     // 断线重连会把暂时缺失的已有曲目判为删除。原地更新它，最后用定位事件确认缓存就绪。
     this.emit('list_music_remove', listId, [oldId], false, removeEdit)
     if (existing) this.emit('list_music_update', [{ id: listId, musicInfo }], false)
@@ -228,8 +232,8 @@ export class Event extends EventEmitter {
    * @param ids 要删除歌曲的id
    * @param isRemote 是否属于远程操作
    */
-  async list_music_remove(listId: string, ids: string[], isRemote: boolean = false, remoteEdit?: LX.List.SourceListManualEdit, requestId?: string) {
-    const edit = await global.lx.worker.dbService.musicsRemove(listId, ids, remoteEdit)
+  async list_music_remove(listId: string, ids: string[], isRemote: boolean = false, remoteEdit?: LX.List.SourceListManualEdit, requestId?: string, expectedRevision?: string) {
+    const edit = await global.lx.worker.dbService.musicsRemove(listId, ids, remoteEdit, expectedRevision)
     this.emit('list_music_remove', listId, remoteEdit ? edit?.removedIds ?? [] : ids, isRemote, edit, requestId)
     this.list_changed()
   }
@@ -239,9 +243,9 @@ export class Event extends EventEmitter {
    * @param musicInfos 歌曲&列表信息
    * @param isRemote 是否属于远程操作
    */
-  async list_music_update(musicInfos: LX.List.ListActionMusicUpdate, isRemote: boolean = false) {
+  async list_music_update(musicInfos: LX.List.ListActionMusicUpdate, isRemote: boolean = false, requestId?: string) {
     await global.lx.worker.dbService.musicsUpdate(musicInfos)
-    this.emit('list_music_update', musicInfos, isRemote)
+    this.emit('list_music_update', musicInfos, isRemote, requestId)
     this.list_changed()
   }
 
@@ -250,14 +254,14 @@ export class Event extends EventEmitter {
    * @param ids 列表Id
    * @param isRemote 是否属于远程操作
    */
-  async list_music_clear(ids: string[], isRemote: boolean = false, remoteEdits?: LX.List.SourceListManualEdit[]) {
+  async list_music_clear(ids: string[], isRemote: boolean = false, remoteEdits?: LX.List.SourceListManualEdit[], requestId?: string) {
     const edits = await global.lx.worker.dbService.musicsClear(ids, remoteEdits)
     if (remoteEdits?.length) {
       const scopedIds = new Set(remoteEdits.map(edit => edit.listId))
       for (const edit of edits) if (scopedIds.has(edit.listId)) this.emit('list_music_remove', edit.listId, edit.removedIds, true)
       const fullIds = ids.filter(id => !scopedIds.has(id))
       if (fullIds.length) this.emit('list_music_clear', fullIds, true)
-    } else this.emit('list_music_clear', ids, isRemote, edits)
+    } else this.emit('list_music_clear', ids, isRemote, edits, requestId)
     this.list_changed()
   }
 
@@ -268,8 +272,8 @@ export class Event extends EventEmitter {
    * @param ids 歌曲id
    * @param isRemote 是否属于远程操作
    */
-  async list_music_update_position(listId: string, position: number, ids: string[], isRemote: boolean = false, requestId?: string) {
-    await global.lx.worker.dbService.musicsPositionUpdate(listId, position, ids)
+  async list_music_update_position(listId: string, position: number, ids: string[], isRemote: boolean = false, requestId?: string, expectedRevision?: string) {
+    await global.lx.worker.dbService.musicsPositionUpdate(listId, position, ids, expectedRevision)
     this.emit('list_music_update_position', listId, position, ids, isRemote, requestId)
     this.list_changed()
   }

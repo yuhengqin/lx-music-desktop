@@ -16,7 +16,7 @@ const db = {
   dislikeInfoAdd: async() => {},
   updateUserLists: async() => {},
   musicOverwrite: async() => {},
-  musicsAdd: async() => {},
+  musicsAddWithResult: async() => ({ changed: true }),
   musicsRemove: async() => {},
   musicsPositionUpdate: async() => {},
   getListMusics: async() => [],
@@ -114,10 +114,12 @@ test('切换歌单不能播放旧列表同一行的歌曲，其他列表的通�
   deliver(names.list_music_overwrite)
   await flush()
   assert.deepEqual(plays, [])
+  // 分页歌单即使没有完整缓存也接收通知，但不能放行其他歌单的写入。
+  assert.deepEqual(changes, ['other'])
   deliver(names.list_music_overwrite)
   await playing
   assert.deepEqual(plays, ['new'])
-  assert.deepEqual(changes, ['temp'])
+  assert.deepEqual(changes, ['other', 'temp'])
 })
 
 test('通知先到时等待写入成功，只应用一次，保留最近播放下载映射', async() => {
@@ -379,18 +381,27 @@ test('系统播放控件的收藏和取消收藏等写入完成后再查询状�
   assert.deepEqual(updates, [{ collect: true }, { collect: false }])
 })
 
-test('12 个受保护歌单占满时，试听列表保持到播放器接手为止', async t => {
+test('12 个受保护歌单占满时，试听列表仍能在提交后按 ID 点播', async t => {
   const { registerProtectedListIdsProvider, resetListCacheState } = require('@renderer/store/list/listManage/cache')
   t.after(resetListCacheState)
   const protectedIds = Array.from({ length: 12 }, (_, i) => 'p' + i)
   for (const id of protectedIds) allMusicList.set(id, songs(id))
   registerProtectedListIdsProvider(() => protectedIds)
+  const committed = new Map()
+  t.mock.method(db, 'musicsAddWithResult', async(id, tracks) => {
+    committed.set(id, tracks)
+    return { changed: true }
+  })
+  t.mock.method(player, 'playListById', (id, songId) => {
+    plays.push(committed.get(id)?.find(song => song.id === songId)?.id)
+  })
   usePlay({ list: songs('new') }, assert.fail).actions.play(0)
   await flush()
+  assert.deepEqual(plays, [])
   deliver(names.list_music_add)
   await flush()
   assert.deepEqual(plays, ['new'])
-  // 测试播放器未实际接管歌单，退出点播后临时保护应已释放。
+  // 点播不应挤掉仍在使用的其他歌单。
   assert.equal(allMusicList.has('default'), false)
   assert.equal(allMusicList.size, 12)
 })

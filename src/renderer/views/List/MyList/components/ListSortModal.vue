@@ -64,7 +64,7 @@
       </section>
       <div :class="$style.footer">
         <base-btn :class="$style.btn" @click="closeModal">{{ $t('btn_cancel') }}</base-btn>
-        <base-btn :class="$style.btn" @click="handleSort">{{ $t('btn_confirm') }}</base-btn>
+        <base-btn :class="$style.btn" :disabled="sorting" @click="handleSort">{{ $t(sorting ? 'loading' : 'btn_confirm') }}</base-btn>
       </div>
     </main>
   </material-modal>
@@ -72,6 +72,8 @@
 
 <script>
 import { ref, computed, watch } from '@common/utils/vueTools'
+import { dialog } from '@renderer/plugins/Dialog'
+import { isStalePlaylistError } from '@renderer/store/list/playlistQuery'
 import { getListMusics, updateListMusicsPosition } from '@renderer/store/list/action'
 import { useI18n } from '@root/lang'
 import { LIST_IDS } from '@common/constants'
@@ -82,6 +84,10 @@ export default {
     visible: {
       type: Boolean,
       default: false,
+    },
+    readSummaries: {
+      type: /** @type {import('vue').PropType<typeof import('../../MusicList/playlistPages').readPlaylistSummaries>} */ (Function),
+      default: null,
     },
     listInfo: { // { id: '', name: '' }
       type: Object,
@@ -95,8 +101,12 @@ export default {
     const sortField = ref('')
     /** @type {import('vue').Ref<import('@renderer/worker/main/list').SortFieldType | ''>} */
     const sortType = ref('')
+    const sorting = ref(false)
     let pendingSort
-    const cancelSort = () => { pendingSort = null }
+    const cancelSort = () => {
+      pendingSort = null
+      sorting.value = false
+    }
     const closeModal = () => {
       cancelSort()
       emit('update:visible', false)
@@ -109,15 +119,32 @@ export default {
     }, { immediate: true, flush: 'sync' })
     const handleSort = async() => {
       const type = sortType.value
-      if (!props.visible || !type || (!sortField.value && type !== 'random')) return
+      if (sorting.value || !props.visible || !type || (!sortField.value && type !== 'random')) return
       const request = { listId: props.listInfo.id, type, field: sortField.value }
       pendingSort = request
-      const list = await getListMusics(request.listId)
-      if (pendingSort !== request) return
-      const sorted = await window.lx.worker.main.sortListMusicInfo([...list], request.type, request.field, window.i18n.locale)
-      if (pendingSort !== request) return
-      closeModal()
-      await updateListMusicsPosition({ listId: request.listId, position: 0, ids: sorted.map(m => m.id) })
+      sorting.value = true
+      const current = () => pendingSort === request
+      try {
+        const snapshot = await props.readSummaries?.(request.listId, current)
+        if (!current()) return
+        const list = snapshot?.list ?? [...await getListMusics(request.listId)]
+        if (!current()) return
+        const sorted = await window.lx.worker.main.sortListMusicInfo(list, request.type, request.field, window.i18n.locale)
+        if (!current()) return
+        if (sorted.length) {
+          await updateListMusicsPosition({
+            listId: request.listId, position: 0, ids: sorted.map(m => m.id), expectedRevision: snapshot?.revision,
+          })
+        }
+        if (current()) closeModal()
+      } catch (error) {
+        if (current()) {
+          console.warn('歌单排序失败', error)
+          void dialog(t(isStalePlaylistError(error) ? 'lists__uncollect_changed' : 'refresh__failed'))
+        }
+      } finally {
+        if (current()) cancelSort()
+      }
     }
 
     const listName = computed(() => {
@@ -136,6 +163,7 @@ export default {
     })
 
     return {
+      sorting,
       sortField,
       sortType,
       disabledSortFislds,

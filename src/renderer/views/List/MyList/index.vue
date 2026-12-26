@@ -66,8 +66,8 @@
       </transition>
     </ul>
     <base-menu v-model="isShowMenu" :menus="menus" :xy="menuLocation" item-name="name" @menu-click="handleMenuClick" />
-    <DuplicateMusicModal v-model:visible="isShowDuplicateMusicModal" :list-info="duplicateListInfo" />
-    <ListSortModal v-model:visible="isShowListSortModal" :list-info="sortListInfo" />
+    <DuplicateMusicModal v-model:visible="isShowDuplicateMusicModal" :list-info="duplicateListInfo" :read-summaries="readPlaylistSummaries" />
+    <ListSortModal v-model:visible="isShowListSortModal" :list-info="sortListInfo" :read-summaries="readPlaylistSummaries" />
     <ListUpdateModal v-model:visible="isShowListUpdateModal" />
   </div>
 </template>
@@ -96,6 +96,7 @@ import { saveListPrevSelectId } from '@renderer/utils/data'
 import { useI18n } from '@renderer/plugins/i18n'
 
 
+import { readPlaylistSummaries } from '../MusicList/playlistPages'
 import useShare from './useShare'
 import useMenu from './useMenu'
 import useListUpdate from './useListUpdate'
@@ -218,6 +219,7 @@ export default {
 
     return {
       views,
+      readPlaylistSummaries,
       rightClickItemId,
       defaultList,
       loveList,

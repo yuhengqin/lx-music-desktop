@@ -109,6 +109,25 @@ const overwriteUserList = (lists: LX.List.UserListInfo[]) => {
   userLists.splice(0, userLists.length, ...lists)
 }
 
+export const resetPlaylists = ({ ids, directory, tempList }: LX.Playlist.Reset) => {
+  if (!directory) {
+    for (const id of ids) allMusicList.delete(id)
+    return ids
+  }
+  const affected = new Set([...ids, ...userLists.map(list => list.id)])
+  for (const id of allMusicList.keys()) {
+    if (id !== LIST_IDS.TEMP) allMusicList.delete(id)
+  }
+  overwriteUserList(directory)
+  if (tempList) {
+    if (allMusicList.has(LIST_IDS.TEMP)) overwriteMusicList(LIST_IDS.TEMP, tempList)
+    affected.add(LIST_IDS.TEMP)
+  }
+  void overwriteListPosition(tempList ? [...ids, LIST_IDS.TEMP] : ids)
+  void overwriteListUpdateInfo(directory.filter(list => list.source && list.sourceListId).map(list => list.id))
+  return [...affected]
+}
+
 
 // const sendMyListUpdateEvent = (ids: string[]) => {
 //   window.app_event.myListUpdate(ids)
@@ -242,6 +261,7 @@ export const listMusicAdd = (id: string, musicInfos: LX.Music.MusicInfo[], addMu
       break
   }
 
+  evictListCache()
   return [id]
 }
 

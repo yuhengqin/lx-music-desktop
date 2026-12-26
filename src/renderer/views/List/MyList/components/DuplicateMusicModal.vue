@@ -29,8 +29,9 @@
         </div>
       </div>
     </base-virtualized-list>
-    <div v-else :class="$style.noItem">
-      <p v-text="$t('no_item')" />
+    <div v-else :class="$style.noItem" role="status">
+      <p v-text="$t(loading ? 'loading' : failed ? 'refresh__failed' : 'no_item')" />
+      <base-btn v-if="failed" @click="refresh">{{ $t('retry') }}</base-btn>
     </div>
   </material-modal>
 </template>
@@ -51,6 +52,10 @@ export default {
       type: Boolean,
       default: false,
     },
+    readSummaries: {
+      type: /** @type {import('vue').PropType<typeof import('../../MusicList/playlistPages').readPlaylistSummaries>} */ (Function),
+      default: null,
+    },
     listInfo: { // { id: '', name: '' }
       type: Object,
       required: true,
@@ -60,41 +65,76 @@ export default {
   setup(props, { emit }) {
     const t = useI18n()
     const duplicateList = ref([])
+    const failed = ref(false)
+    const loading = ref(false)
     const listItemHeight = computed(() => {
       return Math.ceil((isFullscreen.value ? getFontSizeWithScreen() : appSetting['common.fontSize']) * 3.2)
     })
 
     let current
-    const cancel = () => { current = null }
+    const cancel = () => {
+      current = null
+      duplicateList.value = []
+    }
     const closeModal = () => {
       cancel()
       emit('update:visible', false)
     }
-    const handleFilterList = async(request) => {
-      const list = await getListMusics(request.listId)
-      if (current !== request) return
-      const matches = await window.lx.worker.main.filterDuplicateMusic(list)
-      if (current === request) duplicateList.value = markRawList(matches)
+    const refresh = async() => {
+      if (!props.visible) return
+      const request = { listId: props.listInfo.id, revision: undefined }
+      current = request
+      const valid = () => current === request
+      duplicateList.value = []
+      failed.value = false
+      loading.value = true
+      try {
+        const snapshot = await props.readSummaries?.(request.listId, valid)
+        if (!valid()) return
+        request.revision = snapshot?.revision
+        const list = snapshot?.list ?? await getListMusics(request.listId)
+        if (!valid()) return
+        const matches = await window.lx.worker.main.filterDuplicateMusic(list)
+        if (valid()) duplicateList.value = markRawList(matches)
+      } catch (error) {
+        if (!valid()) return
+        console.warn('读取重复歌曲失败', error)
+        failed.value = true
+      } finally {
+        if (valid()) loading.value = false
+      }
     }
     // 虚拟列表可能还显示上一帧的行，不能只按索引操作新结果。
     const handlePlay = (index, item) => {
-      if (current && duplicateList.value[index] === item) playListById(current.listId, item.id)
+      if (current && duplicateList.value[index] === item) void playListById(current.listId, item.id)
     }
     const handleRemove = async(index, item) => {
-      if (!current || duplicateList.value[index] !== item) return
-      const request = { listId: current.listId }
-      current = request
-      duplicateList.value = duplicateList.value.filter(row => row !== item)
-      await removeListMusics({ listId: request.listId, ids: [item.id] })
-      if (current === request) await handleFilterList(request)
+      if (!current || duplicateList.value[index] !== item || loading.value) return
+      const request = current
+      loading.value = true
+      try {
+        await removeListMusics({ listId: request.listId, ids: [item.id], expectedRevision: request.revision })
+        if (current === request) await refresh()
+      } catch (error) {
+        if (current !== request) return
+        console.warn('从歌单移除重复歌曲失败', error)
+        duplicateList.value = []
+        failed.value = true
+        loading.value = false
+      }
     }
 
     watch([() => props.visible, () => props.listInfo.id], ([visible, listId], _, onCleanup) => {
       if (!visible) return
-      current = { listId }
-      onCleanup(cancel)
-      duplicateList.value = []
-      void handleFilterList(current)
+      const changed = ids => {
+        if (ids.includes(listId)) void refresh()
+      }
+      window.app_event?.on('myListUpdate', changed)
+      onCleanup(() => {
+        cancel()
+        window.app_event?.off('myListUpdate', changed)
+      })
+      void refresh()
     }, { immediate: true, flush: 'sync' })
 
     const listName = computed(() => {
@@ -108,6 +148,9 @@ export default {
     })
 
     return {
+      loading,
+      failed,
+      refresh,
       listItemHeight,
       duplicateList,
       closeModal,

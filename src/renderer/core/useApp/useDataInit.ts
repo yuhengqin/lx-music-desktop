@@ -5,11 +5,11 @@ import { getListMusics, getUserLists, registerAction } from '@renderer/store/lis
 import { LIST_IDS } from '@common/constants'
 import { getDownloadList } from '@renderer/store/download/action'
 import useInitUserApi from './useInitUserApi'
-import { play, playList } from '@renderer/core/player'
-import { captureListPlayback } from '@renderer/core/player/listPlayback'
+import { play, playList, playStoredTrack } from '@renderer/core/player'
+import { captureListPlayback, pendingPlayback } from '@renderer/core/player/listPlayback'
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { appSetting } from '@renderer/store/setting'
-import { attempts, playMusicInfo } from '@renderer/store/player/state'
+import { attempts, playMusicInfo, recovery } from '@renderer/store/player/state'
 import { restoreRecentSource } from '@renderer/store/player/recentPlays'
 import { preparing, session } from '@renderer/store/heartMode/state'
 import { restoreHeart } from '@renderer/core/player/heartResume'
@@ -17,7 +17,7 @@ import { initDislikeInfo, registerRemoteDislikeAction } from '@renderer/core/dis
 
 const initPrevPlayInfo = async() => {
   const isCurrent = captureListPlayback()
-  const interrupted = () => !isCurrent() || attempts.current !== 0 || preparing.value || !!session.value
+  const interrupted = () => !isCurrent() || !!pendingPlayback || attempts.current !== 0 || preparing.value || !!session.value
   const saved = await getHeartQueue().catch(err => { log.error(err) })
   if (interrupted()) {
     if (saved && !session.value && attempts.current) clearHeartResume()
@@ -28,19 +28,23 @@ const initPrevPlayInfo = async() => {
       if (interrupted()) return
       const info = await getPlayInfo()
       if (!info?.listId || interrupted()) return
-      const list = info.listId === LIST_IDS.DOWNLOAD ? await getDownloadList() : await getListMusics(info.listId)
-      if (interrupted()) return
-      if (info.listId === LIST_IDS.TEMP && Array.isArray(info.recentDownloads)) {
-        const tasks = info.recentDownloads.length ? await getDownloadList() : []
+      // 有 ID 时绝不把进度套到同一位置的另一首。普通歌单只读单曲和下标。
+      if (info.listId !== LIST_IDS.TEMP && info.listId !== LIST_IDS.DOWNLOAD) {
+        if (!await playStoredTrack(info.listId, info.musicId ?? info.index, { resume: info })) return
+      } else {
+        const list = info.listId === LIST_IDS.DOWNLOAD ? await getDownloadList() : await getListMusics(LIST_IDS.TEMP)
         if (interrupted()) return
-        restoreRecentSource(info.recentDownloads, tasks)
+        if (info.listId === LIST_IDS.TEMP && Array.isArray(info.recentDownloads)) {
+          const tasks = info.recentDownloads.length ? await getDownloadList() : []
+          if (interrupted()) return
+          restoreRecentSource(info.recentDownloads, tasks)
+        }
+        const index = info.musicId == null ? info.index : list.findIndex(item => item.id === info.musicId)
+        if (!list[index]) return
+        void playList(info.listId, index, info)
       }
-      // 有 ID 的记录不能将已删除曲目的进度套用到同一位置的另一首。
-      const index = info.musicId == null ? info.index : list.findIndex(item => item.id === info.musicId)
-      if (!list[index]) return
-      playList(info.listId, index, info)
     }
-    if (appSetting['player.startupAutoPlay'] && playMusicInfo.musicInfo) {
+    if (appSetting['player.startupAutoPlay'] && playMusicInfo.musicInfo && !pendingPlayback && !recovery.paused && attempts.current === 1) {
       const canStart = captureListPlayback()
       setTimeout(() => {
         if (canStart()) play()

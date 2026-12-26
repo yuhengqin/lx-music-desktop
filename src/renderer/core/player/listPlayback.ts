@@ -92,7 +92,7 @@ export const playTempList = async({ id, list, index, downloads, canPlay, loadAll
       cancelled: pending.done,
       start: () => {
         // 仅在新队列实际接手时释放旧队列的等待，插播、空列表和写入失败都保留原补页。
-        playList(LIST_IDS.TEMP, index)
+        void playList(LIST_IDS.TEMP, index)
         pendingTempPages?.resolve(undefined)
         pendingTempPages = pages
       },

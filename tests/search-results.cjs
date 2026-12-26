@@ -363,7 +363,8 @@ exports.setup = dir => {
     await click('heart()')
     await wait('heart().ariaPressed === "false"')
     await js('mainRow().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 260, clientY: 160 }))')
-    await wait('rowMenu()?.querySelector("[aria-label=点亮网易云红心]")')
+    // 菜单放大期间按钮中心仍在移动，等过渡结束后再用真实指针点击。
+    await wait('rowMenu()?.querySelector("[aria-label=点亮网易云红心]") && getComputedStyle(rowMenu()).opacity === "1"')
     await click('rowMenu().querySelector("[aria-label=点亮网易云红心]")')
     await wait('!rowMenu() && heart().ariaPressed === "true"')
     await hover('heart(rows()[1])')

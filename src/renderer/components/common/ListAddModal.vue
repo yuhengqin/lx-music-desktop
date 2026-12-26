@@ -31,6 +31,7 @@
 import { computed, watch, ref, shallowRef, toRaw } from '@common/utils/vueTools'
 import { collectionNotice, defaultList, loveList, userLists } from '@renderer/store/list/state'
 import { addListMusics, moveListMusics, createUserList, getMusicExistListIds } from '@renderer/store/list/action'
+import { isStalePlaylistError } from '@renderer/store/list/playlistQuery'
 import useKeyDown from '@renderer/utils/compositions/useKeyDown'
 import { useI18n } from '@root/lang'
 import { dialog } from '@renderer/plugins/Dialog'
@@ -71,6 +72,10 @@ export default {
       type: String,
       default: null,
     },
+    expectedRevision: {
+      type: String,
+      default: undefined,
+    },
     isMove: {
       type: Boolean,
       default: false,
@@ -101,10 +106,13 @@ export default {
     const pending = ref(new Set())
     const checking = ref(false)
     const closing = ref(false)
+    /** @type {{ id: string, revision?: string } | undefined} */
+    let origin
     // 打开时固定收藏对象，避免播放切歌或上一轮查询返回时改动当前选择。
     watch(() => props.show, show => {
       if (!show) return
       closing.value = false
+      origin = props.isMove ? { id: props.fromListId, revision: props.expectedRevision } : undefined
       collectionNotice.value = undefined
       const selection = props.musicList ?? (props.musicInfo ? [props.musicInfo] : [])
       songs.value = selection.map(item => toRaw('progress' in item ? item.metadata.musicInfo : item))
@@ -134,16 +142,22 @@ export default {
       const selection = songs.value
       const saving = pending.value
       if (!selection.length || checking.value || closing.value || saving.has(id) || existing.value.has(id)) return
-      const move = props.isMove
+      const move = origin
       const keepOpen = keyModDown.value && !move
       closing.value = !keepOpen
       saving.add(id)
       try {
-        if (move) await moveListMusics(props.fromListId, id, selection)
+        if (move) await moveListMusics(move.id, id, selection, undefined, move.revision)
         else await addListMusics(id, selection)
       } catch (error) {
         console.warn('保存歌曲到列表失败', error)
-        if (songs.value === selection) closing.value = false
+        if (!props.show || songs.value !== selection) return
+        closing.value = false
+        if (isStalePlaylistError(error)) {
+          emit('update:show', false)
+          await dialog(t('lists__uncollect_changed'))
+          return
+        }
         await dialog(t(move ? 'list_add__move_failed' : 'list__collect_failed'))
         return
       } finally {

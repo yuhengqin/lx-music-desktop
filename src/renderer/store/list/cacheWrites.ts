@@ -19,26 +19,34 @@ export const createCacheWrites = () => {
     timeout?: ReturnType<typeof setTimeout>
   }>()
 
-  const invoke = async<T extends object>(name: string, data: T, onApplied?: CacheWriteCallback) => {
+  const invoke = async<T extends object, R = void>(name: string, data: T, onApplied?: CacheWriteCallback): Promise<R> => {
     const requestId = crypto.randomUUID()
     const applied = Promise.withResolvers<undefined>()
     pending.set(requestId, { ...applied, onApplied, received: false })
     try {
       const confirmed = Promise.all([
-        rendererInvoke<LX.List.RendererWrite<T>>(name, { ...data, requestId }).then(() => {
+        rendererInvoke<LX.List.RendererWrite<T>, LX.List.WriteReply<R>>(name, { ...data, requestId }).then(reply => {
+          // 没有实际变更时主进程不会广播，仍需以本次请求的明确应答完成确认。
+          if (typeof reply === 'object' && reply !== null && 'changed' in reply && reply.changed === false && 'value' in reply) {
+            applied.resolve(undefined)
+            return reply.value as R
+          }
           // 写入已提交但通知丢失时明确失败，避免阻塞后续点播。超时不能当作缓存已就绪。
           const write = pending.get(requestId)
-          if (!write || write.received) return
-          write.timeout = setTimeout(() => {
-            applied.reject(new Error(`Missing cache update for ${name}`))
-          }, 10_000)
+          if (write && !write.received) {
+            write.timeout = setTimeout(() => {
+              applied.reject(new Error(`Missing cache update for ${name}`))
+            }, 10_000)
+          }
+          return reply as R
         }),
         applied.promise,
       ])
       const interrupted = onApplied?.quit?.then(() => {
         throw new CacheWriteInterrupted(name, pending.get(requestId)?.received === true)
       })
-      await (interrupted ? Promise.race([confirmed, interrupted]) : confirmed)
+      const [result] = await (interrupted ? Promise.race([confirmed, interrupted]) : confirmed)
+      return result
     } finally {
       clearTimeout(pending.get(requestId)?.timeout)
       pending.delete(requestId)

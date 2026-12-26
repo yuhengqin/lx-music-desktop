@@ -61,10 +61,11 @@ export const addListMusics = async(id: string, musicInfos: LX.Music.MusicInfo[],
   })
 }
 
-export const moveListMusics = async(fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType?: LX.AddMusicLocationType) => {
+export const moveListMusics = async(fromId: string, toId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType?: LX.AddMusicLocationType, expectedRevision?: string) => {
   return moveListMusicsAction({
     fromId,
     toId,
+    expectedRevision,
     musicInfos: toRaw(musicInfos),
     addMusicLocationType: addMusicLocationType ?? appSetting['list.addMusicLocationType'],
   })

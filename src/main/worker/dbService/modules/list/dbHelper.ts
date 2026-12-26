@@ -1,4 +1,6 @@
 import { LIST_IDS } from '@common/constants'
+import { moveListItems } from '@common/utils/listOrder'
+import { allocateOrders, getInsertionIndex, initialOrder, ORDER_LIMIT, planOrderMove, type OrderRow } from './musicOrder'
 import { getDB } from '../../db'
 import {
   createListQueryStatement,
@@ -16,8 +18,18 @@ import {
   createMusicInfoOrderDeleteByListIdStatement,
   createMusicInfoClearStatement,
   createMusicInfoOrderClearStatement,
-  createMusicInfoByListAndMusicInfoIdQueryStatement,
-  createMusicInfoByMusicInfoIdQueryStatement,
+  createListExistsStatement,
+  createMusicExistsStatement,
+  createMusicListIdsStatement,
+  createInvalidOrderStatement,
+  createOrderBoundsStatement,
+  createOrderedIdsStatement,
+  createLegacyMusicIdsStatement,
+  createMusicIndexStatement,
+  createMusicOrderCountStatement,
+  createMusicOrderWindowStatement,
+  createMusicOrderUpdateStatement,
+  createReplacementOrderStatement,
   createMusicInfoOrderStatement,
 } from './statements'
 
@@ -34,17 +46,11 @@ const sourceSyncUpsert = () => getDB().prepare<[{
   ON CONFLICT("listId") DO UPDATE SET "source"=excluded.source, "sourceListId"=excluded.sourceListId, "state"=excluded.state
 `)
 
-export const writeWithSourceListSyncStates = <T>(updates: Array<{ listId: string, state: LX.List.SourceListSyncState } | undefined>, write: () => T): T => {
-  const states = updates.filter(update => update !== undefined)
-  if (!states.length) return write()
-  return getDB().transaction(() => {
-    const result = write()
-    const save = sourceSyncUpsert()
-    for (const { listId, state } of states) {
-      save.run({ listId, source: state.source, sourceListId: state.sourceListId, state: JSON.stringify(state) })
-    }
-    return result
-  })()
+/** 与歌曲和排序写入共用调用方事务。 */
+export const saveSourceListSyncState = (update?: { listId: string, state: LX.List.SourceListSyncState }) => {
+  if (!update) return
+  const { listId, state } = update
+  sourceSyncUpsert().run({ listId, source: state.source, sourceListId: state.sourceListId, state: JSON.stringify(state) })
 }
 
 export const queryListHasMusic = (listId: string): boolean => {
@@ -145,64 +151,57 @@ export const updateUserLists = (lists: LX.DBService.UserListInfo[], moved?: LX.D
 
 
 // 内置歌单没有 my_list 记录。其他目标必须在写入歌曲的同一事务内核对。
-const assertListExists = (listId: string) => {
+export const assertListExists = (listId: string) => {
   if (listId === LIST_IDS.DEFAULT || listId === LIST_IDS.LOVE || listId === LIST_IDS.TEMP) return
-  if (!getDB().prepare<[string]>('SELECT 1 FROM my_list WHERE id=?').get(listId)) throw new Error('list no longer exists: ' + listId)
+  if (!createListExistsStatement().get(listId)) throw new Error('list no longer exists: ' + listId)
 }
 
-/**
- * 批量添加歌曲
- * @param list 新增歌曲
- * @param listId 目标列表，即使去重后没有新歌也必须核对
- */
-export const insertMusicInfoList = (list: LX.DBService.MusicInfo[], listId: string) => {
-  const musicInfoInsertStatement = createMusicInfoInsertStatement()
-  const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
-  const db = getDB()
-  db.transaction((musics: LX.DBService.MusicInfo[]) => {
-    assertListExists(listId)
-    for (const music of musics) {
-      musicInfoInsertStatement.run(music)
-      musicInfoOrderInsertStatement.run({
-        listId: music.listId,
-        musicInfoId: music.id,
-        order: music.order,
-      })
-    }
-  })(list)
+export const hasMusic = (listId: string, id: string) => createMusicExistsStatement().get(listId, id) != null
+
+export const getMusicListIds = (id: string) => createMusicListIdsStatement().all(id)
+
+export const queryMusicIds = (listId: string) => createOrderedIdsStatement().all(listId)
+
+export const legacyMusicIds = (listId: string) => [...new Set(createLegacyMusicIdsStatement().iterate({ listId }))]
+
+/** 只重建关联行，不读取歌曲元数据。也用于恢复缺行、重复关联及越界位置。 */
+export const resetMusicOrder = (listId: string, ids: string[], offset = 0) => {
+  createMusicInfoOrderDeleteByListIdStatement().run(listId)
+  const insert = createMusicInfoOrderInsertStatement()
+  for (const [index, musicInfoId] of ids.entries()) insert.run({ listId, musicInfoId, order: initialOrder(index + offset) })
 }
 
-/**
- * 批量添加歌曲并刷新排序
- * @param list 新增歌曲
- * @param listId 列表Id
- * @param listAll 原始列表歌曲，列表去重后
- */
-export const insertMusicInfoListAndRefreshOrder = (list: LX.DBService.MusicInfo[], listId: string, listAll: LX.DBService.MusicInfo[]) => {
-  const musicInfoInsertStatement = createMusicInfoInsertStatement()
-  const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
-  const musicInfoOrderDeleteByListIdStatement = createMusicInfoOrderDeleteByListIdStatement()
+/** 在本次编辑事务内验证旧歌单。成功后由调用方记录，重复添加无需调用。 */
+export const ensureMusicOrder = (listId: string, checked: boolean, prependCount = 0) => {
+  const bounds = createOrderBoundsStatement().get({ listId })!
+  if ((bounds.min == null || (Number.isSafeInteger(bounds.min) && bounds.min >= -ORDER_LIMIT)) &&
+    (bounds.max == null || (Number.isSafeInteger(bounds.max) && bounds.max <= ORDER_LIMIT)) &&
+    (checked || !createInvalidOrderStatement().get({ listId }))) return { ...bounds, repaired: false }
+  console.warn('歌单排序记录异常，按兼容读取顺序重建', listId)
+  const ids = legacyMusicIds(listId)
+  // 预留同一事务本次置顶的空间，避免修复后再次全量重排。
+  resetMusicOrder(listId, ids, prependCount)
+  return {
+    min: ids.length ? initialOrder(prependCount) : null,
+    max: ids.length ? initialOrder(prependCount + ids.length - 1) : null,
+    repaired: true,
+  }
+}
 
-  const db = getDB()
-  db.transaction((list: LX.DBService.MusicInfo[], listId: string, listAll: LX.DBService.MusicInfo[]) => {
-    assertListExists(listId)
-    musicInfoOrderDeleteByListIdStatement.run(listId)
-    for (const music of list) {
-      musicInfoInsertStatement.run(music)
-      musicInfoOrderInsertStatement.run({
-        listId: music.listId,
-        musicInfoId: music.id,
-        order: music.order,
-      })
-    }
-    for (const music of listAll) {
-      musicInfoOrderInsertStatement.run({
-        listId: music.listId,
-        musicInfoId: music.id,
-        order: music.order,
-      })
-    }
-  })(list, listId, listAll)
+/** 同一事务内已校验目标及顺序。整批占用连续间隔，避免多次置顶反转。 */
+export const insertMusicInfoList = (listId: string, list: LX.DBService.MusicInfo[], location: LX.AddMusicLocationType, bounds: ReturnType<typeof ensureMusicOrder>) => {
+  const top = location === 'top'
+  const orders = top ? allocateOrders(list.length, undefined, bounds.min ?? undefined) : allocateOrders(list.length, bounds.max ?? undefined)
+  const insert = createMusicInfoInsertStatement()
+  for (const music of list) insert.run(music)
+  if (!orders) {
+    const ids = queryMusicIds(listId)
+    const added = list.map(item => item.id)
+    resetMusicOrder(listId, top ? [...added, ...ids] : [...ids, ...added])
+    return
+  }
+  const insertOrder = createMusicInfoOrderInsertStatement()
+  for (const [index, music] of list.entries()) insertOrder.run({ listId, musicInfoId: music.id, order: orders[index] })
 }
 
 /**
@@ -225,161 +224,75 @@ export const updateMusicInfos = (list: LX.DBService.MusicInfo[]) => {
  * @returns 列表歌曲
  */
 export const queryMusicInfoByListId = (listId: string) => {
-  const musicInfoQueryStatement = createMusicInfoQueryStatement()
-  return musicInfoQueryStatement.all({ listId }) as LX.DBService.MusicInfo[]
+  const rows = createMusicInfoQueryStatement().all({ listId })
+  const seen = new Set<string>()
+  let count = 0
+  for (const row of rows) {
+    if (seen.has(row.id)) continue
+    seen.add(row.id)
+    rows[count++] = row
+  }
+  if (count !== rows.length) {
+    console.warn('歌单存在重复排序记录，按第一次出现的位置读取', listId)
+    rows.length = count
+  }
+  return rows
 }
 
-export const replaceMusicInfo = (music: LX.DBService.MusicInfo, oldId: string, replaceDuplicate: boolean, order: LX.DBService.MusicInfoOrder[]) => {
-  const { listId } = music
-  getDB().transaction(() => {
-    assertListExists(listId)
-    const remove = createMusicInfoDeleteStatement()
-    if (!remove.run({ listId, id: oldId }).changes) throw new Error('list music changed: ' + oldId)
-    if (replaceDuplicate) remove.run({ listId, id: music.id })
-    createMusicInfoInsertStatement().run(music)
-    updateMusicInfoOrder(listId, order)
-  })()
+/** 以下增量写入均由上层将成员、排序和来源意图置于同一事务。 */
+export const removeMusicInfos = (listId: string, ids: Iterable<string>) => {
+  const remove = createMusicInfoDeleteStatement()
+  const removeOrder = createMusicInfoOrderDeleteStatement()
+  for (const id of ids) {
+    remove.run({ listId, id })
+    removeOrder.run({ listId, id })
+  }
 }
 
-/**
- * 批量移动歌曲
- * @param fromId 源列表Id
- * @param ids 要移动的歌曲
- * @param toId 目标列表Id，即使全部歌曲都已收录也必须核对
- * @param musicInfos 音乐信息
- */
-export const moveMusicInfo = (fromId: string, ids: string[], toId: string, musicInfos: LX.DBService.MusicInfo[]) => {
-  const musicInfoInsertStatement = createMusicInfoInsertStatement()
-  const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
-  const musicInfoDeleteStatement = createMusicInfoDeleteStatement()
-  const musicInfoOrderDeleteStatement = createMusicInfoOrderDeleteStatement()
-  // const musicInfoOrderDeleteByListIdStatement = createMusicInfoOrderDeleteByListIdStatement()
-
-  const db = getDB()
-  db.transaction((fromId: string, ids: string[], musicInfos: LX.DBService.MusicInfo[]) => {
-    assertListExists(toId)
-    for (const id of ids) {
-      musicInfoDeleteStatement.run({ listId: fromId, id })
-      musicInfoOrderDeleteStatement.run({ listId: fromId, id })
-    }
-    for (const music of musicInfos) {
-      musicInfoInsertStatement.run(music)
-      musicInfoOrderInsertStatement.run({
-        listId: music.listId,
-        musicInfoId: music.id,
-        order: music.order,
-      })
-    }
-  })(fromId, ids, musicInfos)
+export const removeMusicInfoByListId = (listId: string) => {
+  createMusicInfoDeleteByListIdStatement().run(listId)
+  createMusicInfoOrderDeleteByListIdStatement().run(listId)
 }
 
-/**
- * 批量移动歌曲并刷新排序
- * @param fromId 源列表Id
- * @param ids 要移动的歌曲id，原始选择的歌曲
- * @param musicInfos 要移动的歌曲，目标列表去重后
- * @param toListAll 目标列表歌曲
- */
-export const moveMusicInfoAndRefreshOrder = (fromId: string, ids: string[], toId: string, musicInfos: LX.DBService.MusicInfo[], toListAll: LX.DBService.MusicInfo[]) => {
-  const musicInfoInsertStatement = createMusicInfoInsertStatement()
-  const musicInfoDeleteStatement = createMusicInfoDeleteStatement()
-  const musicInfoOrderDeleteStatement = createMusicInfoOrderDeleteStatement()
-  const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
-  const musicInfoOrderDeleteByListIdStatement = createMusicInfoOrderDeleteByListIdStatement()
-
-  const db = getDB()
-  db.transaction((fromId: string, ids: string[], musicInfos: LX.DBService.MusicInfo[], toListAll: LX.DBService.MusicInfo[]) => {
-    assertListExists(toId)
-    for (const id of ids) {
-      musicInfoDeleteStatement.run({ listId: fromId, id })
-      musicInfoOrderDeleteStatement.run({ listId: fromId, id })
-    }
-    musicInfoOrderDeleteByListIdStatement.run(toId)
-    for (const music of musicInfos) {
-      musicInfoInsertStatement.run(music)
-      musicInfoOrderInsertStatement.run({
-        listId: music.listId,
-        musicInfoId: music.id,
-        order: music.order,
-      })
-    }
-    for (const music of toListAll) {
-      musicInfoOrderInsertStatement.run({
-        listId: music.listId,
-        musicInfoId: music.id,
-        order: music.order,
-      })
-    }
-  })(fromId, ids, musicInfos, toListAll)
+export const replaceMusicInfo = (music: LX.DBService.MusicInfo, oldId: string, replaceDuplicate: boolean) => {
+  const { listId, id } = music
+  const old = createMusicInfoOrderStatement().get(listId, oldId)
+  const existing = hasMusic(listId, id)
+  if (!old || id === oldId || (existing && !replaceDuplicate)) throw new Error('list music changed: ' + oldId)
+  if (existing) removeMusicInfos(listId, [id])
+  const position = createMusicIndexStatement().get(listId, old.order, old.rowid)!
+  if (!createMusicInfoDeleteStatement().run({ listId, id: oldId }).changes) throw new Error('list music changed: ' + oldId)
+  createMusicInfoOrderDeleteStatement().run({ listId, id: oldId })
+  createMusicInfoInsertStatement().run(music)
+  createReplacementOrderStatement().run(old.rowid, listId, id, old.order)
+  return { position, existing }
 }
 
-/**
- * 批量移除列表内音乐
- * @param listId 列表id
- * @param ids 音乐id
- */
-export const removeMusicInfos = (listId: string, ids: string[]) => {
-  const musicInfoDeleteStatement = createMusicInfoDeleteStatement()
-  const musicInfoOrderDeleteStatement = createMusicInfoOrderDeleteStatement()
-  const db = getDB()
-  db.transaction((listId: string, ids: string[]) => {
-    for (const id of ids) {
-      musicInfoDeleteStatement.run({ listId, id })
-      musicInfoOrderDeleteStatement.run({ listId, id })
-    }
-  })(listId, ids)
-}
-
-/**
- * 清空列表内歌曲
- * @param listId 列表id
- */
-export const removeMusicInfoByListId = (ids: string[]) => {
-  const db = getDB()
-  const musicInfoDeleteByListIdStatement = createMusicInfoDeleteByListIdStatement()
-  const musicInfoOrderDeleteByListIdStatement = createMusicInfoOrderDeleteByListIdStatement()
-  db.transaction((ids: string[]) => {
-    for (const id of ids) {
-      musicInfoDeleteByListIdStatement.run(id)
-      musicInfoOrderDeleteByListIdStatement.run(id)
-    }
-  })(ids)
-}
-
-/**
- * 创建根据列表Id与音乐id查询音乐信息
- * @param listId 列表id
- * @param musicInfoId 音乐id
- * @returns
- */
-export const queryMusicInfoByListIdAndMusicInfoId = (listId: string, musicInfoId: string) => {
-  const musicInfoByListAndMusicInfoIdQueryStatement = createMusicInfoByListAndMusicInfoIdQueryStatement()
-  return musicInfoByListAndMusicInfoIdQueryStatement.get({ listId, musicInfoId }) as LX.DBService.MusicInfo | null
-}
-
-/**
- * 创建根据音乐id查询所有列表的音乐信息
- * @param id 音乐id
- * @returns
- */
-export const queryMusicInfoByMusicInfoId = (id: string) => {
-  const musicInfoByMusicInfoIdQueryStatement = createMusicInfoByMusicInfoIdQueryStatement()
-  return musicInfoByMusicInfoIdQueryStatement.all(id) as LX.DBService.MusicInfo[]
-}
-
-/**
- * 批量更新歌曲位置
- * @param listId 列表id
- * @param musicInfoOrders 音乐顺序
- */
-export const updateMusicInfoOrder = (listId: string, musicInfoOrders: LX.DBService.MusicInfoOrder[]) => {
-  const db = getDB()
-  const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
-  const musicInfoOrderDeleteByListIdStatement = createMusicInfoOrderDeleteByListIdStatement()
-  db.transaction((listId: string, musicInfoOrders: LX.DBService.MusicInfoOrder[]) => {
-    musicInfoOrderDeleteByListIdStatement.run(listId)
-    for (const orderInfo of musicInfoOrders) musicInfoOrderInsertStatement.run(orderInfo)
-  })(listId, musicInfoOrders)
+export const moveMusicOrder = (listId: string, position: number, ids: string[]) => {
+  const lookup = createMusicInfoOrderStatement()
+  const moved: OrderRow[] = []
+  for (const id of new Set(ids)) {
+    const row = lookup.get(listId, id)
+    if (row) moved.push(row)
+  }
+  if (!moved.length) return
+  const remaining = createMusicOrderCountStatement().get(listId)! - moved.length
+  const index = getInsertionIndex(position, remaining)
+  const movedIds = moved.map(row => row.id)
+  const selected = JSON.stringify(movedIds)
+  const changes = planOrderMove(moved, index, remaining, (offset, count) => {
+    return createMusicOrderWindowStatement().all(listId, selected, count, offset)
+  })
+  if (changes) {
+    const update = createMusicOrderUpdateStatement()
+    for (const { id, order } of changes) update.run(order, listId, id)
+  } else {
+    const order = remaining
+      ? moveListItems(queryMusicIds(listId).map(id => ({ id })), index, movedIds).map(item => item.id)
+      : movedIds
+    resetMusicOrder(listId, order)
+  }
+  return { index, movedIds }
 }
 
 /**
@@ -465,16 +378,4 @@ export const overwriteListData = (lists: LX.DBService.UserListInfo[], musicInfos
       })
     }
   })(lists, musicInfos)
-}
-
-
-/**
- * 获取列表内音乐的排序
- * @param listId 列表id
- * @param musicInfoId 音乐id
- * @returns 音乐排序信息
- */
-export const getMusicInfoOrder = (listId: string, musicInfoId: string) => {
-  const musicInfoOrderStatement = createMusicInfoOrderStatement()
-  return musicInfoOrderStatement.get({ listId, musicInfoId })
 }

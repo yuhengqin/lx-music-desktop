@@ -4,7 +4,7 @@ import path from 'path'
 import { clearStatementCache } from './statementCache'
 import tables, { DB_VERSION } from './tables'
 import verifyDB from './verifyDB'
-import migrateData, { getDBVersion } from './migrate'
+import migrateData, { getDBVersion, getSupportedDBVersion } from './migrate'
 import { deduplicateLyrics } from './modules/lyric/dbHelper'
 
 const nativeBinding = process.versions.electron
@@ -53,17 +53,17 @@ export const init = (lxDataPath: string): boolean | null => {
   db = new Database(databasePath, { fileMustExist: dbFileExists, nativeBinding })
   try {
     if (!dbFileExists) initTables(db)
-    if (dbFileExists) {
-      const version = getDBVersion(db)
-      if (version !== DB_VERSION) {
-        if (!db.memory) backupBeforeMigration(db, databasePath, version)
-        migrateData(db)
-      }
+    const version = getSupportedDBVersion(db)
+    const needsMigration = version < Number(DB_VERSION)
+    if (needsMigration) {
+      if (!db.memory) backupBeforeMigration(db, databasePath, String(version))
+      migrateData(db)
     }
     db.pragma('journal_mode = WAL')
     // https://www.sqlite.org/pragma.html#pragma_optimize
     if (dbFileExists) db.exec('PRAGMA optimize;')
     if (!verifyDB(db)) {
+      if (needsMigration) throw new Error('Database schema verification failed after migration')
       close()
       return null
     }

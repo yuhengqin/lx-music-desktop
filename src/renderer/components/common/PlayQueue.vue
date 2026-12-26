@@ -9,9 +9,10 @@
         <div :class="$style.line">
           <h2>{{ title }}</h2>
           <span v-if="session">{{ $t('heart_remaining', { count: remaining(session, allowed) }) }}</span>
-          <span v-else>{{ rows.length }}</span>
+          <span v-else-if="ready">{{ pages.total }}</span>
+          <span v-else-if="loading" role="status">{{ $t('loading') }}</span>
           <button
-            v-if="!session" :class="[$style.end, $style.clear]" :disabled="!rows.length" aria-haspopup="dialog"
+            v-if="!session" :class="[$style.end, $style.clear]" :disabled="!pages.total" aria-haspopup="dialog"
             @click="confirmClear = true"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -23,7 +24,7 @@
             <svg :class="$style.removeIcon" viewBox="0 0 212.982 212.982"><use xlink:href="#icon-delete" /></svg>
           </button>
         </div>
-        <div v-if="session || rows.length" :class="$style.line">
+        <div v-if="session || pages.total" :class="$style.line">
           <span :class="$style.caption" data-queue-tip>{{ source }}</span>
           <button v-if="session" :disabled="preparing || session.replacing || accountBusy" @click="replenish(true)">
             {{ $t(!account.ready ? account.nickname ? 'heart_refresh' : 'heart_scan' : 'heart_replace') }}
@@ -32,9 +33,10 @@
         <p v-if="preparing || session?.loading || session?.error" role="status">
           {{ $t(preparing ? 'heart_preparing' : session.loading ? 'heart_loading' : `heart_${session.error}`) }}
         </p>
+        <button v-if="failed" @click="retry">{{ $t('list__load_failed') }} · {{ $t('retry') }}</button>
       </header>
-      <div v-if="rows.length" :class="$style.list">
-        <base-virtualized-list ref="list" :list="rows" key-name="key" :item-height="height" @scroll="hideTip(); hideMenu(false)">
+      <div v-if="pages.total" :class="$style.list">
+        <base-virtualized-list ref="list" :pages="pages" :aria-busy="loading" key-name="key" :item-height="height" @scroll="hideTip(); hideMenu(false)">
           <template #default="{ item, index }">
             <div
               :class="[$style.row, { [$style.current]: item.current, [$style.selected]: selected === item.key,
@@ -77,7 +79,7 @@
           </template>
         </base-virtualized-list>
       </div>
-      <div v-else-if="!preparing && !session" :class="$style.empty">
+      <div v-else-if="ready && !preparing && !session && !failed" :class="$style.empty">
         <svg viewBox="0 0 48 48" aria-hidden="true">
           <path d="M18 34V12l21-5v22M18 19l21-5" />
           <ellipse cx="12" cy="35" rx="6" ry="5" />
@@ -86,7 +88,7 @@
         <p role="status">{{ $t('queue_empty') }}</p>
         <button ref="discoverButton" @click="discover">{{ $t('queue_discover') }}</button>
       </div>
-      <footer v-if="session && rows.length" :class="$style.line">
+      <footer v-if="session && pages.total" :class="$style.line">
         <button :class="$style.end" @click="exitHeart()">{{ $t('heart_exit') }}</button>
       </footer>
       <div v-if="menu" ref="menuEl" tabindex="-1" :class="$style.menu" :style="position" @keydown="menuKeys" @click="hideMenu()">
@@ -94,7 +96,7 @@
         <button v-if="!menu.current" @click="moveQueueRow(menu.key)">{{ $t('queue_next') }}</button>
         <button v-if="menu.context" @click="addSong(menu)">{{ $t('list__collect') }}</button>
         <button v-if="downloadable" @click="download = true">{{ $t('list__download') }}</button>
-        <button v-if="musicSdk[actionSong.source]?.getMusicDetailPageUrl" @click="handleOpenMusicDetail(0)">{{ $t('list__source_detail') }}</button>
+        <button v-if="musicSdk[actionSong.source]?.getMusicDetailPageUrl" @click="handleOpenMusicDetail(actionSong)">{{ $t('list__source_detail') }}</button>
         <button :class="$style.dislike" :disabled="hasDislike(actionSong)" @click="dislike">{{ $t('list__dislike') }}</button>
         <button v-if="menu.context && !menu.current" @click="remove(menu)">{{ $t('queue_remove') }}</button>
       </div>
@@ -134,7 +136,8 @@ import musicSdk from '@renderer/utils/musicSdk'
 import { hasDislike } from '@renderer/core/dislikeList'
 import { allowed, exitHeart, replenish } from '@renderer/core/player/heartMode'
 import { remaining } from '@renderer/core/player/heartQueue'
-import { queueOpen, queuePlan, moveQueueRow, removeQueueRow } from '@renderer/core/player/playQueue'
+import { useQueueWindow } from '@renderer/core/player/queueWindow'
+import { queueOpen, moveQueueRow, removeQueueRow } from '@renderer/core/player/playQueue'
 import { clearPlayQueue, jumpQueue } from '@renderer/core/player'
 import useMusicActions from '@renderer/components/material/SongTable/useMusicActions'
 
@@ -154,9 +157,8 @@ const source = computed(() => {
   const name = key ? t(key) : userLists.find(l => l.id === id)?.name
   return name ? t('queue_source', { name }) : t('heart_manual')
 })
-const plan = computed(queuePlan)
-const rows = computed(() => plan.value.rows.map(row => markRaw({ ...row, song: unwrapMusicInfo(row.item.musicInfo) })))
-const currentIndex = computed(() => rows.value.findIndex(r => r.current))
+const { pages, view, resolveSong, loading, ready, failed, retry } = useQueueWindow()
+const currentIndex = computed(() => view.value.currentIndex)
 const clear = () => {
   if (!confirmClear.value) return
   confirmClear.value = false
@@ -179,30 +181,57 @@ const actionSong = shallowRef(null)
 const add = ref(false)
 const download = ref(false)
 const downloadable = computed(() => appSetting['download.enable'] && actionSong.value?.meta.qualitys?.some(q => qualityList.value[actionSong.value.source]?.includes(q.type)))
-const { handleOpenMusicDetail, handleDislikeMusic } = useMusicActions({ props: { get list() { return [actionSong.value] } } })
+const { handleOpenMusicDetail, handleDislikeMusic } = useMusicActions()
 const confirming = ref(false)
 const dislike = async() => {
   confirming.value = true
   try {
-    await handleDislikeMusic(0)
+    await handleDislikeMusic(actionSong.value, undefined)
   } finally {
     confirming.value = false
   }
 }
-const addSong = row => {
+let actionToken = 0
+const addSong = async row => {
   if (!menu.value) opener = document.activeElement
-  actionSong.value = markRaw({ ...toRaw(row.song) })
+  const token = ++actionToken
+  const song = row === menu.value ? actionSong.value : await resolveSong(row.key)
+  if (!song || token !== actionToken) return
+  actionSong.value = markRaw({ ...toRaw(song) })
   add.value = true
 }
-const locate = () => list.value?.scrollToIndex(Math.max(0, currentIndex.value - 2))
+let locating = false
+const locate = () => {
+  locating = !ready.value
+  if (!locating) list.value?.scrollToIndex(Math.max(0, currentIndex.value - 2))
+}
+watch(ready, async value => {
+  if (value && queueOpen.value && locating) {
+    await nextTick()
+    locate()
+  }
+})
+let stopFocus
 const focusRow = index => {
+  stopFocus?.()
   const el = list.value?.dom_scrollContainer
-  if (!el) return
+  const key = view.value.keyAt(index)
+  if (!el || !key) return
   const top = index * height.value
   if (top < el.scrollTop || top + height.value > el.scrollTop + el.clientHeight) list.value.scrollToIndex(index, -height.value)
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  const focus = () => {
+    if (!queueOpen.value || view.value.keyAt(index) !== key) return
     el.querySelector('[data-index="' + index + '"] button[aria-pressed]')?.focus({ preventScroll: true })
-  }))
+  }
+  if (pages.value.get(index)) requestAnimationFrame(focus)
+  else {
+    el.focus({ preventScroll: true })
+    stopFocus = watch(() => pages.value.get(index), row => {
+      if (!row) return
+      stopFocus()
+      if (document.activeElement === el) focus()
+    }, { flush: 'post' })
+  }
 }
 watch([add, download, confirming], ([adding, downloading, disliking]) => {
   if (!adding && !downloading && !disliking) {
@@ -216,17 +245,17 @@ watch([add, download, confirming], ([adding, downloading, disliking]) => {
   })
 })
 const remove = row => {
-  const index = rows.value.findIndex(r => r.key === row.key)
+  const index = view.value.indexOf(row.key)
   removeQueueRow(row.key)
-  focusRow(Math.min(index, rows.value.length - 1))
+  focusRow(Math.min(index, pages.value.total - 1))
 }
 const navigate = (event, index) => {
-  const to = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.value.length - 1 }[event.key]
+  const to = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: pages.value.total - 1 }[event.key]
   if (to == null) return
   event.preventDefault()
-  if (to < 0 || to >= rows.value.length) return
+  if (to < 0 || to >= pages.value.total) return
   if (event.altKey && index > currentIndex.value && to > currentIndex.value) {
-    moveQueueRow(rows.value[index].key, rows.value[to].key, to > index)
+    moveQueueRow(view.value.keyAt(index), view.value.keyAt(to), to > index)
   }
   focusRow(to)
 }
@@ -295,6 +324,7 @@ const hoverTip = event => {
 }
 
 const hideMenu = (restore = true) => {
+  actionToken++
   if (!menu.value) return
   menu.value = null
   if (restore && opener?.isConnected) opener.focus({ preventScroll: true })
@@ -303,12 +333,15 @@ const openMenu = async(event, row) => {
   hideTip()
   const context = event.type === 'contextmenu'
   opener = context ? event.currentTarget.querySelector('button[aria-pressed]') : event.currentTarget
-  actionSong.value = row.song
-  selected.value = row.key
-  menu.value = { ...row, context }
+  const token = ++actionToken
   const rect = event.currentTarget.getBoundingClientRect()
   const x = context ? event.clientX : rect.right
   const y = context ? event.clientY : rect.bottom
+  const song = await resolveSong(row.key)
+  if (!song || token !== actionToken || !opener?.isConnected) return
+  actionSong.value = song
+  selected.value = row.key
+  menu.value = { ...row, context }
   await nextTick()
   if (!menuEl.value) return
   const bounds = panel.value.getBoundingClientRect()
@@ -373,6 +406,8 @@ const escape = event => {
   else close()
 }
 const unbind = () => {
+  actionToken++
+  stopFocus?.()
   hideTip()
   window.removeEventListener('blur', hideTip)
   window.removeEventListener('resize', hideTip)
@@ -395,13 +430,13 @@ watch(queueOpen, async show => {
   locate()
   closeButton.value?.focus()
 })
-watch(() => queueOpen.value && rows.value, items => {
+watch(() => queueOpen.value && view.value, plan => {
   hideTip()
-  if (!items?.length || session.value) confirmClear.value = false
-  if (!items) return
-  if (selected.value && !items.some(row => row.key === selected.value)) selected.value = null
-  if (menu.value?.key && !items.some(row => row.key === menu.value.key && row.current === menu.value.current)) hideMenu(false)
-  if (dragging.value && !plan.value.pending.some(row => row.key === dragging.value)) endDrag()
+  if (!plan?.total || session.value) confirmClear.value = false
+  if (!plan) return
+  if (selected.value && plan.indexOf(selected.value) < 0) selected.value = null
+  if (menu.value) hideMenu(false)
+  if (dragging.value && plan.indexOf(dragging.value) <= plan.currentIndex) endDrag()
 })
 watch(session, async() => {
   if (!queueOpen.value) return

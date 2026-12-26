@@ -1,6 +1,7 @@
 // import { throttle } from '@common/utils'
 
-import { filterFileName, similar, arrPushByPosition, arrShuffle } from '@common/utils/common'
+import { filterFileName, arrPushByPosition, arrShuffle } from '@common/utils/common'
+import { indexSearchItem, searchItems, type CachedSearchItem, type SearchListMusicField, type SearchListMusicMatch } from '@common/utils/playlistSearch'
 import { getFileStats, joinPath, saveBackupFile, saveStrToFile } from '@common/utils/nodejs'
 import { createLocalMusicInfo } from '@renderer/utils/music'
 
@@ -143,60 +144,10 @@ export const filterDuplicateMusic = async(list: LX.Music.MusicInfo[], isFilterVa
   return duplicateNames.map(name => listMap.get(name)!).flat()
 }
 
-export interface SearchListMusicField {
-  id: string
-  name: string
-  singer: string
-  albumName: string
-}
+export type { SearchListMusicField, SearchListMusicMatch } from '@common/utils/playlistSearch'
 
-export interface SearchListMusicMatch {
-  id: string
-  index: number
-}
-
-const indexSearchItem = ({ id, name, singer, albumName }: SearchListMusicField, index: number) => {
-  const combined = name + singer + albumName
-  return {
-    id,
-    index,
-    nameLower: name.toLowerCase(),
-    singerLower: singer.toLowerCase(),
-    albumLower: albumName.toLowerCase(),
-    combined,
-    combinedLower: combined.toLowerCase(),
-  }
-}
-
-type CachedSearchItem = ReturnType<typeof indexSearchItem>
 const LIST_SEARCH_CACHE_LIMIT = 10
 const searchCache = new Map<string, { version: number, items: CachedSearchItem[] }>()
-
-const isSubsequence = (needleLower: string, haystackLower: string): boolean => {
-  let matched = 0
-  for (let i = 0; i < haystackLower.length && matched < needleLower.length; i++) {
-    if (haystackLower[i] === needleLower[matched]) matched++
-  }
-  return matched === needleLower.length
-}
-
-const searchItems = (items: CachedSearchItem[], text: string) => {
-  const textLower = text.toLowerCase()
-  const names: CachedSearchItem[] = []
-  const singers: CachedSearchItem[] = []
-  const albums: CachedSearchItem[] = []
-  const fuzzy: Array<{ item: CachedSearchItem, score: number }> = []
-  for (const item of items) {
-    if (item.nameLower.includes(textLower)) names.push(item)
-    else if (item.singerLower.includes(textLower)) singers.push(item)
-    else if (item.albumLower.includes(textLower)) albums.push(item)
-    else if (isSubsequence(textLower, item.combinedLower)) {
-      fuzzy.push({ item, score: similar(text, item.combined) })
-    }
-  }
-  fuzzy.sort((a, b) => b.score - a.score)
-  return names.concat(singers, albums, fuzzy.map(match => match.item))
-}
 
 export const searchListMusic = (list: LX.Music.MusicInfo[], text: string) => {
   const items = list.map(({ id, name, singer, meta }, index) =>
@@ -210,7 +161,7 @@ export const searchListMusicCached = ({ listId, version, text, items }: {
   text: string
   items?: SearchListMusicField[]
 }): { hit: boolean, results: SearchListMusicMatch[] } => {
-  const entry = items ? { version, items: items.map(indexSearchItem) } : searchCache.get(listId)
+  const entry = items ? { version, items: items.map((item, index) => indexSearchItem(item, index)) } : searchCache.get(listId)
   if (!entry || entry.version !== version) return { hit: false, results: [] }
 
   searchCache.delete(listId)

@@ -52,7 +52,7 @@ const easeInOutQuad = (t, b, c, d) => {
 const handleScroll = (element, to, duration = 300, callback = () => {}, onCancel = () => {}) => {
   if (!element) { callback(); return }
   const start = element.scrollTop || element.scrollY || 0
-  let cancel = false
+  let timer
   if (to > start) {
     let maxScrollTop = element.scrollHeight - element.clientHeight
     if (to > maxScrollTop) to = maxScrollTop
@@ -65,7 +65,6 @@ const handleScroll = (element, to, duration = 300, callback = () => {}, onCancel
 
   let currentTime = 0
   let val
-  let cancelCallback
 
   const animateScroll = () => {
     currentTime += increment
@@ -76,20 +75,15 @@ const handleScroll = (element, to, duration = 300, callback = () => {}, onCancel
       element.scrollTop = val
     }
     if (currentTime < duration) {
-      if (cancel) {
-        cancelCallback()
-        onCancel()
-        return
-      }
-      window.setTimeout(animateScroll, increment)
+      timer = window.setTimeout(animateScroll, increment)
     } else {
       callback()
     }
   }
   animateScroll()
-  return (callback) => {
-    cancelCallback = callback
-    cancel = true
+  return () => {
+    clearTimeout(timer)
+    onCancel()
   }
 }
 
@@ -122,21 +116,20 @@ export default {
       type: [String, Function],
       required: true,
     },
-    list: {
-      type: Array,
-      required: true,
-    },
+    list: { type: Array, default: () => [] },
+    // 分页源只按可见区间取行。缺页时留出原高度，不复用旧下标的行。
+    pages: { type: Object, default: null },
   },
   emits: ['scroll'],
   setup(props, { emit }) {
-    const views = ref([])
+    const length = computed(() => props.pages?.total ?? props.list.length)
+    const range = ref({ start: 0, end: 0 })
     const dom_scrollContainer = ref(null)
     let isListScrolling = false
     const isListScrollingRef = ref(false)
     let startIndex = -1
     let endIndex = -1
     let scrollTop = -1
-    let cachedList = []
     let cancelScroll = null
     let isAutoScrolling = false
     let scrollToValue = 0
@@ -151,23 +144,24 @@ export default {
       return offset - expansion.height
     }
 
-    const createList = (startIndex, endIndex) => {
-      const cache = cachedList.slice(startIndex, endIndex)
-      const list = props.list.slice(startIndex, endIndex).map((item, i) => {
-        if (cache[i]) return cache[i]
-        const index = startIndex + i
+    const views = computed(() => {
+      const list = []
+      const { start, end } = range.value
+      for (let index = start; index < Math.min(end, length.value); index++) {
+        const item = props.pages ? props.pages.get(index) : props.list[index]
+        if (props.pages && !item) continue
         const top = itemTop(index)
         const height = props.itemHeight + (index === props.expansion?.index ? props.expansion.height : 0)
-        return cachedList[index] = {
+        list.push({
           item,
           top,
           style: { position: 'absolute', left: 0, right: 0, top: top + 'px', height: height + 'px' },
           index,
           key: typeof props.keyName === 'function' ? props.keyName(item) : item[props.keyName],
-        }
-      })
+        })
+      }
       return list
-    }
+    })
 
     const updateView = (currentScrollTop = dom_scrollContainer.value?.scrollTop) => {
       if (!dom_scrollContainer.value) return
@@ -181,8 +175,8 @@ export default {
       // 搜索行的控件可以按 Tab 连续访问，视口两端各保留一行。
       const start = Math.max(0, currentStartIndex - (props.expansion ? 1 : 0))
       const end = currentEndIndex + 1
-      if (props.expansion) views.value = createList(start, end)
-      else requestAnimationFrame(() => { views.value = createList(start, end) })
+      range.value = { start, end }
+      if (props.pages && length.value && start < length.value) props.pages.range(start, Math.min(end, length.value))
       startIndex = currentStartIndex
       endIndex = currentEndIndex
       scrollTop = currentScrollTop
@@ -211,35 +205,22 @@ export default {
     }
 
     const scrollTo = (scrollTop, animate = false, onScrollEnd) => {
-      if (onScrollEnd) {
-        void new Promise(resolve => {
-          if (cancelScroll) {
-            cancelScroll(resolve)
-          } else {
-            resolve()
-          }
-        }).then(() => {
-          if (animate) {
-            isAutoScrolling = true
-            scrollToValue = scrollTop
-            cancelScroll = handleScroll(dom_scrollContainer.value, scrollTop, 300, () => {
-              cancelScroll = null
-              isAutoScrolling = false
-              onScrollEnd(true)
-            }, () => {
-              cancelScroll = null
-              isAutoScrolling = false
-              onScrollEnd('canceled')
-            })
-          } else {
-            dom_scrollContainer.value.scrollTop = scrollTop
-          }
-        })
+      cancelScroll?.()
+      const element = dom_scrollContainer.value
+      if (!element) return
+      if (animate && onScrollEnd) {
+        isAutoScrolling = true
+        scrollToValue = scrollTop
+        const finish = status => {
+          cancelScroll = null
+          isAutoScrolling = false
+          onScrollEnd(status)
+        }
+        cancelScroll = handleScroll(element, scrollTop, 300, () => { finish(true) }, () => { finish('canceled') })
       } else {
-        dom_scrollContainer.value.scrollTo({
-          top: scrollTop,
-          behavior: animate ? 'smooth' : 'instant',
-        })
+        element.scrollTo({ top: scrollTop, behavior: animate ? 'smooth' : 'instant' })
+        if (!animate) updateView()
+        onScrollEnd?.(true)
       }
     }
 
@@ -256,26 +237,16 @@ export default {
     const contentStyle = computed(() => {
       const style = {
         display: 'block',
-        height: itemTop(props.list.length) + 'px',
+        height: itemTop(length.value) + 'px',
       }
       if (!props.expansion && isListScrollingRef.value) style['pointer-events'] = 'none'
       return style
     })
 
-    const handleReset = list => {
-      cachedList = Array(list.length)
+    const handleReset = () => {
       startIndex = -1
       endIndex = -1
-      if (props.expansion) updateView()
-      else if (cachedList.length) {
-        void nextTick(() => {
-          requestAnimationFrame(() => {
-            updateView()
-          })
-        })
-      } else {
-        views.value = []
-      }
+      updateView()
     }
     watch([() => props.expansion, () => props.itemHeight], ([next, height], [previous, oldHeight]) => {
       const container = dom_scrollContainer.value
@@ -291,32 +262,19 @@ export default {
         const min = row + height + next.height - container.clientHeight
         top = Math.min(row, Math.max(top, min))
       }
-      cachedList = Array(props.list.length)
       startIndex = -1
       updateView(top)
       void nextTick(() => { if (dom_scrollContainer.value) scrollTo(top) })
     })
-    watch(() => props.list, (list) => {
-      handleReset(list)
-    })
+    watch(() => props.pages, () => { cancelScroll?.() })
+    watch([() => props.list, () => props.pages, length], handleReset, { flush: 'post' })
 
     onMounted(() => {
       dom_scrollContainer.value.addEventListener('scroll', onScroll, {
         capture: false,
         passive: true,
       })
-      cachedList = Array(props.list.length)
-      startIndex = -1
-      endIndex = -1
-
-      if (props.list.length) {
-        void nextTick(() => {
-          requestAnimationFrame(() => {
-            console.log('updateView')
-            updateView()
-          })
-        })
-      }
+      handleReset()
       observer.observe(dom_scrollContainer.value)
     })
     onBeforeUnmount(() => {

@@ -1,5 +1,20 @@
 export type Song = LX.Music.MusicInfo
 
+export interface SongPages {
+  readonly listId: string
+  readonly revision?: string
+  readonly total: number
+  readonly active: boolean
+  readonly loading: boolean
+  readonly failed: boolean
+  get: (index: number) => LX.Music.MusicInfoBase | undefined
+  range: (start: number, end: number) => void
+  check: () => Promise<boolean>
+  ids: () => Promise<string[]>
+  tracks: (ids: string[]) => Promise<Song[]>
+  fail: (error: unknown) => void
+}
+
 export interface SongRowState {
   current: boolean
   playable: boolean
@@ -19,9 +34,9 @@ export interface SongActions {
 
 export interface ListManagement {
   listId: string
-  sort: (songs: Song[]) => void
+  sort: (songs: Array<Pick<Song, 'id' | 'name'>>, ids?: string[]) => void
   replace: (song: Song) => void
-  remove: (songs: Song[]) => Promise<void>
+  remove: (ids: string[]) => Promise<void>
 }
 
 export interface LikeControl {

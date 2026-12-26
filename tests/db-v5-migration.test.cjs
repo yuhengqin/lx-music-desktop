@@ -195,10 +195,10 @@ const legacy = version => {
   return db
 }
 
-test('新库直接使用 v6，三类查询命中新增索引', () => {
+test('新库直接使用 v7，三类查询命中新增索引', () => {
   assert.equal(init(dir), false)
   const db = getDB()
-  assert.equal(getDBVersion(db), '6')
+  assert.equal(getDBVersion(db), '7')
   assert.equal(verifyDB(db), true)
   assert.deepEqual(backups(), [])
   for (const [index, query] of [
@@ -220,7 +220,7 @@ for (const version of ['1', '2', '3', '4', '5']) {
     assert.deepEqual(urls(open(mainOnly)), [])
     assert.equal(init(dir), true)
     writer.close()
-    assert.equal(getDBVersion(getDB()), '6')
+    assert.equal(getDBVersion(getDB()), '7')
     assert.equal(verifyDB(getDB()), true)
     assert.deepEqual(urls(getDB()), ['first', 'second'])
     const files = backups()
@@ -271,10 +271,10 @@ test('v4 已有部分新索引时可继续升级', () => {
   old.close()
   assert.equal(init(dir), true)
   assert.equal(verifyDB(getDB()), true)
-  assert.equal(getDBVersion(getDB()), '6')
+  assert.equal(getDBVersion(getDB()), '7')
 })
 
-test('v4 可读写升级后的数据库，v6 再次启动保留写入且不重复备份', () => {
+test('v4 可读写升级后的数据库，v7 再次启动保留写入且不重复备份', () => {
   const old = legacy('4')
   old.exec(`
     INSERT INTO my_list VALUES ('list', '原歌单', 'kw', '42', 0, NULL);
@@ -314,7 +314,7 @@ test('v4 可读写升级后的数据库，v6 再次启动保留写入且不重�
   v4.close()
   assert.equal(init(dir), true)
   assert.equal(verifyDB(getDB()), true)
-  assert.equal(getDBVersion(getDB()), '6')
+  assert.equal(getDBVersion(getDB()), '7')
   assert.deepEqual(snapshot(getDB()), after)
   assert.deepEqual(backups(), files)
 })

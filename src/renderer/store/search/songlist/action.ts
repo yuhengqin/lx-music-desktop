@@ -29,28 +29,34 @@ export interface SearchRequestOptions {
 }
 
 
-// 歌曲和歌单共用首批窗口。按平台顺序收集，避免响应顺序影响排序和分组。
+// 歌曲和歌单共用首批窗口。慢源只合并相邻返回，不推迟最后一批。
+const tailWindowMs = 50
 export const mergePlatforms = async<T extends { list: unknown[] }, R>(
   platforms: LX.OnlineSource[],
   load: (source: LX.OnlineSource) => Promise<T>,
   signal: AbortSignal,
-  mergeWindowMs: number = 500,
+  mergeWindowMs: number = 150,
   apply: (results: T[], failed: LX.OnlineSource[], first: boolean) => R,
   fail: () => R,
   stale: () => R,
+  hasItems: (data: T) => boolean = data => data.list.length > 0,
 ): Promise<R> => {
+  if (signal.aborted) return stale()
   const results = new Map<LX.OnlineSource, T>()
   const failed = new Set<LX.OnlineSource>()
   let first = true
   let windowElapsed = false
   let hasResults = false
   const publish = () => {
+    // 始终按平台顺序聚合，避免响应顺序改变排序和分组。
     const outcome = apply(platforms.filter(id => results.has(id)).map(id => results.get(id)!), platforms.filter(id => failed.has(id)), first)
     first = false
     return outcome
   }
-  const windowEnd = Promise.withResolvers<boolean>()
-  const timer = setTimeout(() => { windowEnd.resolve(true) }, mergeWindowMs)
+  const batch = { next: Promise.withResolvers<boolean>() }
+  const wake = () => { batch.next.resolve(true) }
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(wake, mergeWindowMs)
+  signal.addEventListener('abort', wake, { once: true })
   try {
     const done = Promise.all(platforms.map(async source => {
       let data: T
@@ -62,19 +68,27 @@ export const mergePlatforms = async<T extends { list: unknown[] }, R>(
         return
       }
       results.set(source, data)
-      if (!data.list.length) return
+      if (!hasItems(data)) return
       hasResults = true
-      if (windowElapsed && !signal.aborted && results.size + failed.size < platforms.length) publish()
+      if (!windowElapsed || signal.aborted || results.size + failed.size === platforms.length) return
+      // 窗口内全空时，首个有效来源立即解锁。其后以第一个慢源为起点限时合并。
+      if (first) wake()
+      else timer ??= setTimeout(wake, tailWindowMs)
     }))
-    if (await Promise.race([done, windowEnd.promise]) === true) {
+    while (await Promise.race([done, batch.next.promise]) === true) {
+      if (signal.aborted) return stale()
+      if (results.size + failed.size === platforms.length) break
+      timer = undefined
+      batch.next = Promise.withResolvers<boolean>()
       windowElapsed = true
-      if (!signal.aborted && hasResults && results.size + failed.size < platforms.length) publish()
-      await done
+      if (hasResults) publish()
     }
     if (signal.aborted) return stale()
     if (failed.size && !hasResults) return fail()
     return publish()
   } finally {
+    windowElapsed = false
+    signal.removeEventListener('abort', wake)
     clearTimeout(timer)
   }
 }

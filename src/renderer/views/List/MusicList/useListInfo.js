@@ -1,54 +1,60 @@
-import { ref, watch, computed, onBeforeUnmount } from '@common/utils/vueTools'
-import { playMusicInfo, playInfo } from '@renderer/store/player/state'
-import { getListMusics } from '@renderer/store/list/action'
+import { ref, shallowRef, watch, computed, onBeforeUnmount } from '@common/utils/vueTools'
+import { playMusicInfo } from '@renderer/store/player/state'
 import { appSetting } from '@renderer/store/setting'
+import { createPlaylistPages } from './playlistPages'
 
-let nextListVersion = 0
-
-export default ({ props, onLoadedList }) => {
+export default ({ props, onLoadedList, onBeforeChange, onError }) => {
   const selectedIndex = ref(-1)
-
-  const list = ref([])
+  /** @type {import('vue').ShallowRef<import('./playlistPages').PlaylistPages>} */
+  const list = shallowRef()
   const listVersion = ref(0)
-  const replaceList = songs => {
-    list.value = songs
-    listVersion.value = ++nextListVersion
-  }
-  watch(() => props.listId, id => {
+  // 只在本页已订阅变更时保存刚离开的首屏。新页面重新创建选区、请求和滚动状态。
+  const recent = new Map()
+  const load = (retry = true) => {
+    const first = recent.get(props.listId)
+    recent.delete(props.listId)
+    if (list.value) {
+      onBeforeChange()
+      if (list.value.listId !== props.listId) {
+        const previous = list.value.firstPage()
+        if (previous) {
+          recent.set(previous.listId, previous)
+          if (recent.size > 2) recent.delete(recent.keys().next().value)
+        }
+      }
+      list.value.dispose()
+    }
     selectedIndex.value = -1
-    replaceList([])
-    getListMusics(id).then(l => {
-      if (id != props.listId) return
-      replaceList([...l])
-      onLoadedList()
+    const pages = createPlaylistPages(props.listId, () => {
+      if (!pages.active) return
+      if (retry) load(false)
+      else onError(new Error('PLAYLIST_STALE'))
+    }, onError, undefined, first)
+    list.value = pages
+    listVersion.value++
+    pages.load().then(() => {
+      if (pages.active && pages.ready) onLoadedList()
     })
-  }, {
-    immediate: true,
+  }
+  watch(() => props.listId, () => { load() }, { immediate: true, flush: 'sync' })
+  const handleMyListUpdate = ids => {
+    for (const id of ids) recent.delete(id)
+    if (ids.includes(props.listId)) load()
+  }
+  window.app_event.on('myListUpdate', handleMyListUpdate)
+  onBeforeUnmount(() => {
+    onBeforeChange()
+    recent.clear()
+    list.value.dispose()
+    window.app_event.off('myListUpdate', handleMyListUpdate)
   })
 
-  const playerInfo = computed(() => ({
-    isPlayList: playMusicInfo.listId == props.listId,
-    playIndex: playInfo.playIndex,
-  }))
-
-  const setSelectedIndex = index => {
-    selectedIndex.value = index
-  }
-
-  const isShowSource = computed(() => appSetting['list.isShowSource'])
-
-  const handleMyListUpdate = (ids) => {
-    if (!ids.includes(props.listId)) return
-    const id = props.listId
-    getListMusics(id).then(l => {
-      if (id === props.listId) replaceList([...l])
-    })
-  }
-
-  window.app_event.on('myListUpdate', handleMyListUpdate)
-
-  onBeforeUnmount(() => {
-    window.app_event.off('myListUpdate', handleMyListUpdate)
+  const playerInfo = computed(() => {
+    const current = playMusicInfo.musicInfo
+    return {
+      isPlayList: playMusicInfo.listId === props.listId,
+      id: current && 'progress' in current ? current.metadata.musicInfo.id : current?.id,
+    }
   })
 
   return {
@@ -56,7 +62,8 @@ export default ({ props, onLoadedList }) => {
     list,
     listVersion,
     playerInfo,
-    setSelectedIndex,
-    isShowSource,
+    setSelectedIndex: index => { selectedIndex.value = index },
+    isShowSource: computed(() => appSetting['list.isShowSource']),
+    reload: () => { load() },
   }
 }

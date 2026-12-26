@@ -310,14 +310,14 @@ test('内存仅保留最近使用的 200 条，淘汰后从 SQLite 回填', asyn
 })
 
 for (const version of ['4', '5']) {
-  test('v' + version + ' 磁盘库已有缓存表时升级到 v6 保留新旧地址', () => {
+  test('v' + version + ' 磁盘库已有缓存表时升级到 v7 保留新旧地址', () => {
     const db = getDB()
     urls.musicUrlSave([{ id: 'track_128k', url: 'legacy' }])
     urls.saveMusicUrlCache(entry(10, 'cached'))
     db.prepare("UPDATE db_info SET field_value = ? WHERE field_name = 'version'").run(version)
     if (version === '4') db.exec('DROP INDEX idx_music_url_id; DROP INDEX idx_lyric_lookup; DROP INDEX idx_music_list_lookup')
     assert.equal(init(dir), true)
-    assert.equal(getDB().prepare("SELECT field_value FROM db_info WHERE field_name = 'version'").pluck().get(), '6')
+    assert.equal(getDB().prepare("SELECT field_value FROM db_info WHERE field_name = 'version'").pluck().get(), '7')
     assert.equal(urls.getMusicUrl('track_128k'), 'legacy')
     assert.equal(urls.getMusicUrlCache(key('track')).url, 'cached')
   })

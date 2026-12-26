@@ -17,6 +17,7 @@ import { getListMusicsFromCache } from '@renderer/store/list/action'
 import { tempListMeta } from '@renderer/store/list/state'
 import { downloadList } from '@renderer/store/download/state'
 import { setProgress } from './playProgress'
+import { resetSequence, sequence } from './sequence'
 import { playNext } from '@renderer/core/player'
 import { LIST_IDS } from '@common/constants'
 import { toRaw } from '@common/utils/vueTools'
@@ -99,27 +100,18 @@ export const getPlayIndex = (listId: string | null, musicInfo: LX.Download.ListI
   playIndex: number
   playerPlayIndex: number
 } => {
-  const playerList = getList(playInfo.playerListId)
-
-  // if (listIndex < 0) throw new Error('music info not found')
-  // playInfo.playIndex = listIndex
-
+  const source = sequence.value
+  const active = playInfo.playerListId === source.listId
+  const length = active ? source.ids.length : getList(playInfo.playerListId).length
+  let playerPlayIndex = active && !source.ready ? playInfo.playerPlayIndex : Math.min(playInfo.playerPlayIndex, length - 1)
   let playIndex = -1
-  let playerPlayIndex = -1
-  if (playerList.length) {
-    playerPlayIndex = Math.min(playInfo.playerPlayIndex, playerList.length - 1)
-  }
-
-  const list = getList(listId)
-  if (list.length && musicInfo) {
-    const currentId = musicInfo.id
-    playIndex = list.findIndex(m => m.id == currentId)
+  if (listId && musicInfo) {
+    playIndex = listId === source.listId
+      ? source.positions.get(musicInfo.id) ?? -1
+      : getList(listId).findIndex(m => m.id === musicInfo.id)
     if (!isTempPlay) {
-      if (playIndex < 0) {
-        playerPlayIndex = playerPlayIndex < 1 ? (list.length - 1) : (playerPlayIndex - 1)
-      } else {
-        playerPlayIndex = playIndex
-      }
+      if (playIndex >= 0) playerPlayIndex = playIndex
+      else if (length) playerPlayIndex = playerPlayIndex < 1 ? length - 1 : playerPlayIndex - 1
     }
   }
 
@@ -191,6 +183,7 @@ export const setPlayMusicInfo = (listId: string | null, musicInfo: LX.Download.L
   setProgress(0, 0)
 
   if (musicInfo == null) {
+    resetSequence(null)
     playInfo.playIndex = -1
     playInfo.playerListId = null
     playInfo.playerPlayIndex = -1

@@ -105,7 +105,10 @@ declare namespace LX {
     }
 
     // 只在本机 IPC 中关联写入与对应的缓存更新，不写入数据库或同步协议。
-    type RendererWrite<T> = T & { requestId?: string }
+    type Versioned<T> = T & { expectedRevision?: string }
+    type RendererWrite<T> = Versioned<T> & { requestId?: string }
+    type RendererItems<T> = T | RendererWrite<{ items: T }>
+    type WriteReply<T> = T | { changed: false, value: T }
 
     interface ListActionMusicAdd {
       id: string

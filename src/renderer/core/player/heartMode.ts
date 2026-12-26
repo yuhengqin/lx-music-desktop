@@ -5,7 +5,9 @@ import { getOtherSource } from '@renderer/core/music/utils'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { hasDislike } from '@renderer/core/dislikeList'
 import { appSetting } from '@renderer/store/setting'
-import { getListMusics } from '@renderer/store/list/action'
+import { heartId } from '@common/utils/heartId'
+import { queryPlaylist } from '@renderer/store/list/playlistQuery'
+import { specialList } from '@renderer/store/player/sequence'
 import { getListDetailAll } from '@renderer/store/songList/action'
 import { getList } from '@renderer/store/player/action'
 import { attempts, playInfo, playMusicInfo } from '@renderer/store/player/state'
@@ -127,6 +129,35 @@ const fromList = (list: Music[], current: Music | null) => {
   return valid[Math.floor(Math.random() * valid.length)]
 }
 
+// 按页等概率抽取网易云种子，只有最终选中的歌曲需要完整元数据。
+const localSeed = async(listId: string, current: Music | null, valid: () => boolean) => {
+  const rules = dislikeInfo.rules
+  const filter = rules ? await queryPlaylist({ type: 'ids', listId, rules }) : null
+  const blocked = filter && new Set(filter.blockedIds)
+  const preferred = current && !hasDislike(current) ? seedId(current) : null
+  let revision = filter?.revision
+  let cursor: LX.Playlist.Cursor | undefined
+  let selected: string | undefined
+  let count = 0
+  for (let offset = 0; valid() && rules === dislikeInfo.rules; offset += 500) {
+    const page = await queryPlaylist({ type: 'page', listId, offset, limit: 500, revision, cursor })
+    if (!valid() || rules !== dislikeInfo.rules) return
+    revision = page.revision
+    cursor = page.next
+    for (const row of page.rows) {
+      if (row.source !== 'wy' || blocked?.has(row.id)) continue
+      const id = heartId(row.songId)
+      if (!id) continue
+      if (id === preferred && current) return current
+      if (Math.random() < 1 / ++count) selected = row.id
+    }
+    if (offset + page.rows.length >= page.total) break
+  }
+  if (!selected || !valid()) return
+  const { track } = await queryPlaylist({ type: 'track', listId, revision, id: selected })
+  if (valid() && track && !hasDislike(track)) return track
+}
+
 const choose = async(target: Target, current: Music | null, valid: () => boolean): Promise<Music | undefined> => {
   if (!target) {
     let cursor: number | undefined
@@ -140,7 +171,7 @@ const choose = async(target: Target, current: Music | null, valid: () => boolean
     } while (cursor)
     return
   }
-  if ('local' in target) return fromList(await getListMusics(target.local), current)
+  if ('local' in target) return localSeed(target.local, current, valid)
   if (!('online' in target)) return target
   if (current && currentInList(target.page, current)) return current
   let timer: NodeJS.Timeout | undefined
@@ -246,7 +277,10 @@ export const startHeart = async(target?: Target) => {
     const { song, id } = selected
     let original = session.value?.original ?? exiting.value
     if (!original) {
-      const position = getList(listId).findIndex(m => m.id === musicId)
+      const position = listId && musicId && !specialList(listId)
+        ? (await queryPlaylist({ type: 'index', listId, id: musicId })).index
+        : getList(listId).findIndex(m => m.id === musicId)
+      if (!ready() || session.value || exiting.value) return
       original = { listId, musicId, index: position < 0 ? index : position, playMethod: appSetting['player.togglePlayMethod'] }
     }
     const same = seedId(current) === id

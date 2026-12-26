@@ -1,12 +1,12 @@
-import { pinListCache } from '@renderer/store/list/listManage/cache'
 import { defaultList } from '@renderer/store/list/state'
-import { getListMusics, addListMusics } from '@renderer/store/list/action'
+import { addListMusics } from '@renderer/store/list/action'
 import { addTempPlayList } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
 import { playbackForRelease, type SourceGroup } from '@renderer/store/search/music/groups'
 import { withPlaybackSources } from '@renderer/core/music/playbackSources'
-import { playList } from '@renderer/core/player'
-import { beginListPlayback } from '@renderer/core/player/listPlayback'
+import { playListById, prepareOnlineClick } from '@renderer/core/player'
+import { beginPendingPlayback } from '@renderer/core/player/listPlayback'
+import { dialog } from '@renderer/plugins/Dialog'
 import { LIST_IDS } from '@common/constants'
 import type { Song, SongActions } from '../SongTable/types'
 
@@ -15,17 +15,21 @@ export default function usePlay(props: { list: Song[], sourceGroups?: Map<string
     const group = props.sourceGroups?.get(start.id)
     const playback = group && release ? playbackForRelease(group, release) : group?.playback
     if (group && !playback?.[0].quality) return
-    const isCurrent = beginListPlayback()
-    // 写入确认后播放器还要按索引读取同一份缓存，接管前不能淘汰。
-    const releaseList = pinListCache(defaultList.id)
+    const pending = beginPendingPlayback()
     try {
-      const list = await getListMusics(defaultList.id)
+      // 重复添加由写入端原子去重。拿到提交和缓存应答后只解析最终选中的 ID。
+      const prepared = !group && start.source !== 'local' && start.meta._qualitys && !start.meta.toggleMusicInfo && window.lx.apiInitPromise?.[1]
+        ? prepareOnlineClick(start, pending.done)
+        : undefined
       await addListMusics(defaultList.id, songs)
-      if (!isCurrent()) return
-      const index = list.findIndex(song => song.id === start.id)
-      if (index >= 0) playList(defaultList.id, index, undefined, playback)
+      if (pending.isCurrent()) await playListById(defaultList.id, start.id, playback, { pending, prepared })
+    } catch (error) {
+      if (pending.isCurrent()) {
+        console.error('试听列表点播失败', error)
+        void dialog(window.i18n.t('list__load_failed'))
+      }
     } finally {
-      releaseList()
+      pending.finish()
     }
   }
   const actions: SongActions = {

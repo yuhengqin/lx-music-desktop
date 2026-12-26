@@ -5,13 +5,13 @@
         <div v-show="visible" :class="$style.search">
           <div :class="$style.form">
             <input
-              ref="dom_input" v-model.trim="text" class="ignore-esc" :placeholder="placeholder"
+              ref="dom_input" v-model.trim="text" class="ignore-esc" :placeholder="placeholder || $t('list__search')" :aria-label="$t('list__search')"
               @keydown.arrow-down.arrow-up.prevent @keyup.arrow-down.prevent.exact="handleKeyDown" @keyup.arrow-up.prevent.exact="handleKeyUp"
-              @keyup.enter="handleTemplistClick(resultList[selectIndex], $event)"
+              @keyup.enter="handleTemplistClick(resultAt(selectIndex), $event)"
               @keyup.escape.prevent.exact="handleKeyEsc" @keydown.control.prevent="handle_key_mod_down" @keydown.meta.prevent="handle_key_mod_down"
               @blur="handle_key_mod_up" @keyup.control.prevent="handle_key_mod_up" @keyup.meta.prevent="handle_key_mod_up" @contextmenu="handleContextMenu"
             >
-            <button type="button" @click="handleHide">
+            <button type="button" :aria-label="$t('btn_close')" @click="handleHide">
               <slot>
                 <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="70%" viewBox="0 0 212.982 212.982" space="preserve">
                   <use xlink:href="#icon-delete" />
@@ -21,7 +21,7 @@
           </div>
           <VirtualizedList
             ref="dom_list" v-slot="{ item, index }" class="scroll" :class="$style.list"
-            :list="resultList" key-name="id" :item-height="itemHeight" :style="{ height: listHeight + 'px' }"
+            :list="resultList" :pages="results" key-name="id" :item-height="itemHeight" :style="{ height: listHeight + 'px' }"
             tabindex="-1" @mousedown.prevent
           >
             <div :class="[$style.row, { [$style.select]: selectIndex === index }]" @mouseenter="selectIndex = index" @click="handleTemplistClick(item, $event)">
@@ -33,6 +33,14 @@
               <div :class="$style.source">{{ item.source }}</div>
             </div>
           </VirtualizedList>
+          <div v-if="results?.failed" :class="$style.status" role="alert">
+            {{ $t('refresh__failed') }}
+            <base-btn @click="queueSearch">{{ $t('retry') }}</base-btn>
+          </div>
+          <div v-else-if="results?.loading" :class="$style.status" role="status">{{ $t('loading') }}</div>
+          <div v-else-if="results?.ready && !resultCount" :class="$style.status" role="status">
+            {{ $t('list__batch_action', { name: $t('list__search'), count: 0 }) }}
+          </div>
         </div>
       </transition>
     </div>
@@ -47,8 +55,9 @@ import BaseVirtualizedList from '@renderer/components/base/VirtualizedList.vue'
 
 /**
  * @typedef {import('@renderer/components/material/SongTable/types').RowSlot} RowSlot
+ * @typedef {import('../playlistPages').PlaylistPages} PlaylistPages
  * @typedef {{
- *   $props: { list: LX.Music.MusicInfo[], keyName: keyof LX.Music.MusicInfo, itemHeight: number },
+ *   $props: { list: LX.Music.MusicInfo[], pages?: PlaylistPages, keyName: keyof LX.Music.MusicInfo, itemHeight: number },
  *   $slots: { default(row: RowSlot): import('vue').VNode[] },
  *   $el: HTMLElement,
  *   getScrollTop(): number,
@@ -65,7 +74,12 @@ export default {
     listVersion: { type: Number, default: 0 },
     placeholder: {
       type: String,
-      default: 'Search for something...',
+      default: '',
+    },
+    pages: {
+      /** @type {import('vue').PropType<PlaylistPages>} */
+      type: Object,
+      default: null,
     },
     list: {
       /** @type {import('vue').PropType<LX.Music.MusicInfo[]>} */
@@ -87,7 +101,9 @@ export default {
     const dom_input = shallowRef(null)
     /** @type {import('vue').ShallowRef<SearchResultList | null>} */
     const dom_list = shallowRef(null)
-    return { dom_container, dom_input, dom_list }
+    /** @type {import('vue').ShallowRef<PlaylistPages | null>} */
+    const results = shallowRef(null)
+    return { dom_container, dom_input, dom_list, results }
   },
   data() {
     return {
@@ -106,14 +122,18 @@ export default {
     }
   },
   computed: {
+    resultCount() {
+      return this.results?.total ?? this.resultList.length
+    },
     listHeight() {
-      return Math.min(this.maxHeight, this.resultList.length * this.itemHeight)
+      return Math.min(this.maxHeight, (this.results?.total ?? this.resultList.length) * this.itemHeight)
     },
   },
   watch: {
     text: { flush: 'sync', handler: 'queueSearch' },
     listId: 'queueSearch',
     listVersion: 'queueSearch',
+    'pages.ready': 'queueSearch',
     visible(n) {
       if (n) {
         this.isShow = true
@@ -133,7 +153,7 @@ export default {
     window.key_event.on('key_mod+f_down', this.handle_key_mod_f_down)
   },
   beforeUnmount() {
-    this.searchRequestId++
+    this.resetSearch()
     window.key_event.off('key_mod+f_down', this.handle_key_mod_f_down)
   },
   methods: {
@@ -149,6 +169,8 @@ export default {
     resetSearch() {
       this.searchRequestId++
       this.selectIndex = -1
+      this.results?.dispose()
+      this.results = null
       this.resultList = []
     },
     queueSearch() {
@@ -175,11 +197,12 @@ export default {
       if (this.visible) return
       this.isShow = false
     },
+    resultAt(index) {
+      return this.results ? this.results.get(index) : this.resultList[index]
+    },
     handleTemplistClick(item, event) {
-      if (!item) return
-      const index = this.list.findIndex(m => m.id === item.id)
-      if (index < 0) return
-      this.sendEvent('listClick', { id: item.id, index, isPlay: this.isModDown || event.ctrlKey || event.metaKey })
+      if (!item || (this.pages && (!this.results?.active || !this.pages.active))) return
+      this.sendEvent('listClick', { id: item.id, isPlay: this.isModDown || event.ctrlKey || event.metaKey })
     },
     handleHide() {
       this.resetSearch()
@@ -192,16 +215,16 @@ export default {
       })
     },
     handleKeyDown() {
-      if (this.resultList.length) {
-        this.selectIndex = this.selectIndex + 1 < this.resultList.length ? this.selectIndex + 1 : 0
+      if (this.resultCount) {
+        this.selectIndex = this.selectIndex + 1 < this.resultCount ? this.selectIndex + 1 : 0
         this.handleScrollList()
       } else if (this.selectIndex > -1) {
         this.selectIndex = -1
       }
     },
     handleKeyUp() {
-      if (this.resultList.length) {
-        this.selectIndex = this.selectIndex - 1 < -1 ? this.resultList.length - 1 : this.selectIndex - 1
+      if (this.resultCount) {
+        this.selectIndex = this.selectIndex - 1 < -1 ? this.resultCount - 1 : this.selectIndex - 1
         this.handleScrollList()
       } else if (this.selectIndex > -1) {
         this.selectIndex = -1
@@ -235,6 +258,13 @@ export default {
     /** @param {number} requestId */
     async handleSearch(requestId) {
       if (requestId !== this.searchRequestId) return
+      if (this.pages) {
+        if (!this.pages.active || !this.pages.ready) return
+        const results = this.results = this.pages.search(this.text)
+        this.dom_list.scrollToIndex(0)
+        await results.load()
+        return
+      }
       const query = { listId: this.listId, version: this.listVersion, text: this.text }
       const key = `${query.listId}:${query.version}`
       const worker = window.lx.worker.main
@@ -343,6 +373,11 @@ export default {
         background-color: var(--color-button-background-active);
       }
     }
+  }
+  .status {
+    font-size: @font-secondary;
+    padding: 8px;
+    text-align: center;
   }
   .list {
     // background-color: @color-search-form-background;

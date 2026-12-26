@@ -12,7 +12,7 @@ export default (props, list) => {
   let target
 
   const handleShowMusicToggleModal = (song) => {
-    target = { listId: props.listId, oldId: song.id }
+    target = { listId: props.listId, oldId: song.id, source: list.value }
     musicInfo.value = song
     isShowMusicToggleModal.value = true
   }
@@ -22,32 +22,48 @@ export default (props, list) => {
     isShowMusicToggleModal.value = false
   }
   const isCurrent = selection => selection && selection === target && isShowMusicToggleModal.value &&
-    props.listId === selection.listId && list.value.some(song => song.id === selection.oldId)
+    props.listId === selection.listId && selection.source === list.value &&
+    (Array.isArray(list.value) ? list.value.some(song => song.id === selection.oldId) : list.value.active)
   watch(() => [props.listId, list.value], () => {
     if (target && !isCurrent(target)) close()
   }, { flush: 'sync' })
   onBeforeUnmount(close)
 
+  let checking
   const toggleSource = async(toggleMusicInfo) => {
     const selection = target
     if (!isCurrent(selection)) return close()
-    const { listId, oldId } = selection
-    const replaceDuplicate = list.value.some(song => song.id === toggleMusicInfo.id)
-    if (replaceDuplicate) {
-      if (!await dialog.confirm({
+    if (checking === selection || !toggleMusicInfo?.id || toggleMusicInfo.id === selection.oldId) return
+    checking = selection
+    const { listId, oldId, source } = selection
+    try {
+      const replaceDuplicate = Array.isArray(source)
+        ? source.some(song => song.id === toggleMusicInfo.id)
+        : await source.index(toggleMusicInfo.id) >= 0
+      if (!isCurrent(selection)) return
+      if (replaceDuplicate && !await dialog.confirm({
         message: t('music_toggle_duplicate_tip'),
         cancelButtonText: t('cancel_button_text'),
         confirmButtonText: t('confirm_button_text'),
       })) return
       if (!isCurrent(selection)) return
-    }
-    close()
-    try {
-      await replaceListMusic({ listId, oldId, musicInfo: toggleMusicInfo, replaceDuplicate })
+      close()
+      await replaceListMusic({
+        listId,
+        oldId,
+        musicInfo: toggleMusicInfo,
+        replaceDuplicate,
+        ...(!Array.isArray(source) && { expectedRevision: source.revision }),
+      })
     } catch (error) {
-      console.warn('歌单换源失败', error)
-      await dialog(t('toggle_source_failed'))
+      if (!Array.isArray(source)) source.fail(error)
+      else {
+        console.warn('歌单换源失败', error)
+        await dialog(t('toggle_source_failed'))
+      }
       return
+    } finally {
+      if (checking === selection) checking = null
     }
     if (playMusicInfo.listId === listId && playMusicInfo.musicInfo?.id === oldId) {
       playListById(listId, toggleMusicInfo.id)

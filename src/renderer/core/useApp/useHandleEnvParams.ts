@@ -2,26 +2,8 @@ import { useRouter } from '@common/utils/vueRouter'
 import { submitSearchQuery } from '@renderer/utils/searchNavigation'
 import { parseUrlParams } from '@common/utils/common'
 import { defaultList, loveList, userLists } from '@renderer/store/list/state'
-import { getListMusics } from '@renderer/store/list/action'
 import usePlaySonglist from './compositions/usePlaySonglist'
-import { playList } from '@renderer/core/player'
-import { beginListPlayback } from '@renderer/core/player/listPlayback'
-
-const getListPlayIndex = (list: LX.Music.MusicInfo[], indexStr?: string): number => {
-  let index: number
-  if (indexStr == null) {
-    index = 1
-  } else {
-    index = parseInt(indexStr)
-    if (Number.isNaN(index)) {
-      index = 1
-    } else {
-      if (index < 1) index = 1
-      else if (index > list.length) index = list.length
-    }
-  }
-  return index - 1
-}
+import { playStoredTrack } from '@renderer/core/player'
 
 const useInitEnvParamSearch = () => {
   const router = useRouter()
@@ -58,9 +40,8 @@ const useInitEnvParamPlay = () => {
           }
           if (!targetList) return
 
-          const isCurrent = beginListPlayback()
-          const list = await getListMusics(targetList.id)
-          if (isCurrent()) playList(targetList.id, getListPlayIndex(list, params.index))
+          const index = Math.max(1, parseInt(params.index) || 1) - 1
+          await playStoredTrack(targetList.id, index, { clamp: true })
         }
         break
       case 'kw':

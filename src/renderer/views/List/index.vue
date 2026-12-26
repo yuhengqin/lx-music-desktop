@@ -49,7 +49,13 @@ export default {
     const scrollIndex = parseScrollIndex(to.query.scrollIndex)
     const isAnimation = from.query.id === id
     if (id === RECENT_VIEW && scrollIndex != null) this.specialList?.locate?.()
-    else this.musicList?.handleRestoreScroll(scrollIndex, isAnimation)
+    else if (this.musicList) this.musicList.handleRestoreScroll(scrollIndex, isAnimation)
+    else if (scrollIndex != null && id !== LIKES_VIEW) {
+      // 从最近播放或红心页定位时，普通歌单在下一次渲染才挂载。
+      void this.$nextTick(() => {
+        if (this.listId === id) this.musicList?.handleRestoreScroll(scrollIndex, false)
+      })
+    }
 
     return {
       path: '/list',

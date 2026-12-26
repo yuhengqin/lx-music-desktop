@@ -1,10 +1,19 @@
 import { init } from './db'
 import { exposeWorker } from '../utils/worker'
 import { list, lyric, music_url, music_other_source, download, dislike_list, recentPlay } from './modules/index'
+import { getLibraryRevision } from './libraryRevision'
+import { queryPlaylist } from './modules/playlistQueries'
 
 
 const common = {
   init,
+  queryPlaylist,
+  getLibraryRevision,
+  // 同一 Worker 中同步取数，防止版本与数据之间插入另一次提交。
+  getVersionedListData: (includeSourceSyncState: boolean) => ({
+    revision: getLibraryRevision(),
+    data: list.getListDataForSync(includeSourceSyncState),
+  }),
 }
 
 exposeWorker(Object.assign(common, list, lyric, music_url, music_other_source, download, dislike_list, recentPlay))

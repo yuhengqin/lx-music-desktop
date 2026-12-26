@@ -30,7 +30,12 @@ stub('@renderer/core/player/heartQueue', {})
 stub('@renderer/core/player/playQueue', {
   queueRevision: { value: 0 },
   resetQueue() {},
-  queuePlan: () => ({ rows: [{ key: 'temp', item: { listId: null, musicInfo: songs[0], isTempPlay: true } }] }),
+  queueView: () => ({
+    keys: ['temp'],
+    indexOf: key => key === 'temp' ? 0 : -1,
+    currentIndex: -1,
+    items: new Map([['temp', { item: { listId: null, musicInfo: songs[0], isTempPlay: true } }]]),
+  }),
 })
 
 const state = require('@renderer/store/player/state')

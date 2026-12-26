@@ -4,6 +4,7 @@ import { computed, markRaw, ref, shallowReactive, toRaw, watch } from '@common/u
 import { account, accountError, checkAccount, loginOpen } from '@renderer/store/heartMode/account'
 import { session, preparing, exiting, restoring, deferredOwner } from '@renderer/store/heartMode/state'
 import { getListMusics } from '@renderer/store/list/action'
+import { locateTrack, playlistRemoved, specialList } from '@renderer/store/player/sequence'
 import { getDownloadList } from '@renderer/store/download/action'
 import { isPlay, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
 import { playProgress } from '@renderer/store/player/playProgress'
@@ -196,12 +197,25 @@ const restoreQueue = async(data: SavedHeartQueue) => {
   const recent = original.listId === LIST_IDS.TEMP && Array.isArray(data.recentDownloads) ? data.recentDownloads : null
   const downloads = !!recent?.length || original.listId === LIST_IDS.DOWNLOAD || !!data.seed.downloadId || !!currentTemp?.downloadId ||
     !!data.history[0]?.downloadId || !!pending?.track.downloadId || data.insertions.some(item => item.downloadId)
-  const [progress, tasks] = await Promise.all([
+  const originalId = original.listId
+  const owner = account.value.revision
+  const locateOriginal = async() => {
+    if (!originalId || specialList(originalId) || !original.musicId) return
+    try {
+      return await locateTrack(originalId, original.musicId, isCurrent)
+    } catch (error) {
+      // 原歌单整张删除不影响独立保存的心动队列。旧版本和读取失败不能视为删除。
+      if (!playlistRemoved(error)) throw error
+      return null
+    }
+  }
+  const [progress, tasks, located] = await Promise.all([
     getHeartProgress(),
     downloads ? getDownloadList() : [],
-    original.listId && original.listId !== LIST_IDS.DOWNLOAD ? getListMusics(original.listId) : null,
+    locateOriginal(),
+    originalId === LIST_IDS.TEMP ? getListMusics(originalId) : null,
   ])
-  if (interrupted() || account.value.resumeKey !== data.owner) return false
+  if (interrupted() || account.value.resumeKey !== data.owner || !account.value.persistent || owner !== account.value.revision) return false
   const music = ({ musicInfo, downloadId }: SavedMusic) => {
     const task = downloadId && tasks.find(d => d.id === downloadId && d.isComplate && d.metadata.musicInfo.id === musicInfo.id)
     return task ? toRaw(task) : markRaw(musicInfo)
@@ -212,7 +226,8 @@ const restoreQueue = async(data: SavedHeartQueue) => {
   const temporary = (item: Insertion): LX.Player.PlayMusicInfo => ({
     musicInfo: music(item), listId: item.listId, isTempPlay: true, playSource: 'temp',
   })
-  const s = createQueue(track(data.seed), data.queue.map(track), original, null, account.value.revision)
+  const source = located === null ? { ...original, listId: null, musicId: null, index: -1 } : original
+  const s = createQueue(track(data.seed), data.queue.map(track), source, null, account.value.revision)
   s.seen = new Set(data.seen)
   s.history = data.history.map(track)
   s.historyIndex = data.historyIndex
@@ -227,7 +242,7 @@ const restoreQueue = async(data: SavedHeartQueue) => {
   const maxTime = progress?.key === data.key && Number.isFinite(progress.maxTime) && progress.maxTime > 0 ? progress.maxTime : 0
   const time = progress && Number.isFinite(progress.time) && progress.time > 0 && progress.time < maxTime ? progress.time : 0
   if (recent) restoreRecentSource(recent, tasks)
-  restoreOriginal(original)
+  restoreOriginal(source, located ?? undefined)
   deferredOwner.value = undefined
   exiting.value = null
   session.value = shallowReactive(s)

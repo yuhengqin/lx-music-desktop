@@ -101,7 +101,13 @@ test('同一歌单并发排序和同步，重复释放及同步失败不会提�
   const pending = [sync, secondSync]
   const read = ipc.rendererInvoke
   t.mock.method(ipc, 'rendererInvoke', async(name, data) => {
-    if (name === PLAYER_EVENT_NAME.list_source_update) return pending.shift().promise
+    if (name === PLAYER_EVENT_NAME.list_source_update) {
+      const updatedAt = await pending.shift().promise
+      listeners.get(PLAYER_EVENT_NAME.list_music_overwrite)({
+        params: { listId: data.listId, requestId: data.requestId, musicInfos: tracks(data.listId).reverse() },
+      })
+      return updatedAt
+    }
     if (name === PLAYER_EVENT_NAME.list_music_update_position) {
       await sort.promise
       listeners.get(name)({ params: data })
@@ -128,6 +134,8 @@ test('同一歌单并发排序和同步，重复释放及同步失败不会提�
   secondSync.resolve(3)
   assert.equal(await secondWrite, 3)
   await getListMusics('last')
+  // 来源更新的实际通知会刷新访问顺序，再访问一张歌单才淘汰刚解除保护的条目。
+  await getListMusics('after-release')
   assert.ok(!allMusicList.has('edit'))
 })
 

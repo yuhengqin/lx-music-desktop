@@ -67,6 +67,16 @@ stub('@renderer/store/download/state', { downloadList: [] })
 stub('@renderer/store/download/action', { getDownloadList: async() => require('@renderer/store/download/state').downloadList })
 const { action: dislikes } = require('@renderer/store/dislikeList')
 stub('@renderer/core/dislikeList', dislikes)
+stub('@renderer/store/list/playlistQuery', {
+  isStalePlaylistError: error => error.message === 'PLAYLIST_STALE',
+  async queryPlaylist({ type, listId, id, offset, limit }) {
+    const songs = listId === 'list' ? list : [track(89)]
+    const index = songs.findIndex(song => song.id === id)
+    if (type === 'page') return { revision: '1', rows: songs.slice(offset, offset + limit).map(song => ({ ...song, ...song.meta })), total: songs.length }
+    if (type === 'ids') return { revision: '1', ids: songs.map(song => song.id), blockedIds: songs.filter(dislikes.hasDislike).map(song => song.id) }
+    return { revision: '1', index, track: songs[index] ?? null }
+  },
+})
 window.lx.worker.main = require('@renderer/worker/main/list')
 const state = require('@renderer/store/player/state')
 const { playMusicInfo, playInfo, playedList, attempts } = state
@@ -394,7 +404,7 @@ for (const inserted of [false, true]) {
 test('在线当前页、完整歌单与本地列表都跳过已不喜欢的当前曲目', async t => {
   const songs = [track(1), track(2)]
   t.mock.method(require('@renderer/store/songList/action'), 'getListDetailAll', async() => songs)
-  t.mock.method(require('@renderer/store/list/action'), 'getListMusics', async() => songs)
+  list = songs
   dislikes.addDislikeInfo([{ name: 'T1' }])
   for (const target of [{ online: 'id', page: songs }, { online: 'id', page: [track(2)] }, { local: 'list' }]) {
     playList('list', 0)
@@ -2231,3 +2241,20 @@ for (const pause of [false, true]) {
     }
   })
 }
+
+test('原歌单整张删除时仍可恢复心动断点，退出后不再访问已删除来源', async t => {
+  watchResume(t)
+  playList('list', 1)
+  await playing()
+  await startHeart()
+  await playing()
+  const query = t.mock.method(require('@renderer/store/list/playlistQuery'), 'queryPlaylist', async() => {
+    throw new Error('PLAYLIST_NOT_FOUND')
+  })
+  assert.equal(await restartHeart(), true)
+  assert.equal(session.value.original.listId, null)
+  exitHeart()
+  await playNext(true)
+  assert.equal(playMusicInfo.musicInfo, null)
+  assert.equal(query.mock.callCount(), 1)
+})

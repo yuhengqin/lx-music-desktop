@@ -10,6 +10,13 @@ import { checkAndCreateDirSync, toMD5 } from '../../utils'
 const hasId = (item: { id: unknown }) => (typeof item?.id === 'string' && item.id !== '') || Number.isFinite(item?.id)
 const hasSongIds = (songs: LX.Music.MusicInfo[]) => Array.isArray(songs) && songs.every(hasId)
 
+export const validateListSnapshot = (data: LX.Sync.List.ListData) => {
+  if (!hasSongIds(data?.defaultList) || !hasSongIds(data.loveList) || !Array.isArray(data.userList) ||
+    !data.userList.every(list => hasId(list) && typeof list.name === 'string' && hasSongIds(list.list))) {
+    throw new Error('Invalid list snapshot data')
+  }
+}
+
 export class SnapshotDataManage extends SnapshotIndex {
   readonly snapshotDir: string
 
@@ -19,10 +26,7 @@ export class SnapshotDataManage extends SnapshotIndex {
       const content = await fs.promises.readFile(filePath, 'utf8')
       if (toMD5(content) !== name) throw new Error('List snapshot checksum mismatch')
       const data: LX.Sync.List.ListData = JSON.parse(content)
-      if (!hasSongIds(data?.defaultList) || !hasSongIds(data.loveList) || !Array.isArray(data.userList) ||
-        !data.userList.every(list => hasId(list) && typeof list.name === 'string' && hasSongIds(list.list))) {
-        throw new Error('Invalid list snapshot data')
-      }
+      validateListSnapshot(data)
       return data
     } catch (err) {
       syncLog.warn(err)

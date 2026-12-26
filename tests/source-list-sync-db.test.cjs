@@ -40,7 +40,7 @@ test.afterEach(() => { db.close() })
 test('数据库 v2 迁移保留旧歌单并在首次更新时建立快照', () => {
   // 旧数据库的数据没有来源快照，新版读取时仍保留原歌曲与顺序。
   assert.equal(verifyDB(db), true)
-  assert.equal(db.prepare('SELECT field_value FROM db_info WHERE field_name = ?').pluck().get('version'), '6')
+  assert.equal(db.prepare('SELECT field_value FROM db_info WHERE field_name = ?').pluck().get('version'), '7')
   assert.deepEqual(lists.getAllUserList(), [legacyInfo])
   assert.deepEqual(trackIds(lists.getListMusics(legacyInfo.id)), ['legacy', 'a'])
   assert.equal(lists.getSourceListSyncState(legacyInfo.id), undefined)
@@ -582,8 +582,10 @@ test('旧版无时间戳的移动仍可处理，拒绝无效时间戳且不污�
     await assert.rejects(handleRemoteListAction({ ...action, data: { ...action.data, position: 1, locationUpdateTime: time } }), /locationUpdateTime/)
   }
   assert.deepEqual(lists.getAllUserList(), after)
-  db.exec("CREATE TRIGGER reject_move BEFORE INSERT ON my_list BEGIN SELECT RAISE(ABORT, 'move failed'); END")
+  db.exec("CREATE TRIGGER reject_move BEFORE UPDATE OF locationUpdateTime ON my_list BEGIN SELECT RAISE(ABORT, 'move failed'); END")
   await assert.rejects(global.lx.event_list.list_update_position(1, [info.id], false, 6000), /move failed/)
+  assert.deepEqual(lists.getAllUserList(), after)
+  reloadWorker()
   assert.deepEqual(lists.getAllUserList(), after)
 })
 

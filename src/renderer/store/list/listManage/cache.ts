@@ -2,6 +2,8 @@ import { LIST_IDS } from '@common/constants'
 import { allMusicList } from './state'
 
 export const DEFAULT_LIST_CACHE_LIMIT = 12
+// 兼容整单入口只缓存小列表，按每条约 1 KiB 估算，避免为了计量再次串行化完整 meta。
+const trackBudget = 8192
 type ProtectedIds = Iterable<string | null | undefined>
 
 let cacheLimit = DEFAULT_LIST_CACHE_LIMIT
@@ -26,15 +28,27 @@ export const touchListCache = (listId: string) => {
 }
 
 export const evictListCache = (extraProtectedIds?: ProtectedIds) => {
-  if (allMusicList.size <= cacheLimit) return
+  let tracks = 0
+  for (const [id, items] of allMusicList) {
+    if (id !== LIST_IDS.TEMP) tracks += items.length
+  }
+  if (tracks <= trackBudget && allMusicList.size <= cacheLimit) return
   const protectedIds = new Set([
     LIST_IDS.LOVE, LIST_IDS.TEMP, activeDisplay?.id, ...pins.keys(),
     ...(protectedIdsProvider?.() ?? []),
     ...(extraProtectedIds ?? []),
   ])
-  for (const id of allMusicList.keys()) {
-    if (allMusicList.size <= cacheLimit) break
-    if (!protectedIds.has(id)) allMusicList.delete(id)
+  for (const [id, items] of allMusicList) {
+    if (items.length > trackBudget && id !== LIST_IDS.TEMP && !pins.has(id)) {
+      allMusicList.delete(id)
+      tracks -= items.length
+    }
+  }
+  for (const [id, items] of allMusicList) {
+    if (tracks <= trackBudget && allMusicList.size <= cacheLimit) break
+    if (protectedIds.has(id) && (tracks <= trackBudget || id === LIST_IDS.TEMP || pins.has(id))) continue
+    allMusicList.delete(id)
+    tracks -= items.length
   }
 }
 

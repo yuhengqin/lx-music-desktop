@@ -1,5 +1,6 @@
 import { getDB } from '../../db'
 import { prepareStatement } from '../../statementCache'
+import type { OrderRow } from './musicOrder'
 
 
 /**
@@ -51,19 +52,26 @@ export const createListUpdateStatement = () => {
     WHERE "id"=@id`)
 }
 
-/**
- * 创建音乐信息查询语句
- * @returns 查询语句
- */
-export const createMusicInfoQueryStatement = () => {
-  return prepareStatement<[LX.DBService.MusicInfoQuery]>(getDB(), `
-    SELECT mInfo."id", mInfo."name", mInfo."singer", mInfo."source", mInfo."interval", mInfo."meta"
-    FROM my_list_music_info mInfo
-    LEFT JOIN my_list_music_info_order O
+// 兼容缺少排序记录的旧歌单。相同位置按排序行的 rowid 排列，与范围查询保持一致。
+const listOrderJoin = `
+  FROM my_list_music_info mInfo
+  LEFT JOIN my_list_music_info_order O INDEXED BY index_my_list_music_info_order
     ON mInfo.id=O.musicInfoId AND O.listId=@listId
-    WHERE mInfo.listId=@listId
-    ORDER BY O."order" ASC
-    `)
+  WHERE mInfo.listId=@listId
+  ORDER BY O."order" ASC, O.rowid ASC, mInfo.rowid ASC`
+
+export const createMusicInfoQueryStatement = () => {
+  return prepareStatement<[LX.DBService.MusicInfoQuery], LX.DBService.MusicInfo>(getDB(), `
+    SELECT mInfo."id", mInfo."name", mInfo."singer", mInfo."source", mInfo."interval", mInfo."meta"
+    ${listOrderJoin}`)
+}
+
+export const createLegacyMusicIdsStatement = () => {
+  return prepareStatement<[LX.DBService.MusicInfoQuery], string>(getDB(), `SELECT mInfo.id ${listOrderJoin}`).pluck()
+}
+
+export const createListExistsStatement = () => {
+  return prepareStatement<[string]>(getDB(), 'SELECT 1 FROM my_list WHERE id=?')
 }
 
 /**
@@ -112,36 +120,74 @@ export const createMusicInfoDeleteStatement = () => {
   return prepareStatement<[LX.DBService.MusicInfoRemove]>(getDB(), 'DELETE FROM "main"."my_list_music_info" WHERE "id"=@id AND "listId"=@listId')
 }
 
-/**
- * 创建根据列表Id与音乐id查询音乐信息语句
- * @returns 删除语句
- */
-export const createMusicInfoByListAndMusicInfoIdQueryStatement = () => {
-  return prepareStatement<[LX.DBService.ListMusicInfoQuery]>(getDB(), `SELECT "id", "name", "singer", "source", "interval", "meta"
-    FROM "main"."my_list_music_info"
-    WHERE "id"=@musicInfoId
-    AND "listId"=@listId`)
+export const createMusicExistsStatement = () => {
+  return prepareStatement<[string, string]>(getDB(), 'SELECT 1 FROM my_list_music_info WHERE listId=? AND id=?')
 }
 
-/**
- * 创建根据音乐id查询音乐信息语句
- * @returns 删除语句
- */
-export const createMusicInfoByMusicInfoIdQueryStatement = () => {
-  return prepareStatement<[string]>(getDB(), `SELECT "id", "name", "singer", "source", "interval", "meta", "listId"
-    FROM "main"."my_list_music_info"
-    WHERE "id"=?`)
+export const createMusicListIdsStatement = () => {
+  return prepareStatement<[string], string>(getDB(), 'SELECT listId FROM my_list_music_info WHERE id=?').pluck()
 }
 
+// 歌曲各有一条关联且两表行数相同，才能排除缺行、重复关联和孤立排序行。
+export const createInvalidOrderStatement = () => {
+  return prepareStatement<[LX.DBService.MusicInfoQuery]>(getDB(), `
+    SELECT 1 WHERE
+      (SELECT COUNT(*) FROM my_list_music_info WHERE listId=@listId) <>
+      (SELECT COUNT(*) FROM my_list_music_info_order WHERE listId=@listId)
+    OR EXISTS (
+      SELECT id FROM my_list_music_info WHERE listId=@listId
+      EXCEPT SELECT musicInfoId FROM my_list_music_info_order WHERE listId=@listId
+      ORDER BY 1 LIMIT 1
+    )
+    OR EXISTS (
+      SELECT 1 FROM my_list_music_info_order WHERE listId=@listId AND typeof("order") <> 'integer'
+    )`)
+}
 
-/**
- * 创建根据列表Id与音乐id查询音乐排序语句
- * @returns 查询语句
- */
+// 不合并两个聚合，确保 SQLite 能分别利用 (listId, order) 索引的首尾。
+export const createOrderBoundsStatement = () => {
+  return prepareStatement<[LX.DBService.MusicInfoQuery], { min: number | null, max: number | null }>(getDB(), `
+    SELECT (SELECT MIN("order") FROM my_list_music_info_order WHERE listId=@listId) AS min,
+           (SELECT MAX("order") FROM my_list_music_info_order WHERE listId=@listId) AS max`)
+}
+
+export const createOrderedIdsStatement = () => {
+  return prepareStatement<[string], string>(getDB(), `
+    SELECT musicInfoId FROM my_list_music_info_order WHERE listId=? ORDER BY "order", rowid`).pluck()
+}
+
 export const createMusicInfoOrderStatement = () => {
-  return prepareStatement<[LX.DBService.ListMusicInfoQuery], LX.DBService.MusicInfoOrder>(getDB(), `SELECT "listId", "musicInfoId", "order"
-    FROM "main"."my_list_music_info_order"
-    WHERE "listId"=@listId AND "musicInfoId"=@musicInfoId`)
+  return prepareStatement<[string, string], OrderRow & { rowid: string }>(getDB(), `
+    SELECT musicInfoId AS id, "order", CAST(rowid AS TEXT) AS rowid
+    FROM my_list_music_info_order WHERE listId=? AND musicInfoId=?`)
+}
+
+export const createMusicIndexStatement = () => {
+  return prepareStatement<[string, number, string], number>(getDB(), `
+    SELECT COUNT(*) FROM my_list_music_info_order
+    WHERE listId=? AND ("order", rowid) < (?, CAST(? AS INTEGER))`).pluck()
+}
+
+export const createMusicOrderCountStatement = () => {
+  return prepareStatement<[string], number>(getDB(), 'SELECT COUNT(*) FROM my_list_music_info_order WHERE listId=?').pluck()
+}
+
+export const createMusicOrderWindowStatement = () => {
+  return prepareStatement<[string, string, number, number], OrderRow>(getDB(), `
+    SELECT musicInfoId AS id, "order" FROM my_list_music_info_order
+    WHERE listId=? AND musicInfoId NOT IN (SELECT value FROM json_each(?))
+    ORDER BY "order", rowid LIMIT ? OFFSET ?`)
+}
+
+export const createMusicOrderUpdateStatement = () => {
+  return prepareStatement<[number, string, string]>(getDB(), `
+    UPDATE my_list_music_info_order SET "order"=? WHERE listId=? AND musicInfoId=?`)
+}
+
+// 换源保留原 rowid，避免与其他歌曲同序号时移到它们之后。
+export const createReplacementOrderStatement = () => {
+  return prepareStatement<[string, string, string, number]>(getDB(), `
+    INSERT INTO my_list_music_info_order (rowid, listId, musicInfoId, "order") VALUES (?, ?, ?, ?)`)
 }
 
 /**
@@ -177,5 +223,3 @@ export const createMusicInfoOrderDeleteByListIdStatement = () => {
 export const createMusicInfoOrderDeleteStatement = () => {
   return prepareStatement<[LX.DBService.MusicInfoRemove]>(getDB(), 'DELETE FROM "main"."my_list_music_info_order" WHERE "musicInfoId"=@id AND "listId"=@listId')
 }
-
-

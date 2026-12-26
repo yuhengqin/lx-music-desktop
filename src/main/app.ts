@@ -308,7 +308,11 @@ export const initAppSetting = async() => {
     try {
       dbFileExists = await global.lx.worker.dbService.init(global.lxDataPath)
     } catch (error) {
-      dialog.showErrorBox('数据库初始化失败', '原数据库已保留，未移动或重建。请检查磁盘空间和数据目录权限后重新启动。\n\nDatabase initialization failed. The original database was preserved. Check disk space and data directory permissions before restarting.')
+      if (error instanceof Error && error.name === 'DatabaseVersionTooHighError') {
+        dialog.showErrorBox('数据库版本过高', '当前应用无法打开此数据库，原数据库已保留。请使用上次打开它的应用版本或更新版本。\n\nThis database requires a newer version of the app. The original database was preserved. Use the version that last opened it or a newer one.')
+      } else {
+        dialog.showErrorBox('数据库初始化失败', '原数据库已保留，未移动或重建。请检查磁盘空间和数据目录权限后重新启动。\n\nDatabase initialization failed. The original database was preserved. Check disk space and data directory permissions before restarting.')
+      }
       app.quit()
       throw error
     }

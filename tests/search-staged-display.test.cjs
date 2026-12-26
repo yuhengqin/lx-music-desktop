@@ -91,6 +91,81 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
     assert.equal(info.queryToken, token + 1)
   })
 
+  test(kind + ' 默认窗口在 150 ms 发布四个快源，最后一个慢源完成时立即合并', async t => {
+    const { delays, tick, events } = setup(t)
+    delays.splice(0, 5, 800, 120, 100, 75, 60)
+    const pending = searchWithOutcome('四快一慢', 1, 'all', { onProgress: outcome => events.push(outcome) })
+    await tick(120)
+    await tick(29)
+    assert.equal(events.length, 0)
+    await tick(1)
+    assert.equal(events.length, 1)
+    assert.equal(events[0].list.length, music ? 3 : 4)
+    await tick(650)
+    assert.equal((await pending).list, events[1].list)
+    assert.equal(events.length, 2)
+  })
+
+  test(kind + ' 相邻慢源共用短窗口，最后一批失败时仍保留已返回结果', async t => {
+    const { delays, failed, tick, search, events } = setup(t)
+    delays.splice(0, 5, 300, 130, 100, 20, 10)
+    failed.add('kw')
+    const pending = search('合并尾批')
+    await tick(20)
+    await tick(60)
+    assert.equal(events.length, 1)
+    await tick(20)
+    await tick(30)
+    assert.equal(events.length, 1)
+    await tick(20)
+    assert.equal(events.length, 2)
+    assert.equal(events[1].list.length, music ? 3 : 4)
+    await tick(150)
+    const outcome = await pending
+    assert.equal(outcome.status, 'partial')
+    assert.deepEqual(outcome.failedSources, ['kw'])
+    assert.deepEqual(outcome.list, events[1].list)
+  })
+
+  test(kind + ' 取消已排队的慢源合并，全部完成则不等待尾批定时器', async t => {
+    const { delays, tick, events, search } = setup(t)
+    delays.splice(0, 5, 130, 100, 30, 20, 10)
+    const controller = new AbortController()
+    const pending = searchWithOutcome('取消尾批', 1, 'all', {
+      signal: controller.signal, mergeWindowMs: 80, onProgress: outcome => events.push(outcome),
+    })
+    await tick(30)
+    await tick(50)
+    await tick(20)
+    controller.abort()
+    assert.equal((await pending).status, 'stale')
+    await tick(50)
+    assert.equal(events.length, 1)
+    const next = search('提前完成')
+    await tick(30)
+    await tick(50)
+    await tick(20)
+    assert.equal(events.length, 2)
+    await tick(30)
+    assert.equal((await next).status, 'success')
+    await tick(20)
+    assert.equal(events.length, 3)
+  })
+
+  if (music) {
+    test('歌曲越界页的重复返回不算有效首批', async t => {
+      const { search, tick, events } = setup(t)
+      const pending = search('仅一个平台有第三页', 3)
+      await tick(40)
+      await tick(40)
+      assert.equal(events.length, 0)
+      assert.equal(info.noItemLabel, 'list__loading')
+      await tick(120)
+      assert.equal((await pending).list.length, 3)
+      assert.equal(events.length, 1)
+    })
+  }
+
   test(kind + ' 窗口内全部完成只提交一次，空首批等待后续有效结果', async t => {
     const { delays, empty, search, tick, events } = setup(t)
     delays[0] = 50
@@ -106,10 +181,14 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
     await tick(40)
     assert.equal(info.noItemLabel, 'list__loading')
     assert.equal(events.length, 1)
-    for (const count of [2, 3, 4]) {
-      await tick(count === 2 ? 20 : 60)
-      assert.equal(events.length, count)
-    }
+    await tick(20)
+    assert.equal(events.length, 2)
+    await tick(60)
+    assert.equal(events.length, 2)
+    await tick(50)
+    assert.equal(events.length, 3)
+    await tick(10)
+    assert.equal(events.length, 4)
     assert.equal((await pending).status, 'success')
     for (const source of sources) empty.add(source)
     const none = search('全空')
@@ -188,7 +267,7 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
     }
     const pending = ui.search('同一首歌视图', 'all', 1)
     await tick(40)
-    await tick(459)
+    await tick(109)
     assert.equal(ui.loading.value, true)
     await tick(1)
     assert.equal(ui.loading.value, false)
@@ -203,7 +282,7 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
       ui.expandedIndex.value = index
       ui.selectSource(group.id, 'wy:128k')
     }
-    await tick(200)
+    await tick(550)
     assert.equal(await pending, true)
     assert.equal(scrolls.length, 1)
     assert.equal(clears, resets)
@@ -219,21 +298,21 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
     }
     const refresh = ui.refresh('同一首歌视图', 'all', 1)
     await tick(40)
-    await tick(460)
+    await tick(110)
     if (music) {
       assert.equal(ui.expandedIndex.value, -1)
       assert.equal(ui.results.value.sourceGroups.get('wy_1').choice, '')
       assert.equal(clears, resets + 2)
     }
-    await tick(200)
+    await tick(550)
     await refresh
     assert.equal(scrolls.length, 2)
     const old = ui.search('切平台', 'all', 1)
     await tick(40)
-    await tick(460)
+    await tick(110)
     const batch = info.list
     const single = ui.search('切平台', 'wy', 1)
-    await tick(200)
+    await tick(550)
     assert.equal(await old, false)
     assert.equal(await single, true)
     assert.equal(info.list, batch)

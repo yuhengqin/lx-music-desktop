@@ -42,6 +42,12 @@ stub('@common/rendererIpc', {
   rendererOn: (name, fn) => listeners.set(name, fn),
   async rendererInvoke(name, params) {
     if (name === channels.list_get) return []
+    if (name === channels.list_query) {
+      const { listId, type, id, offset, limit } = params
+      const rows = lists.get(listId) ?? []
+      const index = rows.findIndex(song => song.id === id)
+      return { type, revision: '1', index, track: rows[index] ?? null, rows: rows.slice(offset, offset + limit), total: rows.length }
+    }
     if (name === channels.list_music_get) return structuredClone(storage.getListMusics(params))
     if (name === channels.list_source_data_get) return structuredClone(storage.getSourceListData(params))
     assert.equal(name, channels.list_music_overwrite)
@@ -540,11 +546,11 @@ test('有曲时 MediaSession 暂停后 playLater 只追加，继续时仍播放�
 
 test('启动参数的本地歌单和搜索点播同样尊重后到的暂停协议', async t => {
   const pending = Promise.withResolvers()
-  t.mock.method(require('@renderer/store/list/listManage/rendererListManage'), 'getListMusics', () => pending.promise)
+  t.mock.method(require('@renderer/store/list/playlistQuery'), 'queryPlaylist', () => pending.promise, { times: 1 })
   const initLink = useDeeplink()
   require('@renderer/core/useApp/useHandleEnvParams').default()({ cmdParams: { play: 'type=songList&source=myList&name=MyList&index=2' } })
   await initLink({ deeplink: 'lxmusic://player/pause' })
-  pending.resolve(lists.get('list'))
+  pending.resolve({ rows: [lists.get('list')[1]], total: 3, revision: '1' })
   await flush()
   assert.deepEqual(loaded, [])
   const search = Promise.withResolvers()

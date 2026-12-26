@@ -1,0 +1,66 @@
+declare namespace LX.Playlist {
+  interface Reset {
+    ids: string[]
+    requestId?: string
+    // 整库恢复只发目录，临时播放的本地交接仍需完整快照。
+    directory?: LX.List.UserListInfo[]
+    tempList?: LX.Music.MusicInfo[]
+  }
+
+  interface Summary {
+    id: string
+    name: string
+    singer: string
+    albumName: string
+    source: LX.Source
+    interval: string | null
+    songId: string | number
+    albumId?: string | number
+    copyrightId?: string
+    albumAudioId?: string
+    toggleMusicInfo?: LX.Music.MusicInfoOnline | null
+  }
+
+  interface Cursor {
+    order: number
+    rowid: number
+    offset: number
+    listId: string
+    revision: string
+  }
+
+  interface Request {
+    listId: string
+    revision?: string
+  }
+
+  type Query = Request & (
+    | { type: 'summary' }
+    | { type: 'page', offset: number, limit: number, cursor?: Cursor }
+    | { type: 'ids', rules?: string }
+    | { type: 'track', id: string }
+    | { type: 'tracks', ids: string[] }
+    | { type: 'index', id: string }
+    | { type: 'search', text: string, offset: number, limit: number }
+  )
+
+  interface Page {
+    offset: number
+    total: number
+    rows: Summary[]
+    next?: Cursor
+  }
+
+  interface Responses {
+    summary: { total: number }
+    page: Page
+    ids: { ids: string[], blockedIds: string[] }
+    track: { track: LX.Music.MusicInfo | null, index: number }
+    tracks: { tracks: Array<LX.Music.MusicInfo | null> }
+    index: { index: number }
+    search: Page & { indices: number[] }
+  }
+
+  type Result = { [K in keyof Responses]: { type: K, revision: string } & Responses[K] }[keyof Responses]
+  type Success<K extends keyof Responses> = Extract<Result, { type: K }>
+}

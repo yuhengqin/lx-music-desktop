@@ -11,19 +11,19 @@
     </div>
     <div v-show="!noItem" :class="$style.content">
       <base-virtualized-list
-        ref="listRef" :list="list" :key-name="rowKey" :item-height="height" :expansion="expansion"
+        ref="listRef" :list="list" :pages="pages" :key-name="rowKey" :item-height="height" :expansion="expansion"
         container-class="scroll" content-class="list" @scroll="onScroll"
         @click.capture="dismissMenu" @contextmenu.capture="copySelection" @keydown.a="selectAll" @keydown.esc="collapse"
       >
         <template #default="{ item, index }: RowSlot">
           <div :class="$style.result" @keydown.space.stop @keyup.space.stop @keydown.enter.stop @keyup.enter.stop>
             <SongRow
-              :song="item" :state="rowState(item, index)" :index="index" :active="selected.has(index)"
+              :song="item" :pages="pages" :state="rowState(item, index)" :index="index" :active="selected.has(index)"
               :played-at="playedAt?.(index)"
               :highlighted="highlighted === index" :menu-index="target?.index" :bind-like="bindLike"
               :more-open="target?.index === index && target?.origin === 'more'" :likes="likes" :search-result="searchResult" :inline-download="inlineDownload"
               @row-click="rowClick($event, index)" @menu="showMenu(index, $event)" @close="close"
-              @play="actions.play(index)" @add="add([item])" @download="download([item])"
+              @play="play(item, index)" @add="resolve(item, add)" @download="resolve(item, download)"
             >
               <template #source><slot name="source" :item="item" :index="index" /></template>
             </SongRow>
@@ -33,13 +33,20 @@
         <template #footer><slot name="footer" /></template>
       </base-virtualized-list>
     </div>
-    <div v-if="noItem" :class="$style.noItem">{{ noItem }}</div>
+    <div v-if="noItem" role="status" :class="$style.noItem">{{ noItem }}</div>
+    <div v-if="pages?.failed" :class="$style.notice" role="alert">
+      {{ $t('refresh__failed') }}
+      <base-btn @click="$emit('retry')">{{ $t('retry') }}</base-btn>
+    </div>
+    <div v-else-if="pages?.loading" :class="[$style.notice, $style.pending]" role="status">{{ $t('loading') }}</div>
     <common-list-add-modal
-      v-model:show="adding" :is-move="moving" :from-list-id="management?.listId" :exclude-list-id="excludeListIds"
+      v-model:show="adding" :is-move="moving" :from-list-id="management?.listId" :expected-revision="pages?.revision"
+      :exclude-list-id="excludeListIds"
       :music-info="addSongs[0] ?? null" teleport="#view"
     />
     <common-list-add-modal
-      v-model:show="addingMany" :is-move="moving" :from-list-id="management?.listId" :exclude-list-id="excludeListIds"
+      :key="addDialogKey" v-model:show="addingMany" :is-move="moving" :from-list-id="management?.listId" :expected-revision="pages?.revision"
+      :exclude-list-id="excludeListIds"
       :music-list="addSongs" teleport="#view" @confirm="clear"
     />
     <common-download-modal v-model:show="downloading" :music-info="downloadSongs[0] ?? null" :list-id="management?.listId" teleport="#view" />
@@ -57,10 +64,11 @@ import { useSongRowHeight } from '@renderer/utils/compositions/useSongRowHeight'
 import useSelection from './useSelection'
 import useSongMenu from './useSongMenu'
 import SongRow from './SongRow.vue'
-import type { Song, SongRowState, SongActions, ListManagement, MenuRequest, RowSlot } from './types'
+import type { Song, SongPages, SongRowState, SongActions, ListManagement, MenuRequest, RowSlot } from './types'
 
 const props = defineProps<{
   list: Song[]
+  pages?: SongPages
   rowKey: (song: Song) => string
   rowState: (song: Song, index: number) => SongRowState
   actions: SongActions
@@ -73,7 +81,7 @@ const props = defineProps<{
   searchResult?: boolean
   playedAt?: (index: number) => string
 }>()
-const emit = defineEmits<{ 'show-menu': [], scroll: [], collapse: [] }>()
+const emit = defineEmits<{ 'show-menu': [], scroll: [], collapse: [], retry: [] }>()
 const table = ref<HTMLElement>()
 const listRef = ref()
 const height = useSongRowHeight()
@@ -92,11 +100,21 @@ onBeforeUnmount(() => { observer.disconnect() })
 
 const { selected, clear, select, selectAll } = useSelection(props)
 const {
-  menus, location, target, visible, open, close, execute, bindLike,
+  menus, resolve, location, target, visible, open, close, execute, bindLike,
   adding, addingMany, moving, addSongs, add,
   downloading, downloadingMany, downloadSongs, download,
 } = useSongMenu(props, selected, clear, inlineDownload)
 
+const addDialogKey = ref(0)
+watch(addingMany, showing => {
+  if (showing || !props.pages) return
+  // 收藏弹窗内部也固定了一份选区，关闭后释放可能很大的批量对象。
+  addDialogKey.value++
+  addSongs.value = []
+})
+watch(downloadingMany, showing => {
+  if (!showing && props.pages) downloadSongs.value = []
+})
 const onScroll = () => {
   if (target.value) close()
   emit('scroll')
@@ -107,7 +125,11 @@ const showMenu = (index: number, request: MenuRequest) => {
   void open(index, request)
 }
 let lastClick: { key: string, time: number } | undefined
-watch(() => props.list, () => { lastClick = undefined })
+watch([() => props.list, () => props.pages], () => { lastClick = undefined })
+const play = (song: Song, index: number) => {
+  if (props.pages && (!props.pages.active || props.pages.get(index)?.id !== song.id)) return
+  props.actions.play(index)
+}
 const dismissMenu = (event: MouseEvent) => {
   const button = (event.target as Element).closest('button')
   if (!button) return
@@ -117,7 +139,8 @@ const dismissMenu = (event: MouseEvent) => {
 const rowClick = (event: MouseEvent, index: number) => {
   if (target.value) return
   select(event, index)
-  const song = props.list[index]
+  const song = props.pages ? props.pages.get(index) as Song | undefined : props.list[index]
+  if (!song) return
   if (event.shiftKey || event.ctrlKey || event.metaKey || !props.rowState(song, index).playable) {
     lastClick = undefined
     return
@@ -126,7 +149,7 @@ const rowClick = (event: MouseEvent, index: number) => {
   const time = performance.now()
   if (lastClick && lastClick.key === key && time - lastClick.time <= 400) {
     lastClick = undefined
-    props.actions.play(index)
+    play(song, index)
   } else lastClick = { key, time }
 }
 const copySelection = (event: MouseEvent) => {
@@ -170,6 +193,7 @@ defineExpose({
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 .table {
+  position: relative;
   --accent: var(--color-accent-text);
   --secondary: var(--color-caption);
   --song-number: 40px;
@@ -216,6 +240,19 @@ defineExpose({
   span:last-child { padding: 0; }
 }
 .content { flex: auto; min-height: 0; }
+.notice {
+  position: absolute;
+  inset: 50% 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--color-content-background);
+  font-size: @font-secondary;
+}
+.pending { pointer-events: none; animation: reveal 0s .18s backwards; }
+@keyframes reveal { from { opacity: 0; } to { opacity: 1; } }
 .noItem {
   flex: auto;
   display: grid;

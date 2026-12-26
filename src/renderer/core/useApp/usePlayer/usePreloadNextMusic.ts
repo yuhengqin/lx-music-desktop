@@ -17,6 +17,7 @@ import { getMusicUrlCache } from '@renderer/utils/ipc'
 interface ReadyPreload {
   musicId: string
   toggleId: string
+  release: string
   source: string
   quality: LX.Quality | 'local' | 'download'
   provider: ReturnType<typeof getCurrentUrlProvider>
@@ -42,7 +43,13 @@ const describeMusic = (music: Music) => {
     : target.source === 'local'
       ? 'local'
       : getPlaybackSources(target)?.[0]?.quality ?? getPlayQuality?.(appSetting['player.playQuality'], target) ?? appSetting['player.playQuality']
-  return { musicId: music.id, toggleId: toggle?.id ?? '', source: target.source, quality }
+  const meta = target.meta
+  const release = JSON.stringify([
+    target.id, meta.songId, meta.albumName,
+    'albumId' in meta && meta.albumId, 'copyrightId' in meta && meta.copyrightId, 'albumAudioId' in meta && meta.albumAudioId,
+    'filePath' in meta && meta.filePath, 'progress' in music && music.metadata.filePath,
+  ])
+  return { musicId: music.id, toggleId: toggle?.id ?? '', source: target.source, quality, release }
 }
 
 // 旧播放器接口只探测地址，不参与交接。
@@ -122,7 +129,7 @@ export const consumeReadyPreload = (music: Music): { url: string } | null => {
   }
   const provider = getCurrentUrlProvider()
   const target = describeMusic(music)
-  if (snapshot.musicId !== target.musicId || snapshot.toggleId !== target.toggleId ||
+  if (snapshot.musicId !== target.musicId || snapshot.toggleId !== target.toggleId || snapshot.release !== target.release ||
     snapshot.source !== target.source || snapshot.quality !== target.quality || snapshot.queueRevision !== queueRevision.value ||
     snapshot.provider !== provider ||
     (snapshot.expiresAt != null && snapshot.expiresAt <= Date.now()) ||

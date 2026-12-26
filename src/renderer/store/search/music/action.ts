@@ -193,7 +193,7 @@ export const searchWithOutcome = async(
       const outcome: SearchOutcome = failedSources.length ? { status: 'partial', list, failedSources } : { status: 'success', list }
       options.onProgress?.(outcome)
       return outcome
-    }, () => failRequest(sourceId, force), stale)
+    }, () => failRequest(sourceId, force), stale, data => data.allPage >= page && data.list.length > 0)
   } else {
     if (!force) listInfo.noItemLabel = window.i18n.t('list__loading')
     try {

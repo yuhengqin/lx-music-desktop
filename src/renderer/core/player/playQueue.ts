@@ -1,16 +1,17 @@
-import { ref, shallowReactive, toRaw } from '@common/utils/vueTools'
+import { ref, toRaw } from '@common/utils/vueTools'
 import { hasDislike } from '@renderer/core/dislikeList'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { exiting, session } from '@renderer/store/heartMode/state'
-import { addPlayedList, clearPlayedList, clearTempPlayeList, getList } from '@renderer/store/player/action'
+import { addPlayedList, clearPlayedList, clearTempPlayeList } from '@renderer/store/player/action'
 import { playedList, playInfo, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
+import { cachedTrack, invalidateSequence, resetSequence, sequence, type Located } from '@renderer/store/player/sequence'
 import { appSetting } from '@renderer/store/setting'
 import { getRandom } from '@renderer/utils/index'
 import { moveHeart, upcoming, type Original, type Track } from './heartQueue'
 
 type Item = LX.Player.PlayMusicInfo
 type Music = Item['musicInfo']
-export interface QueueRow {
+interface QueueRow {
   key: string
   item: Item
   track?: Track
@@ -19,16 +20,17 @@ export interface QueueRow {
 
 export const queueOpen = ref(false)
 export const queueRevision = ref(0)
-// 只保存本次播放的 ID 顺序。原列表仍负责歌曲信息、定位和持久化。
-const ordinary = shallowReactive({
+const ordinary = {
   anchor: null as string | null,
+  originalIndex: -1,
   order: [] as string[],
   sourceOrder: [] as string[],
   removed: new Set<string>(),
   shuffled: [] as string[],
   nextRound: [] as string[],
   lastRound: [] as string[],
-})
+  history: new Set<string>(),
+}
 export const originalMusicId = () => ordinary.anchor
 
 const shuffle = (ids: string[]) => {
@@ -42,62 +44,73 @@ const shuffle = (ids: string[]) => {
   return result
 }
 
-const listItem = (musicInfo: Music): Item => ({
+export const listItem = (musicInfo: Music): Item => ({
   musicInfo: toRaw(musicInfo), listId: playInfo.playerListId, playSource: 'list', isTempPlay: false,
 })
+
 const prepareRounds = () => {
+  orderCache = undefined
   ordinary.lastRound = []
   ordinary.shuffled = []
   ordinary.nextRound = []
-  if (appSetting['player.togglePlayMethod'] === 'random') {
-    const ids = getList(playInfo.playerListId).map(m => m.id)
+  if (appSetting['player.togglePlayMethod'] === 'random' && sequence.value.ready) {
+    const ids = sequence.value.ids
     ordinary.shuffled = shuffle(ids.filter(id => id !== ordinary.anchor))
     ordinary.nextRound = shuffle(ids)
   }
 }
 
+// 分页歌单只保留随机历史 ID。已有内存列表继续兼容 playedList 的同步访问。
+export const recordOrdinary = (item: Item) => {
+  const id = item.musicInfo.id
+  if (sequence.value.local) addPlayedList(item)
+  else ordinary.history.add(id)
+}
+
 export const changeQueueMode = (mode: LX.AppSetting['player.togglePlayMethod'], previous: LX.AppSetting['player.togglePlayMethod']) => {
+  queueRevision.value++
   if (mode !== 'random' && previous !== 'random') return
   clearPlayedList()
-  if (mode === 'random') {
-    // 插播或退出心动后仍以原普通歌曲为起点，不把临时输出加入随机历史。
-    const anchor = getList(playInfo.playerListId).find(m => m.id === ordinary.anchor)
-    if (anchor) addPlayedList(listItem(anchor))
+  ordinary.history.clear()
+  if (mode === 'random' && ordinary.anchor) {
+    const anchor = cachedTrack(ordinary.anchor)
+    if (anchor) recordOrdinary(listItem(anchor))
+    else ordinary.history.add(ordinary.anchor)
   }
   prepareRounds()
   resetInsertions()
 }
 
-export const resetQueue = (music: Music | null) => {
-  ordinary.anchor = music?.id ?? null
-  ordinary.sourceOrder = music ? getList(playInfo.playerListId).map(m => m.id) : []
+const resetOrder = (anchor: string | null, index: number, keepHistory: boolean) => {
+  ordinary.anchor = anchor
+  ordinary.originalIndex = index
+  ordinary.sourceOrder = sequence.value.ids
   ordinary.order = []
-  ordinary.removed = new Set()
+  ordinary.removed.clear()
+  if (!keepHistory) ordinary.history.clear()
   prepareRounds()
   resetInsertions()
 }
 
-export const restoreOriginal = (original: Original) => {
-  playInfo.playerListId = original.listId
-  const list = getList(original.listId)
-  const index = list.findIndex(m => m.id === original.musicId)
-  playInfo.playerPlayIndex = index < 0 ? original.index : index
-  clearPlayedList()
-  resetQueue(list[index] ?? null)
-  if (index >= 0) {
-    if (appSetting['player.togglePlayMethod'] === 'random') addPlayedList(listItem(list[index]))
-    original.index = index
-  } else if (original.musicId && original.index >= 0) {
-    // 原曲已删除，保留旧位置，让下一首从原位置的后继开始。
-    ordinary.anchor = original.musicId
-    ordinary.sourceOrder = list.map(m => m.id)
-    ordinary.sourceOrder.splice(original.index, 0, original.musicId)
-  }
+export const resetQueue = (music: Music | null, located?: Located, keepHistory = false) => {
+  resetSequence(music ? playInfo.playerListId : null, located)
+  resetOrder(music?.id ?? null, located?.index ?? -1, keepHistory)
 }
 
-// 同一首歌可以插播多次，每个请求按对象身份区分。默认紧跟当前曲目，拖动后才有前置曲目。
+export const restoreOriginal = (original: Original, located?: Located) => {
+  playInfo.playerListId = original.listId
+  clearPlayedList()
+  resetSequence(original.listId, located)
+  const music = original.musicId ? cachedTrack(original.musicId) : undefined
+  if (music) original.index = sequence.value.positions.get(music.id)!
+  playInfo.playerPlayIndex = original.index
+  resetOrder(original.musicId, original.index, false)
+  if (music && appSetting['player.togglePlayMethod'] === 'random') recordOrdinary(listItem(music))
+}
+
+// 同一首歌可以插播多次，每个请求按对象身份区分。
 const tempKeys = new WeakMap<Item, string>()
-let sequence = 0
+let serial = 0
 let after = new WeakMap<Item, string>()
 export const resetInsertions = () => {
   after = new WeakMap()
@@ -112,197 +125,297 @@ export const restoreInsertions = (insertions: Array<{ item: Item, after: string 
   }
   queueRevision.value++
 }
-const insertTemps = (songs: QueueRow[]) => {
-  if (!tempPlayList.length) return songs
-  const pending = new Set(songs.map(row => row.key))
-  const groups = new Map<string, QueueRow[]>()
-  for (const item of tempPlayList) {
-    if (!tempKeys.has(item)) tempKeys.set(item, 'temp:' + ++sequence)
-    const key = after.get(item) ?? ''
-    const group = pending.has(key) ? key : ''
-    if (!groups.has(group)) groups.set(group, [])
-    groups.get(group)!.push({ key: tempKeys.get(item)!, item })
-  }
-  const rows = groups.get('') ?? []
-  for (const row of songs) {
-    rows.push(row)
-    const group = groups.get(row.key)
-    if (group) for (const temp of group) rows.push(temp)
-  }
-  return rows
-}
 
-const listRow = (music: Music): QueueRow => ({ key: 'list:' + music.id, item: listItem(music) })
 const heartRow = (track: Track): QueueRow => ({
   key: 'heart:' + track.id,
   item: { listId: null, musicInfo: track.musicInfo, isTempPlay: false, playSource: 'heart' },
   track,
 })
-const currentRow = (): QueueRow[] => playMusicInfo.musicInfo
-  ? [{ key: (playMusicInfo.isTempPlay ? 'playing:' : playMusicInfo.playSource + ':') + playMusicInfo.musicInfo.id, item: { ...playMusicInfo, musicInfo: playMusicInfo.musicInfo }, current: true }]
-  : []
 
-// 在旧顺序中跳过已删除项，把来源中新出现的歌曲接到末尾。
-const inOrder = (ids: string[], source: Music[]) => {
+const inOrder = (ids: string[], source: string[]) => {
   if (!ids.length) return source
-  const remaining = new Map(source.map(m => [m.id, m]))
-  const result: Music[] = []
+  const remaining = new Set(source)
+  const result: string[] = []
   for (const id of ids) {
-    const music = remaining.get(id)
-    if (!music) continue
-    result.push(music)
-    remaining.delete(id)
+    if (remaining.delete(id)) result.push(id)
   }
-  return result.concat([...remaining.values()])
+  return result.concat([...remaining])
 }
 
-const ordinaryPlan = () => {
-  const mode = appSetting['player.togglePlayMethod']
-  const original = exiting.value
+// 同一版本只计算一次有效顺序和下标。切歌只改变锚点，随机跳播或跨轮才重新排列。
+const buildOrder = () => {
+  const source = sequence.value
+  const random = appSetting['player.togglePlayMethod'] === 'random'
+  if (random && source.ids.length && !ordinary.nextRound.length) prepareRounds()
+  const history = !random ? [] : source.local ? playedList.map(item => item.musicInfo.id) : [...ordinary.history]
+  const path = random ? history.concat(ordinary.shuffled) : ordinary.order
+  const ids = ordinary.removed.size ? source.ids.filter(id => !ordinary.removed.has(id)) : source.ids
+  const ordered = inOrder(path, ids)
+  const available = source.blocked.size ? ordered.filter(id => !source.blocked.has(id)) : ordered
+  const positions = available === source.ids ? source.positions : new Map(available.map((id, i) => [id, i]))
   const anchor = ordinary.anchor
-  const list = getList(playInfo.playerListId)
-  const source = list.filter(m => !ordinary.removed.has(m.id))
-  const playable = (m: Music) => 'progress' in m ? m.isComplate : !dislikeInfo.rules || !hasDislike(m)
-  const available = source.filter(playable)
-  const ids = new Set(available.map(m => m.id))
-  const history = playedList.filter(p => ids.has(p.musicInfo.id))
-  const random = mode === 'random'
-  const path = random ? playedList.map(p => p.musicInfo.id).concat(ordinary.shuffled) : ordinary.order
-  const ordered = inOrder(path, source)
-  const index = ordered.findIndex(m => m.id === anchor)
-  // 即使锚点已被删除，也按原位置两侧的有效曲目继续，避免旧下标跳过后继。
-  let split = index
-  if (index < 0) {
-    const previous = path.length ? path : ordinary.sourceOrder
-    const oldIndex = previous.indexOf(anchor ?? '')
-    const remaining = new Set(source.map(m => m.id))
-    split = oldIndex < 0 ? 0 : new Set(previous.slice(0, oldIndex).filter(id => remaining.has(id))).size
+  let split = 0
+  if (anchor != null && !positions.has(anchor)) {
+    // 同时删除当前曲和相邻曲时，按旧位置左侧仍存在的条目数找后继。
+    const previous = ordered.includes(anchor) ? ordered : path.includes(anchor) ? path : ordinary.sourceOrder
+    const index = previous.indexOf(anchor)
+    if (index < 0) split = Math.max(0, ordinary.originalIndex)
+    else split = new Set(previous.slice(0, index).filter(id => positions.has(id))).size
   }
-  const before = ordered.slice(0, split).filter(m => ids.has(m.id))
-  const rest = ordered.slice(index < 0 ? split : index + 1).filter(m => ids.has(m.id))
-  const current = index >= 0 && ids.has(ordered[index].id) ? ordered[index] : null
-  const virtual = playMusicInfo.isTempPlay || (original && playMusicInfo.musicInfo?.id !== anchor)
-  const past = before.map(listRow)
-  if (virtual && current) past.push(listRow(current))
-  const pending = insertTemps(rest.map(listRow))
-  const round = random && !rest.length ? inOrder(ordinary.nextRound, available) : []
-  if (round.length > 1 && round[0].id === anchor) round.push(round.shift()!)
-  const choose = (next: boolean, automatic: boolean) => {
-    if (next && pending[0]?.item.isTempPlay) return { item: pending[0].item }
-    if (!available.length) return { item: null, stop: true }
-    if (automatic && mode === 'none') return { item: null }
-    // 心动退出时原曲和旧位置均已失效，只能沿已有历史恢复，不能把随机待播当成历史。
-    if (random && original && index < 0 && anchor === original.musicId && !list[original.index]) {
-      const adjacent = next ? rest[0] : before.at(-1)
-      if (!adjacent || !history.some(p => p.musicInfo.id === adjacent.id)) return { item: null, stop: true }
-      return { item: listItem(adjacent) }
-    }
-    if (original && index < 0 && split >= ordered.length && !random) return { item: null, stop: true }
-    if (automatic && mode === 'singleLoop' && current) return { item: listItem(current) }
-    if (!next) {
-      if (playMusicInfo.isTempPlay && !original) {
-        if (!random && current) return { item: listItem(current) }
-        if (random && !before.length) {
-          const seen = new Set(history.map(p => p.musicInfo.id))
-          const resume = available.find(m => !seen.has(m.id))
-          if (resume) return { item: listItem(resume) }
-        }
-      }
-      if (random && !before.length && ordinary.lastRound.length) {
-        const previous = inOrder(ordinary.lastRound, available).at(-1)!
-        return { item: listItem(previous), rewind: true }
-      }
-      return { item: listItem(before.at(-1) ?? rest.at(-1) ?? current!) }
-    }
-    if (rest.length) return { item: listItem(rest[0]) }
-    if (random) return { item: listItem(round[0]), rollover: true }
-    if (automatic && mode === 'list') return { item: null }
-    return { item: listItem(before[0] ?? current!) }
+  if (anchor && source.positions.has(anchor)) {
+    ordinary.sourceOrder = source.ids
+    ordinary.originalIndex = source.positions.get(anchor)!
   }
-  return { past, pending, choose, history, ordered, round }
+  return { source, random, ordered, available, positions, split, history: new Set(history), historySize: history.length, pruneHistory: history.some(id => !positions.has(id)) }
+}
+let orderCache: ReturnType<typeof buildOrder> | undefined
+const getOrder = () => {
+  if (sequence.value.rules !== dislikeInfo.rules) invalidateSequence()
+  if (!orderCache || orderCache.source !== sequence.value ||
+    orderCache.random !== (appSetting['player.togglePlayMethod'] === 'random') ||
+    (orderCache.random && sequence.value.local && orderCache.historySize !== playedList.length)) orderCache = buildOrder()
+  return orderCache
 }
 
-export const queuePlan = () => {
-  // 列表缓存和插播定位表不是响应式对象，由变更事件使视图失效。
-  void queueRevision.value
-  const s = session.value
-  if (s) {
-    const pending = insertTemps(upcoming(s, t => !dislikeInfo.rules || !hasDislike(t.musicInfo)).map(heartRow))
-    return { rows: currentRow().concat(pending), pending, next: pending[0]?.item ?? null }
-  }
-  const { past, pending, choose } = ordinaryPlan()
-  return { rows: past.concat(currentRow(), pending), pending, next: choose(true, true).item }
+const cursor = () => {
+  const order = getOrder()
+  const index = order.positions.get(ordinary.anchor ?? '') ?? -1
+  return { order, index, start: index < 0 ? order.split : index + 1 }
 }
+
+const insertion = (pending: (key: string) => boolean) => tempPlayList.find(item => !pending(insertionAfter(item)))
+
+const ordinaryInsertion = (order: ReturnType<typeof buildOrder>, start: number) =>
+  insertion(key => key.startsWith('list:') && (order.positions.get(key.slice(5)) ?? -1) >= start)
 
 export const ordinaryCandidate = (next: boolean, automatic: boolean) => {
-  const plan = ordinaryPlan()
-  return { ...plan.choose(next, automatic), plan }
+  const mode = appSetting['player.togglePlayMethod']
+  const original = exiting.value
+  const { order, index, start } = cursor()
+  const { available, random, history, source } = order
+  const anchor = ordinary.anchor
+  const current = available[index]
+  const following = available[start]
+  const before = available[(index < 0 ? start : index) - 1]
+  const item = next && tempPlayList.length ? ordinaryInsertion(order, start) : undefined
+  if (item) return { item }
+  if (!available.length) return { stop: true }
+  if (automatic && mode === 'none') return {}
+  if (original && anchor && !source.positions.has(anchor)) {
+    if (random && anchor === original.musicId && !source.ids[original.index]) {
+      const adjacent = next ? following : before
+      if (!adjacent || !history.has(adjacent)) return { stop: true }
+      return { id: adjacent }
+    }
+    if (!random && start >= available.length) return { stop: true }
+  }
+  if (automatic && mode === 'singleLoop' && current) return { id: current }
+  if (!next) {
+    if (playMusicInfo.isTempPlay && !original) {
+      if (!random && current) return { id: current }
+      if (random && !before) {
+        const resume = source.ids.find(id => order.positions.has(id) && !history.has(id))
+        if (resume) return { id: resume }
+      }
+    }
+    if (random && !before && ordinary.lastRound.length) return { id: inOrder(ordinary.lastRound, available).at(-1), rewind: true }
+    return { id: before ?? available.at(-1) }
+  }
+  if (following) return { id: following }
+  if (random) {
+    const round = inOrder(ordinary.nextRound, available)
+    if (round.length > 1 && round[0] === anchor) round.push(round.shift()!)
+    return { id: round[0], round, end: true }
+  }
+  return { id: automatic && mode === 'list' ? undefined : available[0], end: true }
 }
 
 export const syncQueuePosition = () => {
-  const list = getList(playInfo.playerListId)
-  if (list.some(m => m.id === ordinary.anchor)) ordinary.sourceOrder = list.map(m => m.id)
+  const { ids, positions } = sequence.value
+  const position = positions.get(ordinary.anchor ?? '')
+  if (position != null && position >= 0) {
+    ordinary.originalIndex = position
+    if (ids.length) ordinary.sourceOrder = ids
+  }
+  invalidateSequence()
   queueRevision.value++
 }
 
-export const acceptCandidate = ({ plan, rollover, rewind }: ReturnType<typeof ordinaryCandidate>, music: Music) => {
-  ordinary.anchor = music.id
-  if (rollover) {
-    ordinary.lastRound = plan.ordered.map(m => m.id)
-    ordinary.shuffled = plan.round.map(m => m.id)
-    ordinary.nextRound = shuffle(ordinary.shuffled)
+export const acceptCandidate = ({ round, rewind }: ReturnType<typeof ordinaryCandidate>, music: Music) => {
+  const order = getOrder()
+  const { random, history, positions, ordered } = order
+  const id = music.id
+  ordinary.anchor = id
+  if (!random) return
+  if (round ?? rewind) {
     clearPlayedList()
-  } else if (rewind) {
-    ordinary.nextRound = plan.ordered.map(m => m.id)
-    ordinary.shuffled = ordinary.lastRound
-    ordinary.lastRound = []
-    clearPlayedList()
-    for (const item of inOrder(ordinary.shuffled, plan.ordered)) playedList.push(listItem(item))
-  } else if (plan.history.length !== playedList.length) {
-    playedList.splice(0, playedList.length, ...plan.history)
+    ordinary.history.clear()
+    if (round) {
+      ordinary.lastRound = ordered
+      ordinary.shuffled = round
+      ordinary.nextRound = shuffle(round)
+    } else {
+      ordinary.nextRound = ordered
+      ordinary.shuffled = ordinary.lastRound
+      ordinary.lastRound = []
+      for (const key of ordinary.shuffled) {
+        if (!positions.has(key)) continue
+        if (sequence.value.local) playedList.push(listItem(cachedTrack(key)!))
+        else ordinary.history.add(key)
+      }
+    }
+    orderCache = undefined
+  } else {
+    if (order.pruneHistory) {
+      const valid = [...history].filter(key => positions.has(key))
+      if (sequence.value.local) playedList.splice(0, playedList.length, ...playedList.filter(p => positions.has(p.musicInfo.id)))
+      else ordinary.history = new Set(valid)
+      orderCache = undefined
+    }
+    if (!history.has(id)) {
+      if (positions.get(id) !== history.size) orderCache = undefined
+      history.add(id)
+      order.historySize++
+    }
   }
 }
 export const jumpOrdinary = (music: Music) => {
   ordinary.anchor = music.id
+  orderCache = undefined
 }
 
-const arrangeInsertions = (pending: QueueRow[]) => {
+export const heartNext = () => {
+  const s = session.value
+  if (!s) return null
+  const tracks = upcoming(s, t => !dislikeInfo.rules || !hasDislike(t.musicInfo))
+  const temp = insertion(key => tracks.some(t => 'heart:' + t.id === key))
+  return temp ?? (tracks.length ? heartRow(tracks[0]).item : null)
+}
+
+// 只为当前曲、插播和心动条目建行。普通歌曲由虚拟列表按下标访问，编辑时才展开键序列。
+export const queueView = () => {
+  void queueRevision.value
+  const s = session.value
+  const items = new Map<string, QueueRow>()
+  const future: string[] = []
+  const regular = !s && sequence.value.ready ? cursor() : null
+  const past = regular ? Math.min(regular.start, regular.order.available.length) : 0
+  const virtual = playMusicInfo.isTempPlay || (exiting.value && playMusicInfo.musicInfo?.id !== ordinary.anchor)
+  const split = regular && regular.index >= 0 && !virtual ? regular.index : past
+  const currentIndex = playMusicInfo.musicInfo ? split : -1
+  let currentKey = ''
+  if (playMusicInfo.musicInfo) {
+    currentKey = (playMusicInfo.isTempPlay ? 'playing:' : playMusicInfo.playSource + ':') + playMusicInfo.musicInfo.id
+    items.set(currentKey, { key: currentKey, current: true, item: { ...playMusicInfo, musicInfo: playMusicInfo.musicInfo } })
+  }
+  if (s) {
+    for (const track of upcoming(s, t => !dislikeInfo.rules || !hasDislike(t.musicInfo))) {
+      const row = heartRow(track)
+      future.push(row.key)
+      items.set(row.key, row)
+    }
+  }
+  const first = split + Number(!!currentKey)
+  const pendingIndex = (key: string) => {
+    if (!regular) return future.indexOf(key)
+    if (!key.startsWith('list:')) return -1
+    return (regular.order.positions.get(key.slice(5)) ?? -1) - past
+  }
+  const inserts = tempPlayList.map(item => {
+    if (!tempKeys.has(item)) tempKeys.set(item, 'temp:' + ++serial)
+    const key = tempKeys.get(item)!
+    items.set(key, { key, item })
+    return { key, offset: Math.max(0, pendingIndex(insertionAfter(item)) + 1) }
+  }).sort((a, b) => a.offset - b.offset)
+  const total = first + inserts.length + (regular ? regular.order.available.length - past : future.length)
+  const keyAt = (index: number) => {
+    if (index < 0 || index >= total) return
+    if (index === currentIndex) return currentKey
+    if (regular && index < split) return 'list:' + regular.order.available[index]
+    let offset = index - first
+    for (const entry of inserts) {
+      if (entry.offset > offset) break
+      if (entry.offset === offset) return entry.key
+      offset--
+    }
+    return regular ? 'list:' + regular.order.available[past + offset] : future[offset]
+  }
+  const indexOf = (key: string) => {
+    if (key === currentKey) return currentIndex
+    if (key.startsWith('temp:')) {
+      const index = inserts.findIndex(entry => entry.key === key)
+      return index < 0 ? -1 : first + index + inserts[index].offset
+    }
+    if (regular && key.startsWith('list:')) {
+      const index = regular.order.positions.get(key.slice(5))
+      if (index != null && index < split) return index
+    }
+    const offset = pendingIndex(key)
+    if (offset < 0) return -1
+    let index = first + offset
+    for (const entry of inserts) {
+      if (entry.offset > offset) break
+      index++
+    }
+    return index
+  }
+  return { items, currentIndex, total, keyAt, indexOf, get keys() { return Array.from({ length: total }, (_, i) => keyAt(i)!) } }
+}
+
+// 心动、插播和已有本地歌曲保留同步条目。切歌和预载不经过面板。
+export const queuePlan = () => {
+  const { keys, items, currentIndex } = queueView()
+  const rows = keys.map(key => {
+    const row = items.get(key)
+    if (row) return row
+    const music = cachedTrack(key.slice(5))
+    return { key, item: music && listItem(music) }
+  })
+  const candidate = session.value ? null : ordinaryCandidate(true, true)
+  const music = candidate?.id && cachedTrack(candidate.id)
+  return { rows, pending: rows.slice(currentIndex + 1), next: session.value ? heartNext() : candidate?.item ?? (music ? listItem(music) : null) }
+}
+
+const arrangeInsertions = (pending: string[], items: Map<string, QueueRow>) => {
   if (!tempPlayList.length) return
   const temps: Item[] = []
   let predecessor = ''
-  for (const row of pending) {
-    if (row.item.isTempPlay) {
-      temps.push(row.item)
-      after.set(row.item, predecessor)
-    } else predecessor = row.key
+  for (const key of pending) {
+    const item = items.get(key)?.item
+    if (item?.isTempPlay) {
+      temps.push(item)
+      after.set(item, predecessor)
+    } else predecessor = key
   }
   tempPlayList.splice(0, tempPlayList.length, ...temps)
 }
 
 export const removeQueueRow = (key: string) => {
-  const { rows, pending } = queuePlan()
-  const row = rows.find(r => r.key === key)
-  if (!row || row.current) return
-  arrangeInsertions(pending.filter(r => r !== row))
+  const { keys, items, currentIndex } = queueView()
+  const index = keys.indexOf(key)
+  if (index < 0 || index === currentIndex) return
+  arrangeInsertions(keys.slice(currentIndex + 1).filter(k => k !== key), items)
   const s = session.value
-  if (s && row.track) {
-    s.queue = s.queue.filter(t => t !== row.track)
-    const index = s.history.findIndex(t => t === row.track)
+  const track = items.get(key)?.track
+  if (s && track) {
+    s.queue = s.queue.filter(t => t !== track)
+    const index = s.history.indexOf(track)
     if (index >= 0) {
-      s.history = s.history.filter(t => t !== row.track)
+      s.history = s.history.filter(t => t !== track)
       if (s.historyIndex >= index) s.historyIndex--
     }
-  } else if (!row.item.isTempPlay) ordinary.removed = new Set(ordinary.removed).add(row.item.musicInfo.id)
+  } else if (key.startsWith('list:')) {
+    ordinary.removed.add(key.slice(5))
+    orderCache = undefined
+  }
   queueRevision.value++
 }
 
-const moveOrdinary = (row: QueueRow, following?: QueueRow) => {
-  const { ordered, past } = ordinaryPlan()
-  const moved = row.item.musicInfo.id
-  // 插播期间可把原曲本身移到下一首，此时播放位置落在它前一首之后。
-  if (ordinary.anchor === moved) ordinary.anchor = past.at(-2)?.item.musicInfo.id ?? null
-  const ids = ordered.map(m => m.id).filter(id => id !== moved)
-  const position = following ? ids.indexOf(following.item.musicInfo.id) : ids.length
+const moveOrdinary = (moved: string, following: string | undefined, previous: string | undefined) => {
+  const { ordered } = getOrder()
+  if (ordinary.anchor === moved) ordinary.anchor = previous?.slice(5) ?? null
+  const ids = ordered.filter(id => id !== moved)
+  const position = following ? ids.indexOf(following.slice(5)) : ids.length
   ids.splice(position, 0, moved)
   if (appSetting['player.togglePlayMethod'] === 'random') {
     ordinary.shuffled = ids
@@ -310,21 +423,25 @@ const moveOrdinary = (row: QueueRow, following?: QueueRow) => {
     playedList.splice(cursor + 1)
     const old = playedList.findIndex(p => p.musicInfo.id === moved)
     if (old >= 0) playedList.splice(old, 1)
+    const history = [...ordinary.history]
+    ordinary.history = new Set(history.slice(0, history.indexOf(ordinary.anchor ?? '') + 1))
+    ordinary.history.delete(moved)
   } else ordinary.order = ids
+  orderCache = undefined
 }
 
-// 先调整可见条目，再把各来源的顺序和插播位置分别提交。未播放的曲目不写入历史。
 export const moveQueueRow = (key: string, target?: string, below = false) => {
-  const { rows, pending } = queuePlan()
-  const row = rows.find(r => r.key === key)
-  if (key === target || !row || row.current) return
-  const future = pending.filter(r => r !== row)
-  const index = target ? future.findIndex(r => r.key === target) : 0
+  const { keys, items, currentIndex } = queueView()
+  const from = keys.indexOf(key)
+  if (key === target || from < 0 || from === currentIndex) return
+  const future = keys.slice(currentIndex + 1).filter(k => k !== key)
+  const index = target ? future.indexOf(target) : 0
   if (index < 0) return
-  future.splice(index + Number(below), 0, row)
-  arrangeInsertions(future)
-  const following = future.slice(future.indexOf(row) + 1).find(r => !r.item.isTempPlay)
-  if (session.value && row.track) moveHeart(session.value, row.track, following?.track)
-  else if (!row.item.isTempPlay) moveOrdinary(row, following)
+  future.splice(index + Number(below), 0, key)
+  arrangeInsertions(future, items)
+  const following = future.slice(future.indexOf(key) + 1).find(k => !items.get(k)?.item.isTempPlay)
+  const track = items.get(key)?.track
+  if (session.value && track) moveHeart(session.value, track, following ? items.get(following)?.track : undefined)
+  else if (key.startsWith('list:')) moveOrdinary(key.slice(5), following, keys[from - 1])
   queueRevision.value++
 }

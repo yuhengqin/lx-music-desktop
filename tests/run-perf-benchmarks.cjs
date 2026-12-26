@@ -4,11 +4,8 @@ const os = require('node:os')
 const path = require('node:path')
 const { performance } = require('node:perf_hooks')
 
-const percentile = (values, p) => {
-  const sorted = [...values].sort((a, b) => a - b)
-  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))
-  return +sorted[index].toFixed(2)
-}
+// npm run test:perf -- --full 使用 10 万首独立歌曲、5 万首大单及 20 次常规采样。
+const { benchLibrary, statistics } = require('./library-perf.cjs')
 
 function makeWav(durationSec = 1) {
   const sampleRate = 8000
@@ -48,7 +45,8 @@ async function benchSqlite(tmpDir) {
       }
       samples.push(performance.now() - t0)
     }
-    return { url400P50Ms: percentile(samples, 50), url400P95Ms: percentile(samples, 95) }
+    const stats = statistics(samples)
+    return { url400P50Ms: stats.p50Ms, url400P95Ms: stats.p95Ms, samples: stats.samples, url400MaxMs: stats.maxMs }
   } finally {
     close()
   }
@@ -62,7 +60,9 @@ function benchListSearch() {
     singer: `Artist ${i % 120}`,
     albumName: `Album ${i % 60}`,
   }))
+  const start = performance.now()
   searchListMusicCached({ listId: 'perf_10k', version: 1, text: '星辰', items })
+  const indexAndFirstSearchMs = +(performance.now() - start).toFixed(2)
   const samples = []
   for (let i = 0; i < 20; i++) {
     const t0 = performance.now()
@@ -72,7 +72,8 @@ function benchListSearch() {
   const tLong0 = performance.now()
   searchListMusicCached({ listId: 'perf_10k', version: 1, text: 'a'.repeat(18) + 'z' })
   const longNonMatchMs = +(performance.now() - tLong0).toFixed(2)
-  return { cached10kP50Ms: percentile(samples, 50), cached10kP95Ms: percentile(samples, 95), longNonMatchMs }
+  const stats = statistics(samples)
+  return { cached10kP50Ms: stats.p50Ms, cached10kP95Ms: stats.p95Ms, samples: stats.samples, cached10kMaxMs: stats.maxMs, indexAndFirstSearchMs, longNonMatchMs }
 }
 
 async function benchLocalImport(tmpDir) {
@@ -132,12 +133,15 @@ function benchPlaylistCache() {
       listSearch10k: benchListSearch(),
       localImport60Wav: await benchLocalImport(tmpDir),
       playlistCache15x5k: benchPlaylistCache(),
+      library: await benchLibrary(path.join(tmpDir, 'library'), process.argv.includes('--full')),
     }
     console.log(JSON.stringify(report, null, 2))
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })().catch(err => {
+  // 写入或内容对照失败后，后续样本已失去可比性，终止本次基准。
+  console.error(JSON.stringify({ failures: 1 }))
   console.error(err)
   process.exit(1)
 })
