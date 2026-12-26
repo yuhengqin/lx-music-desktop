@@ -138,15 +138,23 @@ export const updateUserLists = (lists: LX.DBService.UserListInfo[]) => {
 }
 
 
+// 内置歌单没有 my_list 记录。其他目标必须在写入歌曲的同一事务内核对。
+const assertListExists = (listId: string) => {
+  if (listId === LIST_IDS.DEFAULT || listId === LIST_IDS.LOVE || listId === LIST_IDS.TEMP) return
+  if (!getDB().prepare<[string]>('SELECT 1 FROM my_list WHERE id=?').get(listId)) throw new Error('list no longer exists: ' + listId)
+}
+
 /**
  * 批量添加歌曲
- * @param list
+ * @param list 新增歌曲
+ * @param listId 目标列表，即使去重后没有新歌也必须核对
  */
-export const insertMusicInfoList = (list: LX.DBService.MusicInfo[]) => {
+export const insertMusicInfoList = (list: LX.DBService.MusicInfo[], listId: string) => {
   const musicInfoInsertStatement = createMusicInfoInsertStatement()
   const musicInfoOrderInsertStatement = createMusicInfoOrderInsertStatement()
   const db = getDB()
   db.transaction((musics: LX.DBService.MusicInfo[]) => {
+    assertListExists(listId)
     for (const music of musics) {
       musicInfoInsertStatement.run(music)
       musicInfoOrderInsertStatement.run({
@@ -171,6 +179,7 @@ export const insertMusicInfoListAndRefreshOrder = (list: LX.DBService.MusicInfo[
 
   const db = getDB()
   db.transaction((list: LX.DBService.MusicInfo[], listId: string, listAll: LX.DBService.MusicInfo[]) => {
+    assertListExists(listId)
     musicInfoOrderDeleteByListIdStatement.run(listId)
     for (const music of list) {
       musicInfoInsertStatement.run(music)
@@ -212,12 +221,6 @@ export const updateMusicInfos = (list: LX.DBService.MusicInfo[]) => {
 export const queryMusicInfoByListId = (listId: string) => {
   const musicInfoQueryStatement = createMusicInfoQueryStatement()
   return musicInfoQueryStatement.all({ listId }) as LX.DBService.MusicInfo[]
-}
-
-// 内置歌单没有 my_list 记录。其他目标必须在删除原曲的同一事务内核对。
-const assertListExists = (listId: string) => {
-  if (listId === LIST_IDS.DEFAULT || listId === LIST_IDS.LOVE || listId === LIST_IDS.TEMP) return
-  if (!getDB().prepare<[string]>('SELECT 1 FROM my_list WHERE id=?').get(listId)) throw new Error('list no longer exists: ' + listId)
 }
 
 export const replaceMusicInfo = (music: LX.DBService.MusicInfo, oldId: string, replaceDuplicate: boolean, order: LX.DBService.MusicInfoOrder[]) => {

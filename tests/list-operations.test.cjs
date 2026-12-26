@@ -1,9 +1,12 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { setImmediate: flush } = require('node:timers/promises')
+const { ref, reactive, effectScope, nextTick } = require('vue')
 const Database = require('better-sqlite3')
 const { LIST_IDS } = require('@common/constants')
 const { Event } = require('@main/event/ListEvent')
 const { registerListActionEvent, handleRemoteListAction } = require('@main/modules/sync/listEvent')
+const listWorker = require('@renderer/worker/main/list')
 const tables = require('@main/worker/dbService/tables').default
 const listModule = require.resolve('@main/worker/dbService/modules/list')
 const mock = (id, exports) => { require.cache[require.resolve(id)] = { loaded: true, exports } }
@@ -35,7 +38,7 @@ test.afterEach(() => {
 })
 
 for (const location of ['top', 'bottom']) {
-  test('移动前检查 SQLite 中的目标列表，保留原曲及来源快照 ' + location, async () => {
+  test('移动前检查 SQLite 中的目标列表，保留原曲及来源快照 ' + location, async() => {
     lists.getListMusics('target')
     db.prepare('DELETE FROM my_list WHERE id=?').run('target')
     const before = lists.getSourceListSyncState(source.id)
@@ -63,7 +66,7 @@ const replace = (oldId, newId, replaceDuplicate = false) => events.list_music_re
 })
 
 for (const table of ['my_list_music_info', 'my_list_music_info_order', 'my_list_source_sync']) {
-  test('换源写入失败时歌曲、顺序、来源意图及通知全部回滚 ' + table, async () => {
+  test('换源写入失败时歌曲、顺序、来源意图及通知全部回滚 ' + table, async() => {
     const before = structuredClone(lists.getSourceListData(source.id))
     const notifications = []
     registerListActionEvent(action => notifications.push(action))
@@ -76,7 +79,7 @@ for (const table of ['my_list_music_info', 'my_list_music_info_order', 'my_list_
   })
 }
 
-test('换源保留顺序并按最新列表校验原曲和重复项，通知兼容已有同步操作', async () => {
+test('换源保留顺序并按最新列表校验原曲和重复项，通知兼容已有同步操作', async() => {
   const before = structuredClone(lists.getListDataForSync(true))
   const actions = []
   registerListActionEvent(action => actions.push(structuredClone(action)))
@@ -100,7 +103,7 @@ test('换源保留顺序并按最新列表校验原曲和重复项，通知兼�
   assert.deepEqual(lists.getSourceListSyncState(source.id).localAddedIds, ['a', 'new'])
 })
 
-test('末尾换源移除前方重复项后，本地与增量同步的来源意图相同', async () => {
+test('末尾换源移除前方重复项后，本地与增量同步的来源意图相同', async() => {
   const before = structuredClone(lists.getListDataForSync(true))
   const actions = []
   registerListActionEvent(action => actions.push(structuredClone(action)))
@@ -112,7 +115,7 @@ test('末尾换源移除前方重复项后，本地与增量同步的来源意�
   assert.deepEqual(lists.getSourceListData(source.id), after)
 })
 
-test('迟到的排序结果不能恢复后删的歌曲或覆盖后续加歌及改名', async () => {
+test('迟到的排序结果不能恢复后删的歌曲或覆盖后续加歌及改名', async() => {
   const cache = require('@renderer/store/list/listManage/action')
   const pending = Promise.withResolvers()
   window.lx.worker.main.createSortedList = () => pending.promise
@@ -142,14 +145,15 @@ mock('@renderer/store/list/action', {
   setFetchingListStatus: (id, value) => status.push([id, value]),
   addListMusics: async(id, musics) => {
     calls.push(id)
-    lists.musicsAdd(id, musics, 'top')
+    return events.list_music_add(id, musics, global.lx.appSetting['list.addMusicLocationType'])
   },
 })
 const { addLocalFile } = require('@renderer/views/List/MyList/actions')
 const useMenu = require('@renderer/views/List/MyList/useMenu').default
 
 for (const count of [201, 10000]) {
-  test('顶部导入 ' + count + ' 首保持选择顺序，只提交一次', async () => {
+  test('顶部导入 ' + count + ' 首保持选择顺序，只提交一次', async() => {
+    global.lx.appSetting['list.addMusicLocationType'] = 'top'
     calls.length = status.length = 0
     paths = Array.from({ length: count }, (_, i) => String(i))
     window.lx.worker.main.createLocalMusicInfos = async files => files.map(song)
@@ -162,13 +166,90 @@ for (const count of [201, 10000]) {
   })
 }
 
-test('读取本地文件失败能释放导入状态且不会部分提交', async () => {
+for (const location of ['top', 'bottom']) {
+  test('解析第 201 首时目标被删除，拒绝导入且不留下歌曲、排序、缓存或通知 ' + location, async t => {
+    calls.length = status.length = 0
+    global.lx.appSetting['list.addMusicLocationType'] = location
+    paths = Array.from({ length: 201 }, (_, i) => i + '.mp3')
+    const started = Promise.withResolvers()
+    const pending = Promise.withResolvers()
+    window.lx.worker.main.createLocalMusicInfos = listWorker.createLocalMusicInfos
+    t.after(listWorker.clearLocalMusicInfoCache)
+    t.mock.method(require('@common/utils/nodejs'), 'getFileStats', async() => ({ size: 1, mtimeMs: 1 }))
+    t.mock.method(require('@renderer/utils/music'), 'createLocalMusicInfo', async file => {
+      if (file === paths.at(-1)) {
+        started.resolve()
+        await pending.promise
+      }
+      return { ...song(file), source: 'local', meta: { songId: file, filePath: file, ext: 'mp3', picUrl: '', albumName: '' } }
+    })
+    const importing = addLocalFile(user('target'))
+    await started.promise
+    await events.list_remove(['target'])
+    const cacheSize = lists.getMusicListCacheSize()
+    const notifications = []
+    events.on('list_music_add', () => notifications.push('add'))
+    events.on('list_changed', () => notifications.push('changed'))
+    registerListActionEvent(action => notifications.push(action.action))
+    pending.resolve()
+    const [result] = await Promise.allSettled([importing])
+    const count = table => db.prepare(`SELECT count(*) FROM ${table} WHERE listId=?`).pluck().get('target')
+    assert.deepEqual({
+      result: result.status,
+      music: count('my_list_music_info'),
+      order: count('my_list_music_info_order'),
+      sync: count('my_list_source_sync'),
+      notifications,
+    }, { result: 'rejected', music: 0, order: 0, sync: 0, notifications: [] })
+    assert.match(result.reason.message, /list.*target/)
+    assert.equal(lists.getMusicListCacheSize(), cacheSize)
+    assert.deepEqual(calls, ['target'])
+    assert.deepEqual(status, [['target', true], ['target', false]])
+    reload()
+    assert.deepEqual(read('target'), [])
+  })
+
+  test('提交时按 SQLite 核对目标，即使缓存仍有歌单、去重后无新歌也拒绝写入 ' + location, async() => {
+    lists.musicsAdd('target', songs('cached'), 'bottom')
+    db.prepare('DELETE FROM my_list WHERE id=?').run('target')
+    await assert.rejects(events.list_music_add('target', songs('cached'), location), /list.*target/)
+  })
+
+  test('没有用户歌单记录的内置列表仍可按序导入 ' + location, async() => {
+    global.lx.appSetting['list.addMusicLocationType'] = location
+    paths = ['one', 'two']
+    window.lx.worker.main.createLocalMusicInfos = async files => files.map(song)
+    const builtins = [LIST_IDS.DEFAULT, LIST_IDS.LOVE, LIST_IDS.TEMP]
+    for (const id of builtins) {
+      lists.musicsAdd(id, songs('before'), 'bottom')
+      await addLocalFile(user(id))
+    }
+    reload()
+    for (const id of builtins) assert.deepEqual(read(id), location === 'top' ? ['one', 'two', 'before'] : ['before', 'one', 'two'])
+  })
+}
+
+test('读取本地文件失败能释放导入状态且不会部分提交', async() => {
   calls.length = status.length = 0
   paths = ['file']
   window.lx.worker.main.createLocalMusicInfos = async() => { throw new Error('read failed') }
   await assert.rejects(addLocalFile(user('target')), /read failed/)
   assert.deepEqual(calls, [])
   assert.deepEqual(status, [['target', true], ['target', false]])
+})
+
+test('右键导入期间目标被删除，菜单返回写入失败且不改动下一歌单', async() => {
+  const menu = useMenu({ emit() {} })
+  userLists.splice(0, userLists.length, user('target'), source)
+  paths = ['file']
+  window.lx.worker.main.createLocalMusicInfos = async files => {
+    await events.list_remove(['target'])
+    userLists.shift()
+    return files.map(song)
+  }
+  menu.showMenu({}, 0)
+  await assert.rejects(async() => menu.menuClick({ action: 'local_file' }), /list.*target/)
+  assert.deepEqual(read(source.id), ['a', 'b', 'c'])
 })
 
 test('右键 B 后删除 A，菜单仍然定位 B，B 被删除时不操作 C', () => {
@@ -186,18 +267,23 @@ test('右键 B 后删除 A，菜单仍然定位 B，B 被删除时不操作 C', 
   assert.deepEqual(seen, ['b', 0])
 })
 
-test('调整位置弹窗跟随打开时的歌单和选曲，跳转或同步删除后提交无效', () => {
+const loadComponent = (filename, imports, client = window) => {
   const { compileScript, parse } = require('vue/compiler-sfc')
-  const { ref, reactive } = require('vue')
   const ts = require('typescript')
-  const filename = require.resolve('@renderer/views/List/MusicList/index.vue')
   const { descriptor } = parse(require('node:fs').readFileSync(filename, 'utf8'), { filename })
   const { outputText } = ts.transpileModule(compileScript(descriptor, { id: 'list' }).content, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
+  const exports = {}
+  const run = require('node:vm').compileFunction(outputText, ['exports', 'require', 'window'], { filename })
+  run(exports, id => imports[id] ?? {}, client)
+  return exports.default
+}
+
+test('调整位置弹窗跟随打开时的歌单和选曲，跳转或同步删除后提交无效', () => {
   const list = ref(songs('a', 'b', 'c'))
   const changes = []
-  const imports = {
+  const component = loadComponent(require.resolve('@renderer/views/List/MusicList/index.vue'), {
     vue: require('vue'),
     '@common/utils/vueTools': require('vue'),
     '@renderer/store/list/action': { updateListMusicsPosition: data => changes.push(data) },
@@ -206,11 +292,9 @@ test('调整位置弹窗跟随打开时的歌单和选曲，跳转或同步删�
     './useSearch': { default: () => ({}) },
     './useMusicToggle': { default: () => ({}) },
     './useListScroll': { default: () => ({}) },
-  }
-  const exports = {}
-  new Function('exports', 'require', outputText)(exports, id => imports[id] ?? {})
+  })
   const props = reactive({ listId: 'A' })
-  const vm = exports.default.setup(props, { expose() {} })
+  const vm = component.setup(props, { expose() {} })
   vm.listRef.value = { clear() {} }
   vm.management.value.sort([list.value[0]])
   props.listId = 'B'
@@ -224,4 +308,126 @@ test('调整位置弹窗跟随打开时的歌单和选曲，跳转或同步删�
   vm.management.value.sort([list.value[0]])
   vm.sortMusic(2)
   assert.deepEqual(changes, [{ listId: 'B', position: 1, ids: ['b'] }])
+})
+
+const setupListModal = (t, name, worker, actions) => {
+  lists.createUserLists(0, [user('B'), user('C')])
+  const props = reactive({ visible: false, listInfo: { id: '', name: '' } })
+  const played = []
+  const component = loadComponent(require.resolve('@renderer/views/List/MyList/components/' + name + '.vue'), {
+    '@common/utils/vueTools': require('@common/utils/vueTools'),
+    '@common/constants': { LIST_IDS },
+    '@root/lang': { useI18n: () => key => key },
+    '@renderer/core/player': {
+      playList: (listId, index) => played.push([listId, read(listId)[index]]),
+      playListById: (listId, id) => played.push([listId, id]),
+    },
+    '@renderer/store/list/action': {
+      getListMusics: async id => lists.getListMusics(id),
+      updateListMusicsPosition: ({ listId, position, ids }) => events.list_music_update_position(listId, position, ids),
+      removeListMusics: ({ listId, ids }) => events.list_music_remove(listId, ids),
+      ...actions,
+    },
+  }, { lx: { worker: { main: { ...listWorker, ...worker } } }, i18n: { locale: 'en-US' } })
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const vm = scope.run(() => component.setup(props, {
+    emit(event, visible) {
+      assert.equal(event, 'update:visible')
+      props.visible = visible
+    },
+  }))
+  const open = async id => {
+    Object.assign(props.listInfo, user(id))
+    props.visible = true
+    await flush()
+  }
+  return { vm, props, open, played }
+}
+
+for (const reopen of ['C', 'B']) {
+  test('排序 B 关闭后重开 ' + reopen + '，旧结果不能调序或关闭新弹窗', async t => {
+    const pending = Promise.withResolvers()
+    const { vm, props, open } = setupListModal(t, 'ListSortModal', {
+      async sortListMusicInfo(...args) {
+        const result = await listWorker.sortListMusicInfo(...args)
+        await pending.promise
+        return result
+      },
+    })
+    for (const id of ['B', 'C']) lists.musicsAdd(id, songs('z', 'a'), 'bottom')
+    await open('B')
+    vm.sortField.value = 'name'
+    vm.sortType.value = 'up'
+    const sorting = vm.handleSort()
+    await flush()
+    vm.closeModal()
+    await nextTick()
+    await open(reopen)
+    pending.resolve()
+    await sorting
+    assert.deepEqual([read('B'), read('C'), props.visible], [['z', 'a'], ['z', 'a'], true])
+    vm.sortField.value = 'name'
+    vm.sortType.value = 'up'
+    await vm.handleSort()
+    assert.deepEqual(read(reopen), ['a', 'z'])
+    assert.equal(props.visible, false)
+  })
+}
+
+const duplicates = (a, b) => songs(a, b).map(item => ({ ...item, name: 'same' }))
+test('查重 B 晚于 C 返回，删除 C 首行不能误删两歌单共有的非重复歌曲', async t => {
+  const pending = Promise.withResolvers()
+  const { vm, props, open } = setupListModal(t, 'DuplicateMusicModal', {
+    async filterDuplicateMusic(list) {
+      const result = await listWorker.filterDuplicateMusic(list)
+      if (list.some(item => item.id === 'b')) await pending.promise
+      return result
+    },
+  })
+  lists.musicsAdd('B', duplicates('shared', 'b'), 'bottom')
+  lists.musicsAdd('C', [song('shared'), ...duplicates('c1', 'c2')], 'bottom')
+  await open('B')
+  props.visible = false
+  await nextTick()
+  await open('C')
+  assert.deepEqual(ids(vm.duplicateList.value), ['c1', 'c2'])
+  pending.resolve()
+  await flush()
+  const shown = ids(vm.duplicateList.value)
+  await vm.handleRemove(0, vm.duplicateList.value[0])
+  assert.deepEqual({ shown, remaining: read('C') }, { shown: ['c1', 'c2'], remaining: ['shared', 'c2'] })
+  assert.deepEqual(read('B'), ['shared', 'b'])
+  assert.deepEqual(vm.duplicateList.value, [])
+})
+
+test('查重 B 的删除回执和旧行点击不能刷新、播放或删除 C 的歌曲', async t => {
+  const pending = Promise.withResolvers()
+  const reads = []
+  const { vm, props, open, played } = setupListModal(t, 'DuplicateMusicModal', {}, {
+    async getListMusics(id) {
+      reads.push(id)
+      return lists.getListMusics(id)
+    },
+    async removeListMusics({ listId, ids }) {
+      await events.list_music_remove(listId, ids)
+      await pending.promise
+    },
+  })
+  lists.musicsAdd('B', duplicates('b1', 'b2'), 'bottom')
+  lists.musicsAdd('C', duplicates('c1', 'c2'), 'bottom')
+  await open('B')
+  const oldRow = vm.duplicateList.value[0]
+  const removing = vm.handleRemove(0, oldRow)
+  props.visible = false
+  await nextTick()
+  await open('C')
+  pending.resolve()
+  await removing
+  vm.handlePlay(0, oldRow)
+  vm.handlePlay(0, vm.duplicateList.value[0])
+  await vm.handleRemove(0, oldRow)
+  assert.deepEqual(played, [['C', 'c1']])
+  assert.deepEqual({ reads, remaining: read('C') }, { reads: ['B', 'C'], remaining: ['c1', 'c2'] })
+  assert.deepEqual(read('B'), ['b2'])
 })

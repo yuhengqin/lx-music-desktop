@@ -1,5 +1,5 @@
 <template>
-  <material-modal :show="visible" teleport="#view" bg-close @close="closeModal" @after-leave="handleAfterLeave">
+  <material-modal :show="visible" teleport="#view" bg-close @close="closeModal">
     <main class="scroll" :class="$style.main">
       <div :class="$style.header">
         <h2>{{ listName }}</h2>
@@ -71,8 +71,7 @@
 </template>
 
 <script>
-import { ref, computed } from '@common/utils/vueTools'
-// import { dialog } from '@renderer/plugins/Dialog'
+import { ref, computed, watch } from '@common/utils/vueTools'
 import { getListMusics, updateListMusicsPosition } from '@renderer/store/list/action'
 import { useI18n } from '@root/lang'
 import { LIST_IDS } from '@common/constants'
@@ -94,30 +93,31 @@ export default {
     const t = useI18n()
     const sortField = ref('')
     const sortType = ref('')
+    let pendingSort
+    const cancelSort = () => { pendingSort = null }
     const closeModal = () => {
+      cancelSort()
       emit('update:visible', false)
     }
-    const handleAfterLeave = () => {
+    watch([() => props.visible, () => props.listInfo.id], ([visible], _, onCleanup) => {
+      if (!visible) return
       sortField.value = ''
       sortType.value = ''
-    }
+      onCleanup(cancelSort)
+    }, { immediate: true, flush: 'sync' })
     const verify = () => {
       return !!sortType.value && (!!sortField.value || sortType.value == 'random')
     }
     const handleSort = async() => {
-      if (!verify()) return
-      // if (!await dialog.confirm({
-      //   message: t('list_sort_modal_tip_confirm'),
-      //   cancelButtonText: t('cancel_button_text'),
-      //   confirmButtonText: t('confirm_button_text'),
-      // })) return
-
-      let list = [...(await getListMusics(props.listInfo.id))]
-      list = await window.lx.worker.main.sortListMusicInfo(list, sortType.value, sortField.value, window.i18n.locale)
-      console.log(sortType.value, sortField.value)
-
+      if (!props.visible || !verify()) return
+      const request = { listId: props.listInfo.id, type: sortType.value, field: sortField.value }
+      pendingSort = request
+      const list = await getListMusics(request.listId)
+      if (pendingSort !== request) return
+      const sorted = await window.lx.worker.main.sortListMusicInfo([...list], request.type, request.field, window.i18n.locale)
+      if (pendingSort !== request) return
       closeModal()
-      void updateListMusicsPosition({ listId: props.listInfo.id, position: 0, ids: list.map(m => m.id) })
+      await updateListMusicsPosition({ listId: request.listId, position: 0, ids: sorted.map(m => m.id) })
     }
 
     const listName = computed(() => {
@@ -141,7 +141,6 @@ export default {
       disabledSortFislds,
       closeModal,
       handleSort,
-      handleAfterLeave,
       listName,
     }
   },

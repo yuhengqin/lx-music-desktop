@@ -170,8 +170,7 @@ export default ({
         handleSortList(listInfo)
         break
       case 'local_file':
-        addLocalFile(listInfo)
-        break
+        return addLocalFile(listInfo)
       case 'sourceDetail':
         handleOpenSourceDetailPage(listInfo)
         break

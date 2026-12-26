@@ -388,7 +388,8 @@ export const musicsAdd = (listId: string, musicInfos: LX.Music.MusicInfo[], addM
     const ids = new Set(remoteEdit.addedIds)
     musicInfos = musicInfos.filter(music => ids.has(music.id))
   }
-  let targetList = getListMusics(listId)
+  // 导入期间目标可能已被删除，提交成功后再写入缓存。
+  const targetList = musicLists.get(listId) ?? readListMusics(listId)
 
   const set = new Set<string>()
   for (const item of targetList) set.add(item.id)
@@ -411,7 +412,7 @@ export const musicsAdd = (listId: string, musicInfos: LX.Music.MusicInfo[], addM
       // 如果是添加到最后，那么取最后一个歌曲的原始位置 + 1 作为新歌曲的原始位置，否则新歌曲的原始位置为 position
       // 因为原始 pos 可能比 targetList.length 大，所以不能直接用 targetList.length 作为新歌曲的原始位置
       const order = targetList.length ? (getMusicInfoOrder(listId, targetList.at(-1)!.id)?.order ?? targetList.length) + 1 : 0
-      writeWithSourceListSyncStates([edit], () => { insertMusicInfoList(toDBMusicInfo(musicInfos, listId, order)) })
+      writeWithSourceListSyncStates([edit], () => { insertMusicInfoList(toDBMusicInfo(musicInfos, listId, order), listId) })
       arrPush(targetList, musicInfos)
       break
     }

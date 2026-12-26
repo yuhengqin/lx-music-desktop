@@ -1,5 +1,5 @@
 <template>
-  <material-modal :show="visible" bg-close teleport="#view" width="60%" max-width="900px" @close="$emit('update:visible', false)">
+  <material-modal :show="visible" bg-close teleport="#view" width="60%" max-width="900px" @close="closeModal">
     <div :class="$style.header">
       <h2>{{ listName }}</h2>
     </div>
@@ -16,12 +16,12 @@
         <div :class="$style.label">{{ item.musicInfo.source }}</div>
         <div :class="$style.label">{{ item.musicInfo.interval }}</div>
         <div :class="$style.btns">
-          <button type="button" :class="$style.btn" @click="handlePlay(index)">
+          <button type="button" :class="$style.btn" @click="handlePlay(index, item)">
             <svg v-once version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="50%" viewBox="0 0 287.386 287.386" space="preserve">
               <use xlink:href="#icon-testPlay" />
             </svg>
           </button>
-          <button type="button" :class="$style.btn" @click="handleRemove(index)">
+          <button type="button" :class="$style.btn" @click="handleRemove(index, item)">
             <svg v-once version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" height="50%" viewBox="0 0 212.982 212.982" space="preserve">
               <use xlink:href="#icon-delete" />
             </svg>
@@ -37,7 +37,7 @@
 
 <script>
 import { ref, watch, computed, markRawList } from '@common/utils/vueTools'
-import { playList } from '@renderer/core/player'
+import { playListById } from '@renderer/core/player'
 import { getListMusics, removeListMusics } from '@renderer/store/list/action'
 import { isFullscreen } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
@@ -57,36 +57,45 @@ export default {
     },
   },
   emits: ['update:visible'],
-  setup(props) {
+  setup(props, { emit }) {
     const t = useI18n()
     const duplicateList = ref([])
     const listItemHeight = computed(() => {
       return Math.ceil((isFullscreen.value ? getFontSizeWithScreen() : appSetting['common.fontSize']) * 3.2)
     })
 
-    const handlePlay = (index) => {
-      const { index: musicInfoIndex } = duplicateList.value[index]
-      playList(props.listInfo.id, musicInfoIndex)
+    let current
+    const cancel = () => { current = null }
+    const closeModal = () => {
+      cancel()
+      emit('update:visible', false)
     }
-    const handleFilterList = async() => {
-      // console.time('filter')
-      duplicateList.value = markRawList(await window.lx.worker.main.filterDuplicateMusic(await getListMusics(props.listInfo.id)))
-      // console.log(duplicateList.value)
-      // console.timeEnd('filter')
+    const handleFilterList = async(request) => {
+      const list = await getListMusics(request.listId)
+      if (current !== request) return
+      const matches = await window.lx.worker.main.filterDuplicateMusic(list)
+      if (current === request) duplicateList.value = markRawList(matches)
     }
-    const handleRemove = async(index) => {
-      const { musicInfo: targetMusicInfo } = duplicateList.value.splice(index, 1)[0]
-      duplicateList.value = [...duplicateList.value]
-      await removeListMusics({ listId: props.listInfo.id, ids: [targetMusicInfo.id] })
-      await handleFilterList()
+    // 虚拟列表可能还显示上一帧的行，不能只按索引操作新结果。
+    const handlePlay = (index, item) => {
+      if (current && duplicateList.value[index] === item) playListById(current.listId, item.id)
+    }
+    const handleRemove = async(index, item) => {
+      if (!current || duplicateList.value[index] !== item) return
+      const request = { listId: current.listId }
+      current = request
+      duplicateList.value = duplicateList.value.filter(row => row !== item)
+      await removeListMusics({ listId: request.listId, ids: [item.id] })
+      if (current === request) await handleFilterList(request)
     }
 
-    watch(() => props.visible, (visible) => {
-      if (visible) {
-        if (duplicateList.value.length) duplicateList.value = []
-        void handleFilterList()
-      }
-    })
+    watch([() => props.visible, () => props.listInfo.id], ([visible, listId], _, onCleanup) => {
+      if (!visible) return
+      current = { listId }
+      onCleanup(cancel)
+      duplicateList.value = []
+      void handleFilterList(current)
+    }, { immediate: true, flush: 'sync' })
 
     const listName = computed(() => {
       switch (props.listInfo.id) {
@@ -101,7 +110,7 @@ export default {
     return {
       listItemHeight,
       duplicateList,
-      handleFilterList,
+      closeModal,
       handleRemove,
       handlePlay,
       listName,
