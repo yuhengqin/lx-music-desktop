@@ -906,6 +906,7 @@
   "user_api__btn_import": "本地导入",
   "user_api__btn_import_online": "在线导入",
   "user_api__btn_remove": "移除",
+  "user_api__remove_failed": "未能移除音源「{name}」，请重试。",
   "user_api__import_file": "选择自定义源 API 脚本文件",
   "user_api__init_failed_alert": "自定义源「{name}」初始化失败：",
   "user_api__max_tip": "最多只能同时存在 20 个源哦🤪\n想要继续导入的话，请先移除一些旧的源腾出位置吧",

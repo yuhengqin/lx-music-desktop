@@ -4,45 +4,47 @@ import { setUserApi as setUserApiAction } from '@renderer/utils/ipc'
 import musicSdk from '@renderer/utils/musicSdk'
 import apiSourceInfo from '@renderer/utils/musicSdk/api-source-info'
 
-let prevId = ''
+let prevId: string | undefined
 export const setUserApi = async(apiId: string) => {
   if (prevId == apiId) return
   prevId = apiId
-  if (window.lx.apiInitPromise[1]) {
-    window.lx.apiInitPromise[0] = new Promise<boolean>(resolve => {
-      window.lx.apiInitPromise[1] = false
-      window.lx.apiInitPromise[2] = (result: boolean) => {
-        window.lx.apiInitPromise[1] = true
-        resolve(result)
-      }
-    })
-  }
+  // 切回同一个 ID 也要创建新的初始化任务，旧回调只能结束自己的等待。
+  if (!window.lx.apiInitPromise[1]) window.lx.apiInitPromise[2](false)
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const init: typeof window.lx.apiInitPromise = [promise, false, result => {
+    init[1] = true
+    resolve(result)
+  }]
+  window.lx.apiInitPromise = init
+  userApi.status = false
+  userApi.apis = {}
 
   if (/^user_api/.test(apiId)) {
     qualityList.value = {}
-    userApi.status = false
     userApi.message = 'initing'
 
-    await setUserApiAction(apiId).then(() => {
-      if (prevId != apiId) return
-      apiSource.value = apiId
-    }).catch(err => {
-      if (prevId != apiId) return
-      if (!window.lx.apiInitPromise[1]) window.lx.apiInitPromise[2](false)
+    try {
+      await setUserApiAction(apiId)
+    } catch (err) {
+      if (window.lx.apiInitPromise !== init) return
+      init[2](false)
+      userApi.message = undefined
       console.log(err)
-      let api = apiSourceInfo.find(api => !api.disabled)
-      if (!api) return
-      apiSource.value = api.id
-      if (api.id != appSetting['common.apiSource']) setApiSource(api.id)
-    })
+      const api = apiSourceInfo.find(api => !api.disabled)
+      apiSource.value = api?.id ?? null
+      if (api && api.id != appSetting['common.apiSource']) setApiSource(api.id)
+      return
+    }
+    if (window.lx.apiInitPromise !== init) return
+    apiSource.value = apiId
   } else {
+    userApi.message = undefined
     // @ts-expect-error
     qualityList.value = musicSdk.supportQuality[apiId] ?? {}
     apiSource.value = apiId
     void setUserApiAction(apiId)
-    if (!window.lx.apiInitPromise[1]) window.lx.apiInitPromise[2](true)
+    init[2](!!apiId)
   }
 
-  if (prevId != apiId) return
   if (apiId != appSetting['common.apiSource']) setApiSource(apiId)
 }

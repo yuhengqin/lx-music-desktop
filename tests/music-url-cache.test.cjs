@@ -192,6 +192,41 @@ test('切换解析源和同 ID 重载均隔离旧缓存并拒绝在途写入', a
   assert.equal(urls.getMusicUrlCache(current).url, 'a128k')
 })
 
+test('地址写入未回复时从 A 切到 B 再加载相同脚本 A，取消旧播放，保留同版本磁盘命中', async t => {
+  bumpProviderRevision('user_api_a', 'script-a')
+  await play('cached')
+  const saving = Promise.withResolvers()
+  const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise, { times: 1 })
+  const pending = play('track', { isRefresh: true })
+  await flush()
+  assert.equal(save.mock.calls[0].arguments[0].url, 'track128k')
+
+  appSetting['common.apiSource'] = 'user_api_b'
+  bumpProviderRevision('user_api_b', 'script-b')
+  appSetting['common.apiSource'] = 'user_api_a'
+  bumpProviderRevision('user_api_a', 'script-a')
+  saving.resolve(true)
+  await assert.rejects(pending, { message: requestMsg.cancelRequest })
+  assert.equal(await readUrlCache(key('track')), null)
+  assert.equal(await readUrlCache(key('cached')), 'cached128k')
+  t.mock.method(api, 'getMusicUrl', () => ({ promise: Promise.resolve({ type: '128k', url: 'fresh' }) }))
+  assert.equal(await play('track'), 'fresh')
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'fresh')
+})
+
+test('普通清缓存不取消已经解析的播放地址，也不让迟到的写入回填缓存', async t => {
+  bumpProviderRevision('user_api_a', 'script-a')
+  const saving = Promise.withResolvers()
+  const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise)
+  const pending = play('track', { isRefresh: true })
+  await flush()
+  assert.equal(save.mock.callCount(), 1)
+  await ipc.clearMusicUrl()
+  saving.resolve(true)
+  assert.equal(await pending, 'track128k')
+  assert.equal(await readUrlCache(key('track')), null)
+})
+
 test('本地文件走在线取址时切换音源，旧地址不能继续播放或触发模糊换源', async t => {
   const saving = Promise.withResolvers()
   const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise)

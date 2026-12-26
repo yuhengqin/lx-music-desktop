@@ -7,13 +7,14 @@ import { checkCancelled, waitForRequest } from './cancellation'
 const SOURCE_INIT_TIMEOUT = 20_000
 type Provider = Pick<MusicUrlCacheKey, 'providerId' | 'providerRevision'>
 let provider: Provider | undefined
-let revision = 0
+let providerGeneration = 0
 let requestSeq = 0
 const cache = new Map<string, MusicUrlCacheEntry>()
 
-// 磁盘用脚本内容版本，运行中用对象身份隔离重载前的请求。未知版本仅在本次加载内复用。
+// 磁盘按脚本内容复用地址。即使脚本相同，每次加载也要隔离上一个实例的在途请求。
 export const bumpProviderRevision = (providerId = appSetting['common.apiSource'], scriptRevision?: string) => {
-  provider = { providerId, providerRevision: scriptRevision ?? `${Date.now()}-${++revision}` }
+  providerGeneration++
+  provider = { providerId, providerRevision: scriptRevision ?? `${Date.now()}-${providerGeneration}` }
   cache.clear()
 }
 
@@ -97,11 +98,12 @@ export const startUrlRequest = async(isRefresh: boolean, signal?: AbortSignal) =
 // 同一次解析的所有换源尝试共用发起时的版本和序号。
 export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal) => {
   const snapshot = getCurrentUrlProvider()
+  const generation = providerGeneration
   const seq = nextUrlRequestSeq()
   const key = ({ id, source }: LX.Music.MusicInfo, quality: LX.Quality) => ({ ...snapshot, musicId: id, source, quality })
-  // 清理缓存只阻止回写，切换音源或脚本版本还必须中止播放旧地址。
+  // 普通清缓存只更换缓存快照，不中止当前实例的播放。
   const checkProvider = () => {
-    if (!isActive(snapshot)) throw new Error(requestMsg.cancelRequest)
+    if (!isActive(snapshot) || generation !== providerGeneration) throw new Error(requestMsg.cancelRequest)
   }
   return {
     async read(song: LX.Music.MusicInfo, quality: LX.Quality) {

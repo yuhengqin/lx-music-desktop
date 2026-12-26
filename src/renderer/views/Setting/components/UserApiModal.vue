@@ -10,9 +10,12 @@ material-modal(:show="modelValue" bg-close teleport="#view" @close="handleClose"
             span(v-if="api.version") {{ /^\d/.test(api.version) ? `v${api.version}` : api.version }}
             span(v-if="api.author") {{ api.author }}
           p {{ api.description }}
+          p(v-if="removeFailedId === api.id" role="alert") {{ $t('user_api__remove_failed', { name: api.name }) }}
           div
             base-checkbox(:id="`user_api_${api.id}`" v-model="api.allowShowUpdateAlert" :class="$style.checkbox" :label="$t('user_api__allow_show_update_alert')" @change="handleChangeAllowUpdateAlert(api, $event)")
-        base-btn(:class="$style.listBtn" outline :aria-label="$t('user_api__btn_remove')" @click.stop="handleRemove(index)")
+        base-btn(
+          :class="$style.listBtn" outline :aria-label="`${$t('user_api__btn_remove')} ${api.name}`"
+          :aria-disabled="!!removingId || undefined" :aria-busy="removingId === api.id || undefined" @click.stop="handleRemove(index, $event)")
           svg(v-once version="1.1" xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" viewBox="0 0 212.982 212.982" space="preserve")
             use(xlink:href="#icon-delete")
     div(v-else :class="$style.content")
@@ -24,7 +27,7 @@ material-modal(:show="modelValue" bg-close teleport="#view" @close="handleClose"
       p {{ $t('user_api__note') }}
     div(:class="$style.footer")
       base-btn(:class="$style.footerBtn" @click="isShowOnlineImportModal = true") {{ $t('user_api__btn_import_online') }}
-      base-btn(:class="$style.footerBtn" @click="handleImport") {{ $t('user_api__btn_import') }}
+      base-btn(data-import-api :class="$style.footerBtn" @click="handleImport") {{ $t('user_api__btn_import') }}
       //- base-btn(:class="$style.footerBtn" @click="handleExport") {{ $t('user_api__btn_export') }}
     UserApiOnlineImportModal(v-model:show="isShowOnlineImportModal" @import="importUserApi")
 </template>
@@ -61,6 +64,8 @@ export default {
       apiList,
       appSetting,
       isShowOnlineImportModal,
+      removingId: ref(''),
+      removeFailedId: ref(''),
     }
   },
   methods: {
@@ -96,14 +101,36 @@ export default {
     handleExport() {
 
     },
-    async handleRemove(index) {
+    async handleRemove(index, event) {
       const api = this.apiList[index]
-      if (!api) return
+      if (!api || this.removingId) return
+      const button = event?.currentTarget
+      this.removingId = api.id
+      this.removeFailedId = ''
+      let remaining
+      try {
+        remaining = await removeUserApi([api.id])
+        if (remaining.some(item => item.id === api.id)) throw new Error('移除后列表仍包含该音源')
+      } catch (error) {
+        console.error('移除自定义源失败', error)
+        this.removeFailedId = api.id
+        return
+      } finally {
+        this.removingId = ''
+      }
+
+      userApi.list = remaining
       if (appSetting['common.apiSource'] == api.id) {
-        const backApi = apiSourceInfo.find(api => !api.disabled) ?? userApi.list[0]
+        const backApi = apiSourceInfo.find(api => !api.disabled) ?? remaining[0]
         updateSetting({ 'common.apiSource': backApi?.id ?? '' })
       }
-      userApi.list = await removeUserApi([api.id])
+      // 只有焦点仍在即将移除的按钮上时，才移动到相邻行或导入入口。
+      if (this.modelValue && button && button === document.activeElement) {
+        const row = button.closest('li')
+        const adjacent = row.nextElementSibling ?? row.previousElementSibling
+        const target = adjacent?.querySelector('button') ?? button.closest('main').querySelector('[data-import-api]')
+        target?.focus()
+      }
     },
     handleClose() {
       this.$emit('update:modelValue', false)
@@ -184,6 +211,10 @@ export default {
     font-size: 14px;
     color: var(--color-font-label);
     word-break: break-all;
+    &[role=alert] {
+      color: var(--color-font);
+      font-weight: 500;
+    }
   }
 }
 .noitem {
@@ -209,6 +240,10 @@ export default {
   display: flex;
   justify-content: center;
   align-items: center;
+  &[aria-disabled=true] {
+    opacity: .4;
+    cursor: progress;
+  }
   svg {
     width: 60%;
   }

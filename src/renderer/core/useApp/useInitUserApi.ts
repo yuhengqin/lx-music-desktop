@@ -38,11 +38,10 @@ export default () => {
   watch(() => appSetting['common.apiSource'], id => { bumpProviderRevision(id) }, { flush: 'sync' })
 
   const rUserApiStatus = onUserApiStatus(({ params: { status, message, apiInfo } }) => {
-    // console.log({ status, message, apiInfo })
+    if (!apiInfo || apiInfo.id !== appSetting['common.apiSource']) return
     userApi.status = status
     userApi.message = message
 
-    if (!apiInfo || apiInfo.id !== appSetting['common.apiSource']) return
     bumpProviderRevision(apiInfo.id, status ? apiInfo.scriptRevision : undefined)
     if (status) {
       if (apiInfo.sources) {

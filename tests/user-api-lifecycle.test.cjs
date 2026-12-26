@@ -43,10 +43,10 @@ global.lx = { worker: { dbService } }
 const appSetting = vue.reactive({ 'common.apiSource': id })
 const userApi = {}
 global.window = { lx: { apiInitPromise: [Promise.resolve(true), true] } }
-stub('@renderer/store', { userApi, qualityList: vue.ref({}) })
+stub('@renderer/store', { userApi, qualityList: vue.ref({}), apiSource: vue.ref('') })
 stub('@renderer/store/setting', { appSetting })
 stub('@renderer/plugins/i18n', { useI18n: () => key => key })
-stub('@renderer/core/apiSource', {})
+stub('@renderer/utils/musicSdk', { supportQuality: {} })
 stub('@renderer/plugins/Dialog', {})
 stub('@common/utils/electron', {})
 stub('@common/utils/vueTools', { ...vue, onBeforeUnmount() {} })
@@ -64,7 +64,7 @@ const restart = async() => {
   sender = { id: sender.id + 1, mainFrame: {} }
   scope?.stop()
   ipcRenderer.removeAllListeners()
-  for (const name of ['@renderer/core/music/urlCache', '@renderer/core/useApp/useInitUserApi']) delete require.cache[require.resolve(name)]
+  for (const name of ['@renderer/core/music/urlCache', '@renderer/core/apiSource', '@renderer/core/useApp/useInitUserApi']) delete require.cache[require.resolve(name)]
   scope = vue.effectScope()
   scope.run(require('@renderer/core/useApp/useInitUserApi').default)
   await load()
@@ -126,7 +126,7 @@ test('完整重建渲染模块并重开磁盘库，原脚本命中，同 ID 同�
   assert.equal(dbService.musicUrlCount(), 1)
   const old = cache.createUrlRequest(true)
   await load()
-  await old.finish({ ...entry, url: 'late' })
+  await assert.rejects(old.finish({ ...entry, url: 'late' }), { message: requestMsg.cancelRequest })
   assert.equal(await cache.createUrlRequest(false).read(song, '128k'), 'cached')
   script = 'second'
   await load()
@@ -140,6 +140,59 @@ test('主进程已发出响应但渲染端尚未消费时切源，拒绝旧地�
   ipcMain.emit(names.response, {}, { status: true, data: { requestKey, result: { data: { url: 'late' } } } })
   appSetting['common.apiSource'] = 'user_api_other'
   await assert.rejects(pending.promise, { message: requestMsg.cancelRequest })
+})
+
+test('移除唯一自定义源后清空运行状态，忽略已移除源的迟到通知', async() => {
+  const cache = await restart()
+  const { setUserApi } = require('@renderer/core/apiSource')
+  const { apiSource, qualityList } = require('@renderer/store')
+  await setUserApi(id)
+  ipcMain.emit(names.init, {}, { status: true, data: { sources } })
+  assert.equal(userApi.status, true)
+  assert.equal(typeof userApi.apis.wy.getMusicUrl, 'function')
+  appSetting['common.apiSource'] = ''
+  await setUserApi('')
+  ipcMain.emit(names.init, {}, { status: true, data: { sources } })
+  assert.equal(apiSource.value, '')
+  assert.deepEqual(qualityList.value, {})
+  assert.equal(userApi.status, false)
+  assert.deepEqual(userApi.apis, {})
+  await assert.rejects(cache.startUrlRequest(false), /source init failed/)
+})
+
+test('移除后备选脚本加载失败，运行中的音源不能仍指向已删除项', async t => {
+  await restart()
+  const { setUserApi } = require('@renderer/core/apiSource')
+  const { apiSource } = require('@renderer/store')
+  await setUserApi(id)
+  ipcMain.emit(names.init, {}, { status: true, data: { sources } })
+  assert.equal(apiSource.value, id)
+  const failure = new Error('failed to load backup')
+  t.mock.method(require('@renderer/utils/ipc'), 'setUserApi', async() => { throw failure })
+  t.mock.method(console, 'log', error => assert.equal(error, failure))
+  appSetting['common.apiSource'] = 'user_api_other'
+  await setUserApi('user_api_other')
+  assert.equal(await window.lx.apiInitPromise[0], false)
+  assert.equal(apiSource.value, null)
+  assert.deepEqual(userApi.apis, {})
+})
+
+test('A 初始化未完成便切换到 B 再回到 A，第一次加载失败不能结束新实例的等待', async t => {
+  const cache = await restart()
+  const { setUserApi } = require('@renderer/core/apiSource')
+  const loading = Promise.withResolvers()
+  t.mock.method(require('@renderer/utils/ipc'), 'setUserApi', () => loading.promise, { times: 1 })
+  const old = setUserApi(id)
+  const cancelled = assert.rejects(cache.startUrlRequest(false), { message: requestMsg.cancelRequest })
+  appSetting['common.apiSource'] = 'user_api_other'
+  await setUserApi('user_api_other')
+  appSetting['common.apiSource'] = id
+  await setUserApi(id)
+  const ready = cache.startUrlRequest(false)
+  loading.reject(new Error('old init failed'))
+  await old
+  ipcMain.emit(names.init, {}, { status: true, data: { sources } })
+  await Promise.all([cancelled, ready])
 })
 
 test('只重开主窗口时，首次刷新可覆盖上一窗口的高序号地址', async() => {
