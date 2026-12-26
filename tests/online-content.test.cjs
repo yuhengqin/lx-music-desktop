@@ -349,28 +349,33 @@ const listRoutes = [
 ]
 
 // 从平台 HTTP 边界模拟三种主备路由，保留真实的状态码转换、总时限和取消信号。
-const mockListRoutes = (t, primary, backup) => {
+const mockListRoutes = (t, primary, { backup, transferInfo, metadata } = {}) => {
   const calls = []
-  t.mock.method(request, 'httpFetch', (url, { signal }) => {
+  t.mock.method(request, 'httpFetch', (url, { signal, body }) => {
     const { hostname, pathname, searchParams } = new URL(url)
     if (pathname === '/redirect') {
       return { promise: Promise.resolve({ statusCode: 302, headers: { location: 'https://test.invalid/?chain=gcid&global_collection_id=123' } }) }
     }
     if (pathname === '/schain/transfer') {
       const data = searchParams.get('chain') === 'gcid' ? { global_collection_id: '123' } : { id: 123 }
-      return send({ errcode: 0, data })
+      return send({ errcode: 0, data: { ...data, info: transferInfo } })
     }
-    if (hostname === 'm.kugou.com') return send('var phpParam = {"songcount":1};')
+    if (hostname === 'm.kugou.com') {
+      if (!metadata) return send('var phpParam = {"songcount":1};')
+      calls.push(['metadata', signal])
+      return { promise: metadata }
+    }
     if (hostname === 'pubsongscdn.tx.kugou.com') return send({ data: { info: [{ hash: 'h' }] } })
     if (hostname === 'gateway.kugou.com') {
-      return send({ errcode: 0, data: [[{ audio_info: { audio_id: 1, hash: 'h' }, album_info: {}, songname: '测试' }]] })
+      const data = body.data.map(({ hash }, index) => [{ audio_info: { audio_id: index + 1, hash }, album_info: {}, songname: '测试' }])
+      return send({ errcode: 0, data })
     }
     if (hostname === 'm3ws.kugou.com' || hostname === 'pubsongscdn.kugou.com' || pathname.includes('getcdinfo')) {
       calls.push(['primary', signal])
       return { promise: Promise.resolve(primary()) }
     }
     calls.push(['backup', signal])
-    if (backup) return { promise: backup }
+    if (backup) return { promise: Promise.resolve(backup) }
     if (hostname === 'mobiles.kugou.com') return send({ errcode: 0, data: { songcount: 1 } })
     if (hostname === 'www.kugou.com') return send('var dataFromSmarty = [{"hash":"h"}]')
     if (hostname === 'u.y.qq.com') return send(backupAlbum(1))
@@ -378,6 +383,100 @@ const mockListRoutes = (t, primary, backup) => {
   })
   return calls
 }
+
+const kgGlobalPage = (...songs) => ({
+  statusCode: 200,
+  body: { errcode: 0, data: { info: [{ count: songs.length }], list: { info: songs } } },
+})
+
+for (const statusCode of [500, 502]) {
+  test('酷狗全局 ID 主接口返回 ' + statusCode + ' 时，备用零首只能在转接总数一致时覆盖原歌单', async t => {
+    const id = 'https://test.invalid/?chain=gcid'
+    const transferInfo = { count: 2 }
+    const backup = { statusCode: 200, body: { errcode: 0, data: { songcount: 0 } } }
+    let primary = kgGlobalPage({ hash: 'a' }, { hash: 'b' })
+    const calls = mockListRoutes(t, () => primary, { transferInfo, backup })
+    t.mock.method(console, 'warn', () => {})
+    const saved = await collect(id, 'kg', '测试')
+    assert.deepEqual(writes, [['1_a', '2_b']])
+
+    primary = { statusCode }
+    await promptSyncSourceList(saved)
+    assert.deepEqual(writes, [['1_a', '2_b']])
+    assert.deepEqual(messages, ['refresh__failed'])
+    transferInfo.count = '0'
+    await promptSyncSourceList(saved)
+    assert.deepEqual(writes, [['1_a', '2_b'], []])
+    assert.deepEqual(calls.map(([route]) => route), ['primary', 'primary', 'backup', 'primary', 'backup'])
+  })
+}
+
+for (const [name, chain, primary] of [
+  ['全局 ID 分享', 'gcid', kgGlobalPage({ hash: 'h' })],
+  ['普通分享', 'pc', { statusCode: 200, body: { errcode: 0, data: { info: [{ hash: 'h' }] } } }],
+]) {
+  test('酷狗' + name + '主查询与转接总数冲突时保留浏览，拒绝完整更新', async t => {
+    const id = 'https://test.invalid/?chain=' + chain
+    const transferInfo = { count: 2 }
+    const calls = mockListRoutes(t, () => primary, { transferInfo })
+    assert.deepEqual((await lists.getListDetail(id, 'kg', 1, true)).list.map(song => song.id), ['1_h'])
+    await assert.rejects(lists.getListDetailAll(id, 'kg', true, true), /incomplete source list/)
+    transferInfo.count = '1'
+    assert.deepEqual((await lists.getListDetailAll(id, 'kg', true, true)).map(song => song.id), ['1_h'])
+    assert.deepEqual(calls.map(([route]) => route), ['primary', 'primary', 'primary'])
+  })
+}
+
+test('酷狗 PC 备用缺少所有总数时，空数组只可浏览，非空整页仍可更新', async t => {
+  const id = 'https://test.invalid/?chain=pc'
+  const metadata = send('var phpParam = {"specialname":"测试"};').promise
+  const backup = { statusCode: 200, body: 'var dataFromSmarty = []' }
+  mockListRoutes(t, () => ({ statusCode: 500 }), { metadata, backup })
+  assert.deepEqual((await lists.getListDetail(id, 'kg', 1, true)).list, [])
+  await assert.rejects(lists.getListDetailAll(id, 'kg', true, true), /incomplete source list/)
+  backup.body = 'var dataFromSmarty = [{"hash":"h"}]'
+  assert.deepEqual((await lists.getListDetailAll(id, 'kg', true, true)).map(song => song.id), ['1_h'])
+})
+
+for (const statusCode of [429, 502, null]) {
+  const outcome = statusCode == null ? '取消' : '返回 ' + statusCode + ' 和 Retry-After'
+  test('酷狗歌曲先返回 500，分享元数据随后' + outcome + '，不重复请求或访问 PC 备用', async t => {
+    const delayed = Promise.withResolvers()
+    const calls = mockListRoutes(t, () => ({ statusCode: 500 }), { metadata: delayed.promise })
+    const controller = new AbortController()
+    const pending = lists.getListDetail('https://test.invalid/?chain=pc', 'kg', 1, true, undefined, controller.signal)
+    await flush()
+    if (statusCode == null) {
+      controller.abort()
+      delayed.resolve({ statusCode: 200, body: 'var phpParam = {"songcount":1};' })
+      await assert.rejects(pending, { message: requestMsg.cancelRequest })
+    } else {
+      delayed.resolve({ statusCode, headers: { 'Retry-After': '10' } })
+      await assert.rejects(pending, { statusCode, headers: { 'retry-after': '10' } })
+    }
+    await flush()
+    assert.deepEqual(calls.map(([route]) => route), ['metadata', 'primary'])
+  })
+}
+
+test('酷狗歌曲先失败时等分享元数据成功再访问 PC 备用，沿用剩余时限', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const delayed = Promise.withResolvers()
+  const calls = mockListRoutes(t, () => ({ statusCode: 500 }), { metadata: delayed.promise, backup: new Promise(() => {}) })
+  const pending = lists.getListDetailAll('https://test.invalid/?chain=pc', 'kg', true, true)
+  const rejected = assert.rejects(pending, { message: requestMsg.timeout })
+  await flush()
+  const beforeMetadata = calls.map(([route]) => route)
+  t.mock.timers.tick(9900)
+  delayed.resolve({ statusCode: 200, body: 'var phpParam = {"songcount":1};' })
+  await flush()
+  t.mock.timers.tick(100)
+  await rejected
+  assert.deepEqual(beforeMetadata, ['metadata', 'primary'])
+  assert.deepEqual(calls.map(([route]) => route), ['metadata', 'primary', 'backup'])
+  assert.equal(calls[2][1], calls[0][1])
+  assert.equal(calls[2][1].aborted, true)
+})
 
 for (const [name, source, id] of listRoutes) {
   for (const statusCode of [500, 502]) {
@@ -416,7 +515,7 @@ for (const [name, source, id] of listRoutes) {
 test('酷狗切换备用继承主请求剩余的总时限', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const delayed = Promise.withResolvers()
-  const calls = mockListRoutes(t, () => delayed.promise, new Promise(() => {}))
+  const calls = mockListRoutes(t, () => delayed.promise, { backup: new Promise(() => {}) })
   const pending = lists.getListDetailAll('https://test.invalid/?chain=gcid', 'kg', true, true)
   const rejected = assert.rejects(pending, { message: requestMsg.timeout })
   await flush()

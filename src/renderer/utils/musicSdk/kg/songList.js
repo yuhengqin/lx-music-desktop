@@ -5,6 +5,8 @@ import infSign from '@renderer/utils/musicSdk/kg/vendors/infSign.min'
 import { signatureParams } from './util'
 import { playlistPlayCount } from '../utils'
 
+const parseSongCount = value => typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+
 const handleSignature = (id, page, limit) => new Promise((resolve, reject) => {
   infSign({ appid: 1058, type: 0, module: 'playlist', page, pagesize: limit, specialid: id }, null, {
     useH5: !0,
@@ -372,17 +374,29 @@ export default {
     })
     if (!songInfo.list) {
       const id = songInfo.global_collection_id
+      const transferCount = songInfo.info?.count
+      const metadata = id ? null : this.getListInfoByChain(chain)
+      let detail
       try {
-        if (id) return await this.getListDetailByGcidChain(id, chain)
-        return await this.getUserListDetail4(songInfo, chain, page)
+        detail = id
+          ? await this.getListDetailByGcidChain(id, chain)
+          : await this.getUserListDetail4(songInfo, metadata, page)
       } catch (error) {
         // 在同一次读取的剩余时间内切换接口，不绕过取消或服务端限流。
         if (this.signal?.aborted || error.name === 'AbortError' || error.message === requestMsg.cancelRequest ||
           error.retryAfterMs != null || error.headers?.['retry-after'] != null ||
           (error.statusCode != null && ![500, 502, 503, 504].includes(error.statusCode))) throw error
-        if (id) return this.getUserListDetail2(id)
-        return this.getUserListDetail5(chain, songInfo.info?.count)
+        if (id) detail = await this.getUserListDetail2(id)
+        else {
+          // 歌曲请求可能先失败，须等同一次分享页请求确认未被限流再访问 PC 页。
+          const listInfo = await metadata
+          this.signal?.throwIfAborted()
+          detail = await this.getUserListDetail5(chain, transferCount, listInfo)
+        }
       }
+      // 转接总数约束主备两条路径。冲突时仍可浏览，但不能据此覆盖来源歌单。
+      if (transferCount != null && parseSongCount(transferCount) !== parseSongCount(detail.total)) detail.snapshotComplete = false
+      return detail
     }
     let list = await this.getMusicInfos(songInfo.list)
     // console.log(info, songInfo)
@@ -435,7 +449,7 @@ export default {
 
   async getUserListDetailByLink({ info }, link) {
     let listInfo = info['0']
-    const total = typeof listInfo.count === 'string' && /^\d+$/.test(listInfo.count) ? Number(listInfo.count) : listInfo.count
+    const total = parseSongCount(listInfo.count)
     if (!Number.isSafeInteger(total) || total < 0) throw new Error('酷狗歌单数量无效')
     const tasks = []
     // 服务端用 (page - 1) * pagesize 定位，尾页也必须沿用相同页宽。
@@ -560,7 +574,6 @@ export default {
   },
 
   async getListInfoByChain(chain) {
-    if (this.chainInfo?.chain === chain) return this.chainInfo.data
     const { body } = await httpFetch(`https://m.kugou.com/share/?chain=${chain}&id=${chain}`, {
       signal: this.signal,
       headers: {
@@ -569,9 +582,7 @@ export default {
     }).promise
     const result = body.match(/var\sphpParam\s=\s({.+?});/)
     if (!result) throw new Error('酷狗分享歌单信息缺失')
-    const data = JSON.parse(result[1])
-    this.chainInfo = { chain, data }
-    return data
+    return JSON.parse(result[1])
   },
 
   async getUserListDetailByPcChain(chain) {
@@ -586,10 +597,10 @@ export default {
     return this.getMusicInfos(JSON.parse(result[1]))
   },
 
-  async getUserListDetail4(songInfo, chain, page) {
+  async getUserListDetail4(songInfo, metadata, page) {
     const limit = 100
     const [listInfo, list] = await Promise.all([
-      this.getListInfoByChain(chain),
+      metadata,
       this.getUserListDetailById(songInfo.id, page, limit),
     ])
     const total = listInfo.songcount ?? songInfo.info?.count
@@ -610,18 +621,16 @@ export default {
     }
   },
 
-  async getUserListDetail5(chain, transferCount) {
-    const [listInfo, list] = await Promise.all([
-      this.getListInfoByChain(chain),
-      this.getUserListDetailByPcChain(chain),
-    ])
+  async getUserListDetail5(chain, transferCount, listInfo) {
+    const list = await this.getUserListDetailByPcChain(chain)
+    const total = listInfo.songcount ?? transferCount
     return {
       list: list || [],
       page: 1,
       limit: this.listDetailLimit,
-      total: listInfo.songcount ?? transferCount ?? list.length,
-      // PC 页整份返回，不能用空数组或与分享信息冲突的总数覆盖原歌单。
-      snapshotComplete: transferCount == null || Number(transferCount) === list.length,
+      total: total ?? list.length,
+      // PC 页整份返回，空数组需要明确的零首声明。
+      snapshotComplete: total == null ? list.length > 0 : parseSongCount(total) === list.length,
       source: 'kg',
       info: {
         name: listInfo.specialname,
@@ -723,8 +732,6 @@ export default {
   async getListDetail(id, page, options) {
     // 分享链接、分页和批量歌曲详情共用本次请求的信号，避免写入 SDK 单例。
     const context = Object.create(this)
-    // 分享页元数据只供本次请求的备用接口复用，跨请求缓存由歌单 store 管理。
-    context.chainInfo = null
     context.signal = options?.signal
     return context.loadDetail(id, page)
   },
