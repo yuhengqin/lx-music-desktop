@@ -43,7 +43,7 @@ function fixture(t) {
   }
 }
 
-test('Windows 聚合打包可用当前 SQLite 的 x64 和 arm64 构建安装版及便携版', t => {
+test('Windows 聚合打包和便携发布只选可用的 SQLite 架构，发布标记仅用于发布入口', t => {
   const { root, prebuilt } = fixture(t)
   const { scripts } = require('../package.json')
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts }))
@@ -58,17 +58,18 @@ test('Windows 聚合打包可用当前 SQLite 的 x64 和 arm64 构建安装版�
         const context = { electronPlatformName: 'win32', arch: exports.Arch[arch] }
         await options.config.beforePack(context)
         const lib = fs.readFileSync('node_modules/better-sqlite3/build/Release/better_sqlite3.node', 'utf8')
-        fs.appendFileSync('artifacts', options.win[0] + '-' + lib + '\\n')
+        fs.appendFileSync('artifacts', options.publish + '-' + options.win[0] + '-' + lib + '\\n')
         await options.config.afterPack(context)
       }
     }
   `)
-  for (const script of ['pack:win', 'pack:win:portable']) {
+  for (const script of ['pack:win', 'pack:win:portable', 'publish:win:portable']) {
     const result = spawnSync('npm run --silent ' + script, { cwd: root, shell: true, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr + result.stdout)
   }
   assert.deepEqual(fs.readFileSync(path.join(root, 'artifacts'), 'utf8').trim().split('\n').sort(),
-    ['7z-arm64', '7z-x64', 'nsis-arm64', 'nsis-x64', 'portable-arm64', 'portable-x64'])
+    ['always-portable-arm64', 'always-portable-x64', 'never-7z-arm64', 'never-7z-x64',
+      'never-nsis-arm64', 'never-nsis-x64', 'never-portable-arm64', 'never-portable-x64'])
 })
 
 test('Linux 主机跨平台打包按目标选择 SQLite，armv7l 使用本地 arm 库', async t => {
