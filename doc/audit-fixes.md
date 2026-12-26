@@ -29,8 +29,8 @@
 | CT | 无 | 已验收 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
 | CI | 无 | 已验收 | 39 typecheck 覆盖 Vue 单文件组件脚本及模板，加入错误验证。G 打包 SQLite 按目标平台架构选择，核对 Linux 构建 Windows 情形和缺失产物报错。入口 package、tsconfig、build-config。 |
 | DX | DL、DR | 已验收 | 下载交叉复核。首次请求时目标不存在，失败重试前出现同名文件，关闭跳过同名也不能覆盖新文件。暂停时换掉普通 .part，继续与移除前核验已保存的文件身份，保留外来文件。 |
-| PX | PL、HM、AU、LC | 进行中 | 播放交叉复核。账号等待时暂停或新点播不得被心动恢复覆盖；A 取址取消重试不使正在交接的 B 失效；临时队列提交后应答前暂停，不应让后续播放和重启错误切换到未起播的队列。先复现核对。 |
-| QA | 全部 | 待办 | 集成回归，单独复测耗时断言。检查遗漏、新旧协议与文档、提交及工作区。 |
+| PX | PL、HM、AU、LC | 已验收 | 播放交叉复核。账号等待时暂停或新点播不得被心动恢复覆盖；A 取址取消重试不使正在交接的 B 失效；临时队列提交后应答前暂停，不应让后续播放和重启错误切换到未起播的队列。先复现核对。 |
+| QA | 全部 | 进行中 | 集成回归，单独复测耗时断言。检查遗漏、新旧协议与文档、提交及工作区。 |
 
 ## 执行记录
 
@@ -86,3 +86,5 @@
 - [DX] 首次请求后出现或被替换的同名成品、暂停时被更换的临时文件均受保护，跨重启保留文件身份。只有路径的旧任务保留原文件并重新下载。4 个新用例在旧实现复现，隔离工作树 tsc 与 ESLint 通过。 主仓串行复测 tests/download-*.test.cjs tests/db-v5-migration.test.cjs 共 44 项通过。
 
 - [CT] 33、E 全局快捷键注册失败保留原键并就地提示，串行处理 Open API 启停与订阅清理。独立会话 15 项在旧实现失败，修复后 16 项通过，另通过两端 tsc、ESLint、隔离构建与四语言模拟注册、Electron 回环 IPC。 主仓串行复测 tests/open-api-lifecycle.test.cjs tests/setting-hot-key.test.cjs 共 16 项通过。
+
+- [PX] 同曲重试不再取消新点播。暂停后恢复原队列和下载映射，退出等待写入并复核最新进度。独立会话通过内存 SQLite、模拟 IPC 与合成数据相关的 289 项测试、vue-tsc 和 ESLint，覆盖通知丢失、连续点播与恢复失败。 主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/list-playback.test.cjs tests/heart-mode/playback.test.cjs tests/play-progress-persistence.test.cjs 共 169 项通过。

@@ -26,7 +26,7 @@ import { addDislikeInfo } from '@renderer/core/dislikeList'
 import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { allowed, cancelPreparation, exitHeart, replenish } from './heartMode'
 import { peekNext, consumeNext, failed, previous, type Selection, type Session, type Track } from './heartQueue'
-import { cancelPendingListPlayback, pendingTempList } from './listPlayback'
+import { cancelPendingListPlayback, pendingTempList, retainListPlaybackOnRetry } from './listPlayback'
 
 const URL_TIMEOUT = 100000
 let gettingUrlId = ''
@@ -79,8 +79,10 @@ const selectTrack = <T>(usePreload: boolean, select: () => T): T => {
 export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, options?: { usePreload?: boolean }) => {
   if (recovery.paused || (!isRefresh && !diffCurrentMusicInfo(musicInfo))) return
   clearRecoveryTimer()
+  const previous = attempts.current
   const attempt = ++attempts.current
   if (isRefresh) {
+    retainListPlaybackOnRetry(previous)
     recovery.restorePlayTime ??= recovery.stalledAt ?? (isEmpty() ? playProgress.nowPlayTime : getCurrentTime())
     recovery.stalledAt = null
     if (!isEmpty()) setStop()

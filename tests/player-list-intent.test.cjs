@@ -1,21 +1,21 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const { setImmediate: flush } = require('node:timers/promises')
+const { PLAYER_EVENT_NAME: channels } = require('@common/ipcNames')
 const { AppEvent } = require('@renderer/event/appEvent')
 const vue = require('vue')
 const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
-const songs = (...ids) => ids.map(id => ({ id, name: id, singer: '', source: 'wy', meta: {} }))
+const songs = (...ids) => ids.map(id => ({ id, name: id, singer: '', source: 'wy', interval: '01:40', meta: {} }))
 const bus = new AppEvent()
 global.window = { app_event: bus, lxData: {}, lx: { apiInitPromise: [Promise.resolve(true), true] }, i18n: { t: key => key } }
 
 const appSetting = vue.reactive({ 'player.isSavePlayTime': true, 'player.autoSkipOnError': false })
-const lists = new Map()
+const listeners = new Map()
 const downloads = []
 const loaded = []
-const tempListMeta = { id: '', downloads: new Map() }
 const userApi = {}
 let reply, saved, onLink, apiStatus
-stub('@common/utils/vueTools', { ...vue, onBeforeUnmount() {} })
+stub('@common/utils/vueTools', { ...require('@common/utils/vueTools'), onBeforeUnmount() {} })
 stub('@common/utils/vueRouter', { useRouter() {}, useRoute() {} })
 stub('@common/utils', { throttle: require('@common/utils/common').throttle, log: { error: assert.fail } })
 stub('@common/utils/electron', {})
@@ -26,22 +26,34 @@ stub('@renderer/plugins/Dialog', { dialog: assert.fail })
 stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
 stub('@renderer/store', { userApi, qualityList: vue.ref({}) })
 stub('@renderer/store/setting', { appSetting })
-stub('@renderer/store/list/state', { tempListMeta, defaultList: { id: 'list', name: 'MyList' }, loveList: {}, userLists: [] })
+stub('@renderer/utils/data', {})
 stub('@renderer/store/download/state', { downloadList: downloads })
 stub('@renderer/store/download/action', { getDownloadList: async() => downloads })
-const list = {
-  getListMusicsFromCache: id => lists.get(id) ?? [],
-  getListMusics: async id => lists.get(id) ?? [],
-  getUserLists: async() => [],
-  registerAction() {},
-  async setTempList(id, songs, downloads = new Map()) {
-    Object.assign(tempListMeta, { id, downloads })
-    lists.set('temp', songs)
-    bus.myListUpdate(['temp'])
+// 使用内存 SQLite 和渲染端列表缓存，模拟主进程已写入、覆盖通知已送达但应答仍在途。
+const db = new (require('better-sqlite3'))(':memory:')
+test.after(() => db.close())
+for (const schema of require('@main/worker/dbService/tables').default.values()) db.exec(schema)
+stub('@main/worker/dbService/db', { getDB: () => db })
+const storage = require('@main/worker/dbService/modules/list')
+const { queryMusicInfoByListId } = require('@main/worker/dbService/modules/list/dbHelper')
+const persistedIds = () => queryMusicInfoByListId('temp').map(row => row.id)
+storage.setMusicListCacheLimit(1)
+stub('@common/rendererIpc', {
+  rendererOn: (name, fn) => listeners.set(name, fn),
+  async rendererInvoke(name, params) {
+    if (name === channels.list_get) return []
+    if (name === channels.list_music_get) return structuredClone(storage.getListMusics(params))
+    if (name === channels.list_source_data_get) return structuredClone(storage.getSourceListData(params))
+    assert.equal(name, channels.list_music_overwrite)
+    storage.musicOverwrite(params.listId, structuredClone(params.musicInfos))
+    listeners.get(name)({ params: structuredClone(params) })
     await reply?.promise
   },
-}
-stub('@renderer/store/list/action', list)
+})
+const { allMusicList: lists, tempListMeta, defaultList } = require('@renderer/store/list/state')
+Object.assign(defaultList, { id: 'list', name: 'MyList' })
+const list = require('@renderer/store/list/action')
+list.registerAction(ids => bus.myListUpdate(ids))
 const online = { getListDetailAll: async() => [], getListDetail: async() => ({ list: songs('first') }) }
 stub('@renderer/store/songList/action', online)
 stub('@renderer/store/dislikeList', { dislikeInfo: {} })
@@ -80,9 +92,9 @@ stub('@renderer/core/music', music)
 
 const state = require('@renderer/store/player/state')
 const { playMusicInfo, attempts, playedList } = state
-const { playProgress } = require('@renderer/store/player/playProgress')
+const { playProgress, flushPlayProgress } = require('@renderer/store/player/playProgress')
 const { setPlayMusicInfo } = require('@renderer/store/player/action')
-const { playList, pause } = require('@renderer/core/player')
+const { playList, play, playNext, getNextPlayMusicInfo, pause } = require('@renderer/core/player')
 const { playTempList } = require('@renderer/core/player/listPlayback')
 const initData = require('@renderer/core/useApp/useDataInit').default()
 const useDeeplink = require('@renderer/core/useApp/useDeeplink').default
@@ -105,6 +117,7 @@ test.beforeEach(async t => {
   appSetting['player.togglePlayMethod'] = 'list'
   appSetting['player.startupAutoPlay'] = false
   lists.clear()
+  storage.musicOverwrite('temp', [])
   lists.set('list', songs('A', 'B', 'C'))
   downloads.length = 0
   Object.assign(tempListMeta, { id: '', downloads: new Map() })
@@ -115,6 +128,7 @@ test('临时列表先通知，写入应答晚于列表变更节流时只起播�
   await flush()
   reply = Promise.withResolvers()
   const pending = playTempList({ id: 'new', list: songs('B', 'C'), index: 1 })
+  await flush()
   t.mock.timers.tick(150)
   await flush()
   reply.resolve()
@@ -260,7 +274,7 @@ test('暂停不会截断已起播临时歌单的分页补全，也不会重新�
 
 test('启动参数的本地歌单和搜索点播同样尊重后到的暂停协议', async t => {
   const pending = Promise.withResolvers()
-  t.mock.method(list, 'getListMusics', () => pending.promise)
+  t.mock.method(require('@renderer/store/list/listManage/rendererListManage'), 'getListMusics', () => pending.promise)
   const initLink = useDeeplink()
   require('@renderer/core/useApp/useHandleEnvParams').default()({ cmdParams: { play: 'type=songList&source=myList&name=MyList&index=2' } })
   await initLink({ deeplink: 'lxmusic://player/pause' })
@@ -288,6 +302,171 @@ test('当前取址连续取消有重试上限，关闭自动跳过时明确提�
   assert.equal(state.status.value, 'heart_noSource')
   assert.equal(playMusicInfo.musicInfo.id, 'A')
 })
+
+test('A 取址被取消后重试，写入中的 B 仍接管播放，A 的迟到结果无效', async t => {
+  const first = Promise.withResolvers()
+  const retry = Promise.withResolvers()
+  t.mock.method(music, 'getMusicUrl', async({ musicInfo, isRefresh }) =>
+    musicInfo.id === 'A' ? (isRefresh ? retry : first).promise : musicInfo.id)
+  playList('list', 0)
+  const attempt = attempts.current
+  reply = Promise.withResolvers()
+  const opening = playTempList({ id: 'online', list: songs('X', 'B'), index: 1 })
+  await flush()
+  assert.deepEqual(persistedIds(), ['X', 'B'])
+  first.reject(new Error(require('@renderer/utils/message').requestMsg.cancelRequest))
+  await flush()
+  assert.ok(attempts.current > attempt)
+  reply.resolve()
+  await opening
+  retry.resolve('late-A')
+  await flush()
+  assert.deepEqual(loaded, ['B'])
+  assert.equal(playMusicInfo.musicInfo.id, 'B')
+})
+
+test('重新点播同一首 A 后再重试，先前已失效的 B 不能重新生效', async() => {
+  playList('list', 0)
+  reply = Promise.withResolvers()
+  const opening = playTempList({ id: 'online', list: songs('B'), index: 0 })
+  await flush()
+  playList('list', 0)
+  bus.playerError(undefined, attempts.current)
+  reply.resolve()
+  await opening
+  await flush()
+  assert.equal(playMusicInfo.musicInfo.id, 'A')
+  assert.deepEqual(loaded, ['A', 'A'])
+})
+
+test('临时列表覆盖通知后暂停，恢复播放、下一首和重启仍用原队列和下载任务', async t => {
+  const original = songs('A', 'B')
+  const tasks = new Map()
+  for (const song of original) {
+    const task = { id: 'file-' + song.id, isComplate: true, progress: 100, metadata: { musicInfo: song } }
+    tasks.set(song.id, task)
+    downloads.push(task)
+  }
+  await playTempList({ id: 'recent-plays', list: original, index: 0, downloads: tasks })
+  await flush()
+  reply = Promise.withResolvers()
+  const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 0 })
+  await flush()
+  assert.deepEqual(persistedIds(), ['X', 'Y'])
+  bus.setProgress(37, 100)
+  pause()
+  const next = await getNextPlayMusicInfo()
+  reply.resolve()
+  await opening
+  t.mock.timers.tick(150)
+  await flush()
+  assert.deepEqual(loaded, ['file-A'])
+  assert.equal(next?.musicInfo.id, 'file-B')
+  assert.equal(tempListMeta.id, 'recent-plays')
+  assert.equal(tempListMeta.downloads, tasks)
+  assert.deepEqual(saved.recentDownloads, [['A', 'file-A'], ['B', 'file-B']])
+  assert.deepEqual(persistedIds(), ['A', 'B'])
+  play()
+  await flush()
+  assert.deepEqual(loaded, ['file-A', 'file-A'])
+  await resetPlayer()
+  lists.clear()
+  storage.getListMusics('other') // 淘汰数据库工作线程中的临时列表，强制从 SQLite 读取。
+  Object.assign(tempListMeta, { id: '', downloads: new Map() })
+  await initData()
+  assert.equal(playMusicInfo.musicInfo?.id, 'file-A')
+  assert.equal(playProgress.nowPlayTime, 37)
+  await playNext()
+  await flush()
+  assert.deepEqual(loaded, ['file-B'])
+})
+
+test('暂停后立即退出，原临时列表重新写入前不能确认续播保存成功', async t => {
+  const original = songs('A', 'B')
+  await playTempList({ id: 'original', list: original, index: 0 })
+  await flush()
+  const gate = reply = Promise.withResolvers()
+  const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 0 })
+  await flush()
+  assert.deepEqual(persistedIds(), ['X', 'Y'])
+  pause()
+  ipc.commitPlayInfo = async info => { saved = structuredClone(info); return true }
+  t.after(() => { delete ipc.commitPlayInfo })
+  let confirmed = false
+  const quitting = flushPlayProgress().then(ok => { confirmed = ok })
+  await flush()
+  const early = confirmed
+  const beforeReply = persistedIds()
+  gate.resolve()
+  await Promise.all([opening, quitting])
+  assert.deepEqual(beforeReply, ['A', 'B'])
+  assert.equal(early, false)
+  assert.equal(confirmed, true)
+  assert.equal(saved.musicId, 'A')
+  assert.deepEqual(persistedIds(), ['A', 'B'])
+})
+
+test('取消后恢复写入失败，退出不能确认成功，原队列仍可用且下一次点播不受阻', async t => {
+  await playTempList({ id: 'original', list: songs('A', 'B'), index: 0 })
+  reply = Promise.withResolvers()
+  const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 0 })
+  await flush()
+  t.mock.method(storage, 'musicOverwrite', () => { throw new Error('restore failed') }, { times: 1 })
+  ipc.commitPlayInfo = async() => true
+  t.after(() => { delete ipc.commitPlayInfo })
+  pause()
+  const quitting = flushPlayProgress()
+  const rejected = assert.rejects(opening, /restore failed/)
+  reply.resolve()
+  await rejected
+  assert.equal(await quitting, false)
+  assert.equal((await getNextPlayMusicInfo()).musicInfo.id, 'B')
+  await playTempList({ id: 'next', list: songs('U', 'V'), index: 1 })
+  assert.deepEqual(persistedIds(), ['U', 'V'])
+  assert.equal(playMusicInfo.musicInfo.id, 'V')
+  assert.equal(await flushPlayProgress(), true)
+})
+
+test('点播已落库但覆盖通知丢失，暂停后仍恢复原队列并报告通知超时', async t => {
+  await playTempList({ id: 'original', list: songs('A', 'B'), index: 0 })
+  const notify = listeners.get(channels.list_music_overwrite)
+  let late
+  listeners.set(channels.list_music_overwrite, event => {
+    late = () => notify(event)
+    listeners.set(channels.list_music_overwrite, notify)
+  })
+  const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
+  await flush()
+  assert.deepEqual(persistedIds(), ['X', 'Y'])
+  pause()
+  t.mock.timers.tick(10_000)
+  await assert.rejects(opening, /Missing cache update/)
+  late()
+  assert.deepEqual(persistedIds(), ['A', 'B'])
+  assert.deepEqual(lists.get('temp'), songs('A', 'B'))
+  assert.deepEqual(loaded, ['A'])
+})
+
+for (const cancel of [true, false]) {
+  test('连续点播只交接最终有效的临时队列，第二次点播后暂停 ' + cancel, async() => {
+    await playTempList({ id: 'original', list: songs('A', 'B'), index: 0 })
+    const gate = reply = Promise.withResolvers()
+    const first = playTempList({ id: 'first', list: songs('X', 'Y'), index: 0 })
+    await flush()
+    assert.deepEqual(persistedIds(), ['X', 'Y'])
+    reply = null
+    const second = playTempList({ id: 'second', list: songs('U', 'V'), index: 0 })
+    if (cancel) pause()
+    gate.resolve()
+    await Promise.all([first, second])
+    await flush()
+    assert.deepEqual(loaded, cancel ? ['A'] : ['A', 'U'])
+    assert.deepEqual(persistedIds(), cancel ? ['A', 'B'] : ['U', 'V'])
+    assert.equal(tempListMeta.id, cancel ? 'original' : 'second')
+    await playNext()
+    assert.equal(playMusicInfo.musicInfo.id, cancel ? 'B' : 'V')
+  })
+}
 
 test('写入应答期间旧曲自然结束，成功交接时不抢播，写入失败时沿用原队列', async t => {
   for (const fail of [false, true]) {

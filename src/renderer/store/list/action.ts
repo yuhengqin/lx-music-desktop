@@ -8,8 +8,11 @@ import {
   createUserList as createUserListAction,
   addListMusics as addListMusicsAction,
   moveListMusics as moveListMusicsAction,
+  getListMusics,
+  getSourceListData,
   overwriteListMusics,
 } from '@renderer/store/list/listManage'
+import { listMusicOverwrite } from './listManage/action'
 import { toRaw } from '@common/utils/vueTools'
 import { LIST_IDS } from '@common/constants'
 
@@ -82,21 +85,74 @@ export const createUserList = async({ name, id = `userlist_${Date.now()}`, list 
 }
 
 
-// 全部点播入口共用一个临时列表，前一次写入的通知不能在新队列之后生效。
-let tempWrite = Promise.resolve()
-export const setTempList = async(id: string, list: LX.Music.MusicInfo[], downloads = new Map<string, LX.Download.ListItem>()) => {
-  const previous = tempWrite
-  const lock = Promise.withResolvers<undefined>()
-  tempWrite = lock.promise
-  await previous
+interface TempSelection {
+  index: number
+  isCurrent: () => boolean
+  cancelled: Promise<void>
+  start: () => void
+}
+
+const writeTempList = async(list: LX.Music.MusicInfo[], setSource: () => void, selection?: TempSelection) => {
+  const listId = LIST_IDS.TEMP
+  if (!selection) {
+    // 已起播歌单的分页补全仍按正常的列表变更通知更新位置。
+    await overwriteListMusics({ listId, musicInfos: list }, setSource)
+    return true
+  }
+  if (!selection.isCurrent()) return false
+  const current = await getListMusics(listId)
+  if (!selection.isCurrent()) return false
+  const original = current.slice()
+  const applied = Promise.withResolvers<undefined>()
+  let received: LX.Music.MusicInfo[] | undefined
+  const write = overwriteListMusics({ listId, musicInfos: list }, () => {
+    // 缓存通知会原地替换数组。应答前仍让切歌、进度保存和心动模式读取原队列及其下载映射。
+    received = current.slice()
+    listMusicOverwrite(listId, original)
+    applied.resolve(undefined)
+  })
+  let accepted = false
   try {
-    await overwriteListMusics({ listId: LIST_IDS.TEMP, musicInfos: list }, () => {
-      // 歌曲和下载映射一起切换，写入失败时继续使用原队列。
+    // 收到通知即能确认原写入已提交。暂停后无需等迟到的应答即可发起恢复。
+    await Promise.race([write, Promise.all([applied.promise, selection.cancelled])])
+    accepted = selection.isCurrent() && received?.[selection.index]?.id === list[selection.index].id
+  } finally {
+    let restore = !!received && !accepted
+    if (!received && !selection.isCurrent()) {
+      // 通知丢失时绕过渲染端缓存，确认库中仍是已取消的队列才回写。
+      const { musicInfos } = await getSourceListData(listId)
+      restore = musicInfos.length === list.length && musicInfos.every((song, index) => song.id === list[index].id)
+    }
+    if (restore) {
+      await overwriteListMusics({ listId, musicInfos: original })
+      await write
+    }
+  }
+  if (!accepted || !received) return false
+  listMusicOverwrite(listId, received)
+  setSource()
+  selection.start()
+  return true
+}
+
+// 全部点播入口共用一个临时列表，取消后的恢复写入也必须排在后一次点播之前。
+export let pendingTempWrite: Promise<boolean> | undefined
+export const setTempList = async(id: string, list: LX.Music.MusicInfo[], downloads = new Map<string, LX.Download.ListItem>(), selection?: TempSelection) => {
+  const previous = pendingTempWrite
+  const lock = Promise.withResolvers<boolean>()
+  pendingTempWrite = lock.promise
+  await previous
+  let ok = false
+  try {
+    const applied = await writeTempList(list, () => {
       tempListMeta.id = id
       tempListMeta.downloads = downloads
-    })
+    }, selection)
+    ok = true
+    return applied
   } finally {
-    lock.resolve(undefined)
+    if (pendingTempWrite === lock.promise) pendingTempWrite = undefined
+    lock.resolve(ok)
   }
 }
 

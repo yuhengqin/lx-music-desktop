@@ -1,4 +1,5 @@
 import { commitPlayInfo, savePlayInfo } from '@renderer/utils/ipc'
+import { pendingTempWrite } from '@renderer/store/list/action'
 import { reactive } from '@common/utils/vueTools'
 import { formatPlayTime2 } from '@common/utils/common'
 
@@ -28,11 +29,17 @@ export const savePlayProgress = (info: LX.Player.SavedPlayInfo | null) => {
 export const flushPlayProgress = async(): Promise<boolean> => {
   try {
     // 等待 IPC 时仍可能切歌、更新进度或清空。只确认实际提交的那份快照。
-    while (pending !== undefined) {
-      cancelTimer()
-      const snapshot = pending
-      if (!await commitPlayInfo(snapshot)) return false
-      if (pending === snapshot) pending = undefined
+    let writing = pendingTempWrite
+    while (pending !== undefined || writing) {
+      if (pending !== undefined) {
+        cancelTimer()
+        const snapshot = pending
+        if (!await commitPlayInfo(snapshot)) return false
+        if (pending === snapshot) pending = undefined
+      }
+      // 临时队列可能仍在交接或恢复，等它落库后再检查是否产生了新进度。
+      if (writing && !await writing) return false
+      writing = pendingTempWrite
     }
     return true
   } catch (err) {

@@ -1883,7 +1883,12 @@ for (const inWrite of [false, true]) {
     const other = [track(50)]
     const cache = actions.getListMusicsFromCache
     t.mock.method(actions, 'getListMusicsFromCache', id => id === 'temp' ? other : cache(id))
-    actions.setTempList = t.mock.fn(async() => gate.promise)
+    actions.setTempList = t.mock.fn(async(_id, _songs, _downloads, selection) => {
+      await gate.promise
+      if (!selection.isCurrent()) return false
+      selection.start()
+      return true
+    })
     t.after(() => { delete actions.setTempList })
     const opening = playTempList({ id: 'old', list: inWrite ? other : gate.promise, index: 0 })
     const attempt = attempts.current

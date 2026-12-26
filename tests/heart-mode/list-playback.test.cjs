@@ -168,6 +168,7 @@ test('写入失败保留原队列和下载映射，下一次点播可以继续',
 })
 
 test('同一列表连续点播，先前写入的迟到响应不能触发第二次播放', async() => {
+  allMusicList.set('temp', songs('original'))
   holdReply = Promise.withResolvers()
   const first = playBoard('wy__1', songs('a', 'b'), 0)
   await flush()
@@ -178,6 +179,10 @@ test('同一列表连续点播，先前写入的迟到响应不能触发第二�
   await flush()
   old.resolve()
   await flush()
+  // 先恢复前一个已生效的队列，再允许后一次点播写入。
+  deliver(names.list_music_overwrite)
+  await flush()
+  assert.deepEqual(allMusicList.get('temp'), songs('original'))
   deliver(names.list_music_overwrite)
   await Promise.all([first, second])
   assert.deepEqual(plays, ['d'])
@@ -263,13 +268,17 @@ test('标记不喜欢后立即判断是否切歌，能读到刚添加的规则',
 })
 
 test('红心列表等待缓存期间切换账号，不再播放原账号歌曲', async() => {
+  allMusicList.set('temp', songs('original'))
   let ready = true
   const playing = playTempList({ id: 'netease-likes', list: songs('old'), index: 0, canPlay: () => ready })
   await flush()
   ready = false
   deliver(names.list_music_overwrite)
+  await flush()
+  deliver(names.list_music_overwrite)
   await playing
   assert.deepEqual(plays, [])
+  assert.deepEqual(allMusicList.get('temp'), songs('original'))
 })
 
 test('同一歌单的旧分页请求不能覆盖后一次点播', async() => {
