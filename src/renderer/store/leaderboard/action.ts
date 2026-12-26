@@ -10,7 +10,14 @@ type BoardPage = ListDetailInfo & { requestId?: number }
 const cache = new PlatformLruCache<BoardPage>(600_000, 50)
 let nextRequestId = 0
 
-// QQ 整榜一次返回。刷新和收藏各自去重，按发起顺序复用同榜、同页已成功的新结果。
+// QQ 一次返回整榜，路由中的不同页码应共用同一份数据。
+const resolveBoardPage = (id: string, requestedPage: number) => {
+  const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
+  const page = source === 'tx' ? 1 : requestedPage
+  return { source, bangId, page, key: `${id}__${page}` }
+}
+
+// 刷新和收藏各自去重，按发起顺序复用同榜已成功的新结果。
 const newerPage = (key: string, result: BoardPage) => {
   if (result.requestId == null) return
   const cached = cache.get(key)
@@ -21,8 +28,8 @@ export const setBoard = (board: Board, source: LX.OnlineSource) => {
   boards[source] = markRaw(board)
 }
 
-export const setListDetail = (result: BoardPage, id: string, page: number) => {
-  const key = `${id}__${page}`
+export const setListDetail = (result: BoardPage, id: string, requestedPage: number) => {
+  const { page, key } = resolveBoardPage(id, requestedPage)
   result = newerPage(key, result) ?? result
   listDetailInfo.list = markRaw([...result.list])
   listDetailInfo.key = key
@@ -61,14 +68,13 @@ export const getBoardsList = async(source: LX.OnlineSource) => {
  */
 export const getListDetail = async(
   id: string,
-  page: number,
+  requestedPage: number,
   isRefresh = false,
   canCommit: () => boolean = () => true,
   signal?: AbortSignal,
 ): Promise<BoardPage> => {
-  const key = `${id}__${page}`
+  const { source, bangId, page, key } = resolveBoardPage(id, requestedPage)
   const requestId = ++nextRequestId
-  const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
   const result = await runDedupedRequest<BoardPage>(key, async signal => {
     const data: ListDetailInfo = await musicSdk[source].leaderboard.getList(bangId, page, { signal, force: isRefresh })
     validatePage(data)
@@ -86,8 +92,8 @@ export const getListDetail = async(
  * @returns
  */
 export const getListDetailAll = async(id: string, isRefresh = false, requireComplete = false): Promise<LX.Music.MusicInfoOnline[]> => {
-  const [source, bangId] = id.split('__') as [LX.OnlineSource, string]
   if (requireComplete) {
+    const { source, bangId, key } = resolveBoardPage(id, 1)
     const requestId = ++nextRequestId
     return runDedupedRequest(JSON.stringify(['complete-board', id]), async signal => {
       let first: ListDetailInfo | undefined
@@ -97,7 +103,6 @@ export const getListDetailAll = async(id: string, isRefresh = false, requireComp
         return result
       })
       if (source === 'tx' && first && first.list.length === list.length && !signal.aborted) {
-        const key = `${id}__1`
         const result = { ...first, list: markRawList([...list]), requestId }
         if (!newerPage(key, result)) cache.set(key, result)
       }

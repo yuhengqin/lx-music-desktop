@@ -45,7 +45,7 @@ const board = require('@renderer/utils/musicSdk/tx/leaderboard').default
 const playlist = require('@renderer/utils/musicSdk/tx/songList').default
 const kg = require('@renderer/utils/musicSdk/kg/songList').default
 sdk.tx = { leaderboard: board, songList: playlist }
-sdk.kg = { songList: kg }
+sdk.kg = { leaderboard: require('@renderer/utils/musicSdk/kg/leaderboard').default, songList: kg }
 const boards = require('@renderer/store/leaderboard/action')
 const lists = require('@renderer/store/songList/action')
 const boardState = require('@renderer/store/leaderboard/state')
@@ -138,7 +138,10 @@ test('QQ 刷新和完整来源更新都重新获取当期期次，迟到结果�
     periods.push(options.body.toplist.param.period)
     return send(ranking({ data: { totalNum: 1 } }))
   })
-  await boards.getListDetail('tx__4', 1, true)
+  await Promise.all([
+    boards.getListDetail('tx__4', 1, true),
+    boards.getListDetail('tx__4', 2),
+  ])
   await boards.getListDetail('tx__4', 1)
   assert.deepEqual(periods, ['new'])
   const delayed = boards.getListDetail('tx__4', 1, true)
@@ -149,8 +152,8 @@ test('QQ 刷新和完整来源更新都重新获取当期期次，迟到结果�
   assert.equal(board.periods[4].period, 'latest')
 })
 
-for (const delayedPart of ['目录', '明细']) {
-  test('QQ 同榜刷新' + delayedPart + '迟于收藏返回，页面与普通缓存使用已取得的新一期', async t => {
+for (const [page, delayedPart] of [[1, '目录'], [1, '明细'], [2, '目录'], [2, '明细']]) {
+  test(`QQ 同榜 page=${page} 刷新${delayedPart}迟于收藏返回，页面与整榜缓存使用已取得的新一期`, async t => {
     const id = 'tx__4'
     const scope = effectScope()
     t.after(() => scope.stop())
@@ -168,20 +171,22 @@ for (const delayedPart of ['目录', '明细']) {
       if (delayedPart === '明细' && value === 2) return { promise: delayed.promise }
       return send(ranking({ totalNum: 1 }, [song(value)]))
     })
-    await boards.getListDetail(id, 1, true)
-    const view = scope.run(() => useBoard(shallowReactive({ source: 'tx', boardId: id, page: 1 })))
+    await boards.getListDetail(id, page, true)
+    const view = scope.run(() => useBoard(shallowReactive({ source: 'tx', boardId: id, page })))
     await flush()
     assert.equal(view.listDetailInfo.list[0].id, 'tx_s1')
-    const refresh = view.refresh('tx', id, 1)
+    const refresh = view.refresh('tx', id, page)
     await flush()
     assert.equal(view.refreshing.value, true)
     await collectBoard(id, '测试', 'tx')
     assert.deepEqual(writes, [['tx_s3']])
     delayed.resolve({ statusCode: 200, body: delayedPart === '目录' ? directory(2) : ranking({ totalNum: 1 }, [song(2)]) })
     await refresh
-    const cached = await boards.getListDetail(id, 1)
-    assert.deepEqual([view.listDetailInfo.list[0].id, cached.list[0].id], ['tx_s3', 'tx_s3'])
-    assert.equal(details.filter(value => value === 3).length, 1)
+    const cached = await boards.getListDetail(id, page)
+    const all = await boards.getListDetailAll(id)
+    assert.deepEqual([view.listDetailInfo.list[0].id, cached.list[0].id, all[0].id], ['tx_s3', 'tx_s3', 'tx_s3'])
+    assert.equal(view.listDetailInfo.page, 1)
+    assert.deepEqual(details.sort(), [1, 2, 3])
     assert.equal(board.periods[4].period, '3')
     assert.equal(view.refreshing.value, false)
     assert.equal(view.feedback.value, null)
@@ -222,10 +227,35 @@ test('QQ 刷新取数后、页面写回前收到完整空榜，只替换同一�
   await boards.getListDetailAll('tx__4', true, true)
   assert.equal(boardState.listDetailInfo.list[0].id, 'tx_s27')
   assert.equal((await boards.getListDetail('tx__27', 1)).list[0].id, 'tx_s27')
-  boards.setListDetail({ ...old }, 'tx__4', 1)
-  assert.deepEqual(boardState.listDetailInfo.list, [])
-  assert.equal(boardState.listDetailInfo.noItemLabel, 'no_item')
-  assert.equal(boardState.listDetailInfo.total, 0)
+  for (const page of [1, 2]) {
+    boards.setListDetail({ ...old }, 'tx__4', page)
+    assert.deepEqual(boardState.listDetailInfo.list, [])
+    assert.equal(boardState.listDetailInfo.noItemLabel, 'no_item')
+    assert.equal(boardState.listDetailInfo.total, 0)
+    assert.equal(boardState.listDetailInfo.page, 1)
+  }
+})
+
+test('酷狗榜单保留独立分页缓存，刷新末页不影响首页和整榜拼接', async t => {
+  const id = 'kg__8888'
+  const pages = []
+  t.mock.method(request, 'httpFetch', url => {
+    const page = Number(new URL(url).searchParams.get('page'))
+    pages.push(page)
+    const info = Array.from({ length: page === 1 ? 100 : 1 }, (_, i) => ({
+      audio_id: (page - 1) * 100 + i + 1, hash: 'h' + pages.length, authors: [], songname: '歌曲',
+    }))
+    return send({ errcode: 0, data: { total: 101, info } })
+  })
+  await boards.getListDetail(id, 1)
+  await boards.getListDetail(id, 2)
+  assert.equal(await boards.getAndSetListDetail(id, 2, true), true)
+  assert.equal(boardState.listDetailInfo.page, 2)
+  assert.equal(boardState.listDetailInfo.list[0].id, '101_h3')
+  const all = await boards.getListDetailAll(id)
+  assert.equal(all.length, 101)
+  assert.deepEqual([all[0].id, all.at(-1).id], ['1_h1', '101_h3'])
+  assert.deepEqual(pages, [1, 2, 2])
 })
 
 test('刷新中切到尚无榜单 ID 的平台，目录失败后不写回旧榜或提示', async t => {
