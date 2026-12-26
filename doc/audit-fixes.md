@@ -88,3 +88,5 @@
 - [CT] 33、E 全局快捷键注册失败保留原键并就地提示，串行处理 Open API 启停与订阅清理。独立会话 15 项在旧实现失败，修复后 16 项通过，另通过两端 tsc、ESLint、隔离构建与四语言模拟注册、Electron 回环 IPC。 主仓串行复测 tests/open-api-lifecycle.test.cjs tests/setting-hot-key.test.cjs 共 16 项通过。
 
 - [PX] 同曲重试不再取消新点播。暂停后恢复原队列和下载映射，退出等待写入并复核最新进度。独立会话通过内存 SQLite、模拟 IPC 与合成数据相关的 289 项测试、vue-tsc 和 ESLint，覆盖通知丢失、连续点播与恢复失败。 主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/list-playback.test.cjs tests/heart-mode/playback.test.cjs tests/play-progress-persistence.test.cjs 共 169 项通过。
+
+- [CT] 集成时全仓 lint 发现初始化入口仍把同步函数当异步函数调用。已同步 useApp/index.ts，入口与实现 ESLint、open-api-lifecycle 测试通过。全仓复验以此后的提交为准。

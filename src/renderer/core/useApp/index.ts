@@ -77,7 +77,7 @@ export default () => {
       handleEnvParams(envParams) // 处理传入的启动参数
       void initDeeplink(envParams)
       void initSyncService()
-      void initOpenAPI()
+      initOpenAPI()
       void initStatusbarLyric()
       sendInited()
 
