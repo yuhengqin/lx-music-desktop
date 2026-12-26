@@ -506,6 +506,13 @@ test('退出等待临时队列期间普通 A 切 B，恢复失败也要提交 B 
   reply = Promise.withResolvers()
   const opening = playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
   await flush()
+  // 退出会立即发起恢复，单独拦住恢复写入，让 A 切 B 发生在恢复失败前。
+  const renderer = require('@common/rendererIpc')
+  const invoke = renderer.rendererInvoke
+  t.mock.method(renderer, 'rendererInvoke', async(name, params) => {
+    if (name === channels.list_music_overwrite) await reply.promise
+    return invoke(name, params)
+  })
   const quitting = flushPlayProgress()
   await flush()
   assert.equal(saved.musicId, 'A')
@@ -514,7 +521,7 @@ test('退出等待临时队列期间普通 A 切 B，恢复失败也要提交 B 
   bus.setProgress(48, 100)
   await flush()
   reply.resolve()
-  await assert.rejects(opening, /restore failed/)
+  await assert.rejects(opening, err => err instanceof AggregateError && err.errors.some(error => error.message === 'restore failed'))
   assert.equal(await quitting, false)
   assert.equal(saved.musicId, 'B')
   assert.equal(saved.time, 48)
@@ -543,9 +550,9 @@ const prepareTempResume = async t => {
   await flush()
 }
 
-const checkTempRestart = async() => {
+const checkTempRestart = async(ids = ['A', 'B']) => {
   assert.equal(saved.musicId, 'A')
-  assert.deepEqual(persistedIds(), ['A', 'B'])
+  assert.deepEqual(persistedIds(), ids)
   await resetPlayer()
   lists.clear()
   storage.getListMusics('other')
@@ -555,6 +562,86 @@ const checkTempRestart = async() => {
   assert.equal(playProgress.nowPlayTime, 37)
   assert.equal((await getNextPlayMusicInfo())?.musicInfo.id, 'B')
   assert.equal(await flushPlayProgress(), true)
+}
+
+const quitBeforeDeadline = async t => {
+  const quitting = flushPlayProgress()
+  await flush()
+  t.mock.timers.tick(1999)
+  return Promise.race([quitting, flush()])
+}
+
+test('覆盖通知先到但应答悬挂，未暂停退出仍恢复原队列，迟到应答不能抢播', async t => {
+  await prepareTempResume(t)
+  const late = reply = Promise.withResolvers()
+  const opening = Promise.allSettled([playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })])
+  await flush()
+  reply = null // 只阻塞第一次覆盖的回复，恢复请求可正常应答。
+  assert.deepEqual(persistedIds(), ['X', 'Y'])
+  assert.deepEqual(lists.get('temp'), songs('A', 'B'))
+  const confirmed = await quitBeforeDeadline(t)
+  const beforeReply = persistedIds()
+  late.resolve()
+  const [result] = await opening
+  await flush()
+  assert.deepEqual(beforeReply, ['A', 'B'])
+  assert.equal(confirmed, false)
+  assert.equal(result.status, 'rejected')
+  assert.match(result.reason.message, /reply|response/i)
+  assert.deepEqual(loaded, ['A'])
+  assert.equal(tempListMeta.id, 'original')
+  await checkTempRestart()
+})
+
+test('首个点播丢通知，第二个排队后暂停退出，后项取消不能掩盖整批失败', async t => {
+  await prepareTempResume(t)
+  const late = holdOverwrites()
+  const first = assert.rejects(playTempList({ id: 'first', list: songs('X', 'Y'), index: 0 }), /Missing cache update/)
+  await flush()
+  assert.deepEqual(persistedIds(), ['X', 'Y'])
+  const second = playTempList({ id: 'second', list: songs('U', 'V'), index: 1 })
+  pause()
+  const confirmed = await quitBeforeDeadline(t)
+  await Promise.all([first, second])
+  late()
+  assert.equal(confirmed, false)
+  assert.deepEqual(loaded, ['A'])
+  await checkTempRestart()
+})
+
+for (const changed of [false, true]) {
+  test('已起播歌单补页通知丢失，退出及时核对' + (changed ? '并保护其他来源的队列' : '并保留完整分页和进度'), async t => {
+    ipc.commitPlayInfo = async info => { saved = structuredClone(info); return true }
+    t.after(() => { delete ipc.commitPlayInfo })
+    const full = Promise.withResolvers()
+    const opening = Promise.allSettled([playTempList({ id: 'pages', list: songs('A'), index: 0, loadAll: () => full.promise })])
+    await flush()
+    bus.setProgress(37, 100)
+    const late = holdOverwrites()
+    full.resolve(songs('A', 'B', 'C'))
+    await flush()
+    assert.deepEqual(persistedIds(), ['A', 'B', 'C'])
+    assert.deepEqual(lists.get('temp'), songs('A'))
+    if (changed) storage.musicOverwrite('temp', songs('A', 'C', 'B'))
+    const confirmed = await quitBeforeDeadline(t)
+    assert.equal(confirmed, !changed)
+    const [result] = await opening
+    assert.equal(saved.time, 37)
+    assert.deepEqual(loaded, ['A'])
+    if (changed) {
+      assert.equal(result.status, 'rejected')
+      assert.deepEqual(persistedIds(), ['A', 'C', 'B'])
+    } else {
+      assert.equal(result.status, 'fulfilled')
+      assert.deepEqual(lists.get('temp'), songs('A', 'B', 'C'))
+      await checkTempRestart(['A', 'B', 'C'])
+    }
+    await playTempList({ id: 'next', list: songs('U', 'V'), index: 1 })
+    late()
+    await flush()
+    assert.deepEqual(lists.get('temp'), songs('U', 'V'))
+    assert.equal(playMusicInfo.musicInfo.id, 'V')
+  })
 }
 
 test('覆盖已落库但通知超时，未暂停也要恢复原队列，退出重启仍从原曲续播', async t => {
@@ -600,14 +687,10 @@ for (const paused of [true, false]) {
     await flush()
     assert.deepEqual(persistedIds(), ['X', 'Y'])
     if (paused) pause()
-    let confirmed
-    const quitting = flushPlayProgress().then(ok => { confirmed = ok })
-    await flush()
-    t.mock.timers.tick(1999)
-    await flush()
+    const confirmed = await quitBeforeDeadline(t)
     assert.deepEqual(persistedIds(), ['A', 'B'])
     assert.equal(confirmed, false)
-    await Promise.all([opening, quitting])
+    await opening
     await checkTempRestart()
     await playTempList({ id: 'next', list: songs('U', 'V'), index: 1 })
     late()

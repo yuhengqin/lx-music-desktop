@@ -1,5 +1,15 @@
 import { rendererInvoke } from '@common/rendererIpc'
 
+export class CacheWriteInterrupted extends Error {
+  constructor(name: string, readonly received: boolean) {
+    super(`Missing ${received ? 'IPC reply' : 'cache update'} for ${name} before quit`)
+  }
+}
+
+// 退出信号随本次写入的回调传递，不进入 IPC 数据，也不取消共用监听器的其他请求。
+type CacheWriteCallback = (() => void) & { quit?: Promise<void> }
+export const withQuitSignal = (quit: Promise<void>, onApplied: () => void): CacheWriteCallback => Object.assign(onApplied, { quit })
+
 // invoke 的响应和变更通知走不同的 IPC 路径。两者都成功后，调用方才能读取缓存。
 // 只关联本窗口发起的写入，来自其他设备的通知仍然正常更新缓存。
 export const createCacheWrites = () => {
@@ -9,12 +19,12 @@ export const createCacheWrites = () => {
     timeout?: ReturnType<typeof setTimeout>
   }>()
 
-  const invoke = async<T extends object>(name: string, data: T, onApplied?: () => void) => {
+  const invoke = async<T extends object>(name: string, data: T, onApplied?: CacheWriteCallback) => {
     const requestId = crypto.randomUUID()
     const applied = Promise.withResolvers<undefined>()
     pending.set(requestId, { ...applied, onApplied, received: false })
     try {
-      await Promise.all([
+      const confirmed = Promise.all([
         rendererInvoke<LX.List.RendererWrite<T>>(name, { ...data, requestId }).then(() => {
           // 写入已提交但通知丢失时明确失败，避免阻塞后续点播。超时不能当作缓存已就绪。
           const write = pending.get(requestId)
@@ -25,6 +35,10 @@ export const createCacheWrites = () => {
         }),
         applied.promise,
       ])
+      const interrupted = onApplied?.quit?.then(() => {
+        throw new CacheWriteInterrupted(name, pending.get(requestId)?.received === true)
+      })
+      await (interrupted ? Promise.race([confirmed, interrupted]) : confirmed)
     } finally {
       clearTimeout(pending.get(requestId)?.timeout)
       pending.delete(requestId)

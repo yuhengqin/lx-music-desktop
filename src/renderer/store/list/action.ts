@@ -13,6 +13,7 @@ import {
   overwriteListMusics,
 } from '@renderer/store/list/listManage'
 import { listMusicOverwrite } from './listManage/action'
+import { CacheWriteInterrupted, withQuitSignal } from './cacheWrites'
 import { toRaw } from '@common/utils/vueTools'
 import { LIST_IDS } from '@common/constants'
 import { PLAYER_EVENT_NAME } from '@common/ipcNames'
@@ -20,11 +21,14 @@ import { rendererInvoke } from '@common/rendererIpc'
 
 export { setActiveDisplayListId, pinListCache, registerProtectedListIdsProvider } from './listManage'
 
+let notifyListChanged: ((ids: string[]) => void) | undefined
 export const registerAction = (onListChanged: (listIds: string[]) => void) => {
-  return registerListAction(appSetting, ids => {
-    if (ids.includes(LIST_IDS.TEMP)) rememberTempList()
-    onListChanged(ids)
-  })
+  const unregister = registerListAction(appSetting, onListChanged)
+  notifyListChanged = onListChanged
+  return () => {
+    if (notifyListChanged === onListChanged) notifyListChanged = undefined
+    unregister()
+  }
 }
 
 /**
@@ -103,13 +107,8 @@ interface TempRestore {
 }
 let failedRestore: TempRestore | undefined
 
-// 退出可以先于缓存通知完成。若更新安装失败而窗口仍在，迟到通知也要保留其后的点播。
-const missingUpdates = new Set<{ list: LX.Music.MusicInfo[] }>()
-const rememberTempList = () => {
-  if (!missingUpdates.size) return
-  const list = getListMusicsFromCache(LIST_IDS.TEMP).slice()
-  for (const update of missingUpdates) update.list = list
-}
+const sameQueue = (actual: LX.Music.MusicInfo[], expected: LX.Music.MusicInfo[]) =>
+  actual.length === expected.length && actual.every((song, i) => song.id === expected[i].id)
 
 const restoreTempList = async(restore: TempRestore, confirmed: boolean) => {
   const listId = LIST_IDS.TEMP
@@ -118,10 +117,9 @@ const restoreTempList = async(restore: TempRestore, confirmed: boolean) => {
     if (!confirmed) {
       // 缺少通知或重试时，先绕过渲染端缓存核对，不覆盖其他来源写入的队列。
       const { musicInfos } = await getSourceListData(listId)
-      const matches = (list: LX.Music.MusicInfo[]) => musicInfos.length === list.length && musicInfos.every((song, i) => song.id === list[i].id)
-      if (!matches(replaced)) {
+      if (!sameQueue(musicInfos, replaced)) {
         // 恢复本身可能已落库，仅应答失败。
-        if (matches(original)) failedRestore = undefined
+        if (sameQueue(musicInfos, original)) failedRestore = undefined
         return
       }
     }
@@ -139,40 +137,45 @@ const restoreTempList = async(restore: TempRestore, confirmed: boolean) => {
 const writeTempList = async(list: LX.Music.MusicInfo[], setSource: () => void, quit: Promise<void>, selection?: TempSelection) => {
   const listId = LIST_IDS.TEMP
   if (!selection) {
-    // 已起播歌单的分页补全仍按正常的列表变更通知更新位置。
-    await overwriteListMusics({ listId, musicInfos: list }, setSource)
+    // 已起播的分页不回滚。退出打断等待时，只有读回的队列与补页一致才补发变更。
+    try {
+      await overwriteListMusics({ listId, musicInfos: list }, withQuitSignal(quit, setSource))
+    } catch (err) {
+      if (!(err instanceof CacheWriteInterrupted)) throw err
+      const { musicInfos } = await getSourceListData(listId)
+      if (!sameQueue(musicInfos, list)) throw err
+      if (!err.received) {
+        const ids = listMusicOverwrite(listId, musicInfos)
+        setSource()
+        if (ids.length) notifyListChanged?.(ids)
+      }
+    }
     return true
   }
   if (!selection.isCurrent()) return false
   const current = await getListMusics(listId)
   if (!selection.isCurrent()) return false
   const original = current.slice()
-  const cache = { list: original }
   const applied = Promise.withResolvers<undefined>()
   let received: LX.Music.MusicInfo[] | undefined
-  const write = overwriteListMusics({ listId, musicInfos: list }, () => {
+  const write = overwriteListMusics({ listId, musicInfos: list }, withQuitSignal(quit, () => {
     // 缓存通知会原地替换数组。应答前仍让切歌、进度保存和心动模式读取原队列及其下载映射。
     received = current.slice()
-    listMusicOverwrite(listId, cache.list)
+    listMusicOverwrite(listId, original)
     applied.resolve(undefined)
+  })).catch((err: unknown) => {
+    // 已取消且通知已到，恢复写入的应答即可确认原队列，无需再等被取消的请求。
+    if (!(err instanceof CacheWriteInterrupted && received && !selection.isCurrent())) throw err
   })
   const restore = { original, replaced: list }
   try {
     // 收到通知即能确认原写入已提交。暂停后无需等迟到的应答即可发起恢复。
-    const settled = Promise.race([write, Promise.all([applied.promise, selection.cancelled])])
-    await Promise.race([settled, quit])
-    if (!received) {
-      // 退出只等两秒，不能等待通用缓存的十秒超时。转入与超时相同的查库恢复流程。
-      missingUpdates.add(cache)
-      const release = () => missingUpdates.delete(cache)
-      void write.then(release, release)
-      throw new Error('Missing cache update for temporary list before quit')
-    }
-    await settled
+    await Promise.race([write, Promise.all([applied.promise, selection.cancelled])])
+    if (!received) throw new Error('Missing cache update for temporary list')
   } catch (err) {
     // 写入报错时即使用户没有暂停，数据库也可能已提交未起播的队列。
     try {
-      await restoreTempList(restore, !!received)
+      await restoreTempList(restore, !!received && !(err instanceof CacheWriteInterrupted))
     } catch (restoreError) {
       throw new AggregateError([err, restoreError], `${String(err)}，恢复临时列表失败`)
     }
@@ -198,7 +201,7 @@ const queueTempWrite = async(write: (quit: Promise<void>) => Promise<boolean>) =
   const lock = Promise.withResolvers<boolean>()
   if (!previous) quitRequest = Promise.withResolvers<undefined>()
   pendingTempWrite = lock.promise
-  await previous
+  const previousOk = await previous
   let ok = false
   try {
     const applied = await write(quitRequest.promise)
@@ -206,7 +209,8 @@ const queueTempWrite = async(write: (quit: Promise<void>) => Promise<boolean>) =
     return applied
   } finally {
     if (pendingTempWrite === lock.promise) pendingTempWrite = undefined
-    lock.resolve(ok)
+    // 退出可能只等到队尾，后续点播成功或取消都不能抹掉本批已有的失败。
+    lock.resolve(ok && previousOk !== false)
   }
 }
 
@@ -214,7 +218,6 @@ export const setTempList = async(id: string, list: LX.Music.MusicInfo[], downloa
   tempWriteRevision++
   return queueTempWrite(async quit => writeTempList(list, () => {
     failedRestore = undefined
-    rememberTempList()
     tempListMeta.id = id
     tempListMeta.downloads = downloads
   }, quit, selection))

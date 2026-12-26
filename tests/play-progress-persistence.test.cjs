@@ -329,6 +329,52 @@ for (const fromHeart of [true, false]) {
   })
 }
 
+test('临时点播通知先到但原应答悬挂，退出收到否定确认而非主进程超时', async t => {
+  const { PLAYER_EVENT_NAME: lists } = require('@common/ipcNames')
+  const { allMusicList } = require('@renderer/store/list/state')
+  const { setTempList, registerAction } = require('@renderer/store/list/action')
+  const unregister = registerAction(() => {})
+  const original = [{ id: 'A' }, { id: 'B' }]
+  const progress = { listId: 'temp', index: 0, musicId: 'A', time: 37, maxTime: 100 }
+  const late = Promise.withResolvers()
+  const start = t.mock.fn()
+  let stored = original
+  allMusicList.set('temp', original.slice())
+  ipcMain.handle(lists.list_music_overwrite, async(event, params) => {
+    stored = structuredClone(params.musicInfos)
+    contents.send(lists.list_music_overwrite, structuredClone(params))
+    if (stored[0].id === 'X') await late.promise
+  })
+  ipcMain.handle(lists.list_source_data_get, async() => ({ musicInfos: stored }))
+  t.after(async() => {
+    late.resolve()
+    unregister()
+    handlers.delete(lists.list_music_overwrite)
+    handlers.delete(lists.list_source_data_get)
+    allMusicList.delete('temp')
+    savePlayProgress(null)
+    await flushPlayProgress()
+  })
+  savePlayProgress(progress)
+  const opening = Promise.allSettled([setTempList('online', [{ id: 'X' }], undefined, {
+    index: 0,
+    isCurrent: () => true,
+    cancelled: Promise.withResolvers().promise,
+    start,
+  })])
+  await nextTurn()
+  assert.deepEqual(stored, [{ id: 'X' }])
+  const quitting = await main.flushBeforeQuit()
+  const beforeReply = stored
+  late.resolve()
+  await opening
+  assert.equal(quitting, false)
+  assert.match(warnings.at(-1)[1].message, /未确认保存/)
+  assert.deepEqual(beforeReply, original)
+  assert.deepEqual(read('data').playInfo, progress)
+  assert.equal(start.mock.callCount(), 0)
+})
+
 test('退出等待心动写盘期间临时点播丢通知并暂停，在主进程默认期限内恢复原队列', async t => {
   const { PLAYER_EVENT_NAME: lists } = require('@common/ipcNames')
   const { allMusicList } = require('@renderer/store/list/state')
