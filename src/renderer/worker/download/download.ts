@@ -28,6 +28,7 @@ interface PauseResult {
 }
 
 const tasks = new Map<string, Task>()
+export const isIdle = () => tasks.size === 0
 const active = (task: Task) => !task.stopped && tasks.get(task.info.id) === task
 
 export const checkList = (list: LX.Download.ListItem[], musicInfo: LX.Music.MusicInfo, quality: LX.Quality, ext: string): boolean => {

@@ -1,6 +1,18 @@
 import { requestMsg } from '@renderer/utils/message'
 
 export class PlatformLruCache<T> {
+  private static readonly active = new Set<PlatformLruCache<unknown>>()
+
+  static trimExpired() {
+    const now = Date.now()
+    for (const cache of this.active) {
+      for (const [key, entry] of cache.entries) {
+        if (entry.expires <= now) cache.entries.delete(key)
+      }
+      if (!cache.entries.size) this.active.delete(cache)
+    }
+  }
+
   private readonly entries = new Map<string, { value: T, expires: number }>()
 
   constructor(private readonly ttlMs: number, private readonly maxEntries: number) {}
@@ -17,6 +29,7 @@ export class PlatformLruCache<T> {
   set(key: string, value: T): void {
     if (value === undefined || value instanceof Error) return
     this.entries.delete(key)
+    PlatformLruCache.active.add(this)
     this.entries.set(key, { value, expires: Date.now() + this.ttlMs })
     if (this.entries.size > this.maxEntries) this.entries.delete(this.entries.keys().next().value!)
   }
@@ -27,6 +40,7 @@ export class PlatformLruCache<T> {
 
   clear() {
     this.entries.clear()
+    PlatformLruCache.active.delete(this)
   }
 }
 

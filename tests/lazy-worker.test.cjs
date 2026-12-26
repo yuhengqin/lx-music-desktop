@@ -106,3 +106,38 @@ for (const failure of ['constructorFailure', 'scriptFailure']) {
     assert.deepEqual(created, ['main', 'main'])
   })
 }
+
+test('后台只回收空闲 Worker，写入结束后可重建，下载检查期间的新调用保留原实例', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const { releaseIdleWorker } = require('@renderer/worker/utils')
+  const save = Promise.withResolvers()
+  const check = Promise.withResolvers()
+  let busy = true
+  const { main, download, created } = setup(t, {
+    saveStrToFile: () => save.promise,
+    isIdle: () => busy ? false : check.promise,
+    updateUrl: () => 'ok',
+    langS2t: text => text,
+  })
+  assert.equal(await releaseIdleWorker(main), false)
+  const { langS2t } = main
+  const writing = main.saveStrToFile()
+  await download.updateUrl()
+  t.mock.timers.tick(65000)
+  assert.equal(await releaseIdleWorker(main), false)
+  assert.equal(await releaseIdleWorker(download), false)
+  save.resolve()
+  await writing
+  assert.equal(await releaseIdleWorker(main), false)
+  busy = false
+  const pending = releaseIdleWorker(download)
+  await download.updateUrl()
+  check.resolve(true)
+  assert.equal(await pending, false)
+  t.mock.timers.tick(65000)
+  assert.equal(await releaseIdleWorker(download), true)
+  assert.equal(await releaseIdleWorker(main), true)
+  assert.equal(await langS2t('恢复'), '恢复')
+  await download.updateUrl()
+  assert.deepEqual(created, ['main', 'download', 'main', 'download'])
+})

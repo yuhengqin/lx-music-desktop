@@ -393,3 +393,20 @@ test('受控新增后按提交版本复用排序校验，之后外部换版仍�
   assert.equal((await page(0, 1)).rows[0].id, 'track-2')
   assert.ok(trace.some(sql => sql.includes('EXCEPT')))
 })
+
+test('后台释放非活动的搜索和顺序索引，再次查询可按原版本重建', async() => {
+  const { trimPlaylistIndexes } = require('@main/worker/dbService/modules/playlistQueries')
+  insert('list', sample(1100))
+  const first = await search('track')
+  await query('ids')
+  trimPlaylistIndexes('list', 'list')
+  trace = []
+  await search('track-6')
+  await query('ids')
+  assert.ok(!trace.some(sql => sql.includes('json_extract') || sql.includes('EXCEPT')))
+  trimPlaylistIndexes(null, null)
+  trace = []
+  assert.deepEqual(await search('track'), first)
+  assert.ok(trace.some(sql => sql.includes('json_extract')))
+  assert.ok(trace.some(sql => sql.includes('EXCEPT')))
+})

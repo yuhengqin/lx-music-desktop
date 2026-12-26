@@ -65,6 +65,14 @@ class IndexCache<T> {
   private readonly entries = new Map<string, { value: T, bytes: number }>()
   private used = 0
 
+  trim(keep: string | null) {
+    for (const [id, entry] of this.entries) {
+      if (id === keep) continue
+      this.entries.delete(id)
+      this.used -= entry.bytes
+    }
+  }
+
   get(id: string) {
     const hit = this.entries.get(id)
     if (!hit) return
@@ -103,6 +111,14 @@ const caches = (db: Database.Database) => {
   if (!cache) connections.set(db, cache = { orders: new IndexCache(), searches: new IndexCache() })
   return cache
 }
+export const trimPlaylistIndexes = (playing: string | null, display: string | null) => {
+  const db = getDB()
+  const cache = connections.get(db)
+  cache?.searches.trim(display)
+  cache?.orders.trim(playing)
+  db.pragma('shrink_memory')
+}
+
 const building = new WeakMap<PlaylistOrder, Promise<SearchIndex>>()
 const matching = new WeakMap<PlaylistOrder, Map<string, Promise<SearchListMusicMatch[]>>>()
 

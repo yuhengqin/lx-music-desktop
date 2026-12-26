@@ -45,6 +45,7 @@ const modules = {
     list_update_position: 'list_update_position',
     list_music_get: 'list_music_get',
     list_query: 'list_query',
+    list_trim: 'list_trim',
     list_reset: 'list_reset',
     list_music_add: 'list_music_add',
     list_music_move: 'list_music_move',

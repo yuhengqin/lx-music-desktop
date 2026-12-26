@@ -10,6 +10,9 @@ const writeWithReply = async(write: (onUnchanged: () => void) => Promise<void>, 
 
 // 列表操作事件（公共，只注册一次）
 export default () => {
+  mainHandle<{ playing: string | null, display: string | null }>(PLAYER_EVENT_NAME.list_trim, async({ params }) => {
+    await global.lx.worker.dbService.trimPlaylistCaches(params.playing, params.display)
+  })
   mainHandle<LX.Playlist.Query, LX.Playlist.Result>(PLAYER_EVENT_NAME.list_query, async({ params }) => {
     return global.lx.worker.dbService.queryPlaylist(params)
   })

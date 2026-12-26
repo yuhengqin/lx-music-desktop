@@ -2,12 +2,16 @@ import { init } from './db'
 import { exposeWorker } from '../utils/worker'
 import { list, lyric, music_url, music_other_source, download, dislike_list, recentPlay } from './modules/index'
 import { getLibraryRevision } from './libraryRevision'
-import { queryPlaylist } from './modules/playlistQueries'
+import { queryPlaylist, trimPlaylistIndexes } from './modules/playlistQueries'
 
 
 const common = {
   init,
   queryPlaylist,
+  trimPlaylistCaches(playing: string | null, display: string | null) {
+    list.trimMusicLists(playing, display)
+    trimPlaylistIndexes(playing, display)
+  },
   getLibraryRevision,
   // 同一 Worker 中同步取数，防止版本与数据之间插入另一次提交。
   getVersionedListData: (includeSourceSyncState: boolean) => ({

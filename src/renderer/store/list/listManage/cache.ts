@@ -27,17 +27,27 @@ export const touchListCache = (listId: string) => {
   allMusicList.set(listId, list)
 }
 
+const protectedLists = (extra?: ProtectedIds) => new Set([
+  LIST_IDS.LOVE, LIST_IDS.TEMP, activeDisplay?.id, ...pins.keys(),
+  ...(protectedIdsProvider?.() ?? []),
+  ...(extra ?? []),
+])
+
+export const trimListCache = () => {
+  const keep = protectedLists()
+  for (const id of allMusicList.keys()) {
+    if (!keep.has(id)) allMusicList.delete(id)
+  }
+  return activeDisplay?.id ?? null
+}
+
 export const evictListCache = (extraProtectedIds?: ProtectedIds) => {
   let tracks = 0
   for (const [id, items] of allMusicList) {
     if (id !== LIST_IDS.TEMP) tracks += items.length
   }
   if (tracks <= trackBudget && allMusicList.size <= cacheLimit) return
-  const protectedIds = new Set([
-    LIST_IDS.LOVE, LIST_IDS.TEMP, activeDisplay?.id, ...pins.keys(),
-    ...(protectedIdsProvider?.() ?? []),
-    ...(extraProtectedIds ?? []),
-  ])
+  const protectedIds = protectedLists(extraProtectedIds)
   for (const [id, items] of allMusicList) {
     if (items.length > trackBudget && id !== LIST_IDS.TEMP && !pins.has(id)) {
       allMusicList.delete(id)

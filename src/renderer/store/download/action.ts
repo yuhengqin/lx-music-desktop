@@ -233,9 +233,9 @@ const downloadLyric = (downloadInfo: LX.Download.ListItem) => {
         downloadTlrc: appSetting['download.isDownloadTLrc'],
         downloadRlrc: appSetting['download.isDownloadRLrc'],
       }
-      void window.lx.worker.download.saveLrc(lrcs, info)
+      return window.lx.worker.download.saveLrc(lrcs, info)
     }
-  })
+  }).catch(err => { console.warn('保存下载歌词失败', err) })
 }
 
 const getUrl = async(downloadInfo: LX.Download.ListItem, isRefresh: boolean = false) => {

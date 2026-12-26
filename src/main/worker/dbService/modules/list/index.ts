@@ -75,6 +75,12 @@ let dbListCacheLimit = DEFAULT_DB_LIST_CACHE_LIMIT
 
 export const getMusicListCacheSize = () => musicLists.size
 
+export const trimMusicLists = (playing: string | null, display: string | null) => {
+  for (const id of musicLists.keys()) {
+    if (id !== playing && id !== display && id !== LIST_IDS.TEMP) musicLists.delete(id)
+  }
+}
+
 const touchDBMusicList = (listId: string) => {
   const list = musicLists.get(listId)
   if (!list) return

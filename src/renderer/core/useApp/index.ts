@@ -7,6 +7,7 @@ import { playInfo, playMusicInfo, tempPlayList } from '@renderer/store/player/st
 import { proxy, themeId } from '@renderer/store'
 import { appSetting } from '@renderer/store/setting'
 
+import useBackground from './useBackground'
 import useSync from './useSync'
 import useOpenAPI from './useOpenAPI'
 import useStatusbarLyric from './useStatusbarLyric'
@@ -36,6 +37,7 @@ export default () => {
   const initOpenAPI = useOpenAPI()
   const initStatusbarLyric = useStatusbarLyric()
   useEventListener()
+  useBackground()
   const initPlayer = usePlayer()
   const handleEnvParams = useHandleEnvParams()
   const initData = useDataInit()

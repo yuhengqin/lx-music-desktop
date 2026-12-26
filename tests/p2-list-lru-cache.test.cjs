@@ -240,3 +240,16 @@ test('移动歌单的渲染通知沿用写库时间及 ID 顺序，已删除的�
   listeners.get(PLAYER_EVENT_NAME.list_update_position)({ params: { position: 0, ids: ['b', 'removed', 'c'], locationUpdateTime: 456 } })
   assert.deepEqual(userLists.map(({ id, locationUpdateTime }) => [id, locationUpdateTime]), [['b', 456], ['c', 456], ['a', null]])
 })
+
+test('后台只释放可重建的非活动歌单，保留播放、当前页面、临时和未完成写入', async() => {
+  for (const id of ['old', 'view', 'playing', 'writing', LIST_IDS.TEMP]) await getListMusics(id)
+  cache.registerProtectedListIdsProvider(() => ['playing'])
+  cache.setActiveDisplayListId('view')
+  const release = cache.pinListCache('writing')
+  assert.equal(cache.trimListCache(), 'view')
+  assert.deepEqual([...allMusicList.keys()], ['view', 'playing', 'writing', LIST_IDS.TEMP])
+  release()
+  cache.trimListCache()
+  assert.equal(allMusicList.has('writing'), false)
+  assert.deepEqual(await getListMusics('old'), tracks('old'))
+})
