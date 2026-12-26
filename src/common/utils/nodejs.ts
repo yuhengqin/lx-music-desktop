@@ -144,10 +144,8 @@ export const gunzipData = async(buf: Buffer): Promise<string> => {
  * @param path 保存路径
  * @param data 数据
  */
-export const saveLxConfigFile = async(path: string, data: any) => {
-  if (!path.endsWith('.lxmc')) path += '.lxmc'
-  await saveStrToFile(path, await gzipData(JSON.stringify(data)))
-}
+export const saveLxConfigFile = async(path: string, data: any) =>
+  saveBackupFile(path, 'lxmc', await gzipData(JSON.stringify(data)))
 
 /**
  * 读取lx配置文件
@@ -173,13 +171,26 @@ export const readLxConfigFile = async(path: string): Promise<any> => {
   return data
 }
 
-// 单文件由用户在保存对话框中确认替换，分文件导出则不得覆盖任何已有文件。
+export type BackupSaveResult = { existingFile: string } | undefined
+
+// 系统保存对话框只确认了用户选中的路径。补后缀后的文件必须独占创建，冲突交给界面确认。
+export const saveBackupFile = async(file: string, extension: 'lxmc' | 'csv' | 'txt', data: string | Buffer): Promise<BackupSaveResult> => {
+  const suffix = '.' + extension
+  return file.toLowerCase().endsWith(suffix)
+    ? writeFile(file, data, 'replace')
+    : writeFile(file + suffix, data, 'create')
+}
+
 export const saveStrToFile = async(file: string, data: string | Buffer, unique = false): Promise<void> => {
+  await writeFile(file, data, unique ? 'unique' : 'replace')
+}
+
+const writeFile = async(file: string, data: string | Buffer, mode: 'replace' | 'create' | 'unique'): Promise<BackupSaveResult> => {
   const { dir, name, ext } = path.parse(file)
   const tmp = path.join(dir, `.lx-backup-${crypto.randomUUID()}.tmp`)
   try {
     await fs.promises.writeFile(tmp, data, { flag: 'wx', mode: 0o600 })
-    if (!unique) {
+    if (mode === 'replace') {
       await fs.promises.rename(tmp, file)
       return
     }
@@ -190,6 +201,7 @@ export const saveStrToFile = async(file: string, data: string | Buffer, unique =
         return
       } catch (error: any) {
         if (error.code !== 'EEXIST') throw error
+        if (mode === 'create') return { existingFile: output }
       }
     }
   } finally {

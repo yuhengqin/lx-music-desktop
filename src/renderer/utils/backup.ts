@@ -1,6 +1,7 @@
 import { rendererInvoke } from '@common/rendererIpc'
 import { PLAYER_EVENT_NAME } from '@common/ipcNames'
 import { parseBackup, type BackupKind } from '@common/utils/backup'
+import { basename, type BackupSaveResult } from '@common/utils/nodejs'
 import { defaultList, loveList } from '@renderer/store/list/state'
 import { dialog } from '@renderer/plugins/Dialog'
 import { useI18n } from '@renderer/plugins/i18n'
@@ -30,5 +31,15 @@ export const useBackup = () => {
     if (!parsed) showImportTip(config.type)
     return parsed
   }
-  return { run, read }
+  const saveFile = async(file: string, write: (path: string) => Promise<BackupSaveResult>) => {
+    const result = await write(file)
+    if (!result) return
+    const { existingFile } = result
+    if (await dialog.confirm({
+      message: t('backup_export_overwrite_confirm', { file: basename(existingFile) }),
+      cancelButtonText: t('btn_cancel'),
+      confirmButtonText: t('backup_export_overwrite'),
+    })) await write(existingFile)
+  }
+  return { run, read, saveFile }
 }

@@ -1,7 +1,7 @@
 // import { throttle } from '@common/utils'
 
 import { filterFileName, similar, arrPushByPosition, arrShuffle } from '@common/utils/common'
-import { getFileStats, joinPath, saveStrToFile } from '@common/utils/nodejs'
+import { getFileStats, joinPath, saveBackupFile, saveStrToFile } from '@common/utils/nodejs'
 import { createLocalMusicInfo } from '@renderer/utils/music'
 
 
@@ -301,8 +301,7 @@ const exportLists = async(savePath: string, lists: ExportList[], isMerge: boolea
   const content = (list: ExportList) => list.list.map(row).join('\n')
   const prefix = '\uFEFF' + header
   if (isMerge) {
-    await saveStrToFile(savePath, prefix + lists.filter(l => l.list.length).map(content).join(csv ? '\n' : '\n\n'))
-    return
+    return saveBackupFile(savePath, format, prefix + lists.filter(l => l.list.length).map(content).join(csv ? '\n' : '\n\n'))
   }
   for (const list of lists) {
     const path = joinPath(savePath, `lx_list_${filterFileName(list.name)}.${format}`)

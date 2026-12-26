@@ -9,20 +9,22 @@ import { dialog } from '@renderer/plugins/Dialog'
 
 export default () => {
   const t = useI18n()
-  const { run, read } = useBackup()
+  const { run, read, saveFile } = useBackup()
   const handleExportList = (listInfo: LX.List.MyListInfo) => run('export', async() => {
     if (!listInfo) return
     const result = await openSaveDir({
       title: t('lists__export_part_desc'),
       defaultPath: `lx_list_part_${filterFileName(listInfo.name)}.lxmc`,
+      properties: ['showOverwriteConfirmation'],
     })
     if (result.canceled || !result.filePath) return
     const { musicInfos, sourceSyncState } = await getSourceListData(listInfo.id)
     if (![defaultList, loveList, ...userLists].some(item => item.id === listInfo.id)) throw new Error('Playlist removed')
-    await window.lx.worker.main.saveLxConfigFile(result.filePath, {
+    const backup = {
       type: 'playListPart_v2',
       data: { ...toRaw(listInfo), list: musicInfos, sourceSyncState },
-    })
+    }
+    await saveFile(result.filePath, async path => window.lx.worker.main.saveLxConfigFile(path, backup))
   })
 
   const handleImportList = (_listInfo: LX.List.MyListInfo, index: number) => run('import', async() => {

@@ -458,6 +458,8 @@
   "setting__about": "About LX Music",
   "backup_import_failed": "Import failed. Check that the backup is complete and valid and that the disk is writable.",
   "backup_export_failed": "Export failed. Check the destination folder permissions and available disk space.",
+  "backup_export_overwrite_confirm": "“{file}” already exists. Do you want to overwrite it?",
+  "backup_export_overwrite": "Overwrite",
   "backup_settings_failed": "Playlists were imported, but settings could not be saved. Check the available disk space and try again.",
   "setting__backup": "Backup & Restore",
   "setting__backup_all": "All Data (\"List\" data and \"Setting\" data)",

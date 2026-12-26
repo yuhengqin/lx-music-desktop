@@ -58,13 +58,13 @@ export default {
         text = ''
       }
       time.value = text
-      return text && orgText == text ? parseInt(text) : ''
+      return text && orgText == text ? String(text) : ''
     }
     const handleConfirm = () => {
-      let time = verify()
-      if (time == '') return
-      if (appSetting['player.waitPlayEndStopTime'] != time) updateSetting({ 'player.waitPlayEndStopTime': time })
-      startTimeoutStop(time * 60)
+      const minutes = verify()
+      if (!minutes) return
+      if (appSetting['player.waitPlayEndStopTime'] !== minutes) updateSetting({ 'player.waitPlayEndStopTime': minutes })
+      startTimeoutStop(Number(minutes) * 60)
       handleCloseModal()
     }
     return {

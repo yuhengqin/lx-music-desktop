@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const { compileFunction } = require('node:vm')
 const Database = require('better-sqlite3')
 const { saveLxConfigFile, readLxConfigFile } = require('@common/utils/nodejs')
 const { exportPlayListToCSV, exportPlayListToText } = require('@renderer/worker/main/list')
@@ -20,6 +21,7 @@ test('备份等待替换结束，压缩和历史双重序列化文件均可读�
   const dir = directory(t)
   const file = path.join(dir, 'data.lxmc')
   const data = { type: 'playList_v2', data: [list('a')] }
+  fs.writeFileSync(file, 'previous')
   const rename = fs.promises.rename.bind(fs.promises)
   let replaced = false
   t.mock.method(fs.promises, 'rename', async(...args) => {
@@ -27,7 +29,7 @@ test('备份等待替换结束，压缩和历史双重序列化文件均可读�
     await rename(...args)
     replaced = true
   })
-  await saveLxConfigFile(file.slice(0, -5), data)
+  await saveLxConfigFile(file, data)
   assert.equal(replaced, true)
   assert.deepEqual(await readLxConfigFile(file), data)
   fs.writeFileSync(file + '.json', JSON.stringify(JSON.stringify(data)))
@@ -162,39 +164,146 @@ test('单歌单确认目标变化时拒绝覆盖，另存时位置和旧来源�
   assert.deepEqual(changes, ['update', 'overwrite', 'add', 'overwrite'])
 })
 
-test('设置界面等候保存，损坏的整份备份不写入，设置写盘异常单独告知', async t => {
+function backupUI({ main, appSetting = { ...settings }, filePath = 'test', confirm = async() => true, updateSetting }) {
   const ts = require('typescript')
-  const { readFileSync } = require('node:fs')
+  const { parse, compileScript } = require('vue/compiler-sfc')
   const messages = []
   const writes = []
-  const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
-  const dialog = Object.assign(async message => { messages.push(message) }, { confirm: async() => true })
-  stub('@renderer/plugins/Dialog', { dialog })
-  stub('@renderer/plugins/i18n', { useI18n: () => key => key })
-  stub('@renderer/store/list/state', { defaultList: { id: 'default' }, loveList: { id: 'love' }, userLists: [] })
-  stub('@renderer/store/setting', { appSetting: settings })
-  stub('@renderer/utils/ipc', {
-    showSelectDialog: async() => ({ filePaths: ['test'] }),
-    openSaveDir: async() => ({ filePath: 'test' }),
-    updateSetting: async() => { writes.push('settings'); throw new Error('disk') },
+  const dialog = Object.assign(async message => { messages.push(message) }, { confirm })
+  const modules = {
+    '@renderer/plugins/Dialog': { dialog },
+    '@renderer/plugins/i18n': { useI18n: () => (key, values) => values ? { key, values } : key },
+    '@renderer/store/list/state': { defaultList: { id: 'default' }, loveList: { id: 'love' }, userLists: [] },
+    '@renderer/store/setting': { appSetting, updateSetting: patch => Object.assign(appSetting, patch) },
+    '@renderer/utils/ipc': {
+      showSelectDialog: async() => ({ filePaths: [filePath] }),
+      openSaveDir: async() => ({ filePath }),
+      updateSetting: async patch => { writes.push('settings'); await updateSetting?.(patch) },
+    },
+    '@common/rendererIpc': {
+      rendererInvoke: async(name, params) => {
+        if (params) writes.push('lists')
+        return { defaultList: [track('song')], loveList: [], userList: [] }
+      },
+    },
+  }
+  function load(id, overrides = {}) {
+    const filename = require.resolve(id)
+    let source = fs.readFileSync(filename, 'utf8')
+    if (filename.endsWith('.vue')) {
+      const { descriptor } = parse(source, { filename })
+      source = compileScript(descriptor, { id: 'backup' }).content
+    }
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const exports = {}
+    const run = compileFunction(outputText, ['exports', 'require', 'window'], { filename })
+    run(exports, key => overrides[key] ?? modules[key] ?? require(key), { lx: { worker: { main } } })
+    return exports
+  }
+  modules['./compositions/useImportTip'] = load('@renderer/utils/compositions/useImportTip')
+  modules['@renderer/utils/backup'] = load('@renderer/utils/backup')
+  const ui = load('@renderer/views/Setting/components/SettingBackup.vue').default.setup({}, { expose() {} })
+  return { load, ui, messages, writes }
+}
+
+for (const [action, extension] of [
+  ['handleExportSetting', 'lxmc'],
+  ['handleExportAllData', 'lxmc'],
+  ['handleExportPlayList', 'lxmc'],
+  ['handleExportList', 'lxmc'],
+  ['handleExportPlayListToText', 'txt'],
+  ['handleExportPlayListToCsv', 'csv'],
+]) {
+  test(action + ' 补后缀遇同名文件时取消保留原件，确认后才替换', async t => {
+    const filePath = path.join(directory(t), 'backup')
+    const target = filePath + '.' + extension
+    fs.writeFileSync(target, 'previous')
+    let replace = false
+    const prompts = []
+    const { ui, load, messages } = backupUI({
+      filePath,
+      main: { saveLxConfigFile, exportPlayListToText, exportPlayListToCSV },
+      confirm: async options => {
+        if (options.message === 'setting__backup_other_export_list_text_confirm') return true
+        prompts.push(options)
+        return replace
+      },
+    })
+    const share = load('@renderer/views/List/MyList/useShare', {
+      '@renderer/utils': require('@common/utils/common'),
+      '@renderer/store/list/action': { getSourceListData: async() => ({ musicInfos: [track('song')] }) },
+    }).default()
+    const save = () => action === 'handleExportList' ? share.handleExportList(list('default')) : ui[action]()
+    await save()
+    assert.equal(fs.readFileSync(target, 'utf8'), 'previous')
+    assert.equal(prompts.length, 1)
+    assert.deepEqual(prompts[0].message, { key: 'backup_export_overwrite_confirm', values: { file: path.basename(target) } })
+    assert.equal(prompts[0].cancelButtonText, 'btn_cancel')
+    assert.equal(prompts[0].confirmButtonText, 'backup_export_overwrite')
+    replace = true
+    await save()
+    assert.equal(prompts.length, 2)
+    assert.deepEqual(messages, [])
+    if (extension === 'lxmc') assert.ok((await readLxConfigFile(target)).type.endsWith('_v2'))
+    else assert.match(fs.readFileSync(target, 'utf8'), /song/)
+    assert.deepEqual(fs.readdirSync(path.dirname(target)), [path.basename(target)])
   })
-  stub('@common/rendererIpc', { rendererInvoke: async(name, params) => {
-    if (params) writes.push('lists')
-    return { defaultList: [], loveList: [], userList: [] }
-  } })
+}
+
+test('补后缀冲突通过 Comlink 返回，确认覆盖后磁盘失败仍保留原件并提示', async t => {
+  const { MessageChannel } = require('node:worker_threads')
+  const { expose, wrap } = require('comlink')
+  const { port1, port2 } = new MessageChannel()
+  t.after(() => { port1.close(); port2.close() })
+  expose({ saveLxConfigFile }, port1)
+  const filePath = path.join(directory(t), 'backup')
+  const target = filePath + '.lxmc'
+  fs.writeFileSync(target, 'previous')
+  const confirm = t.mock.fn(async() => true)
+  const { ui, messages } = backupUI({ filePath, main: wrap(port2), confirm })
+  t.mock.method(console, 'warn', () => {})
+  const replace = t.mock.method(fs.promises, 'rename', async() => { throw new Error('disk error') })
+  await ui.handleExportSetting()
+  assert.equal(confirm.mock.callCount(), 1)
+  assert.equal(replace.mock.callCount(), 1)
+  assert.deepEqual(messages, ['backup_export_failed'])
+  assert.equal(fs.readFileSync(target, 'utf8'), 'previous')
+  assert.deepEqual(fs.readdirSync(path.dirname(target)), ['backup.lxmc'])
+})
+
+for (const [extension, write] of [
+  ['lxmc', (file, id) => saveLxConfigFile(file, { id })],
+  ['txt', (file, id) => exportPlayListToText(file, [list(id)], true)],
+  ['csv', (file, id) => exportPlayListToCSV(file, [list(id)], true, 'header\n')],
+]) {
+  test(extension + ' 并发补后缀只创建一个文件，显式选择完整文件名可覆盖且后缀不区分大小写', async t => {
+    const dir = directory(t)
+    const selected = path.join(dir, 'export')
+    const target = selected + '.' + extension
+    const ids = ['first', 'second']
+    const results = await Promise.all(ids.map(id => write(selected, id)))
+    assert.deepEqual(results.filter(Boolean), [{ existingFile: target }])
+    const read = async file => extension === 'lxmc' ? (await readLxConfigFile(file)).id : fs.readFileSync(file, 'utf8')
+    assert.ok((await read(target)).includes(ids[results.indexOf(undefined)]))
+    assert.deepEqual(fs.readdirSync(dir), [path.basename(target)])
+    const exact = selected + '.' + extension.toUpperCase()
+    fs.writeFileSync(exact, 'previous')
+    await write(exact, 'chosen')
+    assert.ok((await read(exact)).includes('chosen'))
+    assert.equal(fs.existsSync(exact + '.' + extension), false)
+  })
+}
+
+test('设置界面等候保存，损坏的整份备份不写入，设置写盘异常单独告知', async t => {
   const pending = Promise.withResolvers()
   let data = { type: 'allData_v2', playList: [list('a')] }
-  global.window = { lx: { worker: { main: {
-    saveLxConfigFile: async() => pending.promise,
-    readLxConfigFile: async() => data,
-  } } } }
+  const { ui, messages, writes } = backupUI({
+    main: { saveLxConfigFile: async() => pending.promise, readLxConfigFile: async() => data },
+    updateSetting: async() => { throw new Error('disk') },
+  })
   t.mock.method(console, 'warn', () => {})
-  const script = readFileSync(path.join(__dirname, '../src/renderer/views/Setting/components/SettingBackup.vue'), 'utf8').split('<script setup lang="ts">')[1].split('</script>')[0]
-  const output = ts.transpileModule(script + '\nexport { handleImportAllData, handleExportAllData }', {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const ui = {}
-  new Function('exports', 'require', output)(ui, require)
   await ui.handleImportAllData()
   assert.deepEqual(writes, [])
   assert.deepEqual(messages, ['backup_import_failed'])
@@ -210,6 +319,124 @@ test('设置界面等候保存，损坏的整份备份不写入，设置写盘�
   assert.deepEqual(writes, ['lists', 'settings'])
   assert.equal(messages.at(-1), 'backup_settings_failed')
 })
+
+for (const [kind, action] of [['settings', 'handleExportSetting'], ['all', 'handleExportAllData']]) {
+  test('定时停止 30 分钟后导出并回读 ' + kind, async t => {
+    const filePath = path.join(directory(t), 'timer.lxmc')
+    const appSetting = { 'player.waitPlayEndStopTime': '' }
+    const { load, ui, messages } = backupUI({ main: { saveLxConfigFile }, filePath, appSetting })
+    const timers = []
+    const modal = load('@renderer/views/Setting/components/PlayTimeoutModal.vue', {
+      '@renderer/core/player/timeoutStop': {
+        useTimeout: () => ({ timeLabel: { value: '' } }),
+        startTimeoutStop: seconds => timers.push(seconds),
+      },
+    }).default.setup({}, { emit() {} })
+    modal.time.value = '30'
+    modal.handleConfirm()
+    assert.deepEqual(timers, [1800])
+    await ui[action]()
+    assert.deepEqual(messages, [])
+    const file = await readLxConfigFile(filePath)
+    assert.equal(parseBackup(file, kind).settings['player.waitPlayEndStopTime'], '30')
+    assert.equal(appSetting['player.waitPlayEndStopTime'], '30')
+  })
+}
+
+test('两代设置备份的历史数字定时分钟数规范为字符串，保留空默认值和范围边界', () => {
+  const key = 'player.waitPlayEndStopTime'
+  for (const time of [30, 1, 1440, '30', '']) {
+    const legacy = { version: '1.8.0', player: { waitPlayEndStopTime: time } }
+    assert.equal(parseBackup({ type: 'setting', data: legacy }, 'settings').settings[key], String(time))
+    assert.equal(parseBackup({ type: 'setting_v2', data: { [key]: time } }, 'settings').settings[key], String(time))
+  }
+  for (const time of [0, -1, 0.5, 1441, '0', '30s', '1441', null]) {
+    assert.throws(() => parseBackup({ type: 'setting_v2', data: { [key]: time } }, 'settings'), /Invalid backup/)
+  }
+})
+
+for (const [key, invalid, valid] of [
+  ['common.langId', ['fr-fr', 'constructor', ' '], [null, 'zh-cn', 'zh-tw', 'en-us', 'ko-kr']],
+  ['download.maxDownloadNum', [0, -1, 1.5, 7], [1, 6]],
+  ['player.volume', [1.01, -0.01], [0, 1]],
+  ['player.playbackRate', [0, 2.1], [0.5, 2]],
+  ['player.togglePlayMethod', ['unknown'], ['listLoop', 'singleLoop', 'random', 'list', 'none']],
+  ['list.addMusicLocationType', ['middle'], ['top', 'bottom']],
+  ['sync.mode', ['both'], ['server', 'client']],
+  ['sync.server.maxSsnapshotNum', [0, -1, 1.5], [1, 5]],
+]) {
+  test('全量导入在交付歌单和设置前拒绝无效的 ' + key, async t => {
+    let value
+    const file = () => ({ type: 'allData_v2', playList: [list('a')], setting: { ...settings, [key]: value } })
+    const { ui, messages, writes } = backupUI({ main: { readLxConfigFile: async() => file() } })
+    t.mock.method(console, 'warn', () => {})
+    for (value of invalid) {
+      await ui.handleImportAllData()
+      assert.deepEqual(writes, [], String(value))
+      assert.equal(messages.pop(), 'backup_import_failed')
+      assert.throws(() => parseBackup({ type: 'setting_v2', data: file().setting }, 'settings'), /Invalid backup/)
+    }
+    for (value of valid) assert.equal(parseBackup(file(), 'all').settings[key], value)
+  })
+}
+
+test('旧设置迁移后仍检查语言、并发和音量', () => {
+  for (const patch of [{ langId: 'fake' }, { download: { maxDownloadNum: 0 } }, { player: { volume: 2 } }]) {
+    const data = { version: '1.8.0', isAgreePact: true, ...patch }
+    assert.throws(() => parseBackup({ type: 'setting', data }, 'settings'), /Invalid backup/)
+  }
+})
+
+test('旧酷狗相同 songmid 缺 hash 时整份拒绝，不将两首歌去重成一首并写入', async t => {
+  const songs = ['A', 'B'].map(name => ({ ...toOldMusicInfo(track(name)), source: 'kg', songmid: 123 }))
+  const data = { type: 'allData', defaultList: { list: songs }, setting: { version: '1.8.0', player: { volume: 1 } } }
+  const { ui, messages, writes } = backupUI({ main: { readLxConfigFile: async() => data } })
+  t.mock.method(console, 'warn', () => {})
+  await ui.handleImportAllData()
+  assert.deepEqual(writes, [])
+  assert.deepEqual(messages, ['backup_import_failed'])
+  for (const song of songs) song.hash = song.name
+  assert.deepEqual(parseBackup(data, 'all').lists[0].list.map(song => song.id), ['123_A', '123_B'])
+})
+
+for (const [source, key, good] of [['kg', 'hash', 'hash'], ['mg', 'copyrightId', 'song'], ['tx', 'strMediaMid', 'mid']]) {
+  test('两代歌单检查 ' + source + ' 的必要字段 ' + key, () => {
+    const song = { ...track('song'), source }
+    for (const legacy of [true, false]) {
+      const parse = value => {
+        song.meta[key] = value
+        const data = { ...list('a'), list: [legacy ? toOldMusicInfo(song) : song] }
+        return parseBackup({ type: legacy ? 'playListPart' : 'playListPart_v2', data }, 'part')
+      }
+      for (const value of [undefined, null, ' ', {}]) assert.throws(() => parse(value), /Invalid backup/)
+      assert.equal(parse(good).lists[0].list[0].meta[key], good)
+      if (source === 'mg') assert.equal(parse(123).lists[0].list[0].meta[key], '123')
+    }
+  })
+}
+
+for (const type of ['playList', 'playList_v2']) {
+  test(type + ' 导入历史虾米歌曲，保留来源、数字 ID 与音质', async t => {
+    const { service, event } = library(t)
+    const quality = { type: 'wav', size: '20M' }
+    const old = { name: '旧歌', source: 'xm', songmid: 42, types: [quality], _types: { wav: { size: quality.size } } }
+    const modern = {
+      ...track('xm_42'),
+      name: old.name,
+      source: 'xm',
+      meta: { songId: 42, albumName: '', qualitys: old.types, _qualitys: old._types },
+    }
+    const data = [{ ...list('existing'), list: [type === 'playList' ? old : modern] }]
+    const { lists } = parseBackup({ type, data }, 'lists')
+    await event.list_backup_import({ lists })
+    const [song] = service.getListMusics('existing')
+    assert.equal(song.name, old.name)
+    assert.equal(song.source, 'xm')
+    assert.equal(song.id, 'xm_42')
+    assert.equal(song.meta.songId, 42)
+    assert.deepEqual(song.meta.qualitys, [quality])
+  })
+}
 
 test('保留历史百度来源、未知时长和无标题的本地文件', () => {
   const items = [{ ...track('kw_1'), interval: 0 }, { ...track('bd_2'), source: 'bd' }]

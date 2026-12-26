@@ -27,7 +27,7 @@ import { getBackupLists, restoreLists, useBackup } from '@renderer/utils/backup'
 import { appSetting } from '@renderer/store/setting'
 
 const t = useI18n()
-const { run, read } = useBackup()
+const { run, read, saveFile } = useBackup()
 const options = {
   lists: { file: 'lx_list.lxmc', type: 'playList_v2', load: 'setting__backup_part_import_list_desc', save: 'setting__backup_part_export_list_desc' },
   settings: { file: 'lx_setting_v2.lxmc', type: 'setting_v2', load: 'setting__backup_part_import_setting_desc', save: 'setting__backup_part_export_setting_desc' },
@@ -66,12 +66,12 @@ const importBackup = async(kind: keyof typeof options) => run('import', async() 
 
 const exportBackup = async(kind: keyof typeof options) => run('export', async() => {
   const { file, type, save } = options[kind]
-  const result = await openSaveDir({ title: t(save), defaultPath: file })
+  const result = await openSaveDir({ title: t(save), defaultPath: file, properties: ['showOverwriteConfirmation'] })
   if (result.canceled || !result.filePath) return
   const backup = kind === 'all'
     ? { type, setting: { ...appSetting }, playList: await getBackupLists() }
     : { type, data: kind === 'lists' ? await getBackupLists() : { ...appSetting } }
-  await window.lx.worker.main.saveLxConfigFile(result.filePath, backup)
+  await saveFile(result.filePath, async path => window.lx.worker.main.saveLxConfigFile(path, backup))
 })
 
 const exportText = async(extension: 'csv' | 'txt') => run('export', async() => {
@@ -83,10 +83,9 @@ const exportText = async(extension: 'csv' | 'txt') => run('export', async() => {
   const title = t('setting__backup_other_export_dir')
   let output
   if (merge) {
-    const result = await openSaveDir({ title, defaultPath: `lx_list_all.${extension}` })
+    const result = await openSaveDir({ title, defaultPath: `lx_list_all.${extension}`, properties: ['showOverwriteConfirmation'] })
     if (result.canceled || !result.filePath) return
     output = result.filePath
-    if (!output.toLowerCase().endsWith('.' + extension)) output += '.' + extension
   } else {
     const result = await showSelectDialog({ title, properties: ['openDirectory'] })
     if (result.canceled || !result.filePaths[0]) return
@@ -95,8 +94,8 @@ const exportText = async(extension: 'csv' | 'txt') => run('export', async() => {
   const lists = await getBackupLists()
   if (extension === 'csv') {
     const header = `${t('music_name')},${t('music_singer')},${t('music_album')}\n`
-    await window.lx.worker.main.exportPlayListToCSV(output, lists, merge, header)
-  } else await window.lx.worker.main.exportPlayListToText(output, lists, merge)
+    await saveFile(output, async path => window.lx.worker.main.exportPlayListToCSV(path, lists, merge, header))
+  } else await saveFile(output, async path => window.lx.worker.main.exportPlayListToText(path, lists, merge))
 })
 
 const handleImportPlayList = async() => importBackup('lists')

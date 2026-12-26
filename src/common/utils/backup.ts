@@ -1,11 +1,12 @@
 import { LIST_IDS } from '../constants'
 import defaultSetting from '../defaultSetting'
+import { langList } from '../../lang'
 import { filterMusicList, fixNewMusicInfoQuality, toNewMusicInfo } from './tools'
 import { isSourceListSyncState } from './listSync'
 import migrateSetting from './migrateSetting'
 
-// 历史备份中仍可包含旧版百度来源，保留歌曲及其原始标识。
-const sources = new Set(['kw', 'kg', 'tx', 'wy', 'mg', 'bd'])
+// 历史备份中仍可包含百度和虾米来源，保留歌曲及其原始标识。
+const sources = new Set(['kw', 'kg', 'tx', 'wy', 'mg', 'bd', 'xm'])
 const nonempty = (v: unknown): v is string => typeof v === 'string' && !!v.trim()
 const identifier = (v: unknown) => nonempty(v) || (typeof v === 'number' && Number.isSafeInteger(v))
 const record = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -35,6 +36,13 @@ const parseTrack = (raw: unknown, legacy: boolean): LX.Music.MusicInfo => {
     check(sources.has(music.source) && record(music.meta._qualitys) && Array.isArray(music.meta.qualitys))
     check(music.meta.qualitys.every(q => record(q) && nonempty(q.type)))
     check(Object.values(music.meta._qualitys).every(record))
+    // 旧酷狗用 songmid 和 hash 拼接 ID，缺少 hash 会让不同版本被当成同一首歌。
+    if (music.source === 'kg') check(nonempty(music.meta.hash))
+    if (music.source === 'tx') check(nonempty(music.meta.strMediaMid))
+    if (music.source === 'mg') {
+      check(identifier(music.meta.copyrightId))
+      music.meta.copyrightId = String(music.meta.copyrightId)
+    }
   }
   return fixNewMusicInfoQuality(music)
 }
@@ -58,6 +66,14 @@ const parseList = (value: unknown, legacy: boolean, defaultOnly = false): LX.Lis
   return { id, name, list, source, sourceListId, sourceSyncState, locationUpdateTime }
 }
 
+const settingOptions: Partial<Record<keyof LX.AppSetting, readonly unknown[]>> = {
+  'common.langId': [null, ...langList.map(item => item.locale)],
+  'download.maxDownloadNum': [1, 2, 3, 4, 5, 6],
+  'player.togglePlayMethod': ['listLoop', 'random', 'list', 'singleLoop', 'none'],
+  'list.addMusicLocationType': ['top', 'bottom'],
+  'sync.mode': ['server', 'client'],
+}
+
 const parseSettings = (data: unknown, legacy: boolean): Partial<LX.AppSetting> => {
   check(record(data))
   const values = legacy ? migrateSetting(data) : data
@@ -65,10 +81,21 @@ const parseSettings = (data: unknown, legacy: boolean): Partial<LX.AppSetting> =
   for (const key of Object.keys(defaultSetting) as Array<keyof LX.AppSetting>) {
     const value = values[key]
     if (value === undefined || key === 'version') continue
+    if (key === 'player.waitPlayEndStopTime') {
+      // 旧定时弹窗保存数字分钟数，空字符串表示尚未设置。
+      const minutes = typeof value === 'number' ? String(value) : value
+      check(typeof minutes === 'string' && (minutes === '' || (/^[1-9]\d*$/.test(minutes) && Number(minutes) <= 1440)))
+      settings[key] = minutes
+      continue
+    }
     const initial = defaultSetting[key]
-    if (initial === null) {
-      if (value !== null) check(key === 'common.langId' ? nonempty(value) : Number.isFinite(value))
-    } else check(typeof value === typeof initial && (typeof value !== 'number' || Number.isFinite(value)))
+    const options = settingOptions[key]
+    if (options) check(options.includes(value))
+    else if (initial === null) check(value === null || Number.isFinite(value))
+    else check(typeof value === typeof initial && (typeof value !== 'number' || Number.isFinite(value)))
+    if (key === 'player.volume') check(value >= 0 && value <= 1)
+    if (key === 'player.playbackRate') check(value >= 0.5 && value <= 2)
+    if (key === 'sync.server.maxSsnapshotNum') check(Number.isSafeInteger(value) && value > 0)
     Object.assign(settings, { [key]: value })
   }
   check(Object.keys(settings).length)
