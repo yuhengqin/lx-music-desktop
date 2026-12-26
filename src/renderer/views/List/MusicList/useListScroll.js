@@ -2,6 +2,7 @@ import { onMounted, onBeforeUnmount } from '@common/utils/vueTools'
 import { useRoute, useRouter } from '@common/utils/vueRouter'
 import { setListPosition, getListPosition } from '@renderer/utils/data'
 import { appSetting } from '@renderer/store/setting'
+import { parseScrollIndex } from '../scrollIndex'
 
 // 存储仍使用像素，以旧版默认行高为基准，保留原有位置数据与读写格式。
 const savedRowHeight = 37
@@ -33,7 +34,7 @@ export default ({ props, listRef, list, handleRestoreScroll }) => {
   }
 
   onMounted(() => {
-    handleRestoreScroll(route.query.scrollIndex, false)
+    handleRestoreScroll(parseScrollIndex(route.query.scrollIndex), false)
     if (route.query.scrollIndex != null) {
       router.replace({
         path: '/list',

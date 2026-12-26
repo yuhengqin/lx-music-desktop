@@ -18,16 +18,10 @@ import MyList from './MyList/index.vue'
 import MusicList from './MusicList/index.vue'
 import NeteaseLikes from './NeteaseLikes.vue'
 import RecentPlays from './RecentPlays.vue'
+import { parseScrollIndex } from './scrollIndex'
 
 /** @param {import('vue-router').LocationQuery} query */
 const getListId = ({ id }) => typeof id === 'string' && id ? id : null
-
-/** @param {import('vue-router').LocationQuery} query */
-const getScrollIndex = ({ scrollIndex }) => {
-  if (typeof scrollIndex !== 'string' || !/^\d+$/.test(scrollIndex)) return null
-  const index = Number(scrollIndex)
-  return Number.isSafeInteger(index) ? index : null
-}
 
 export default {
   name: 'List',
@@ -52,7 +46,7 @@ export default {
     if (id == null) return
     this.listId = id
     this.releaseDisplay = setActiveDisplayListId(id)
-    const scrollIndex = getScrollIndex(to.query)
+    const scrollIndex = parseScrollIndex(to.query.scrollIndex)
     const isAnimation = from.query.id === id
     if (id === RECENT_VIEW && scrollIndex != null) this.specialList?.locate?.()
     else this.musicList?.handleRestoreScroll(scrollIndex, isAnimation)

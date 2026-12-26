@@ -269,6 +269,8 @@
   "list_update_modal__title": "列表更新管理",
   "lists__add_local_file_desc": "选择歌曲文件",
   "lists__add_local_file_failed": "未能添加本地歌曲。请确认歌单仍存在、文件可读取后重试。",
+  "lists__add_local_file_partial": "已读取 {read} 个文件，跳过了 {failed} 个无法读取的文件。请检查这些文件的格式和读取权限后重试。",
+  "lists__add_local_file_unreadable": "所选的 {failed} 个文件均无法读取，未添加歌曲。请检查文件格式和读取权限后重试。",
   "lists__dislike_music_singer_tip": "你真的不喜欢「{singer}」的「{name}」吗？",
   "lists__dislike_music_tip": "你真的不喜欢「{name}」吗？",
   "lists__duplicate": "重复歌曲",

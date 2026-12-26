@@ -269,6 +269,8 @@
   "list_update_modal__title": "List Update Management",
   "lists__add_local_file_desc": "Choose song file",
   "lists__add_local_file_failed": "Couldn’t add the songs. Check that the playlist still exists and the files are readable, then try again.",
+  "lists__add_local_file_partial": "Read {read} of the selected files and skipped {failed}. Check the formats and permissions of the skipped files, then try again.",
+  "lists__add_local_file_unreadable": "Couldn’t read any of the selected files ({failed} total). No songs were added. Check the file formats and permissions, then try again.",
   "lists__dislike_music_singer_tip": "Do you really dislike {singer}'s \"{name}\"?",
   "lists__dislike_music_tip": "Do you really dislike \"{name}\"?",
   "lists__duplicate": "Duplicate Songs",

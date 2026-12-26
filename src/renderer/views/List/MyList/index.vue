@@ -182,12 +182,14 @@ export default {
 
     const handleMenuClick = (action) => {
       const importing = menuClick(action)
-      if (importing) {
-        void importing.catch(error => {
-          console.warn('导入本地歌曲失败', error?.name)
-          void dialog(t('lists__add_local_file_failed'))
-        })
-      }
+      if (!importing) return
+      void importing.then(result => {
+        if (!result?.failed) return
+        void dialog(t(result.read ? 'lists__add_local_file_partial' : 'lists__add_local_file_unreadable', result))
+      }, error => {
+        console.warn('导入本地歌曲失败', error?.name)
+        void dialog(t('lists__add_local_file_failed'))
+      })
     }
 
     const handleListToggle = (id) => {

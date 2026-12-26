@@ -246,6 +246,21 @@ test('读取本地文件失败能释放导入状态且不会部分提交', async
   assert.deepEqual(status, [['target', true], ['target', false]])
 })
 
+test('单个文件的状态读取抛错不会中断其余文件或阻止重试', async t => {
+  t.after(listWorker.clearLocalMusicInfoCache)
+  t.mock.method(console, 'error', () => {})
+  let fail = true
+  t.mock.method(require('@common/utils/nodejs'), 'getFileStats', async file => {
+    if (fail && file === 'b') throw new Error('stat failed')
+    return { size: 1, mtimeMs: 1 }
+  })
+  t.mock.method(require('@renderer/utils/music'), 'createLocalMusicInfo', async file => song(file))
+  const files = ['a', 'b', 'c']
+  assert.deepEqual(ids(await listWorker.createLocalMusicInfos(files, { concurrency: 1 })), ['a', 'c'])
+  fail = false
+  assert.deepEqual(ids(await listWorker.createLocalMusicInfos(files)), files)
+})
+
 test('右键导入期间目标被删除，菜单返回写入失败且不改动下一歌单', async() => {
   const menu = useMenu({ emit() {} })
   userLists.splice(0, userLists.length, user('target'), source)
@@ -288,17 +303,19 @@ const loadComponent = (filename, imports, client = window) => {
   return exports.default
 }
 
-test('侧栏导入失败向用户反馈，拖拽关闭菜单不触发导入', async t => {
+const setupImportMenu = t => {
   const notices = []
   const hooks = Object.fromEntries(['useShare', 'useListUpdate', 'useSort', 'useEditList', 'useListScroll', 'useDuplicate']
     .map(name => ['./' + name, { default: () => ({}) }]))
   let drag
   const page = loadComponent(require.resolve('@renderer/views/List/MyList/index.vue'), {
-    ...hooks, './useMenu': { default: useMenu }, './useDarg': { default: options => { drag = options; return {} } },
+    ...hooks,
+    './useMenu': { default: useMenu },
+    './useDarg': { default: options => { drag = options; return {} } },
     '@common/utils/vueTools': { ref, watch: require('vue').watch },
     '@common/utils/vueRouter': { useRouter: () => ({}) },
     '@renderer/store/list/state': require('@renderer/store/list/state'),
-    '@renderer/plugins/i18n': { useI18n: () => key => key },
+    '@renderer/plugins/i18n': { useI18n: () => (key, values) => values ? { key, ...values } : key },
     '@renderer/plugins/Dialog': { dialog: async message => { notices.push(message) } },
   })
   const scope = effectScope()
@@ -306,15 +323,97 @@ test('侧栏导入失败向用户反馈，拖拽关闭菜单不触发导入', as
   t.mock.method(console, 'warn', () => {})
   userLists.splice(0, userLists.length, user('target'))
   const vm = scope.run(() => page.setup({ listId: 'target' }, { emit() {} }))
+  const importSongs = async() => {
+    vm.handleListsItemRigthClick({}, 0)
+    vm.handleMenuClick({ action: 'local_file' })
+    await flush()
+  }
+  return { vm, drag, notices, importSongs }
+}
+
+test('侧栏导入失败向用户反馈，拖拽关闭菜单或取消选择不触发导入', async t => {
+  const { vm, drag, notices, importSongs } = setupImportMenu(t)
   paths = ['song']
   window.lx.worker.main.createLocalMusicInfos = async() => { throw new Error('read failed') }
   vm.handleListsItemRigthClick({}, 0)
   assert.equal(drag.handleMenuClick(), undefined)
   assert.deepEqual(notices, [])
-  vm.handleListsItemRigthClick({}, 0)
-  await vm.handleMenuClick({ action: 'local_file' })
-  await flush()
+  await importSongs()
   assert.deepEqual(notices, ['lists__add_local_file_failed'])
+  t.mock.method(require('@renderer/utils/ipc'), 'showSelectDialog', async() => ({ canceled: true, filePaths: paths }))
+  status.length = notices.length = 0
+  await importSongs()
+  assert.deepEqual(status, [])
+  assert.deepEqual(notices, [])
+})
+
+for (const allFailed of [true, false]) {
+  test('侧栏导入 201 首' + (allFailed ? '全部' : '部分') + '读取失败，按实际读取结果提示并允许重试', async t => {
+    const { notices, importSongs } = setupImportMenu(t)
+    global.lx.appSetting['list.addMusicLocationType'] = 'top'
+    calls.length = status.length = 0
+    paths = Array.from({ length: 201 }, (_, i) => i + '.mp3')
+    const failed = new Set(allFailed ? paths : [paths[0], paths[100], paths[200]])
+    window.lx.worker.main.createLocalMusicInfos = listWorker.createLocalMusicInfos
+    t.after(listWorker.clearLocalMusicInfoCache)
+    t.mock.method(console, 'error', () => {})
+    t.mock.method(require('@common/utils/nodejs'), 'getFileStats', async file =>
+      file === '0.mp3' && failed.has(file) ? null : { size: 1, mtimeMs: 1 })
+    t.mock.method(require('@renderer/utils/music'), 'createLocalMusicInfo', async file => {
+      if (failed.has(file)) {
+        if (file === '200.mp3') throw new Error('parse failed')
+        return null
+      }
+      if (file === '1.mp3') await Promise.resolve()
+      return { ...song(file), source: 'local', meta: { songId: file, filePath: file, ext: 'mp3', picUrl: '', albumName: '' } }
+    })
+    lists.musicsAdd('target', songs('existing', '2.mp3'), 'bottom')
+    await importSongs()
+    assert.deepEqual(calls, allFailed ? [] : ['target'])
+    assert.deepEqual(status, [['target', true], ['target', false]])
+    const added = paths.filter(file => !failed.has(file) && file !== '2.mp3')
+    assert.deepEqual(read('target'), [...added, 'existing', '2.mp3'])
+    assert.deepEqual(notices, [
+      allFailed
+        ? { key: 'lists__add_local_file_unreadable', read: 0, failed: 201 }
+        : { key: 'lists__add_local_file_partial', read: 198, failed: 3 },
+    ])
+
+    paths = [...failed]
+    failed.clear()
+    notices.length = calls.length = status.length = 0
+    await importSongs()
+    assert.deepEqual(notices, [])
+    assert.deepEqual(calls, ['target'])
+    assert.deepEqual(status, [['target', true], ['target', false]])
+    reload()
+    assert.deepEqual(read('target'), [...paths.filter(file => file !== '2.mp3'), ...added, 'existing', '2.mp3'])
+  })
+}
+
+test('侧栏导入部分可读但写入失败时仅报导入失败，释放状态后可以重试', async t => {
+  const { notices, importSongs } = setupImportMenu(t)
+  paths = ['ok', 'unreadable']
+  calls.length = status.length = 0
+  window.lx.worker.main.createLocalMusicInfos = async() => songs('ok')
+  db.exec("CREATE TRIGGER reject_import BEFORE INSERT ON my_list_music_info BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+  await importSongs()
+  assert.deepEqual(read('target'), [])
+  assert.deepEqual(notices, ['lists__add_local_file_failed'])
+  assert.deepEqual(status, [['target', true], ['target', false]])
+  db.exec('DROP TRIGGER reject_import')
+  await importSongs()
+  assert.deepEqual(read('target'), ['ok'])
+  assert.deepEqual(notices[1], { key: 'lists__add_local_file_partial', read: 1, failed: 1 })
+})
+
+test('四种语言的本地导入提示均显示读取失败数，部分失败还显示读取成功数', () => {
+  for (const { locale } of require('../src/lang/languages.json')) {
+    const messages = require('../src/lang/' + locale + '.json')
+    assert.match(messages.lists__add_local_file_unreadable, /\{failed\}/, locale)
+    assert.match(messages.lists__add_local_file_partial, /\{failed\}/, locale)
+    assert.match(messages.lists__add_local_file_partial, /\{read\}/, locale)
+  }
 })
 
 test('调整位置弹窗跟随打开时的歌单和选曲，跳转或同步删除后提交无效', () => {

@@ -269,6 +269,8 @@
   "list_update_modal__title": "목록 업데이트 관리",
   "lists__add_local_file_desc": "노래 파일을 선택하세요",
   "lists__add_local_file_failed": "로컬 곡을 추가하지 못했습니다. 재생목록이 있는지, 파일을 읽을 수 있는지 확인한 후 다시 시도하세요.",
+  "lists__add_local_file_partial": "파일 {read}개를 읽고, 읽을 수 없는 파일 {failed}개는 건너뛰었습니다. 해당 파일의 형식과 읽기 권한을 확인한 후 다시 시도하세요.",
+  "lists__add_local_file_unreadable": "선택한 파일 {failed}개를 모두 읽을 수 없어 곡을 추가하지 못했습니다. 파일 형식과 읽기 권한을 확인한 후 다시 시도하세요.",
   "lists__dislike_music_singer_tip": "{singer}의 \"{name}\"을(를) 정말 싫어요 처리하시겠습니까?",
   "lists__dislike_music_tip": "\"{name}\"을(를) 정말 싫어요 처리하시겠습니까?",
   "lists__duplicate": "중복된 곡",

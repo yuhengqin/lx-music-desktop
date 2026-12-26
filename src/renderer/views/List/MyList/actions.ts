@@ -19,6 +19,8 @@ export const addLocalFile = async(listInfo: LX.List.MyListInfo) => {
     // Worker 已限制并发并按选择顺序返回。一次提交可以避免每批顶部插入时反转顺序、重排整表。
     const musicInfos = await window.lx.worker.main.createLocalMusicInfos(filePaths)
     if (musicInfos.length) await addListMusics(listInfo.id, musicInfos)
+    // Worker 保留重复项，写入时才去重。这里统计文件读取结果。
+    return { read: musicInfos.length, failed: filePaths.length - musicInfos.length }
   } finally {
     setFetchingListStatus(listInfo.id, false)
   }

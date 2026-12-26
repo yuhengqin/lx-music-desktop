@@ -262,19 +262,20 @@ export const createLocalMusicInfos = async(filePaths: string[], options?: { conc
     while (nextIndex < filePaths.length) {
       const index = nextIndex++
       const filePath = filePaths[index]
-      const stats = await getFileStats(filePath)
-      if (!stats) continue
+      let entry
+      try {
+        const stats = await getFileStats(filePath)
+        if (!stats) continue
 
-      let entry = localMusicInfoCache.get(filePath)
-      if (!entry || entry.mtimeMs !== stats.mtimeMs || entry.size !== stats.size) {
-        try {
+        entry = localMusicInfoCache.get(filePath)
+        if (!entry || entry.mtimeMs !== stats.mtimeMs || entry.size !== stats.size) {
           const info = await createLocalMusicInfo(filePath)
           if (!info) continue
           entry = { mtimeMs: stats.mtimeMs, size: stats.size, musicInfo: info }
-        } catch (err) {
-          console.error('解析本地音乐失败', filePath, err)
-          continue
         }
+      } catch (err) {
+        console.error('读取本地音乐失败', filePath, err)
+        continue
       }
 
       localMusicInfoCache.delete(filePath)
