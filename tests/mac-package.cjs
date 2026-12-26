@@ -116,7 +116,7 @@ async function main(dmg) {
     const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64'
     assert.equal(run('lipo', ['-archs', executable]), arch)
     const titlebar = path.join(install, 'Contents/Resources/app.asar.unpacked/dist/mac-titlebar.node')
-    run('lipo', ['-verify_arch', arch, titlebar])
+    run('lipo', [titlebar, '-verify_arch', arch])
     console.log(`Verified installed ${actualVersion} ${process.arch} app signature`)
     const profile = path.join(directory, 'profile')
     await verifyLaunch(executable, profile)
