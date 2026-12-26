@@ -24,7 +24,7 @@
 | DR | 下载调度和持久化 | DL | 进行中 | 独立工作树 |
 | DM | 下载选区与封面 | — | 已接入 | [V2-DM] |
 | DF | 下载后写标签的完整等待期 | DM、DR | 待办 | 主仓 |
-| PL | 播放意图与心动选种 | — | 进行中 | 独立工作树 |
+| PL | 播放意图与心动选种 | — | 已接入 | [V2-PL] |
 | AU | 音频设备与地址缓存 | — | 已接入 | [V2-AU] |
 | CT | 窗口和系统控制 | — | 已接入 | [V2-CT] |
 | PQ | 退出保存与临时队列 | PL、CT | 待办 | — |
@@ -239,3 +239,5 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-DM] R11 切页误删或行号变化误删、R13 MP3 和 FLAC 同名封面丢失均已复现。菜单跟随任务，封面只在内存暂存，标签更新核验成品版本。主仓 download-view、download-metadata、heart-mode/cover 共 30 项通过。 工作树 711e9903、3dbb26f4。
 
 - [V2-TH] R48 通用播放控件 21 条诊断清零，原新增歌单和音效命名的 3 项焦点失败已修复，主仓 common-playback-controls、search-staged-display、heart-mode/playback 共 130 项通过。 工作树 b9ea59b7。
+
+- [V2-PL] R16–R19、R21、R22 先复现抢播、扫码中断、分页丢失和跨账号历史，新增 15 个回归。主仓 player-list-intent、heart-mode 的 playback 和 list-playback、play-progress-persistence 共 184 项通过。 工作树 db1ca49d。

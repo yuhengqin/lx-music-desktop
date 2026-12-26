@@ -61,7 +61,8 @@ stub('@renderer/core/dislikeList', { registerRemoteDislikeAction() {}, initDisli
 stub('@renderer/core/player/heartMode', { exitHeart() {}, cancelPreparation() {} })
 stub('@renderer/core/player/heartResume', {})
 stub('@renderer/core/apiSource', { setUserApi: async() => {} })
-stub('@renderer/core/music/utils', {})
+const source = { getOtherSource: async() => [] }
+stub('@renderer/core/music/utils', source)
 const ipc = {
   savePlayInfo(info) { saved = structuredClone(info) },
   getPlayInfo: async() => structuredClone(saved),
@@ -77,6 +78,7 @@ const ipc = {
 stub('@renderer/utils/ipc', ipc)
 stub('@renderer/plugins/player', {
   async setResource(url) { loaded.push(url) },
+  releaseStandbyResource() {},
   isEmpty: () => true,
   onTimeupdate() {},
   onVisibilityChange() {},
@@ -204,6 +206,38 @@ test('随机模式同一临时歌单保留历史，换到另一歌单时即使�
   assert.deepEqual(playedList.map(item => item.musicInfo.id), ['C'])
 })
 
+test('红心列表同账号保留随机历史，同名账号切换后重叠歌曲重新参与随机', async() => {
+  const { compileScript, parse } = require('vue/compiler-sfc')
+  const ts = require('typescript')
+  const filename = require.resolve('@renderer/views/List/NeteaseLikes.vue')
+  const { descriptor } = parse(require('node:fs').readFileSync(filename, 'utf8'), { filename })
+  const { outputText } = ts.transpileModule(compileScript(descriptor, { id: 'likes' }).content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const account = vue.shallowRef({ nickname: 'Test', revision: 1, ready: true })
+  const likedSongs = vue.shallowRef(songs('A', 'B', 'C'))
+  const imports = {
+    '@common/utils/vueTools': { ...vue, onMounted() {}, onBeforeUnmount() {} },
+    '@renderer/store/heartMode/account': { account },
+    '@renderer/store/heartMode/likes': { LIKES_VIEW: 'netease-likes', likedSongs },
+    '@renderer/components/common/ListActions.vue': {},
+    '@renderer/utils/refreshView': { useRefreshHandler() {} },
+  }
+  const exports = {}
+  const setup = require('node:vm').compileFunction(outputText, ['exports', 'require'])
+  setup(exports, id => imports[id] ?? require(id))
+  const view = exports.default.setup({}, { expose() {} })
+  appSetting['player.togglePlayMethod'] = 'random'
+  await view.play(0)
+  await view.play(1)
+  assert.deepEqual(playedList.map(item => item.musicInfo.id), ['A', 'B'])
+  account.value = { ...account.value, revision: 2 }
+  likedSongs.value = songs('A', 'B', 'C')
+  await view.play(2)
+  assert.deepEqual(playedList.map(item => item.musicInfo.id), ['C'])
+  assert.equal((await getNextPlayMusicInfo()).musicInfo.id, 'A')
+})
+
 test('自定义源在正式取址时切换，取消旧请求后新源接管同一首，迟到结果无效', async t => {
   const old = Promise.withResolvers()
   appSetting['common.apiSource'] = 'user_api_old'
@@ -272,6 +306,44 @@ test('暂停不会截断已起播临时歌单的分页补全，也不会重新�
   assert.equal(state.recovery.paused, true)
 })
 
+test('歌单首页 A 后通过 searchPlay 插播 B，分页补齐后回到 C', async t => {
+  const full = Promise.withResolvers()
+  t.mock.method(source, 'getOtherSource', async() => songs('B'))
+  const pending = playTempList({ id: 'pages', list: songs('A'), index: 0, loadAll: () => full.promise })
+  await flush()
+  await useDeeplink()({ deeplink: 'lxmusic://music/searchPlay/B' })
+  await flush()
+  assert.deepEqual(loaded, ['A', 'B'])
+  full.resolve(songs('A', 'C', 'D'))
+  await pending
+  t.mock.timers.tick(100)
+  await playNext(true)
+  await flush()
+  assert.deepEqual(loaded, ['A', 'B', 'C'])
+  assert.deepEqual(persistedIds(), ['A', 'C', 'D'])
+})
+
+for (const hasSong of [false, true]) {
+  test('playLater 搜索完成前暂停，' + (hasSong ? '保留插播且不打断当前曲目' : '空播时不得起播'), async t => {
+    if (hasSong) playList('list', 0)
+    const search = Promise.withResolvers()
+    t.mock.method(source, 'getOtherSource', () => search.promise)
+    const data = encodeURIComponent(JSON.stringify({ name: 'X', playLater: true }))
+    const pending = useDeeplink()({ deeplink: 'lxmusic://music/searchPlay?data=' + data })
+    await onLink({ params: 'lxmusic://player/pause' })
+    search.resolve(songs('X'))
+    await pending
+    await flush()
+    assert.equal(playMusicInfo.musicInfo?.id ?? null, hasSong ? 'A' : null)
+    assert.equal(state.recovery.paused, true)
+    assert.equal(loaded.includes('X'), false)
+    if (hasSong) {
+      await playNext()
+      assert.equal(playMusicInfo.musicInfo.id, 'X')
+    }
+  })
+}
+
 test('启动参数的本地歌单和搜索点播同样尊重后到的暂停协议', async t => {
   const pending = Promise.withResolvers()
   t.mock.method(require('@renderer/store/list/listManage/rendererListManage'), 'getListMusics', () => pending.promise)
@@ -282,8 +354,7 @@ test('启动参数的本地歌单和搜索点播同样尊重后到的暂停协�
   await flush()
   assert.deepEqual(loaded, [])
   const search = Promise.withResolvers()
-  const source = require('@renderer/core/music/utils')
-  source.getOtherSource = () => search.promise
+  t.mock.method(source, 'getOtherSource', () => search.promise)
   const playing = onLink({ params: 'lxmusic://music/searchPlay/B' })
   await onLink({ params: 'lxmusic://player/pause' })
   search.resolve(songs('B'))
@@ -467,6 +538,58 @@ for (const cancel of [true, false]) {
     assert.equal(playMusicInfo.musicInfo.id, cancel ? 'B' : 'V')
   })
 }
+
+for (const fail of [false, true]) {
+  test('旧曲自然结束时等待新歌单首页，加载' + (fail ? '失败才沿用原队列' : '成功只播放指定曲'), async() => {
+    playList('list', 0)
+    await flush()
+    const first = Promise.withResolvers()
+    const opening = playTempList({ id: 'online', list: first.promise, index: 1 })
+    const ended = playNext(true, { naturalEnd: true })
+    await flush()
+    const beforePage = loaded.slice()
+    if (fail) {
+      first.reject(new Error('page failed'))
+      await assert.rejects(opening, /page failed/)
+    } else {
+      first.resolve(songs('X', 'Y'))
+      await opening
+    }
+    await ended
+    await flush()
+    assert.deepEqual(beforePage, ['A'])
+    assert.deepEqual(loaded, ['A', fail ? 'B' : 'Y'])
+  })
+}
+
+test('原曲结束后提交下一首前点播其他歌单，只起播新歌单的指定曲', async() => {
+  playList('list', 0)
+  await flush()
+  const ended = playNext(true, { naturalEnd: true })
+  await playTempList({ id: 'online', list: songs('X', 'Y'), index: 1 })
+  await ended
+  await flush()
+  assert.deepEqual(loaded, ['A', 'Y'])
+})
+
+test('曲尾等待首页时再次点播，最后一次失败回到原队列，不等待已取消的首页', async() => {
+  playList('list', 0)
+  await flush()
+  const first = Promise.withResolvers()
+  const old = playTempList({ id: 'old', list: first.promise, index: 0 })
+  const ended = playNext(true, { naturalEnd: true })
+  const second = Promise.withResolvers()
+  const newest = playTempList({ id: 'new', list: second.promise, index: 0 })
+  await flush()
+  second.resolve([])
+  await newest
+  await flush()
+  const beforeLatePage = loaded.slice()
+  first.resolve(songs('X'))
+  await Promise.all([ended, old])
+  assert.deepEqual(beforeLatePage, ['A', 'B'])
+  assert.deepEqual(loaded, ['A', 'B'])
+})
 
 test('写入应答期间旧曲自然结束，成功交接时不抢播，写入失败时沿用原队列', async t => {
   for (const fail of [false, true]) {

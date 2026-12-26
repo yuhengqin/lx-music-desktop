@@ -768,6 +768,87 @@ const endDuringRefill = async() => {
   audio.at(-1).fire('ended')
   return pending
 }
+
+const mockTempList = (t, gate) => {
+  const actions = require('@renderer/store/list/action')
+  const cache = actions.getListMusicsFromCache
+  let temp = []
+  t.mock.method(actions, 'getListMusicsFromCache', id => id === 'temp' ? temp : cache(id))
+  actions.setTempList = t.mock.fn(async(_id, songs, _downloads, selection) => {
+    await gate.promise
+    if (!selection.isCurrent()) return false
+    temp = songs
+    selection.start()
+    return true
+  })
+  t.after(() => { delete actions.setTempList })
+  return actions.setTempList
+}
+
+test('心动末曲已结束并等待补充时点播歌单，先返回的推荐不能抢播', async t => {
+  const refill = await endDuringRefill()
+  const gate = Promise.withResolvers()
+  mockTempList(t, gate)
+  const opening = require('@renderer/core/player/listPlayback').playTempList({ id: 'new', list: [track(90)], index: 0 })
+  refill.resolve({ tracks: [raw(51)] })
+  await flush()
+  const beforeWrite = playMusicInfo.musicInfo.id
+  gate.resolve()
+  await opening
+  assert.equal(beforeWrite, 'wy_24')
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_90')
+  assert.equal(session.value, null)
+})
+
+test('心动末曲结束后先得到推荐，新点播加载失败才继续原推荐', async() => {
+  const refill = await endDuringRefill()
+  const first = Promise.withResolvers()
+  const opening = require('@renderer/core/player/listPlayback').playTempList({ id: 'new', list: first.promise, index: 0 })
+  refill.resolve({ tracks: [raw(51)] })
+  await flush()
+  const beforePage = playMusicInfo.musicInfo.id
+  first.reject(new Error('page failed'))
+  await assert.rejects(opening, /page failed/)
+  await flush()
+  assert.equal(beforePage, 'wy_24')
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_51')
+})
+
+test('心动补充期间发起本地列表点播，等待列表可读时不自动切到推荐', async() => {
+  const refill = await endDuringRefill()
+  const isCurrent = require('@renderer/core/player/listPlayback').beginListPlayback()
+  refill.resolve({ tracks: [raw(51)] })
+  await flush()
+  if (isCurrent()) playList('list', 2)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_3')
+  assert.equal(session.value, null)
+})
+
+for (const pause of [true, false]) {
+  test('主动心动选种等待推荐时' + (pause ? '暂停后仍停在原曲' : '点播 90，旧种子不得抢播'), async t => {
+    playList('list', 0)
+    await playing()
+    const recommendation = Promise.withResolvers()
+    reply = cmd => cmd.op === 'recommend' ? recommendation.promise : {}
+    const starting = startHeart(track(51))
+    await flush()
+    const gate = Promise.withResolvers()
+    mockTempList(t, gate)
+    let opening
+    if (pause) require('@renderer/core/player').pause()
+    else opening = require('@renderer/core/player/listPlayback').playTempList({ id: 'new', list: [track(90)], index: 0 })
+    recommendation.resolve(normal({ op: 'recommend' }))
+    await starting
+    const beforeWrite = playMusicInfo.musicInfo.id
+    gate.resolve()
+    await opening
+    assert.equal(beforeWrite, 'wy_1')
+    assert.equal(session.value, null)
+    assert.equal(state.recovery.paused, pause)
+    assert.equal(playMusicInfo.musicInfo.id, pause ? 'wy_1' : 'wy_90')
+  })
+}
+
 for (const cancel of [true, false]) {
   test('末首结束后重新选种' + (cancel ? '取消' : '失败') + '，重新补充并仅切歌一次，丢弃迟到结果', async() => {
     const old = await endDuringRefill()
@@ -1879,17 +1960,8 @@ for (const inWrite of [false, true]) {
     await playing()
     const { playTempList } = require('@renderer/core/player/listPlayback')
     const gate = Promise.withResolvers()
-    const actions = require('@renderer/store/list/action')
     const other = [track(50)]
-    const cache = actions.getListMusicsFromCache
-    t.mock.method(actions, 'getListMusicsFromCache', id => id === 'temp' ? other : cache(id))
-    actions.setTempList = t.mock.fn(async(_id, _songs, _downloads, selection) => {
-      await gate.promise
-      if (!selection.isCurrent()) return false
-      selection.start()
-      return true
-    })
-    t.after(() => { delete actions.setTempList })
+    const setTempList = mockTempList(t, gate)
     const opening = playTempList({ id: 'old', list: inWrite ? other : gate.promise, index: 0 })
     const attempt = attempts.current
     await startHeart()
@@ -1900,7 +1972,7 @@ for (const inWrite of [false, true]) {
     await opening
     assert.equal(session.value, current)
     assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
-    assert.equal(actions.setTempList.mock.callCount(), Number(inWrite))
+    assert.equal(setTempList.mock.callCount(), Number(inWrite))
     // 新会话之后主动点歌仍可退出。
     await playTempList({ id: 'new', list: other, index: 0 })
     assert.equal(session.value, null)
@@ -1945,6 +2017,58 @@ test('历史 A B C 快速回退两次选中 A，B 的迟到事件不提交，前
 })
 
 const expiredAccount = { nickname: null, ready: false, persistent: false, revision: account.revision }
+test('等待在线歌单时外部扫码已换号，旧选种不使用新账号请求推荐', async t => {
+  const songs = Promise.withResolvers()
+  t.mock.method(require('@renderer/store/songList/action'), 'getListDetailAll', () => songs.promise)
+  const other = { ...account, revision: 2 }
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.op)
+    return cmd.op === 'create' ? { code: 803, account: other } : { account: other, ...normal(cmd) }
+  }
+  const starting = startHeart({ online: '17', page: [] })
+  currentAccount.value = expiredAccount
+  assert.equal(await require('@renderer/store/heartMode/account').openLogin(), true)
+  songs.resolve([track(51)])
+  await starting
+  assert.deepEqual(calls, ['create'])
+  assert.equal(session.value, null)
+})
+
+test('在线选种期间红心同步发现登录失效，迟到种子不能打断新扫码轮询', async t => {
+  const { openLogin, loginOpen, closeLogin } = require('@renderer/store/heartMode/account')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(require('@renderer/core/player/heartMode').watchHeartAccount())
+  t.after(() => { closeLogin() })
+  const songs = Promise.withResolvers()
+  const poll = Promise.withResolvers()
+  t.mock.method(require('@renderer/store/songList/action'), 'getListDetailAll', () => songs.promise)
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.op)
+    if (cmd.op === 'create') return { qr: 'local-test', account: expiredAccount }
+    if (cmd.op === 'poll') return poll.promise
+    return { error: 'login', account: expiredAccount }
+  }
+  const starting = startHeart({ online: '17', page: [] })
+  await require('@renderer/store/heartMode/likes').loadLikes()
+  assert.equal(currentAccount.value.ready, false)
+  const login = openLogin()
+  await flush()
+  t.mock.timers.tick(1800)
+  await flush()
+  assert.deepEqual(calls, ['likes', 'create', 'poll'])
+  songs.resolve([track(51)])
+  await starting
+  poll.resolve({ code: 803, account: { ...account, revision: 2 } })
+  await flush()
+  assert.equal(loginOpen.value, false)
+  assert.equal(await login, true)
+  assert.equal(currentAccount.value.revision, 2)
+  assert.deepEqual(calls, ['likes', 'create', 'poll'])
+  assert.equal(session.value, null)
+})
+
 test('红心同步发现登录过期，停止在途补充，迟到的结果不复活账号，缓存耗尽才回原列表', async t => {
   t.after(require('@renderer/core/player/heartMode').watchHeartAccount())
   playList('list', 0)

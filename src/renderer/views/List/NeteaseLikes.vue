@@ -61,7 +61,7 @@ const play = async index => {
   if (!account.value.ready || !songs?.[index]) return
   const revision = account.value.revision
   await playTempList({
-    id: LIKES_VIEW,
+    id: `${LIKES_VIEW}__${revision}`,
     list: songs,
     index,
     canPlay: () => account.value.ready && account.value.revision === revision,

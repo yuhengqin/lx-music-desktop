@@ -26,7 +26,7 @@ import { addDislikeInfo } from '@renderer/core/dislikeList'
 import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { allowed, cancelPreparation, exitHeart, replenish } from './heartMode'
 import { peekNext, consumeNext, failed, previous, type Selection, type Session, type Track } from './heartQueue'
-import { cancelPendingListPlayback, pendingTempList, retainListPlaybackOnRetry } from './listPlayback'
+import { cancelPendingListPlayback, listPlaybackRevision, pendingPlayback, retainListPlaybackOnRetry } from './listPlayback'
 
 const URL_TIMEOUT = 100000
 let gettingUrlId = ''
@@ -298,11 +298,15 @@ let changeId = 0
 const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false) => {
   const change = ++changeId
   const attempt = attempts.current
+  // 自动切歌可能先于点播开始，此时等待推荐结束后播放编号还没变。
+  const revision = listPlaybackRevision
+  const superseded = () => change !== changeId || attempt !== attempts.current || (automatic && revision !== listPlaybackRevision)
+  const pendingList = () => automatic && pendingPlayback?.isCurrent() ? pendingPlayback : null
   // 原曲自然结束或出错时，等正在扫码或选种的操作结束。手动切歌仍可立即取消准备。
   if (automatic) {
-    while (preparing.value) {
-      await waitForHeartChange()
-      if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop) return
+    while (preparing.value || pendingList()) {
+      await (pendingList()?.done ?? waitForHeartChange())
+      if (superseded() || window.lx.isPlayedStop) return
     }
   }
   cancelPreparation()
@@ -330,10 +334,10 @@ const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false)
       if (!s.loading) void replenish()
       // 换批、退出、重新选种都会取消原补充。等最新准备结束，再决定这次切歌的去向。
       const request = s.request
-      while (s.loading || preparing.value) {
-        await waitForHeartChange(s)
-        if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop) return
-        if (preparing.value) continue
+      while (s.loading || preparing.value || pendingList()) {
+        await (pendingList()?.done ?? waitForHeartChange(s))
+        if (superseded() || window.lx.isPlayedStop) return
+        if (preparing.value || pendingList()) continue
         if (session.value !== s) {
           if (exiting.value === s.original || session.value?.original === s.original) return toggleTrack(true, automatic, usePreload)
           return
@@ -354,7 +358,10 @@ const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false)
   const original = exiting.value
   // 同一事件中可能紧接着点播、编辑队列或切换模式。提交前读取最新顺序。
   await Promise.resolve()
-  if (change !== changeId || attempt !== attempts.current || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
+  if (automatic) {
+    while (pendingPlayback?.isCurrent()) await pendingPlayback.done
+  }
+  if (superseded() || original !== exiting.value || session.value || preparing.value || (automatic && window.lx.isPlayedStop)) return
   const result = ordinaryCandidate(next, automatic)
   if (result.item?.isTempPlay) return toggleTrack(next, automatic, usePreload)
   exiting.value = null
@@ -372,13 +379,14 @@ const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false)
 }
 
 export const playNext = async(isAutoToggle = false, options: { errorAttempt?: number, naturalEnd?: boolean } = {}): Promise<void> => {
-  const pending = pendingTempList
-  if (isAutoToggle && pending?.isCurrent()) {
-    await pending.done
-    if (!pending.isCurrent()) return
-  }
   const attempt = options.errorAttempt
   if (attempt != null) {
+    // 错误计数也要等点播结果。自然结束由 toggleTrack 统一等待最新请求。
+    const pending = pendingPlayback
+    if (isAutoToggle && pending?.isCurrent()) {
+      await pending.done
+      if (!pending.isCurrent()) return
+    }
     if (attempts.current !== attempt || recovery.paused || window.lx.isPlayedStop || !appSetting['player.autoSkipOnError']) return
     if (session.value && !failed(session.value, attempt)) {
       if (session.value.failures >= 3) {

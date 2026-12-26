@@ -16,7 +16,7 @@ import { dialog } from '@renderer/plugins/Dialog'
 import { cancelRefill, commitPlaying, createQueue, refill, type NeteaseTrack, type Session, type Track } from './heartQueue'
 import { originalMusicId } from './playQueue'
 import { playHeart } from './action'
-import { cancelPendingListPlayback } from './listPlayback'
+import { cancelPendingListPlayback, captureListPlayback } from './listPlayback'
 
 let intent = 0
 export const allowed = (track: Track) => !dislikeInfo.rules || !hasDislike(track.musicInfo)
@@ -127,13 +127,13 @@ const fromList = (list: Music[], current: Music | null) => {
   return valid[Math.floor(Math.random() * valid.length)]
 }
 
-const choose = async(target: Target, current: Music | null, token: number): Promise<Music | undefined> => {
+const choose = async(target: Target, current: Music | null, valid: () => boolean): Promise<Music | undefined> => {
   if (!target) {
     let cursor: number | undefined
     do {
       const result = await call(cursor ? { op: 'seed', cursor } : { op: 'seed' })
-      if (token !== intent || current !== playMusicInfo.musicInfo || window.lx.isPlayedStop) return
       if (result.error) throw new Error(result.error)
+      if (!valid()) return
       const song = normalize(result.tracks ?? [])[0]?.musicInfo
       if (song) return song
       cursor = result.cursor
@@ -151,7 +151,7 @@ const choose = async(target: Target, current: Music | null, token: number): Prom
     ])
     return fromList(list, current)
   } catch {
-    if (token === intent) void dialog(window.i18n.t('heart_page'))
+    if (valid()) void dialog(window.i18n.t('heart_page'))
     return fromList(target.page, current)
   } finally {
     clearTimeout(timer)
@@ -179,12 +179,13 @@ export const startHeart = async(target?: Target) => {
   suspendHeart()
   window.lx.isPlayedStop = false
   const token = ++intent
+  const isCurrent = captureListPlayback()
   const current = playMusicInfo.musicInfo
   // 列表更新有节流，准备期间下标可能已指向另一首。插播时提前记住原列表歌曲。
   const listId = playInfo.playerListId
   const index = playInfo.playerPlayIndex
   const musicId = originalMusicId()
-  const valid = () => token === intent && playMusicInfo.musicInfo === current && !window.lx.isPlayedStop
+  const valid = () => token === intent && isCurrent() && playMusicInfo.musicInfo === current && !window.lx.isPlayedStop
   starting.value = true
   let error: HeartError | undefined
   try {
@@ -198,11 +199,21 @@ export const startHeart = async(target?: Target) => {
       if (!status.account.ready && !await openLogin()) return
       if (!valid()) return
     }
+    // 匹配和读取歌单期间可能已换号或另行扫码。推荐和扫码共用请求通道，
+    // 只有本次选种主动要求的重新登录才允许接续到新账号。
+    let owner = account.value.revision
+    const ready = () => valid() && !loginOpen.value && !accountBusy.value && account.value.ready && account.value.revision === owner
+    const loginAgain = async() => {
+      if (!valid() || !await openLogin()) return false
+      owner = account.value.revision
+      return ready()
+    }
     const retained = target === undefined && current && !seedId(current) ? current : null
     const source = retained ? await matchCurrent(retained) : target === undefined ? current : target
-    if (!valid()) return
+    if (!ready()) return
     const pickSeed = async() => {
-      const song = await choose(source, current, token)
+      const song = await choose(source, current, ready)
+      if (!ready()) throw new Error('cancel')
       const id = seedId(song)
       if (!song || !id || ('source' in song && song.source !== 'wy')) throw new Error('noSeed')
       return { song, id }
@@ -211,18 +222,18 @@ export const startHeart = async(target?: Target) => {
     try {
       selected = await pickSeed()
     } catch (err) {
-      if (!(err instanceof Error) || err.message !== 'login' || !valid()) throw err
-      if (!await openLogin() || !valid()) return
+      if (!(err instanceof Error) || err.message !== 'login') throw err
+      if (!await loginAgain()) return
       selected = await pickSeed()
     }
-    if (!valid()) return
+    if (!ready()) return
     let result = await batch(selected.id, new Set([selected.id]))
-    if (result.error === 'login' && valid()) {
-      if (!await openLogin() || !valid()) return
+    if (result.error === 'login') {
+      if (!await loginAgain()) return
       // 扫码可能换号，从红心歌单随机选出的种子需要重新获取。
       if (!source) {
         selected = await pickSeed()
-        if (!valid()) return
+        if (!ready()) return
       }
       result = await batch(selected.id, new Set([selected.id]))
     }
@@ -231,6 +242,7 @@ export const startHeart = async(target?: Target) => {
       error = result.error
       return
     }
+    if (!ready()) return
     const { song, id } = selected
     let original = session.value?.original ?? exiting.value
     if (!original) {
@@ -251,12 +263,12 @@ export const startHeart = async(target?: Target) => {
       if (!played) s.pending = { track: first, attempt: attempts.current, isSeed: same }
     } else playHeart({ track: seed, isSeed: true })
   } catch (err) {
-    error = err instanceof Error && ['login', 'noSeed', 'detail', 'liked', 'invalid', 'business', 'http'].includes(err.message)
+    error = err instanceof Error && ['login', 'cancel', 'noSeed', 'detail', 'liked', 'invalid', 'business', 'http'].includes(err.message)
       ? err.message as HeartError : 'network'
   } finally {
     if (token === intent) {
       starting.value = false
-      if (error && error !== 'cancel') void dialog(window.i18n.t(`heart_${error}`))
+      if (error && error !== 'cancel' && valid()) void dialog(window.i18n.t(`heart_${error}`))
     }
   }
 }

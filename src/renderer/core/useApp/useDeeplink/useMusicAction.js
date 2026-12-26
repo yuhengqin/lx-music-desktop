@@ -9,7 +9,7 @@ import { setShowPlayerDetail, addTempPlayList } from '@renderer/store/player/act
 import { dataVerify, qualityFilter, sources } from './utils'
 import { focusWindow } from '@renderer/utils/ipc'
 import { playNext } from '@renderer/core/player/action'
-import { beginListPlayback } from '@renderer/core/player/listPlayback'
+import { beginListPlayback, captureListPlayback } from '@renderer/core/player/listPlayback'
 import { toNewMusicInfo } from '@common/utils/tools'
 import { LIST_IDS } from '@common/constants'
 import { getOtherSource } from '@renderer/core/music/utils'
@@ -194,19 +194,20 @@ const useSearchPlayMusic = () => {
     } else info = data
     info = verifyInfo(info)
     if (!info.name) return
-    const isCurrent = info.playLater ? null : beginListPlayback()
+    const isCurrent = info.playLater ? captureListPlayback() : beginListPlayback()
     const musicList = await searchMusic(info.name, info.singer || '', info.albumName || '', info.interval || null)
-    if (isCurrent && !isCurrent()) return
+    const hasTrack = !!playMusicInfo.musicInfo
+    // 空播时加入稍后播放会立即起播。有当前曲时只追加队列，暂停和自然切歌不撤销追加。
+    if ((!info.playLater || !hasTrack) && !isCurrent()) return
     if (musicList.length) {
       console.log('find music:', musicList)
       const musicInfo = musicList[0]
       markRaw(musicInfo)
-      const isPlaying = !!playMusicInfo.musicInfo
       if (info.playLater) {
         addTempPlayList([{ listId: LIST_IDS.PLAY_LATER, musicInfo }])
       } else {
         addTempPlayList([{ listId: LIST_IDS.PLAY_LATER, musicInfo, isTop: true }])
-        if (isPlaying) playNext()
+        if (hasTrack) playNext()
       }
     } else {
       console.log('msuic not found:', info)
