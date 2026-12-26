@@ -9,10 +9,10 @@ const sdk = { fake: { comment: {} } }
 const request = { httpFetch() { throw new Error('unexpected request') } }
 stub('@renderer/utils/request', request)
 stub('@renderer/utils/musicSdk', sdk)
-stub('@renderer/utils', { ...require('@common/utils/tools'), dateFormat2: String })
+stub('@renderer/utils', { ...require('@common/utils/tools'), dateFormat2: String, decodeName: String })
 stub('@renderer/utils/musicSdk/wy/utils/crypto', { weapi: data => data })
-const lookup = { mg: async info => info.songmid, tx: async id => ({ songId: id }) }
-stub('@renderer/utils/musicSdk/mg/songId', info => lookup.mg(info))
+const mgSongId = require('@renderer/utils/musicSdk/mg/songId')
+const lookup = { tx: async id => ({ songId: id }) }
 stub('@renderer/utils/musicSdk/tx/musicInfo', id => lookup.tx(id))
 const requests = t => {
   const calls = []
@@ -50,13 +50,46 @@ test('网易云迟到的翻页成功及同页失败不改变下一页游标', as
   await next
 })
 
+const mg = require('@renderer/utils/musicSdk/mg/comment').default
+sdk.mg = { comment: mg }
+const mgComments = id => {
+  const comments = [{ commentId: id, user: {}, opNumItem: {}, replyComments: [] }]
+  return { code: '000000', data: { commentNums: 42, comments, cfgHotCount: 1, hotComments: comments } }
+}
+
+test('旧咪咕歌曲的 songmid 为版权 ID，转换后用真实歌曲 ID 读取最新与热门评论', async t => {
+  const { toNewMusicInfo, toOldMusicInfo } = require('@common/utils/tools')
+  const old = { source: 'mg', songmid: 'copyright', copyrightId: 'copyright', types: [], _types: {} }
+  const music = toOldMusicInfo(toNewMusicInfo(old))
+  const reads = []
+  let offline = true
+  const send = body => ({ promise: Promise.resolve({ statusCode: 200, body }) })
+  t.mock.method(request, 'httpFetch', (url, options) => {
+    const { pathname, searchParams } = new URL(url)
+    if (pathname.endsWith('/resourceinfo.do')) {
+      assert.equal(options.form.resourceId, old.copyrightId)
+      if (offline) return send({ code: 'failed' })
+      const resource = [{ copyrightId: old.copyrightId, songId: 'resolved', artists: [{ name: '歌手' }] }]
+      return send({ code: '000000', data: { resource } })
+    }
+    const type = searchParams.get('queryType')
+    reads.push([type, searchParams.get('resourceId')])
+    return send(mgComments(type === '1' ? '最新' : '热门'))
+  })
+  await assert.rejects(mg.getComment(music), /咪咕请求失败/)
+  assert.deepEqual(reads, [])
+  offline = false
+  const latest = await mg.getComment(music)
+  const hot = await mg.getHotComment(music)
+  assert.deepEqual(reads, [['1', 'resolved'], ['2', 'resolved']])
+  assert.equal(latest.comments[0].id, '最新')
+  assert.equal(hot.comments[0].id, '热门')
+})
+
 test('咪咕先后切歌，迟到的第一页不能串用另一首歌的下一页 ID', async t => {
-  const adapter = require('@renderer/utils/musicSdk/mg/comment').default
   const calls = requests(t)
-  const get = (songId, page) => adapter.getComment({ songId }, page)
-  const respond = (index, id) => calls[index].respond({ code: '000000', data: { commentNums: 42, comments: [
-    { commentId: id, user: {}, opNumItem: {}, replyComments: [] },
-  ] } })
+  const get = (songId, page) => mg.getComment({ songId }, page)
+  const respond = (index, id) => calls[index].respond(mgComments(id))
   const first = get(1, 1)
   const current = get(2, 1)
   respond(1, 'current')
@@ -69,6 +102,31 @@ test('咪咕先后切歌，迟到的第一页不能串用另一首歌的下一�
   await second
   await assert.rejects(get(1, 2), /获取评论失败/)
   assert.equal(calls.length, 3)
+})
+
+test('咪咕只按相同分页大小就近补页，空页、重复游标和末页不能当成下一页起点', async t => {
+  const pagination = {}
+  const get = (page, limit = 20) => mg.getComment({ songId: 'A' }, page, limit, { pagination })
+  const first = mgComments('A1')
+  first.data.commentNums = 20000
+  const empty = mgComments('empty')
+  empty.data.comments = []
+  const last = mgComments('last')
+  last.data.commentNums = 40
+  const responses = [first, empty, mgComments('A1'), last, mgComments('A2'), mgComments('A3')]
+  const cursors = []
+  t.mock.method(request, 'httpFetch', url => {
+    cursors.push(new URL(url).searchParams.get('commentId'))
+    return { promise: Promise.resolve({ statusCode: 200, body: responses.shift() }) }
+  })
+  await get(1)
+  await assert.rejects(get(3, 10), /获取评论失败/)
+  await assert.rejects(get(1000), /获取评论失败/)
+  assert.deepEqual(cursors, [''])
+  for (let i = 0; i < 3; i++) await assert.rejects(get(3), /获取评论失败/)
+  const recovered = await get(3)
+  assert.deepEqual(cursors, ['', 'A1', 'A1', 'A1', 'A1', 'A2'])
+  assert.equal(recovered.comments[0].id, 'A3')
 })
 
 test('五个平台的最新评论和热门评论分别把取消信号传到底层', async t => {
@@ -93,7 +151,7 @@ test('等待歌曲 ID 时取消不再发评论请求，QQ 热门与最新共用�
     const adapter = require('@renderer/utils/musicSdk/' + source + '/comment').default
     const controller = new AbortController()
     const id = Promise.withResolvers()
-    const find = t.mock.method(lookup, source, () => id.promise)
+    const find = source === 'mg' ? t.mock.method(mgSongId, 'default', () => id.promise) : t.mock.method(lookup, source, () => id.promise)
     const args = [{ songmid: 'late' }, 1, 20, { signal: controller.signal }]
     const pending = [adapter.getComment(...args), adapter.getHotComment(...args)]
     controller.abort()
@@ -111,26 +169,98 @@ test('等待歌曲 ID 时取消不再发评论请求，QQ 热门与最新共用�
 
 const useComments = require('@renderer/components/layout/PlayDetail/components/MusicComment/useComments').default
 const song = id => ({ id, name: id, source: 'fake', meta: { songId: id } })
+const mountComments = (t, musicInfo) => {
+  const scrolls = []
+  const props = shallowReactive({ musicInfo, show: true })
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const ui = scope.run(() => useComments(props))
+  ui.dom_commentHot.value = { scrollTo: () => scrolls.push('hot') }
+  ui.dom_commentNew.value = { scrollTo: () => scrolls.push('new') }
+  return { scrolls, props, scope, ui }
+}
 const mount = t => {
   const calls = []
-  const scrolls = []
   const load = tab => (music, page, limit, options) => {
     const task = Promise.withResolvers()
-    calls.push({ tab, page, id: music.songmid, ...options,
+    calls.push({
+      tab,
+      page,
+      id: music.songmid,
+      ...options,
       success: text => task.resolve({ comments: [text], total: 80 }),
       fail: () => task.reject(new Error('offline')),
     })
     return task.promise
   }
   sdk.fake.comment = { getHotComment: load('hot'), getComment: load('new') }
-  const props = shallowReactive({ musicInfo: song('A'), show: true })
-  const scope = effectScope()
-  t.after(() => scope.stop())
-  const ui = scope.run(() => useComments(props))
-  ui.dom_commentHot.value = { scrollTo: () => scrolls.push('hot') }
-  ui.dom_commentNew.value = { scrollTo: () => scrolls.push('new') }
-  return { calls, scrolls, props, scope, ui }
+  return { calls, ...mountComments(t, song('A')) }
 }
+
+const mountMg = async t => {
+  const calls = requests(t)
+  const view = mountComments(t, { ...song('A'), source: 'mg' })
+  await flush()
+  calls[0].respond(mgComments('hot'))
+  calls[1].respond(mgComments('A1'))
+  await flush()
+  view.scrolls.length = 0
+  return { calls, ...view }
+}
+
+test('咪咕最新第 2 页在途跳第 3 页，从上一游标补齐，只显示并滚动到目标页', async t => {
+  const { ui, scrolls, calls } = await mountMg(t)
+  const pending = ui.handleToggleCommentPage(2)
+  await flush()
+  const jump = ui.handleToggleCommentPage(3)
+  await flush()
+  assert.equal(calls[2].options.signal.aborted, true)
+  const cursor = call => call.url.searchParams.get('commentId')
+  assert.deepEqual(calls.slice(2).map(cursor), ['A1', 'A1'])
+  calls[3].respond(mgComments('A2'))
+  await flush()
+  assert.equal(cursor(calls[4]), 'A2')
+  assert.equal(calls[4].options.signal, calls[3].options.signal)
+  assert.equal(ui.newComment.page, 1)
+  assert.equal(ui.newComment.isLoading, true)
+  assert.deepEqual(scrolls, [])
+  calls[4].respond(mgComments('A3'))
+  await jump
+  calls[2].respond(mgComments('late'))
+  await pending
+  assert.equal(ui.newComment.page, 3)
+  assert.equal(ui.newComment.list[0].id, 'A3')
+  assert.equal(ui.newComment.isLoadError, false)
+  assert.deepEqual(scrolls, ['new'])
+  const retry = ui.handleToggleCommentPage(3)
+  await flush()
+  assert.equal(cursor(calls[5]), 'A2')
+  calls[5].respond(mgComments('A3'))
+  await retry
+})
+
+test('咪咕补游标期间切歌，迟到的中间页不能继续请求或改写新歌游标', async t => {
+  const { ui, props, calls } = await mountMg(t)
+  const jump = ui.handleToggleCommentPage(3)
+  await flush()
+  assert.equal(calls.length, 3)
+  props.musicInfo = { ...song('B'), source: 'mg' }
+  await flush()
+  assert.equal(calls[2].options.signal.aborted, true)
+  calls[3].respond(mgComments('hot'))
+  calls[4].respond(mgComments('B1'))
+  await flush()
+  calls[2].respond(mgComments('A2'))
+  await jump
+  assert.equal(calls.length, 5)
+  assert.equal(ui.newComment.list[0].id, 'B1')
+  const second = ui.handleToggleCommentPage(2)
+  await flush()
+  assert.equal(calls[5].url.searchParams.get('resourceId'), 'B')
+  assert.equal(calls[5].url.searchParams.get('commentId'), 'B1')
+  calls[5].respond(mgComments('B2'))
+  await second
+})
 
 test('热门和最新独立翻页，过时成功不滚动，过时失败不重试或覆盖新页', async t => {
   const { calls, scrolls, ui } = mount(t)

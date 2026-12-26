@@ -154,9 +154,11 @@ export const filterMusicInfoListV5 = (rawList) => {
 }
 
 export const getMusicInfo = async(copyrightId) => {
-  return getMusicInfos([copyrightId]).then(data => data[0])
+  const [info] = await getMusicInfos([copyrightId])
+  return info
 }
 
 export const getMusicInfos = async(copyrightIds) => {
-  return filterMusicInfoList(await Promise.all(createGetMusicInfosTask(copyrightIds)).then(data => data.flat()))
+  const batches = await createGetMusicInfosTask(copyrightIds)
+  return filterMusicInfoList(batches.flat())
 }

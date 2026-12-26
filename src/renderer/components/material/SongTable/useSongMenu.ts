@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, shallowRef, watch, type Ref } from '@common/utils/vueTools'
+import { computed, nextTick, ref, shallowRef, toRaw, watch, type Ref } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
 import { startHeart } from '@renderer/core/player/heartMode'
 import { hasDislike } from '@renderer/core/dislikeList'
@@ -29,9 +29,10 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
   const t = useI18n()
   const { handleSearch, handleCopyName, handleOpenMusicDetail, handleDislikeMusic } = useMusicActions({ props })
   const target = shallowRef<MenuRequest & { index: number }>()
-  const boundLike = shallowRef<{ song: Song, control: LikeControl }>()
+  const boundLike = shallowRef<{ song: Song, control: LikeControl, run: () => void }>()
   const bindLike = (song: Song, control: LikeControl) => {
-    const binding = { song, control }
+    // 虚拟行可复用同一个按钮，给每次绑定独立的命令，避免旧菜单操作新目标。
+    const binding = { song, control, run: () => { control.activate() } }
     boundLike.value = binding
     return () => {
       if (boundLike.value === binding) boundLike.value = undefined
@@ -146,9 +147,9 @@ export default function useSongMenu(props: MenuProps, selected: Ref<Set<number>>
     if (!batch && state.playable && seedId(seed)) {
       playback.push({ action: 'heart', name: t('heart_start'), run: () => { void startHeart(seed) } })
     }
-    const like = boundLike.value?.song === seed ? boundLike.value.control : undefined
-    if (context && like?.visible) {
-      library.push({ action: 'like', name: like.label, disabled: like.disabled, run: like.activate })
+    const binding = boundLike.value
+    if (context && binding && toRaw(binding.song) === toRaw(seed) && binding.control.visible) {
+      library.push({ action: 'like', name: binding.control.label, disabled: binding.control.disabled, run: binding.run })
     }
     if (context || batch) {
       library.push({ action: 'addTo', name: count(t('search__add_to_list'), songs), run: () => { add(songs) } })

@@ -34,8 +34,15 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
         await new Promise(resolve => setTimeout(resolve, delays[index]))
         if (failed.has(source)) throw new Error('offline')
         const item = (name, id) => ({
-          source, name, id: source + id, songmid: id, singer: '歌手', interval: '03:30',
-          albumName: '专辑', types: [], _types: { '128k': {}, '320k': {} },
+          source,
+          name,
+          id: source + id,
+          songmid: id,
+          singer: '歌手',
+          interval: '03:30',
+          albumName: '专辑',
+          types: [],
+          _types: { '128k': {}, '320k': {} },
         })
         const list = [item(['kw', 'tx', 'wy'].includes(source) ? '同一首歌' : source, 1)]
         if (!index) list.push(item(text, 2), { ...item('同一首歌', 3), versionHints: ['Live'] })
@@ -171,8 +178,13 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
     let clears = 0
     const scroll = position => scrolls.push(position)
     ui.listRef.value = {
-      getScrollTop: () => 90, getRowPosition: () => 3, scrollTo: scroll, scrollToTop: scroll, scrollToRowPosition: scroll,
-      removeAllSelect() { clears++ }, handleMenuClick() { clears++ },
+      getScrollTop: () => 90,
+      getRowPosition: () => 3,
+      scrollTo: scroll,
+      scrollToTop: scroll,
+      scrollToRowPosition: scroll,
+      removeAllSelect() { clears++ },
+      handleMenuClick() { clears++ },
     }
     const pending = ui.search('同一首歌视图', 'all', 1)
     await tick(40)
@@ -229,7 +241,7 @@ for (const [kind, adapter, view] of [['music', 'musicSearch', 'MusicList'], ['so
   })
 }
 
-const { shallowReactive, ref, nextTick } = require('vue')
+const { shallowReactive, shallowRef, ref, nextTick } = require('vue')
 stub('@common/utils', { isMac: true })
 stub('@renderer/plugins/i18n', { useI18n: () => key => key })
 stub('@renderer/core/player/heartMode', {})
@@ -249,7 +261,8 @@ const table = t => {
     rowKey: song => keys.get(song.id) ?? song.id,
     rowState: song => ({ playable: !!song.id }),
     actions: { playLater: songs => later.push(...songs.map(s => s.id)) },
-    queryToken: 1, searchResult: true,
+    queryToken: 1,
+    searchResult: true,
   })
   const selection = scope.run(() => useSelection(props))
   const menu = scope.run(() => useMenu(props, selection.selected, selection.clear, ref(false)))
@@ -295,6 +308,48 @@ for (const opened of [false, true]) {
   })
 }
 
+test('最近播放的浅引用歌曲经虚拟列表代理后，右键仍可操作该行红心', async t => {
+  const { props, menu } = table(t)
+  const entries = shallowRef([{ musicInfo: { id: 'wy_1' } }])
+  props.queryToken = undefined
+  props.searchResult = false
+  props.list = entries.value.map(row => row.musicInfo)
+  // VirtualizedList 的 views 用深层 ref 包装行，SongRow 拿到的是代理。
+  const views = ref([{ item: props.list[0], index: 0 }])
+  const { item, index } = views.value[0]
+  assert.notEqual(item, props.list[index])
+  const activate = t.mock.fn()
+  await menu.open(index, { origin: 'context', x: 1, y: 1 })
+  menu.bindLike(item, { visible: true, disabled: false, label: '喜欢', activate })
+  const like = menu.menus.value.find(item => item.action === 'like')
+  assert.equal(like?.name, '喜欢')
+  menu.execute(like)
+  assert.equal(activate.mock.callCount(), 1)
+})
+
+test('搜索合组复用同一红心按钮和文案时，旧命令不能操作重新绑定的歌曲', async t => {
+  const { props, menu } = table(t)
+  const writes = []
+  let target = props.list[0]
+  const control = { visible: true, disabled: false, label: '喜欢', activate: () => writes.push(target) }
+  const like = () => menu.menus.value.find(item => item.action === 'like')
+  await menu.open(0, { origin: 'context', x: 1, y: 1 })
+  const release = menu.bindLike(target, control)
+  const previous = like()
+  assert.equal(previous.name, '喜欢')
+  target = { id: 'wy_2' }
+  props.rowState = () => ({ likeTarget: target, playable: true })
+  assert.equal(like(), undefined)
+  release()
+  menu.bindLike(target, control)
+  assert.equal(like().name, '喜欢')
+  menu.execute(previous)
+  assert.deepEqual(writes, [])
+  await menu.open(0, { origin: 'context', x: 1, y: 1 })
+  menu.execute(like())
+  assert.deepEqual(writes, [target])
+})
+
 test('慢源合组换代表时右键红心只操作当前行，旧菜单命令和已卸载按钮失效', async t => {
   const { props, menu, keys } = table(t)
   const writes = []
@@ -312,6 +367,9 @@ test('慢源合组换代表时右键红心只操作当前行，旧菜单命令�
   props.list = [{ id: 'kg_1' }, { id: 'kw_1' }]
   assert.equal(menu.target.value.index, 1)
   assert.equal(like(), undefined)
+  const sameId = menu.bindLike({ ...current }, old)
+  assert.equal(like(), undefined)
+  sameId()
   const unmount = menu.bindLike(current, fresh)
   release()
   assert.equal(like().name, '新匹配')
