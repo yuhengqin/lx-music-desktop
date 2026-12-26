@@ -80,7 +80,10 @@ export const consumeNext = (s: Session, allowed: Allowed = allowAll, target?: Tr
 }
 
 export const previous = (s: Session, interrupted: boolean, allowed: Allowed = allowAll): Selection | null => {
-  const start = interrupted || s.pending ? s.historyIndex : s.historyIndex - 1
+  // 回放历史时沿待播位置继续后退。插播和未成功起播的新候选都应先回到上次成功播放的歌。
+  const start = interrupted || (s.pending && s.pending.historyIndex == null)
+    ? s.historyIndex
+    : (s.pending?.historyIndex ?? s.historyIndex) - 1
   for (let historyIndex = start; historyIndex >= 0; historyIndex--) {
     const track = s.history[historyIndex]
     if (allowed(track)) return { track, historyIndex }

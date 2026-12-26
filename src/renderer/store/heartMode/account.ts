@@ -14,8 +14,11 @@ let resolveLogin: ((ready: boolean) => void) | undefined
 
 export const call = async(command: Command): Promise<Reply> => {
   const id = ++requestId
+  const owner = account.value
   const result = await netease(command).catch((): Reply => ({ account: account.value, error: 'network' }))
-  if (id !== requestId) return { account: account.value, error: 'cancel' }
+  // 独立的红心同步可能先发现身份失效。旧推荐的账号快照不能覆盖它。
+  const stale = (command.op === 'recommend' || command.op === 'seed') && owner !== account.value
+  if (id !== requestId || stale) return { account: account.value, error: 'cancel' }
   account.value = result.account
   if (!['seed', 'recommend', 'cancel'].includes(command.op) || !result.account.ready) accountError.value = result.error
   return result

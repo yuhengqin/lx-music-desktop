@@ -5,13 +5,14 @@ import { account, accountError, checkAccount, loginOpen } from '@renderer/store/
 import { session, preparing, exiting, restoring, deferredOwner } from '@renderer/store/heartMode/state'
 import { getListMusics } from '@renderer/store/list/action'
 import { getDownloadList } from '@renderer/store/download/action'
-import { attempts, isPlay, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
+import { isPlay, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
 import { playProgress } from '@renderer/store/player/playProgress'
 import { restoreRecentSource, saveRecentSource } from '@renderer/store/player/recentPlays'
 import { appSetting } from '@renderer/store/setting'
 import { clearHeartResume, commitHeartProgress, getHeartProgress, saveHeartProgress, saveHeartQueue } from '@renderer/utils/ipc'
 import { seedId, unwrapMusicInfo, type Music } from '@renderer/utils/musicSdk/wy/heartMode'
 import { restoreHeartMusic } from './action'
+import { captureListPlayback } from './listPlayback'
 import { createQueue, type Original, type Track } from './heartQueue'
 import { insertionAfter, queueRevision, restoreInsertions, restoreOriginal } from './playQueue'
 
@@ -175,8 +176,14 @@ export const restoreHeart = async(data: SavedHeartQueue) => {
 }
 
 const restoreQueue = async(data: SavedHeartQueue) => {
-  const attempt = attempts.current
-  const interrupted = () => !restoring.value || attempt !== attempts.current || loginOpen.value
+  const isCurrent = captureListPlayback()
+  const interrupted = () => {
+    if (!restoring.value || loginOpen.value) return true
+    if (isCurrent()) return false
+    // 新歌单可能仍在加载。保留旧记录直到点播成功，暂停本身不清除断点。
+    deferredOwner.value = data.owner
+    return true
+  }
   if (!account.value.resumeKey && !accountError.value) await checkAccount()
   if (interrupted()) return false
   if (account.value.resumeKey !== data.owner || !account.value.persistent) {

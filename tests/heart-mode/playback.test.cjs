@@ -1872,3 +1872,203 @@ test('启动时断网不展示旧队列，主动改播普通列表后不再恢�
   await playing()
   assert.equal(savedQueue, null)
 })
+
+for (const inWrite of [false, true]) {
+  test('保留当前曲开启心动，迟到的普通歌单不能退出会话，等待写入 ' + inWrite, async t => {
+    playList('list', 1)
+    await playing()
+    const { playTempList } = require('@renderer/core/player/listPlayback')
+    const gate = Promise.withResolvers()
+    const actions = require('@renderer/store/list/action')
+    const other = [track(50)]
+    const cache = actions.getListMusicsFromCache
+    t.mock.method(actions, 'getListMusicsFromCache', id => id === 'temp' ? other : cache(id))
+    actions.setTempList = t.mock.fn(async() => gate.promise)
+    t.after(() => { delete actions.setTempList })
+    const opening = playTempList({ id: 'old', list: inWrite ? other : gate.promise, index: 0 })
+    const attempt = attempts.current
+    await startHeart()
+    const current = session.value
+    assert.equal(current.seed.id, '2')
+    assert.equal(attempts.current, attempt)
+    gate.resolve(other)
+    await opening
+    assert.equal(session.value, current)
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_2')
+    assert.equal(actions.setTempList.mock.callCount(), Number(inWrite))
+    // 新会话之后主动点歌仍可退出。
+    await playTempList({ id: 'new', list: other, index: 0 })
+    assert.equal(session.value, null)
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_50')
+  })
+}
+
+test('历史 A B C 快速回退两次选中 A，B 的迟到事件不提交，前进和新候选失败回退仍正确', async() => {
+  await startHeart(track(40))
+  await playing()
+  for (let i = 0; i < 2; i++) {
+    await playNext()
+    await playing()
+  }
+  const s = session.value
+  assert.deepEqual(s.history.map(t => t.id), ['40', '10', '11'])
+  await playPrev()
+  await flush()
+  const stale = audio.at(-1)
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_10')
+  await playPrev()
+  stale.fire('playing')
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_40')
+  assert.equal(s.historyIndex, 2)
+  assert.equal((await getNextPlayMusicInfo()).musicInfo.id, 'wy_10')
+  await playing()
+  assert.equal(s.historyIndex, 0)
+  for (const id of [10, 11]) {
+    await playNext()
+    await playing()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_' + id)
+  }
+  fail = true
+  await playNext()
+  await flush()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_12')
+  fail = false
+  await playPrev()
+  await playing()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_11')
+  assert.deepEqual(s.history.map(t => t.id), ['40', '10', '11'])
+})
+
+const expiredAccount = { nickname: null, ready: false, persistent: false, revision: account.revision }
+test('红心同步发现登录过期，停止在途补充，迟到的结果不复活账号，缓存耗尽才回原列表', async t => {
+  t.after(require('@renderer/core/player/heartMode').watchHeartAccount())
+  playList('list', 0)
+  await playing()
+  await startHeart()
+  const s = session.value
+  s.queue = s.queue.slice(0, 2)
+  const pending = Promise.withResolvers()
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.op)
+    if (cmd.op === 'likes') return { error: 'login', account: expiredAccount }
+    return pending.promise
+  }
+  const filling = replenish()
+  assert.ok(s.loading)
+  await require('@renderer/store/heartMode/likes').loadLikes()
+  assert.equal(currentAccount.value.ready, false)
+  pending.resolve({ tracks: [raw(51)] })
+  await filling
+  assert.equal(currentAccount.value.ready, false)
+  assert.equal(s.loading, null)
+  assert.equal(s.status, 'exhausted')
+  assert.equal(s.error, 'login')
+  assert.deepEqual(s.queue.map(t => t.id), ['10', '11'])
+  for (const id of [10, 11, 2]) {
+    await playNext(true)
+    await playing()
+    assert.equal(playMusicInfo.musicInfo.id, 'wy_' + id)
+  }
+  assert.equal(session.value, null)
+  assert.deepEqual(calls, ['recommend', 'likes'])
+})
+
+test('歌单扫码重新登录时继续消费缓存，不打断在途轮询，同账号成功后仅手动换批一次', async t => {
+  const { loginOpen, scan, closeLogin } = require('@renderer/store/heartMode/account')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(require('@renderer/core/player/heartMode').watchHeartAccount())
+  t.after(() => { closeLogin() })
+  await startHeart(track(40))
+  await playing()
+  const s = session.value
+  s.queue = s.queue.slice(0, 3)
+  currentAccount.value = expiredAccount
+  const poll = Promise.withResolvers()
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.op)
+    if (cmd.op === 'create') return { qr: 'local-test', account: expiredAccount }
+    if (cmd.op === 'poll') return calls.length === 2 ? poll.promise : { code: 803 }
+    if (cmd.op === 'recommend') return { tracks: [raw(51)] }
+    return {}
+  }
+  const replacing = replenish(true)
+  await flush()
+  t.mock.timers.tick(1800)
+  await flush()
+  assert.deepEqual(calls, ['create', 'poll'])
+  await playNext(true)
+  await playing()
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_10')
+  poll.resolve({ code: 802, account: expiredAccount })
+  await flush()
+  assert.equal(scan.value, 'confirm')
+  t.mock.timers.tick(1800)
+  await flush()
+  assert.equal(loginOpen.value, false)
+  await replacing
+  assert.deepEqual(calls, ['create', 'poll', 'poll', 'recommend'])
+  assert.equal(s.status, 'active')
+  assert.equal(s.error, null)
+  assert.deepEqual(s.queue.map(t => t.id), ['51'])
+})
+
+test('心动选种扫码期间原曲结束，不取消轮询，扫码成功后仅播放新种子', async t => {
+  const { loginOpen, closeLogin } = require('@renderer/store/heartMode/account')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => { closeLogin() })
+  playList('list', 0)
+  await playing()
+  currentAccount.value = expiredAccount
+  const calls = []
+  reply = cmd => {
+    calls.push(cmd.op)
+    if (cmd.op === 'status') return { account: expiredAccount }
+    if (cmd.op === 'create') return { account: expiredAccount, qr: 'local-test' }
+    if (cmd.op === 'poll') return { code: 803 }
+    return normal(cmd)
+  }
+  const starting = startHeart(track(40))
+  await flush()
+  assert.equal(loginOpen.value, true)
+  audio.at(-1).fire('ended')
+  await flush()
+  assert.equal(loginOpen.value, true)
+  t.mock.timers.tick(1800)
+  await flush()
+  assert.equal(loginOpen.value, false)
+  await starting
+  assert.deepEqual(calls, ['status', 'create', 'poll', 'recommend'])
+  assert.equal(playMusicInfo.musicInfo.id, 'wy_40')
+})
+
+for (const pause of [false, true]) {
+  test('恢复心动时账号校验迟到，尊重已发起的' + (pause ? '暂停' : '异步歌单点播'), async t => {
+    watchResume(t)
+    await startHeart()
+    await playing()
+    const data = savedQueue
+    stop()
+    setPlayMusicInfo(null, null)
+    await flush()
+    ipc.saveHeartQueue(data)
+    const status = Promise.withResolvers()
+    currentAccount.value = { nickname: null, ready: false, persistent: false, revision: 0 }
+    reply = () => status.promise
+    const restoring = require('@renderer/core/player/heartResume').restoreHeart(data)
+    const isCurrent = pause ? null : require('@renderer/core/player/listPlayback').beginListPlayback()
+    if (pause) require('@renderer/core/player').pause()
+    status.resolve({})
+    assert.equal(await restoring, false)
+    assert.equal(session.value, null)
+    if (pause) {
+      assert.equal(state.recovery.paused, true)
+      assert.deepEqual(savedQueue, data)
+    } else {
+      assert.equal(isCurrent(), true)
+      playList('list', 1)
+      assert.equal(savedQueue, null)
+    }
+  })
+}

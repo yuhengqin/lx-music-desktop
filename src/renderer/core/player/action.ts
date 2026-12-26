@@ -25,7 +25,7 @@ import { loveList, tempListMeta } from '@renderer/store/list/state'
 import { addDislikeInfo } from '@renderer/core/dislikeList'
 import { session, exiting, preparing } from '@renderer/store/heartMode/state'
 import { allowed, cancelPreparation, exitHeart, replenish } from './heartMode'
-import { peekNext, consumeNext, failed, previous, type Selection, type Track } from './heartQueue'
+import { peekNext, consumeNext, failed, previous, type Selection, type Session, type Track } from './heartQueue'
 import { cancelPendingListPlayback, pendingTempList } from './listPlayback'
 
 const URL_TIMEOUT = 100000
@@ -285,11 +285,25 @@ export const jumpQueue = (key: string) => {
   handlePlay()
 }
 
+const waitForHeartChange = async(s?: Session) => new Promise<void>(resolve => {
+  const unwatch = watch([() => !!s?.loading, preparing], () => {
+    unwatch()
+    resolve()
+  })
+})
+
 let changeId = 0
 const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false) => {
-  cancelPreparation()
   const change = ++changeId
   const attempt = attempts.current
+  // 原曲自然结束或出错时，等正在扫码或选种的操作结束。手动切歌仍可立即取消准备。
+  if (automatic) {
+    while (preparing.value) {
+      await waitForHeartChange()
+      if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop) return
+    }
+  }
+  cancelPreparation()
   const insertion = next && tempPlayList.length ? queuePlan().next : null
   if (insertion?.isTempPlay) {
     const item = insertion
@@ -315,12 +329,7 @@ const toggleTrack = async(next: boolean, automatic: boolean, usePreload = false)
       // 换批、退出、重新选种都会取消原补充。等最新准备结束，再决定这次切歌的去向。
       const request = s.request
       while (s.loading || preparing.value) {
-        await new Promise<void>(resolve => {
-          const unwatch = watch([() => s.loading, preparing], () => {
-            unwatch()
-            resolve()
-          })
-        })
+        await waitForHeartChange(s)
         if (change !== changeId || attempt !== attempts.current || window.lx.isPlayedStop) return
         if (preparing.value) continue
         if (session.value !== s) {

@@ -10,12 +10,13 @@ import { getListDetailAll } from '@renderer/store/songList/action'
 import { getList } from '@renderer/store/player/action'
 import { attempts, playInfo, playMusicInfo } from '@renderer/store/player/state'
 import { session, exiting, preparing, starting, restoring, deferredOwner } from '@renderer/store/heartMode/state'
-import { account, call, checkAccount, openLogin, closeLogin, loginOpen } from '@renderer/store/heartMode/account'
+import { account, accountBusy, call, checkAccount, openLogin, closeLogin, loginOpen } from '@renderer/store/heartMode/account'
 import { clearHeartResume } from '@renderer/utils/ipc'
 import { dialog } from '@renderer/plugins/Dialog'
-import { cancelRefill, commitPlaying, createQueue, refill, type NeteaseTrack, type Track } from './heartQueue'
+import { cancelRefill, commitPlaying, createQueue, refill, type NeteaseTrack, type Session, type Track } from './heartQueue'
 import { originalMusicId } from './playQueue'
 import { playHeart } from './action'
+import { cancelPendingListPlayback } from './listPlayback'
 
 let intent = 0
 export const allowed = (track: Track) => !dislikeInfo.rules || !hasDislike(track.musicInfo)
@@ -38,7 +39,7 @@ export const suspendHeart = () => {
   const s = session.value
   if (s?.loading) {
     cancelRefill(s)
-    void call({ op: 'cancel' })
+    if (!loginOpen.value) void call({ op: 'cancel' })
   }
 }
 const closeSession = (direct = false) => {
@@ -46,12 +47,24 @@ const closeSession = (direct = false) => {
   else if (session.value) exiting.value = session.value.original
   session.value = null
 }
+const pauseRefill = (s: Session) => {
+  // 红心同步也会发现授权过期。使在途推荐失效，保留已入队歌曲，不向扫码请求发送取消。
+  if (s.loading) cancelRefill(s)
+  s.status = 'exhausted'
+  s.error = account.value.nickname === null ? 'login' : 'liked'
+}
 export const watchHeartAccount = () => watch(account, value => {
   const s = session.value
-  if (!s || value.nickname === null || s.owner === value.revision) return
-  // 扫码换号只丢弃旧账号的队列，保留正在等待扫码结果的选种操作。
-  if (s.loading) cancelRefill(s)
-  closeSession()
+  if (!s) return
+  if (value.nickname !== null && s.owner !== value.revision) {
+    // 扫码换号只丢弃旧账号的队列，保留正在等待扫码结果的选种操作。
+    if (s.loading) cancelRefill(s)
+    closeSession()
+  } else if (!value.ready) pauseRefill(s)
+  else if (s.error === 'login' || s.error === 'liked') {
+    s.error = null
+    s.status = 'active'
+  }
 }, { flush: 'sync' })
 export const exitHeart = (direct = false) => {
   suspendHeart()
@@ -80,7 +93,7 @@ const batch = async(id: string, seen: ReadonlySet<string>, lastAttempt = false):
 
 export const replenish = async(replace = false) => {
   const s = session.value
-  if (!s || preparing.value || window.lx.isPlayedStop) return
+  if (!s || preparing.value || window.lx.isPlayedStop || loginOpen.value || accountBusy.value) return
   if (replace && !account.value.ready) {
     if (account.value.nickname == null) {
       if (!await openLogin()) return
@@ -91,8 +104,13 @@ export const replenish = async(replace = false) => {
         return
       }
     }
-    if (session.value !== s) return
+    if (session.value !== s || preparing.value || window.lx.isPlayedStop) return
   }
+  if (!account.value.ready) {
+    pauseRefill(s)
+    return
+  }
+  if (s.owner !== account.value.revision) return
   await refill(s, batch, replace, allowed)
 }
 
@@ -156,6 +174,8 @@ const matchCurrent = async(current: Music) => {
 // 无参由播放模式菜单触发，保留当前曲目。显式 null 是从红心歌单选歌并播放。
 export const startHeart = async(target?: Target) => {
   if (target && !('online' in target) && !('local' in target) && !seedId(target)) return dialog(window.i18n.t('heart_unsupported'))
+  // 保留当前曲进入心动时播放编号不会变化，需显式撤销更早的普通点播。
+  cancelPendingListPlayback()
   suspendHeart()
   window.lx.isPlayedStop = false
   const token = ++intent

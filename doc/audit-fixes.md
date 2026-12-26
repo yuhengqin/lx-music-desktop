@@ -20,7 +20,7 @@
 | DS | 无 | 已验收 | 同步服务 06 不喜欢规则重连覆盖前并发增删须保留，两端一致。08 模块写盘或同步失败不得报告整体成功，支持取消及恢复。入口 main/modules/sync 的 dislike 和 server/server/sync、DB 对应模块。 |
 | BK | 无 | 进行中 | 备份 09 导出必须等到写盘成功，失败可见、保留原文件。10 无效备份或坏条目不可部分覆盖，旧格式仍可读，分文件导出避免同名覆盖及 CSV 错行。入口 SettingBackup、useShare、common/utils/nodejs、renderer/worker/main/list。 |
 | PL | 无 | 已验收 | 普通播放 11 延迟临时列表写入回复超过 100ms，指定曲不被自动下一首抢走。12 暂停 B 删 A 后重启仍为 B，兼容旧进度。13 取源中切换自定义源恢复或明确失败。21 临时歌单随机模式不继承另一列表历史。38 冷启播放歌单未加载完时暂停协议有效。入口 core/player、useApp/usePlayer、useDataInit、useDeeplink 和 store/player。 |
-| HM | PL | 进行中 | 心动模式 18 迟到歌单不退出新会话。19 历史 A B C，快速两次上一首到 A，保留新候选失败回退。20 登录过期停补，扫码过程中不取消轮询。入口 heartMode、heartQueue 及账户。 |
+| HM | PL | 已验收 | 心动模式 18 迟到歌单不退出新会话。19 历史 A B C，快速两次上一首到 A，保留新候选失败回退。20 登录过期停补，扫码过程中不取消轮询。入口 heartMode、heartQueue 及账户。 |
 | AU | 无 | 已验收 | 音频与缓存 17 蓝牙迟到后纠正 USB 失败需暂停提示，保留用户目标。23 无 AudioContext.setSinkId 环境恢复自选输出与音效组合，启动继续且不误外放。36 URL 写入序号随会话或缓存释放且旧写不能覆盖新写。入口 plugins/player、useMediaDevice、音效、dbService/modules/music_url。 |
 | SE | 无 | 已验收 | 搜索 24 酷我、QQ 声称有结果却缺列表时失败且不缓存，合法空页保留。25 502/503/504 在统一预算内重试，尊重 Retry-After 和取消。C 慢源合组换代表后右键红心不可写旧目标。入口 musicSearch、platformCache、SongTable。 |
 | ON | 无 | 进行中 | 在线内容 26 评论翻页及切歌隔离迟到成功/失败与游标。27 刷新中换平台目录失败不写回旧榜。28 QQ 刷新重新取期次。A QQ 歌单及排行截断响应不作为完整快照。B 酷狗分享 91、181 首固定分页，修复元数据缓存键混用与强刷。入口 MusicComment、Leaderboard、musicSdk 的歌单榜单及评论适配器。 |
@@ -29,7 +29,7 @@
 | CT | 无 | 进行中 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
 | CI | 无 | 已验收 | 39 typecheck 覆盖 Vue 单文件组件脚本及模板，加入错误验证。G 打包 SQLite 按目标平台架构选择，核对 Linux 构建 Windows 情形和缺失产物报错。入口 package、tsconfig、build-config。 |
 | DX | DL、DR | 进行中 | 下载交叉复核。首次请求时目标不存在，失败重试前出现同名文件，关闭跳过同名也不能覆盖新文件。暂停时换掉普通 .part，继续与移除前核验已保存的文件身份，保留外来文件。 |
-| PX | PL、HM、AU、LC | 待办 | 播放交叉复核。账号等待时暂停或新点播不得被心动恢复覆盖；A 取址取消重试不使正在交接的 B 失效；临时队列提交后应答前暂停，不应让后续播放和重启错误切换到未起播的队列。先复现核对。 |
+| PX | PL、HM、AU、LC | 进行中 | 播放交叉复核。账号等待时暂停或新点播不得被心动恢复覆盖；A 取址取消重试不使正在交接的 B 失效；临时队列提交后应答前暂停，不应让后续播放和重启错误切换到未起播的队列。先复现核对。 |
 | QA | 全部 | 待办 | 集成回归，单独复测耗时断言。检查遗漏、新旧协议与文档、提交及工作区。 |
 
 ## 执行记录
@@ -70,3 +70,5 @@
 - [DL] 01–03 已隔离临时文件、校验续传与调度，独立会话类型和 ESLint 通过。追加文件替换场景由 DX 复核。 主仓串行复测 tests/download-*.test.cjs 共 16 项通过。
 
 - [DR] 29 兼容历史下载 JSON，保存续传路径、来源和顺序，按字节恢复进度。独立会话类型和 ESLint 通过。 主仓串行复测 tests/download-*.test.cjs tests/db-v5-migration.test.cjs 共 33 项通过。
+
+- [HM] 18–20 和心动恢复时的暂停、后到点播已保护。独立会话通过 337 项及隔离构建和心动 Electron 17 阶段，另查 PX。 主仓串行复测 tests/player-list-intent.test.cjs tests/heart-mode/playback.test.cjs 共 120 项通过。
