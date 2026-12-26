@@ -269,10 +269,13 @@ const handleError = (downloadInfo: LX.Download.ListItem, message?: string) => {
   void checkStartTask()
 }
 
-const handleComplete = (downloadInfo: LX.Download.ListItem, fileVersion?: string) => {
+const handleComplete = (downloadInfo: LX.Download.ListItem, fileVersion?: string | Promise<string | undefined>) => {
   runningTasks.delete(downloadInfo.id)
   void saveCompletion(downloadInfo)
-  if (fileVersion) saveMeta(downloadInfo, fileVersion)
+  // 释放任务时可能重试删除硬链接并更新 ctime。只让写标签等待清理，立即保存完成状态。
+  void Promise.resolve(fileVersion).then(version => {
+    if (version) saveMeta(downloadInfo, version)
+  }).catch(err => { console.warn('Skipping download tags', err) })
   downloadLyric(downloadInfo)
   void checkStartTask()
 }
@@ -312,8 +315,7 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
         flushInBackground()
         break
       case 'complete':
-        void window.lx.worker.download.removeTask(downloadInfo.id)
-        handleComplete(downloadInfo, event.fileVersion)
+        handleComplete(downloadInfo, window.lx.worker.download.removeTask(downloadInfo.id))
         break
       case 'refreshUrl':
         void handleRefreshUrl(downloadInfo, isCurrent).catch((err: Error) => {
@@ -487,7 +489,7 @@ export const removeDownloadTasks = async(ids: string[]) => {
   await downloadTasksRemove(ids)
 
   const idsSet = new Set(ids)
-  const pending: Array<Promise<void>> = []
+  const pending: Array<Promise<string | undefined>> = []
   const newList = downloadList.filter(task => {
     if (!idsSet.has(task.id)) return true
     clearCompletion(task.id)

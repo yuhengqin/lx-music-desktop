@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, promises as fs, type BigIntStats } from 'node:fs'
+import { promises as fs, type BigIntStats } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 
 export type DownloadPaths = Pick<LX.Download.ListItem['metadata'], 'filePath' | 'tempPath' | 'fileIdentity'>
+
+export interface SavedDownload {
+  fileVersion?: string
+  retryCleanup?: () => Promise<void>
+}
 
 const tempPrefix = (id: string, filePath: string) => {
   const hash = createHash('sha256').update(JSON.stringify([id, filePath])).digest('hex')
@@ -49,24 +54,57 @@ const isTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) =>
 const matchesTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) =>
   isTemp(expected, stat) && expected.tempVersion === version(stat)
 
-export const getTempVersion = async(file: FileHandle) => version(await file.stat({ bigint: true }))
+const removePartial = async(filePath: string, expected: LX.Download.FileIdentity) => {
+  const stat = await statFile(filePath)
+  if (stat && matchesTemp(expected, stat)) await fs.unlink(filePath)
+}
 
 export const removeDownloadTemp = async(id: string, paths: DownloadPaths) => {
   if (!isTaskPath(id, paths) || !paths.fileIdentity?.temp) return
-  const stat = await statFile(paths.tempPath)
-  if (stat && matchesTemp(paths.fileIdentity, stat)) await fs.unlink(paths.tempPath)
+  await removePartial(paths.tempPath, paths.fileIdentity)
 }
 
 const conflict = () => Object.assign(new Error('Download file already exists'), { code: 'EEXIST' })
 
+const checkTemp = async(file: FileHandle, expected: LX.Download.FileIdentity) => {
+  const stat = await file.stat({ bigint: true })
+  if (!matchesTemp(expected, stat)) throw conflict()
+  return stat
+}
+
+// 只在自己的写入或截断完成后更新版本，不能在暂停或关闭时按路径重新认领文件。
+const recordTempWrite = async(file: FileHandle, expected: LX.Download.FileIdentity, size: number) => {
+  const stat = await file.stat({ bigint: true })
+  if (!isTemp(expected, stat) || stat.size !== BigInt(size)) throw conflict()
+  expected.tempVersion = version(stat)
+}
+
+export const truncateTemp = async(file: FileHandle, expected: LX.Download.FileIdentity) => {
+  await checkTemp(file, expected)
+  await file.truncate(0)
+  await recordTempWrite(file, expected, 0)
+}
+
+export const writeChunk = async(file: FileHandle, expected: LX.Download.FileIdentity, chunk: Buffer, position: number) => {
+  while (chunk.length) {
+    await checkTemp(file, expected)
+    const { bytesWritten } = await file.write(chunk, 0, chunk.length, position)
+    if (!bytesWritten) throw new Error('Failed to write download data')
+    position += bytesWritten
+    await recordTempWrite(file, expected, position)
+    chunk = chunk.subarray(bytesWritten)
+  }
+  return position
+}
+
 // 只打开单链接普通文件。再次检查打开的描述符，避免检查与写入之间路径被替换。
-const openTemp = async({ tempPath, fileIdentity }: Required<DownloadPaths>) => {
-  const existing = await statFile(tempPath)
+const openPartial = async(filePath: string, fileIdentity: LX.Download.FileIdentity) => {
+  const existing = fileIdentity.temp && await statFile(filePath)
   if (existing && !matchesTemp(fileIdentity, existing)) throw conflict()
-  const file = await fs.open(tempPath, existing ? 'r+' : 'wx+')
+  const file = await fs.open(filePath, existing ? 'r+' : 'wx+')
   try {
     const stat = await file.stat({ bigint: true })
-    if (!stat.isFile() || stat.nlink !== 1n || (existing && !matchesTemp(fileIdentity, stat))) throw conflict()
+    if (existing ? !matchesTemp(fileIdentity, stat) : !stat.isFile() || stat.nlink !== 1n || stat.size !== 0n) throw conflict()
     fileIdentity.temp = identity(stat)
     fileIdentity.tempVersion = version(stat)
     return { file, size: Number(stat.size) }
@@ -76,10 +114,49 @@ const openTemp = async({ tempPath, fileIdentity }: Required<DownloadPaths>) => {
   }
 }
 
+// 重命名和增减硬链接可能改变 ctime。仅在操作后核对原文件身份、内容版本和预期链接数，再保存完整版本。
+const publishedVersion = async(filePath: string, source: BigIntStats, links: bigint) => {
+  const stat = await statFile(filePath)
+  if (!stat?.isFile() || stat.nlink !== links || identity(stat) !== identity(source) ||
+    stat.size !== source.size || stat.mtimeNs !== source.mtimeNs) return
+  return targetVersion(stat) ?? undefined
+}
+
+const skipTags = (err: unknown) => {
+  console.warn('Skipping download tags', err)
+  return undefined
+}
+
+// copyFile 只返回路径操作结果，无法证明随后读到的同名文件是本次副本。独占创建并从写入句柄取版本。
+const copyExclusive = async({ tempPath, filePath, fileIdentity }: Required<DownloadPaths>) => {
+  const source = await fs.open(tempPath, 'r')
+  try {
+    const { size } = await checkTemp(source, fileIdentity)
+    const copy: LX.Download.FileIdentity = {}
+    const { file: output } = await openPartial(filePath, copy)
+    try {
+      let position = 0
+      for await (const chunk of source.createReadStream({ autoClose: false })) {
+        position = await writeChunk(output, copy, chunk, position)
+      }
+      await checkTemp(source, fileIdentity)
+      if (BigInt(position) !== size) throw new Error('Incomplete download')
+      return `${copy.temp}:${copy.tempVersion}`
+    } catch (err) {
+      await removePartial(filePath, copy)
+      throw err
+    } finally {
+      await output.close()
+    }
+  } finally {
+    await source.close()
+  }
+}
+
 export const saveDownload = async(
   paths: Required<DownloadPaths>, skipExisting: boolean, signal: AbortSignal,
   write: (file: FileHandle, size: number) => Promise<void>,
-) => {
+): Promise<SavedDownload> => {
   const { filePath, tempPath, fileIdentity } = paths
   const existing = await statFile(filePath)
   if (existing && (skipExisting || !existing.isFile())) throw conflict()
@@ -87,52 +164,50 @@ export const saveDownload = async(
   if (fileIdentity.target === undefined) fileIdentity.target = target
   else if (fileIdentity.target !== target) throw conflict()
   signal.throwIfAborted()
-  const { file, size } = await openTemp(paths)
+  const { file, size } = await openPartial(tempPath, fileIdentity)
   try {
     await write(file, size)
   } finally {
     await file.close()
-    const partial = await statFile(tempPath)
-    if (partial && isTemp(fileIdentity, partial)) fileIdentity.tempVersion = version(partial)
-    else delete fileIdentity.tempVersion
   }
-  if (fileIdentity.tempVersion === undefined) throw conflict()
+  const source = await statFile(tempPath)
+  if (!source || !matchesTemp(fileIdentity, source)) throw conflict()
   if (existing) {
     const current = await statFile(filePath)
     if (!current?.isFile() || targetVersion(current) !== target) throw conflict()
     signal.throwIfAborted()
     await fs.rename(tempPath, filePath)
-    return
+    return { fileVersion: await publishedVersion(filePath, source, 1n).catch(skipTags) }
   }
 
   // 即使下载期间出现了同名文件，也不能覆盖。FAT 等不支持硬链接的卷用独占复制。
   signal.throwIfAborted()
+  const saved: SavedDownload = {}
   let linked = true
   try {
     await fs.link(tempPath, filePath)
   } catch (err: any) {
     if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(err.code)) throw err
     signal.throwIfAborted()
-    await fs.copyFile(tempPath, filePath, constants.COPYFILE_EXCL)
+    saved.fileVersion = await copyExclusive(paths)
     linked = false
   }
   const cleanup = async() => {
-    // 硬链接会改变链接数和 ctime，只在成品与临时路径仍指向同一文件时移除额外链接。
-    if (linked) {
-      const target = await statFile(filePath)
-      if (!target?.isFile() || identity(target) !== fileIdentity.temp) return
-    }
+    if (!linked) return removePartial(tempPath, fileIdentity)
+    // 重试也必须核对首次清理前的完整版本，不能把外部修改当作本次 unlink 导致的变化。
+    const current = await publishedVersion(filePath, source, 2n)
+    if (!current || (saved.fileVersion && current !== saved.fileVersion)) return
+    saved.fileVersion = current
     const partial = await statFile(tempPath)
-    if (!partial) return
-    if (linked) {
-      if (!partial.isFile() || partial.nlink !== 2n || identity(partial) !== fileIdentity.temp) return
-    } else if (!matchesTemp(fileIdentity, partial)) return
+    if (!partial?.isFile() || partial.nlink !== 2n || targetVersion(partial) !== current) return
     await fs.unlink(tempPath)
+    saved.fileVersion = await publishedVersion(filePath, source, 1n).catch(skipTags)
   }
   try {
     await cleanup()
   } catch {
     // 成品已提交，不能再发起下载。任务释放时再核验并重试一次清理。
-    return cleanup
+    saved.retryCleanup = cleanup
   }
+  return saved
 }

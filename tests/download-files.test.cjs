@@ -6,6 +6,7 @@ const path = require('node:path')
 const http = require('node:http')
 const { once } = require('node:events')
 const worker = require('@renderer/worker/download/download')
+const getFileVersion = require('@common/utils/musicMeta/fileVersion')
 
 const fileName = '同名.mp3'
 const bytes = Buffer.alloc(4096, 0x41)
@@ -150,6 +151,43 @@ for (const replaced of [true, false]) {
     assert.deepEqual(writes, replaced ? [] : [[target, '新歌']])
   })
 }
+
+test('硬链接首次清理失败，重试成功后仍给本次成品写入标签', { timeout: 5000 }, async t => {
+  const audio = Buffer.alloc(417 * 3)
+  for (let i = 0; i < audio.length; i += 417) audio.writeUInt32BE(0xfffb9000, i)
+  const { dir, task, target } = await setup(t, (req, res) => reply(res, audio))
+  const item = task()
+  item.metadata.quality = '320k'
+  item.metadata.musicInfo = { name: '新歌', singer: '歌手', meta: { albumName: '专辑' } }
+  const cleaned = Promise.withResolvers()
+  const lookup = Promise.withResolvers()
+  const unlink = fs.promises.unlink
+  let attempts = 0
+  t.mock.method(fs.promises, 'unlink', async file => {
+    if (++attempts === 1) throw Object.assign(new Error('临时文件被占用'), { code: 'EPERM' })
+    await unlink(file)
+    cleaned.resolve()
+  })
+  // 等封面地址返回时，释放任务已删掉额外的硬链接，成品的 ctime 随之更新。
+  let writing
+  t.mock.method(require('@common/utils/musicMeta'), 'setMeta', (file, patch) => {
+    writing = require('@common/utils/musicMeta/mp3Meta')(file, patch)
+  })
+  const { current } = await runInStore(t, item, dir, {
+    getPicUrl: async() => {
+      await cleaned.promise
+      lookup.resolve()
+      return null
+    },
+  })
+  await lookup.promise
+  await new Promise(resolve => setImmediate(resolve))
+  await writing
+  assert.equal(current.status, 'completed')
+  assert.equal(attempts, 2)
+  assert.equal((await require('music-metadata/node').parseFile(target)).common.title, '新歌')
+  assert.deepEqual(fs.readdirSync(dir), [fileName])
+})
 
 for (const operation of ['移除', '续传']) {
   for (const modified of [true, false]) {
@@ -466,6 +504,98 @@ test('移除暂停任务仅清除该任务的临时文件，不能借用其他�
   assert.deepEqual(fs.readdirSync(dir), [fileName])
 })
 
+for (const timing of ['最后一次进度后', '关闭文件时']) {
+  for (const operation of ['暂停后移除', '提交成品']) {
+    test(`${timing}原地等长改写 .part，${operation}不认领外来内容`, { timeout: 5000 }, async t => {
+      const pause = operation === '暂停后移除'
+      const { dir, task, target } = await setup(t, (req, res) => pause ? sendPartial(res) : reply(res, bytes))
+      const item = task()
+      const replacement = other.subarray(0, pause ? 2048 : bytes.length)
+      const rewrite = () => {
+        fs.writeFileSync(item.metadata.tempPath, replacement)
+      }
+      if (timing === '关闭文件时') {
+        const open = fs.promises.open
+        t.mock.method(fs.promises, 'open', async(...args) => {
+          const file = await open(...args)
+          const close = file.close.bind(file)
+          file.close = async() => {
+            await close()
+            rewrite()
+          }
+          return file
+        }, { times: 1 })
+      }
+      const run = start(item, dir)
+      const progress = await run.progress
+      assert.equal(progress.downloaded, replacement.length)
+      if (timing === '最后一次进度后') rewrite()
+      if (pause) {
+        const paused = await worker.pauseTask(item.id)
+        assert.equal(paused.completed, false)
+        await worker.removeTask(item.id, { ...item.metadata, fileIdentity: paused.fileIdentity })
+      } else {
+        assert.equal((await run.done).data?.error, 'download_status_error_check_path_exist')
+      }
+      assert.equal(fs.existsSync(target), false)
+      assert.equal(fs.existsSync(item.metadata.tempPath), true)
+      assert.deepEqual(fs.readFileSync(item.metadata.tempPath), replacement)
+    })
+  }
+}
+
+test('两块数据之间原地改写临时文件，后续写入不能重新认领它', { timeout: 5000 }, async t => {
+  let first
+  const { dir, task, target } = await setup(t, (req, res) => {
+    first = res
+    sendPartial(res)
+  })
+  const item = task()
+  const run = start(item, dir)
+  await run.progress
+  const replacement = other.subarray(0, 2048)
+  fs.writeFileSync(item.metadata.tempPath, replacement)
+  first.end(bytes.subarray(2048))
+  assert.equal((await run.done).data?.error, 'download_status_error_check_path_exist')
+  assert.equal(fs.existsSync(target), false)
+  assert.deepEqual(fs.readFileSync(item.metadata.tempPath), replacement)
+})
+
+test('暂停时最后一块尚未上报进度，仍能按实际字节数续传', { timeout: 5000 }, async t => {
+  const ranges = []
+  let first
+  const { dir, task, target } = await setup(t, (req, res) => {
+    ranges.push(req.headers.range)
+    if (first) return reply(res, bytes, Number(req.headers.range.match(/bytes=(\d+)/)[1]))
+    first = res
+    sendPartial(res)
+  })
+  const written = Promise.withResolvers()
+  const open = fs.promises.open
+  t.mock.method(fs.promises, 'open', async(...args) => {
+    const file = await open(...args)
+    const write = file.write.bind(file)
+    file.write = async(...args) => {
+      const result = await write(...args)
+      if (args[3] === 2048) written.resolve()
+      return result
+    }
+    return file
+  }, { times: 1 })
+  const item = task()
+  const run = start(item, dir)
+  await run.progress
+  first.write(bytes.subarray(2048, 3072))
+  await written.promise
+  const paused = await worker.pauseTask(item.id)
+  assert.equal(paused.downloaded, 3072)
+  assert.equal(run.actions.filter(event => event.action === 'progress').length, 1)
+  item.metadata.fileIdentity = paused.fileIdentity
+  assert.equal((await start(structuredClone(item), dir).done).action, 'complete')
+  assert.deepEqual(ranges, ['bytes=0-', 'bytes=3062-'])
+  assert.deepEqual(fs.readFileSync(target), bytes)
+})
+
 test('收到部分数据后断开再遇 416，不破坏待替换的成品或遗留临时文件', { timeout: 6000 }, async t => {
   let connection
   const { dir, task, target } = await setup(t, (req, res) => {
@@ -532,6 +662,106 @@ for (const publish of ['硬链接', '独占复制']) {
       else assert.deepEqual(fs.readdirSync(dir), [fileName])
     })
   }
+}
+
+for (const change of ['未变', '同名替换', '原地改写']) {
+  test(`独占复制中途失败，仅清除本次写入的残片，${change}`, { timeout: 5000 }, async t => {
+    const { dir, task, target } = await setup(t, (req, res) => reply(res, bytes))
+    t.mock.method(fs.promises, 'link', async() => { throw Object.assign(new Error('不支持硬链接'), { code: 'ENOTSUP' }) })
+    const replacement = other.subarray(0, 512)
+    const open = fs.promises.open
+    t.mock.method(fs.promises, 'open', async(...args) => {
+      const file = await open(...args)
+      if (args[1] === 'r') {
+        file.createReadStream = async function * interruptedCopy() {
+          yield bytes.subarray(0, 512)
+          if (change === '同名替换') {
+            fs.writeFileSync(target + '.other', replacement)
+            fs.renameSync(target + '.other', target)
+          } else if (change === '原地改写') fs.writeFileSync(target, replacement)
+          throw Object.assign(new Error('后续读取被拒绝'), { code: 'EACCES' })
+        }
+      }
+      return file
+    })
+    const result = await start(task(), dir).done
+    assert.equal(result.data?.error, 'download_status_error_write')
+    assert.deepEqual(fs.readdirSync(dir), change === '未变' ? [] : [fileName])
+    if (change !== '未变') assert.deepEqual(fs.readFileSync(target), replacement)
+  })
+}
+
+for (const publish of ['硬链接', '重命名', '独占复制']) {
+  for (const scenario of ['正常', '替换', '替换并暂停']) {
+    test(`${publish}提交后${scenario}，只返回本次成品的标签版本`, { timeout: 5000 }, async t => {
+      let requests = 0
+      const { dir, task, target } = await setup(t, (req, res) => {
+        requests++
+        reply(res, bytes)
+      })
+      const item = task()
+      if (publish === '重命名') fs.writeFileSync(target, original)
+      if (publish === '独占复制') {
+        t.mock.method(fs.promises, 'link', async() => { throw Object.assign(new Error('不支持硬链接'), { code: 'ENOTSUP' }) })
+      }
+      const operation = { 硬链接: 'link', 重命名: 'rename', 独占复制: 'unlink' }[publish]
+      const commit = fs.promises[operation]
+      const published = Promise.withResolvers()
+      const finish = Promise.withResolvers()
+      t.mock.method(fs.promises, operation, async(...args) => {
+        await commit(...args)
+        published.resolve()
+        await finish.promise
+      }, { times: 1 })
+      const run = start(item, dir, publish !== '重命名')
+      await published.promise
+      if (scenario !== '正常') {
+        fs.writeFileSync(target + '.other', other)
+        fs.renameSync(target + '.other', target)
+      }
+      const paused = scenario === '替换并暂停' && worker.pauseTask(item.id)
+      finish.resolve()
+      const result = await (paused || run.done)
+      if (paused) {
+        assert.equal(result.completed, true)
+        assert.equal(run.actions.some(event => event.action === 'complete'), false)
+      } else assert.equal(result.action, 'complete')
+      assert.equal(requests, 1)
+      assert.deepEqual(fs.readFileSync(target), scenario === '正常' ? bytes : other)
+      if (scenario === '正常') assert.equal(result.fileVersion, getFileVersion(target))
+      else assert.notEqual(result.fileVersion, getFileVersion(target))
+    })
+  }
+}
+
+for (const change of ['未变', '清理后替换', '重试前原地改写', '重试前仅改变 ctime']) {
+  test(`硬链接清理重试时暂停，只为已核验的成品更新标签版本，${change}`, { timeout: 5000 }, async t => {
+    const { dir, task, target } = await setup(t, (req, res) => reply(res, bytes))
+    const item = task()
+    const unlink = fs.promises.unlink
+    let attempts = 0
+    t.mock.method(fs.promises, 'unlink', async file => {
+      if (++attempts === 1) throw Object.assign(new Error('临时文件被占用'), { code: 'EPERM' })
+      await unlink(file)
+      if (change === '清理后替换') {
+        fs.writeFileSync(target + '.other', other)
+        fs.renameSync(target + '.other', target)
+      }
+    })
+    const result = await start(item, dir).done
+    assert.equal(result.action, 'complete')
+    if (change === '重试前原地改写') fs.writeFileSync(target, other)
+    if (change === '重试前仅改变 ctime') {
+      fs.linkSync(target, target + '.link')
+      fs.unlinkSync(target + '.link')
+    }
+    const paused = await worker.pauseTask(item.id)
+    assert.equal(paused.completed, true)
+    assert.equal(attempts, change.startsWith('重试前') ? 1 : 2)
+    assert.deepEqual(fs.readFileSync(target), change === '未变' || change === '重试前仅改变 ctime' ? bytes : other)
+    if (change === '未变') assert.equal(paused.fileVersion, getFileVersion(target))
+    else assert.notEqual(paused.fileVersion, getFileVersion(target))
+  })
 }
 
 test('暂停与最后一步文件提交重叠时，按实际结果返回完成状态', { timeout: 5000 }, async t => {

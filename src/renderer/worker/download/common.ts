@@ -14,7 +14,7 @@ export const writeMeta = ({ filePath, fileVersion, isEmbedLyricLx, isEmbedLyricT
   APIC: string | null
 }, lyric: LX.Music.LyricInfo, proxy?: { host: string, port: number }) => {
   if (getFileVersion(filePath) !== fileVersion) return
-  setMeta(filePath, { ...meta, lyrics: buildLyrics(lyric, isEmbedLyricLx, isEmbedLyricT, isEmbedLyricR) }, proxy)
+  setMeta(filePath, { ...meta, fileVersion, lyrics: buildLyrics(lyric, isEmbedLyricLx, isEmbedLyricT, isEmbedLyricR) }, proxy)
 }
 
 export { saveLrc } from './utils'

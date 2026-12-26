@@ -4,7 +4,7 @@ import { performance } from 'perf_hooks'
 import { STATUS } from './util'
 import type http from 'http'
 import { request, type Options as RequestOptions } from './request'
-import { getTempVersion, prepareDownloadPaths, saveDownload, type DownloadPaths } from './file'
+import { prepareDownloadPaths, saveDownload, truncateTemp, writeChunk, type DownloadPaths, type SavedDownload } from './file'
 
 export interface Options {
   forceResume?: boolean
@@ -30,7 +30,8 @@ class Task extends EventEmitter {
   readonly paths: Required<DownloadPaths>
   private controller?: AbortController
   private pending?: Promise<void>
-  private retryCleanup?: () => Promise<void>
+  private saved?: SavedDownload
+  private cleanup?: Promise<void>
   private timeout?: NodeJS.Timeout
   private lastUpdate = 0
   private lastBytes = 0
@@ -39,6 +40,10 @@ class Task extends EventEmitter {
     super()
     this.paths = prepareDownloadPaths(options.taskId ?? '', savePath, filename, options.paths)
     if (options.initialProgress) Object.assign(this.progress, options.initialProgress)
+  }
+
+  get fileVersion() {
+    return this.saved?.fileVersion
   }
 
   private resetTimeout() {
@@ -65,13 +70,12 @@ class Task extends EventEmitter {
     }
   }
 
-  private async reportProgress(file: FileHandle, downloaded: number) {
+  private reportProgress(downloaded: number) {
     const now = performance.now()
     const { total } = this.progress
     this.progress.downloaded = downloaded
     this.progress.progress = total ? downloaded / total * 100 : 0
     if (this.lastUpdate && now - this.lastUpdate < 1000 && downloaded < total) return
-    this.paths.fileIdentity.tempVersion = await getTempVersion(file)
     this.progress.speed = downloaded - this.lastBytes
     this.lastBytes = downloaded
     this.lastUpdate = now
@@ -79,11 +83,11 @@ class Task extends EventEmitter {
   }
 
   private async truncate(file: FileHandle, total = 0) {
-    await file.truncate(0)
+    await truncateTemp(file, this.paths.fileIdentity)
     // 等待新响应期间也可能暂停或退出，立即同步截断后的字节数与文件版本。
     this.progress.total = total
     this.lastBytes = this.lastUpdate = 0
-    await this.reportProgress(file, 0)
+    this.reportProgress(0)
   }
 
   private async transfer(file: FileHandle, size: number, signal: AbortSignal) {
@@ -133,13 +137,8 @@ class Task extends EventEmitter {
           chunk = chunk.subarray(count)
         }
         // 按实际落盘字节推进，暂停时等本次写入完成后才释放文件。
-        while (chunk.length) {
-          const { bytesWritten } = await file.write(chunk, 0, chunk.length, position)
-          if (!bytesWritten) throw new Error('Failed to write download data')
-          position += bytesWritten
-          chunk = chunk.subarray(bytesWritten)
-        }
-        await this.reportProgress(file, position)
+        position = await writeChunk(file, this.paths.fileIdentity, chunk, position)
+        this.reportProgress(position)
       }
       if (tail.length) throw new ResumeMismatch()
       if (!response.complete || position !== this.progress.total) throw new Error('Incomplete download')
@@ -149,7 +148,7 @@ class Task extends EventEmitter {
   }
 
   private async run(signal: AbortSignal) {
-    this.retryCleanup = await saveDownload(this.paths, this.options.skipExisting ?? true, signal, async(file, size) => {
+    this.saved = await saveDownload(this.paths, this.options.skipExisting ?? true, signal, async(file, size) => {
       this.emit('start')
       try {
         await this.transfer(file, size, signal)
@@ -195,9 +194,10 @@ class Task extends EventEmitter {
       this.controller?.abort()
       await this.pending
     }
-    const cleanup = this.retryCleanup
-    this.retryCleanup = undefined
-    if (cleanup) await cleanup().catch(err => { console.warn('下载已完成，清理临时文件失败', err) })
+    if (this.saved?.retryCleanup) {
+      this.cleanup ??= this.saved.retryCleanup().catch(err => { console.warn('下载已完成，清理临时文件失败', err) })
+      await this.cleanup
+    }
   }
 
   refreshUrl(url: string) {

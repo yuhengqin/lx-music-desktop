@@ -106,6 +106,29 @@ for (const [ext, audio] of Object.entries({ mp3, flac })) {
     await verify()
   })
 
+  test(ext + ' 工作线程核验后、标签编辑器接手前替换成品，不能重新认领同名文件', async t => {
+    const { file, dir, verify } = await fixture(t, ext, audio)
+    const replacement = Buffer.from(audio)
+    replacement[replacement.length - 1] = 1
+    const other = path.join(dir, 'replacement.' + ext)
+    await fs.writeFile(other, replacement)
+    const { writeMeta } = require('@renderer/worker/download/common')
+    let writing
+    t.mock.method(require('@common/utils/musicMeta'), 'setMeta', (...args) => {
+      renameSync(other, file)
+      writing = write(...args)
+    })
+    writeMeta({
+      ...meta,
+      APIC: null,
+      filePath: file,
+      fileVersion: require('@common/utils/musicMeta/fileVersion')(file),
+    }, { lyric: meta.lyrics })
+    await writing
+    assert.ok((await fs.readFile(file)).equals(replacement), '替换文件被写入了下载标签')
+    await verify()
+  })
+
   for (const stage of ['加载模块', '等待封面', '写入标签']) {
     test(ext + ' 在' + stage + '期间被同名音频替换，不给新文件写旧标签', async t => {
       const { file, dir, verify } = await fixture(t, ext, audio)

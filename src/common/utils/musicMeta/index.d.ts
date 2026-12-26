@@ -1,4 +1,5 @@
 export interface MusicMeta {
+  fileVersion: string
   title: string
   artist: string | null
   album: string | null

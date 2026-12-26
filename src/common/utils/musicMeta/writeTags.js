@@ -3,12 +3,12 @@ const path = require('node:path')
 const downloadCover = require('./downloader')
 const fileVersion = require('./fileVersion')
 
-module.exports = async(filePath, patch, coverUrl, proxy, options) => {
-  // 在首次异步等待前记录下载成品，排除符号链接及已移走的文件。
+module.exports = async(filePath, patch, { APIC, fileVersion: expected }, proxy, options) => {
+  // 下载标签始终以提交时的版本为准，不能在编辑器接手时重新认领同名文件。
   const original = fileVersion(filePath)
-  if (!original) return
+  if (!original || (expected !== undefined && original !== expected)) return
   const { updateFile } = await import('music-metadata/node')
-  const picture = await downloadCover(coverUrl, proxy)
+  const picture = await downloadCover(APIC, proxy)
   if (picture) patch.picture = [picture]
   if (fileVersion(filePath) !== original) return
 

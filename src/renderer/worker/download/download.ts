@@ -1,7 +1,6 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import { createDownload, type DownloaderType } from '@common/utils/download'
-import getFileVersion from '@common/utils/musicMeta/fileVersion'
 import { prepareDownloadPaths, removeDownloadTemp, type DownloadPaths } from '@common/utils/download/file'
 import { createDownloadInfo } from './utils'
 import { DOWNLOAD_STATUS } from '@common/constants'
@@ -18,7 +17,6 @@ interface Task {
   timer?: NodeJS.Timeout
   stopped?: boolean
   cleanup?: Promise<void>
-  fileVersion?: string
 }
 
 interface PauseResult {
@@ -86,13 +84,7 @@ const download = (task: Task, paths: Required<DownloadPaths>, skipExistFile: boo
     onCompleted() {
       info.isComplate = true
       info.status = DOWNLOAD_STATUS.COMPLETED
-      // 取封面和歌词可能耗时。只允许给此刻的成品补写标签，读取失败不影响已完成的下载。
-      try {
-        task.fileVersion = getFileVersion(paths.filePath) ?? undefined
-      } catch (err) {
-        console.warn('Skipping download tags', err)
-      }
-      if (active(task)) callback({ action: 'complete', fileVersion: task.fileVersion })
+      if (active(task)) callback({ action: 'complete', fileVersion: task.downloader?.fileVersion })
     },
     onError(err: NodeJS.ErrnoException) {
       if (err.code === 'EEXIST') {
@@ -170,11 +162,12 @@ export const pauseTask = async(id: string): Promise<PauseResult | undefined> => 
   if (tasks.get(id) === task) tasks.delete(id)
   const { downloaded, total } = task.downloader?.progress ?? task.info
   const { fileIdentity } = task.info.metadata
+  const fileVersion = task.downloader?.fileVersion
   return {
     completed: task.info.isComplate,
     downloaded,
     total,
-    ...(task.fileVersion ? { fileVersion: task.fileVersion } : {}),
+    ...(fileVersion ? { fileVersion } : {}),
     ...(!task.info.isComplate && fileIdentity?.temp ? { fileIdentity } : {}),
   }
 }
@@ -183,5 +176,6 @@ export const removeTask = async(id: string, paths?: DownloadPaths) => {
   const task = tasks.get(id)
   const result = await pauseTask(id)
   const partial = task?.info.metadata ?? paths
-  if (partial && !result?.completed) await removeDownloadTemp(id, partial)
+  if (result?.completed) return result.fileVersion
+  if (partial) await removeDownloadTemp(id, partial)
 }
