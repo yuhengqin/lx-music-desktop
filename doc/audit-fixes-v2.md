@@ -27,8 +27,8 @@
 | PL | 播放意图与心动选种 | — | 已接入 | [V2-PL] |
 | AU | 音频设备与地址缓存 | — | 已接入 | [V2-AU] |
 | CT | 窗口和系统控制 | — | 已接入 | [V2-CT] |
-| PQ | 退出保存与临时队列 | PL、CT | 待办 | — |
-| MU | 取址与歌词封面 | PL、AU | 待办 | — |
+| PQ | 退出保存与临时队列 | PL、CT | 进行中 | 独立工作树 |
+| MU | 取址与歌词封面 | PL、AU | 进行中 | 独立工作树 |
 | PK | Windows 打包 | — | 已接入 | [V2-PK] |
 | TC | 基础控件与弹窗类型 | PK | 进行中 | 独立工作树 |
 | TH | 通用播放控件类型 | PK | 已接入 | [V2-TH] |
@@ -241,3 +241,7 @@ DF 在两个批次接入后，沿 store/download/action 到 worker/download/comm
 - [V2-TH] R48 通用播放控件 21 条诊断清零，原新增歌单和音效命名的 3 项焦点失败已修复，主仓 common-playback-controls、search-staged-display、heart-mode/playback 共 130 项通过。 工作树 b9ea59b7。
 
 - [V2-PL] R16–R19、R21、R22 先复现抢播、扫码中断、分页丢失和跨账号历史，新增 15 个回归。主仓 player-list-intent、heart-mode 的 playback 和 list-playback、play-progress-persistence 共 184 项通过。 工作树 db1ca49d。
+
+- PQ 会话 `01a2b04c-7f4f-7463-b617-f0f3104f13a3`，工作树 `/Users/laoq/.codex/worktrees/5fba/lx-music-desktop`。
+
+- MU 会话 `01a2b04c-819e-73e2-b2e6-092d848b0cae`，工作树 `/Users/laoq/.codex/worktrees/9a41/lx-music-desktop`。
