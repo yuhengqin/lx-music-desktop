@@ -1,4 +1,5 @@
 import { arrPush, arrUnshift } from '@common/utils/common'
+import { getDownloadProgress } from '@common/utils/download/progress'
 import {
   queryDownloadList,
   insertDownloadList,
@@ -9,8 +10,19 @@ import {
 
 let list: LX.Download.ListItem[]
 
-const toDBDownloadInfo = (musicInfos: LX.Download.ListItem[], offset: number = 0): LX.DBService.DownloadMusicInfo[] => {
+// 沿用旧库的歌曲 JSON 顶层结构，下载专有字段仅在读写数据库时装拆。
+type StoredMusicInfo = LX.Music.MusicInfoOnline & {
+  __lxDownload?: Pick<LX.Download.ListItem['metadata'], 'listId' | 'tempPath'>
+}
+
+const toDBDownloadInfo = (musicInfos: LX.Download.ListItem[]): LX.DBService.DownloadMusicInfo[] => {
   return musicInfos.map((info, index) => {
+    const { musicInfo, listId } = info.metadata
+    const tempPath = info.isComplate ? undefined : info.metadata.tempPath
+    const stored: StoredMusicInfo = {
+      ...musicInfo,
+      __lxDownload: listId != null || tempPath ? { listId, tempPath } : undefined,
+    }
     return {
       id: info.id,
       isComplate: info.isComplate ? 1 : 0,
@@ -23,23 +35,24 @@ const toDBDownloadInfo = (musicInfos: LX.Download.ListItem[], offset: number = 0
       ext: info.metadata.ext,
       fileName: info.metadata.fileName,
       filePath: info.metadata.filePath,
-      musicInfo: JSON.stringify(info.metadata.musicInfo),
-      position: offset + index,
+      musicInfo: JSON.stringify(stored),
+      position: index,
     }
   })
 }
 
 const initDownloadList = () => {
   list = queryDownloadList().map(item => {
-    const musicInfo = JSON.parse(item.musicInfo) as LX.Music.MusicInfoOnline
+    const { __lxDownload, ...musicInfo } = JSON.parse(item.musicInfo) as StoredMusicInfo
+    const isComplate = item.isComplate === 1
     return {
       id: item.id,
-      isComplate: item.isComplate == 1,
+      isComplate,
       status: item.status,
       statusText: item.statusText,
       downloaded: item.progress_downloaded,
       total: item.progress_total,
-      progress: item.progress_total ? parseInt((item.progress_downloaded / item.progress_total).toFixed(2)) * 100 : 0,
+      progress: getDownloadProgress(item.progress_downloaded, item.progress_total, isComplate),
       speed: '',
       writeQueue: 0,
       metadata: {
@@ -49,6 +62,8 @@ const initDownloadList = () => {
         ext: item.ext,
         fileName: item.fileName,
         filePath: item.filePath,
+        ...(typeof __lxDownload?.listId === 'string' ? { listId: __lxDownload.listId } : {}),
+        ...(!isComplate && typeof __lxDownload?.tempPath === 'string' ? { tempPath: __lxDownload.tempPath } : {}),
       },
     }
   })
@@ -69,17 +84,10 @@ export const getDownloadList = (): LX.Download.ListItem[] => {
  */
 export const downloadInfoSave = (downloadInfos: LX.Download.ListItem[], addMusicLocationType: LX.AddMusicLocationType) => {
   if (!list) initDownloadList()
-  if (addMusicLocationType == 'top') {
-    let newList = [...list]
-    arrUnshift(newList, downloadInfos)
-    insertDownloadList(toDBDownloadInfo(downloadInfos), newList.slice(downloadInfos.length - 1).map((info, index) => {
-      return { id: info.id, position: index }
-    }))
-    list = newList
-  } else {
-    insertDownloadList(toDBDownloadInfo(downloadInfos, list.length), [])
-    arrPush(list, downloadInfos)
-  }
+  if (!downloadInfos.length) return
+  insertDownloadList(toDBDownloadInfo(downloadInfos), addMusicLocationType)
+  if (addMusicLocationType === 'top') arrUnshift(list, downloadInfos)
+  else arrPush(list, downloadInfos)
 }
 
 /**
@@ -115,5 +123,6 @@ export const downloadInfoRemove = (ids: string[]) => {
  */
 export const downloadInfoClear = () => {
   clearDownloadList()
+  list = []
 }
 

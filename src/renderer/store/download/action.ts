@@ -15,20 +15,29 @@ import { qualityList } from '..'
 import { proxyCallback } from '@renderer/worker/utils'
 import { arrPush, arrUnshift } from '@renderer/utils'
 import { prepareDownloadPaths } from '@common/utils/download/file'
+import { getDownloadProgress } from '@common/utils/download/progress'
 import { DOWNLOAD_STATUS } from '@common/constants'
 import { proxy } from '../index'
 import { buildSavePath } from './utils'
 
 const waitingUpdateTasks = new Map<string, LX.Download.ListItem>()
 let timer: NodeJS.Timeout | null = null
+const flushUpdates = () => {
+  if (timer) clearTimeout(timer)
+  timer = null
+  if (!waitingUpdateTasks.size) return
+  const updates = Array.from(waitingUpdateTasks.values())
+  waitingUpdateTasks.clear()
+  return downloadTasksUpdate(updates)
+}
+
+const flushInBackground = () => {
+  void flushUpdates()?.catch(err => { console.error('保存下载任务失败', err) })
+}
+
 const throttleUpdateTask = (tasks: LX.Download.ListItem[]) => {
   for (const task of tasks) waitingUpdateTasks.set(task.id, toRaw(task))
-  if (timer) return
-  timer = setTimeout(() => {
-    timer = null
-    void downloadTasksUpdate(Array.from(waitingUpdateTasks.values()))
-    waitingUpdateTasks.clear()
-  }, 100)
+  timer ??= setTimeout(flushInBackground, 100)
 }
 
 const runningTasks = new Map<string, symbol>()
@@ -81,17 +90,16 @@ const setUrl = (downloadInfo: LX.Download.ListItem, url: string) => {
   throttleUpdateTask([downloadInfo])
 }
 
-const setProgress = (downloadInfo: LX.Download.ListItem, progress: LX.Download.ProgressInfo) => {
+const setProgress = (downloadInfo: LX.Download.ListItem, progress: Omit<LX.Download.ProgressInfo, 'progress'>) => {
   downloadInfo.total = progress.total
   downloadInfo.downloaded = progress.downloaded
   downloadInfo.writeQueue = progress.writeQueue
-  if (progress.progress == 100) {
+  downloadInfo.progress = getDownloadProgress(progress.downloaded, progress.total)
+  if (downloadInfo.status === DOWNLOAD_STATUS.RUN && progress.total > 0 && progress.downloaded === progress.total) {
     downloadInfo.speed = ''
-    downloadInfo.progress = 99.99
-    setStatusText(downloadInfo, window.i18n.t('download_status_write_queue', { num: progress.writeQueue }))
+    downloadInfo.statusText = window.i18n.t('download_status_write_queue', { num: progress.writeQueue })
   } else {
     downloadInfo.speed = progress.speed
-    downloadInfo.progress = progress.progress
   }
   throttleUpdateTask([downloadInfo])
 }
@@ -229,6 +237,7 @@ const handleRefreshUrl = async(downloadInfo: LX.Download.ListItem, isCurrent: ()
 
 const handleError = (downloadInfo: LX.Download.ListItem, message?: string) => {
   setStatus(downloadInfo, DOWNLOAD_STATUS.ERROR, message)
+  flushInBackground()
   runningTasks.delete(downloadInfo.id)
   void checkStartTask()
 }
@@ -238,6 +247,7 @@ const handleComplete = (downloadInfo: LX.Download.ListItem) => {
   delete downloadInfo.metadata.tempPath
   runningTasks.delete(downloadInfo.id)
   setStatus(downloadInfo, DOWNLOAD_STATUS.COMPLETED)
+  flushInBackground()
   saveMeta(downloadInfo)
   downloadLyric(downloadInfo)
   void checkStartTask()
@@ -264,6 +274,9 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
   }
 
   setStatusText(downloadInfo, window.i18n.t('download_status_start'))
+  // 写文件前先保存归属，避免任务启动后立即退出遗留无法续传的临时文件。
+  await flushUpdates()
+  if (!isCurrent()) return
 
   await window.lx.worker.download.startTask(toRaw(downloadInfo), savePath, appSetting['download.skipExistFile'], proxyCallback((event: LX.Download.DownloadTaskActions) => {
     if (!isCurrent()) return
@@ -403,7 +416,6 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
             setProgress(downloadInfo, {
               downloaded: result.downloaded,
               total: result.total,
-              progress: Math.min(99.99, Math.floor(result.downloaded / result.total * 10000) / 100),
               speed: '',
               writeQueue: 0,
             })
@@ -417,8 +429,12 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
         break
     }
   }
-  await Promise.all(pending)
-  void checkStartTask()
+  try {
+    await Promise.all(pending)
+    await flushUpdates()
+  } finally {
+    void checkStartTask()
+  }
 }
 
 /**

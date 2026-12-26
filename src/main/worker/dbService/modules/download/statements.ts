@@ -9,7 +9,7 @@ export const createQueryStatement = () => {
   return prepareStatement<[]>(getDB(), `
     SELECT "id", "isComplate", "status", "statusText", "progress_downloaded", "progress_total", "url", "quality", "ext", "fileName", "filePath", "musicInfo", "position"
     FROM download_list
-    ORDER BY "position" ASC
+    ORDER BY "position" ASC, rowid ASC
   `)
 }
 
@@ -51,17 +51,18 @@ export const createDeleteStatement = () => {
 export const createUpdateStatement = () => {
   return prepareStatement<[LX.DBService.DownloadMusicInfo]>(getDB(), `
     UPDATE "main"."download_list"
-    SET "isComplate"=@isComplate, "status"=@status, "statusText"=@statusText, "progress_downloaded"=@progress_downloaded, "progress_total"=@progress_total, "url"=@url, "filePath"=@filePath
+    SET "isComplate"=@isComplate, "status"=@status, "statusText"=@statusText, "progress_downloaded"=@progress_downloaded, "progress_total"=@progress_total, "url"=@url, "filePath"=@filePath, "musicInfo"=@musicInfo
     WHERE "id"=@id`)
 }
 
-/**
- * 创建下载记录顺序更新语句
- * @returns 更新语句
- */
-export const createUpdatePositionStatement = () => {
-  return prepareStatement<[{ id: string, position: number }]>(getDB(), `
-    UPDATE "main"."download_list"
-    SET "position"=@position
-    WHERE "id"=@id`)
+export const createShiftPositionsStatement = () => {
+  return prepareStatement<[number]>(getDB(), `
+    UPDATE "main"."download_list" SET "position" = "position" + ?
+  `)
+}
+
+export const createNextPositionStatement = () => {
+  return prepareStatement<[], number>(getDB(), `
+    SELECT COALESCE(MAX("position") + 1, 0) FROM "main"."download_list"
+  `)
 }

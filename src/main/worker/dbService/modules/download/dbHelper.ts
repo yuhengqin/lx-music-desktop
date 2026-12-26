@@ -4,7 +4,8 @@ import {
   createInsertStatement,
   createDeleteStatement,
   createUpdateStatement,
-  createUpdatePositionStatement,
+  createShiftPositionsStatement,
+  createNextPositionStatement,
   createClearStatement,
 } from './statements'
 
@@ -20,14 +21,15 @@ export const queryDownloadList = () => {
  * 批量插入下载歌曲并刷新顺序
  * @param mInfos 列表
  */
-export const insertDownloadList = (mInfos: LX.DBService.DownloadMusicInfo[], listPositions: Array<{ id: string, position: number }>) => {
+export const insertDownloadList = (mInfos: LX.DBService.DownloadMusicInfo[], location: LX.AddMusicLocationType) => {
   const db = getDB()
   const insertStatement = createInsertStatement()
-  const updatePositionStatement = createUpdatePositionStatement()
-  db.transaction((mInfos: LX.DBService.DownloadMusicInfo[]) => {
-    for (const info of mInfos) insertStatement.run(info)
-    for (const info of listPositions) updatePositionStatement.run(info)
-  })(mInfos)
+  db.transaction(() => {
+    // 删除后序号可能不连续，追加时取数据库中的下一个位置。
+    const offset = location === 'top' ? 0 : createNextPositionStatement().pluck().get()!
+    if (location === 'top') createShiftPositionsStatement().run(mInfos.length)
+    for (const info of mInfos) insertStatement.run({ ...info, position: info.position + offset })
+  })()
 }
 
 /**

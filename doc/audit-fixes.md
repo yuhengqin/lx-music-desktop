@@ -14,7 +14,7 @@
 | 批号 | 依赖 | 状态 | 所有权、复现场景与验收条件 |
 |---|---|---|---|
 | DL | 无 | 已验收 | 下载文件与调度。01 切换目录续传遇同名文件、416、尾块不符不得删除已有文件，任务应有独占临时文件。02 移除完成项不能中断其他下载或清除部分文件。03 两个同名任务各 4096 字节并发不可拼接，检查冲突、暂停及失败清理。入口 renderer/store/download、worker/download、common/utils/download。 |
-| DR | DL | 进行中 | 29 下载持久化。dbService/modules/download 保存分组来源和续传路径，兼容旧库。重启后 60% 不为 0，未完成不显示 100%，顶部批量新增顺序不变。 |
+| DR | DL | 已验收 | 29 下载持久化。dbService/modules/download 保存分组来源和续传路径，兼容旧库。重启后 60% 不为 0，未完成不显示 100%，顶部批量新增顺序不变。 |
 | LS | 无 | 已验收 | 歌单操作。04 SQLite 移动前校验目标仍存在，支持内置表。05 换源删加排序同一事务，注入失败原曲保留。14 慢排序后删除不能复活缓存项。15 调整位置、换源弹窗遇同步删除或跳转不得写其他歌单。16 右键 B 后删除 A 不误操作 C。35 本地导入 201 首和万首保持选择顺序且避免每 200 首重写整表。入口 dbService/modules/list、ListEvent、renderer/store/list 和 views/List。 |
 | SY | LS | 进行中 | 歌单同步 07 移动时间戳跨端一致，共同快照不可停滞，在线加 X、离线删 X、重连不复活。34 默认缓存下 11 个用户歌单重复快照不全表重读，保留并发校验。验证新旧端兼容、双实例回环。 |
 | DS | 无 | 已验收 | 同步服务 06 不喜欢规则重连覆盖前并发增删须保留，两端一致。08 模块写盘或同步失败不得报告整体成功，支持取消及恢复。入口 main/modules/sync 的 dislike 和 server/server/sync、DB 对应模块。 |
@@ -28,7 +28,7 @@
 | LC | 无 | 已验收 | 生命周期 22 渲染定时已发 A，主进程等待 rename 时切 B，退出应保存 B。40 Electron 退出握手拒绝 false、超时、窗口销毁。F 冷启重复激活合并初始化，旧窗口回调不清空新窗口。入口 main/app、main/index、winMain/main、player/playProgress 和 tests/heart-mode/electron。 |
 | CT | 无 | 进行中 | 33 全局快捷键注册返回 false 时保留旧键并提示，正确读取 Map。E Open API 启停交错、启动失败后最终监听和订阅符合选择。入口 SettingHotKey、main/modules/openApi、useOpenAPI。 |
 | CI | 无 | 已验收 | 39 typecheck 覆盖 Vue 单文件组件脚本及模板，加入错误验证。G 打包 SQLite 按目标平台架构选择，核对 Linux 构建 Windows 情形和缺失产物报错。入口 package、tsconfig、build-config。 |
-| DX | DL、DR | 待办 | 下载交叉复核。首次请求时目标不存在，失败重试前出现同名文件，关闭跳过同名也不能覆盖新文件。暂停时换掉普通 .part，继续与移除前核验已保存的文件身份，保留外来文件。 |
+| DX | DL、DR | 进行中 | 下载交叉复核。首次请求时目标不存在，失败重试前出现同名文件，关闭跳过同名也不能覆盖新文件。暂停时换掉普通 .part，继续与移除前核验已保存的文件身份，保留外来文件。 |
 | PX | PL、HM、AU、LC | 待办 | 播放交叉复核。账号等待时暂停或新点播不得被心动恢复覆盖；A 取址取消重试不使正在交接的 B 失效；临时队列提交后应答前暂停，不应让后续播放和重启错误切换到未起播的队列。先复现核对。 |
 | QA | 全部 | 待办 | 集成回归，单独复测耗时断言。检查遗漏、新旧协议与文档、提交及工作区。 |
 
@@ -68,3 +68,5 @@
 - [CI] 39、G 已纳入两个渲染端 Vue 脚本及模板、按目标平台选择 SQLite 并复原构建依赖。主仓实际检出并修复 4 文件 8 条类型错误，同步修正用户歌单选中标记。使用 6800 的隔离 vue-tsc 执行 npm run typecheck、5 项构建测试、57 项搜索及歌单测试与改动 ESLint 通过。独立会话已查 7 组二进制和 macOS ARM64 目录包。等并行会话退出后在主仓 npm install --ignore-scripts --offline --no-save 并重跑全量。
 
 - [DL] 01–03 已隔离临时文件、校验续传与调度，独立会话类型和 ESLint 通过。追加文件替换场景由 DX 复核。 主仓串行复测 tests/download-*.test.cjs 共 16 项通过。
+
+- [DR] 29 兼容历史下载 JSON，保存续传路径、来源和顺序，按字节恢复进度。独立会话类型和 ESLint 通过。 主仓串行复测 tests/download-*.test.cjs tests/db-v5-migration.test.cjs 共 33 项通过。

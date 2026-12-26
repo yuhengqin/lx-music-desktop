@@ -80,3 +80,36 @@ test('暂停再继续后，前一次下载的进度和错误不能改写新任�
   assert.equal(a.status, 'run')
   assert.equal(a.progress, 0)
 })
+
+test('写库失败时不启动下载，任务显示失败并释放名额', async t => {
+  const pending = Promise.withResolvers()
+  const writes = []
+  t.mock.method(require('@renderer/utils/ipc'), 'downloadTasksUpdate', list => {
+    writes.push(list.map(({ id, metadata, status }) => ({ id, tempPath: metadata.tempPath, status })))
+    return writes.length === 1 ? pending.promise : Promise.resolve()
+  })
+  downloadList.push(item('a', 'pause'), item('b', 'waiting'))
+  const [a] = downloadList
+  await startDownloadTasks([a])
+  assert.equal(started.length, 0)
+  assert.match(writes[0][0].tempPath, /\.part$/)
+  pending.reject(new Error('测试写入失败'))
+  await tick()
+  assert.equal(a.status, 'error')
+  assert.equal(a.statusText, '测试写入失败')
+  assert.deepEqual(started.map(({ task }) => task.id), ['b'])
+})
+
+test('收到全部字节时先显示 99.99%，成品提交成功后显示 100%', async() => {
+  downloadList.push(item('a', 'pause'))
+  const [a] = downloadList
+  await startDownloadTasks([a])
+  const { callback } = started[0]
+  callback({ action: 'progress', data: { downloaded: 4096, total: 4096, progress: 100, writeQueue: 0 } })
+  assert.equal(a.progress, 99.99)
+  assert.equal(a.isComplate, false)
+  callback({ action: 'complete' })
+  assert.equal(a.progress, 100)
+  assert.equal(a.isComplate, true)
+  assert.equal(a.metadata.tempPath, undefined)
+})
