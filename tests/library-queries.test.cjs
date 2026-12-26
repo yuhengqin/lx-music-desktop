@@ -94,10 +94,10 @@ test('同 ID 的完整歌曲按歌单隔离，批量返回保持顺序、重复�
   })
   assert.equal(result.rows[3].albumName, '')
   assert.ok(!('filePath' in result.rows[3]))
-  assert.deepEqual(await query('track', { id: 'a' }), { type: 'track', revision: result.revision, track: kw, index: 2 })
+  assert.deepEqual(await query('track', { id: 'a' }), { type: 'track', revision: result.revision, track: kw, index: 2, total: 4 })
   assert.equal((await query('track', { listId: 'love', id: 'a' })).track.name, '另一首')
   assert.deepEqual((await query('tracks', { ids: ['local', 'none', 'kg', 'local'] })).tracks, [local, null, kg, local])
-  assert.deepEqual(await query('track', { id: 'none' }), { type: 'track', revision: result.revision, track: null, index: -1 })
+  assert.deepEqual(await query('track', { id: 'none' }), { type: 'track', revision: result.revision, track: null, index: -1, total: 4 })
   assert.equal((await query('index', { id: 'none' })).index, -1)
 })
 
@@ -379,4 +379,17 @@ test('搜索框预热与首个关键词共用分块索引，换词不再读取�
   db.exec('UPDATE my_list_music_info_order SET "order"=-1 WHERE musicInfoId=\'2499\'')
   assert.equal((await search('acoustic')).rows[0].id, '2499')
   assert.ok(!trace.some(sql => sql.includes('json_extract')))
+})
+
+test('受控新增后按提交版本复用排序校验，之后外部换版仍完整核对', async() => {
+  const lists = require('@main/worker/dbService/modules/list')
+  insert('list', sample(6))
+  await page(0, 1)
+  lists.musicsAdd('list', [song('added')], 'top')
+  trace = []
+  assert.equal((await query('track', { id: 'added' })).index, 0)
+  assert.ok(!trace.some(sql => sql.includes('EXCEPT')))
+  db.exec('UPDATE my_list_music_info_order SET "order"=-9999 WHERE musicInfoId=\'track-2\'')
+  assert.equal((await page(0, 1)).rows[0].id, 'track-2')
+  assert.ok(trace.some(sql => sql.includes('EXCEPT')))
 })

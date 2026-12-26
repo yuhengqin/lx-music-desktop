@@ -74,6 +74,17 @@ const revision = (listId?: string) => {
 export const getTrackChanges = (id: string, before: string, after: string) => connections.get(getDB())?.changes(id, before, after)
 export const getLibraryRevision = () => revision()
 export const getPlaylistRevision = (listId: string) => revision(listId)
+// 只复用本连接已提交的受控排序写入。其他写入产生新版本，下次读取仍做完整校验。
+const ordered = new WeakMap<Database.Database, Map<string, string>>()
+export const rememberOrderedPlaylists = (ids: Iterable<string>) => {
+  const db = getDB()
+  if (db.inTransaction || !connections.has(db)) return
+  let verified = ordered.get(db)
+  if (!verified) ordered.set(db, verified = new Map())
+  for (const id of ids) verified.set(id, getPlaylistRevision(id))
+}
+export const hasVerifiedOrder = (db: Database.Database, id: string, revision: string) => ordered.get(db)?.get(id) === revision
+
 export const assertPlaylistRevision = (listId: string, expected?: string) => {
   if (expected != null && expected !== getPlaylistRevision(listId)) throw new Error('PLAYLIST_STALE')
 }

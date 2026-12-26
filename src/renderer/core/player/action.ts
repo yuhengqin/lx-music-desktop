@@ -16,8 +16,8 @@ import {
 import { appSetting } from '@renderer/store/setting'
 import { withPlaybackSources, type PlaybackSource } from '../music/playbackSources'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
-import { acceptCandidate, heartNext, insertionAfter, jumpOrdinary, listItem, ordinaryCandidate, queueView, queueRevision, recordOrdinary, resetQueue, syncQueuePosition } from './playQueue'
-import { cachedTrack, ensureSequence, locateTrack, playlistRemoved, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
+import { acceptCandidate, adjacentPosition, heartNext, insertionAfter, jumpOrdinary, listItem, ordinaryCandidate, queueView, queueRevision, recordOrdinary, resetQueue, syncQueuePosition } from './playQueue'
+import { cachedTrack, ensureSequence, locateTrack, playlistRemoved, readAdjacent, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
 import { isStalePlaylistError } from '@renderer/store/list/playlistQuery'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { requestMsg } from '@renderer/utils/message'
@@ -311,6 +311,12 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
   if (session.value) return heartNext()
   if (tempPlayList[0] && !insertionAfter(tempPlayList[0])) return tempPlayList[0]
   try {
+    const adjacent = adjacentPosition(true, true)
+    if (adjacent) {
+      if (adjacent.index < 0) return null
+      const song = await readAdjacent(adjacent.anchor, adjacent.index)
+      return valid() && song && adjacentPosition(true, true)?.index === adjacent.index ? listItem(song) : null
+    }
     await ensureSequence()
     if (!valid() || !sequence.value.ready || session.value) return null
     const { item, id } = ordinaryCandidate(true, true)
@@ -490,6 +496,19 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
     }
     const version = queueRevision.value
     try {
+      const adjacent = adjacentPosition(next, automatic)
+      if (adjacent) {
+        if (adjacent.index < 0) return
+        const music = await readAdjacent(adjacent.anchor, adjacent.index)
+        if (cancelled() || pendingList() || version !== queueRevision.value || !music ||
+          adjacentPosition(next, automatic)?.index !== adjacent.index) continue
+        selectTrack(usePreload, () => {
+          jumpOrdinary(music)
+          setPlayMusicInfo(playInfo.playerListId, music)
+          handlePlay(undefined, usePreload)
+        })
+        return
+      }
       const loading = ensureSequence()
       if (loading) {
         await loading

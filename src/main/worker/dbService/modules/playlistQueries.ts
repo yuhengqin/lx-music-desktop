@@ -318,7 +318,7 @@ export const queryPlaylist = async(request: LX.Playlist.Query): Promise<LX.Playl
       const row = readTrack(db, listId, request.id)
       const index = order.indexOf(request.id)
       if (!!row !== (index !== -1)) throw new Error('PLAYLIST_INCONSISTENT')
-      return { type, revision, track: row ? parseTrack(row) : null, index }
+      return { type, revision, track: row ? parseTrack(row) : null, index, total: order.total }
     }
     case 'page': {
       const { offset, limit, cursor } = request

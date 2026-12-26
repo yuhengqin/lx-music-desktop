@@ -188,6 +188,20 @@ const insertion = (pending: (key: string) => boolean) => tempPlayList.find(item 
 const ordinaryInsertion = (order: ReturnType<typeof buildOrder>, start: number) =>
   insertion(key => key.startsWith('list:') && (order.positions.get(key.slice(5)) ?? -1) >= start)
 
+// 小歌单沿用一次读取全部 ID 的路径。只有未编辑的普通大歌单可以直接按位置切歌。
+export const adjacentPosition = (next: boolean, automatic: boolean) => {
+  const source = sequence.value
+  const mode = appSetting['player.togglePlayMethod']
+  const anchor = ordinary.anchor
+  if (!anchor || source.ready || source.loading || !source.revision || source.total <= 500 ||
+    source.rules || dislikeInfo.rules || exiting.value || session.value || playMusicInfo.isTempPlay ||
+    tempPlayList.length || ordinary.order.length || ordinary.removed.size || (mode !== 'list' && mode !== 'listLoop')) return
+  const current = source.positions.get(anchor)
+  if (current == null || current < 0) return
+  const end = next && current + 1 === source.total
+  return { anchor, index: end && automatic && mode === 'list' ? -1 : (current + (next ? 1 : -1) + source.total) % source.total }
+}
+
 export const ordinaryCandidate = (next: boolean, automatic: boolean) => {
   const mode = appSetting['player.togglePlayMethod']
   const original = exiting.value

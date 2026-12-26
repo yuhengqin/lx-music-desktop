@@ -1,5 +1,5 @@
 import { getDB } from '../../db'
-import { assertPlaylistRevision } from '../../libraryRevision'
+import { assertPlaylistRevision, rememberOrderedPlaylists } from '../../libraryRevision'
 import { LIST_IDS } from '@common/constants'
 import { LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { arrPush, arrPushByPosition, arrUnshift } from '@common/utils/common'
@@ -60,6 +60,7 @@ const editMusics = <T>(write: (checkOrder: CheckOrder) => T) => {
     verified.set(listId, order)
     return order
   }))()
+  if (verified.size) rememberOrderedPlaylists(verified.keys())
   for (const [id, order] of verified) {
     checked.add(id)
     if (order.repaired) musicLists.delete(id)

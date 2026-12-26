@@ -57,7 +57,7 @@ declare namespace LX.Playlist {
     prepareSearch: { indexed: number }
     page: Page
     ids: { ids: string[], blockedIds: string[] }
-    track: { track: LX.Music.MusicInfo | null, index: number }
+    track: { track: LX.Music.MusicInfo | null, index: number, total: number }
     tracks: { tracks: Array<LX.Music.MusicInfo | null> }
     index: { index: number }
     search: Page & { indices: number[] }

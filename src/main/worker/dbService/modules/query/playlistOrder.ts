@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3'
 import type { SearchListMusicField } from '@common/utils/playlistSearch'
+import { hasVerifiedOrder } from '../../libraryRevision'
 import { prepareStatement } from '../../statementCache'
 import { createLegacyMusicIdsStatement, createMusicOrderCountStatement } from '../list/statements'
 
@@ -85,7 +86,11 @@ export class PlaylistOrder {
 
   constructor(readonly db: Database.Database, readonly listId: string, readonly revision: string) {
     this.total = prepareStatement<[string], number>(db, 'SELECT count(*) FROM my_list_music_info WHERE listId=?').pluck().get(listId)!
-    this.legacy = !isReliableOrder(db, listId, this.total)
+    // 受控增量写入已核对关联并限定排序值，但旧库可能存在超出安全整数的 rowid。
+    const verified = hasVerifiedOrder(db, listId, revision) && !prepareStatement<[]>(db, `
+      SELECT 1 FROM my_list_music_info_order WHERE rowid < -9007199254740991 OR rowid > 9007199254740991 LIMIT 1
+    `).get()
+    this.legacy = !verified && !isReliableOrder(db, listId, this.total)
     if (this.legacy) {
       this.ids = compatibleIds(listId)
       if (this.ids.length !== this.total) throw new Error('PLAYLIST_INCONSISTENT')

@@ -33,7 +33,7 @@ const query = async request => {
   switch (type) {
     case 'ids': return { ...response, ids: ids.slice(), blockedIds: request.rules ? [...blocked] : [] }
     case 'index': return { ...response, index }
-    case 'track': return { ...response, index, track: index < 0 ? null : song(id) }
+    case 'track': return { ...response, total: ids.length, index, track: index < 0 ? null : song(id) }
     case 'tracks':
       assert.ok(request.ids.length <= 500)
       return { ...response, tracks: request.ids.map(song) }
@@ -527,4 +527,30 @@ test('预加载后同源同 ID 更换发行，交接时淘汰旧地址', async t
   assert.ok(candidate)
   candidate.meta.albumId = 'other'
   assert.equal(hook.consumeReadyPreload(candidate), null)
+})
+
+test('大歌单顺序播放共享预览，不读取整轮 ID，自动到尾停止、手动和列表循环回绕', async() => {
+  ids = Array.from({ length: 50000 }, (_, i) => String(i))
+  await player.playListById('default', '49998')
+  assert.equal(await preview(), '49999')
+  await player.playNext()
+  assert.equal(playInfo.playIndex, 49999)
+  assert.deepEqual(queries.map(q => q.type), ['track', 'page', 'track'])
+  assert.equal(await preview(), undefined)
+  await player.playNext(true)
+  assert.equal(current(), '49999')
+  await player.playNext()
+  assert.equal(current(), '0')
+  await player.playPrev()
+  assert.equal(current(), '49999')
+  appSetting['player.togglePlayMethod'] = 'listLoop'
+  await player.playNext(true)
+  assert.equal(current(), '0')
+  for (let i = 1; i <= 8; i++) {
+    await player.playNext()
+    assert.equal(playInfo.playIndex, i)
+  }
+  assert.ok(!queries.some(q => q.type === 'ids'))
+  assert.ok(sequence.value.positions.size <= 4)
+  assert.ok(sequence.value.hot.size <= 4)
 })
