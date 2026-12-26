@@ -303,7 +303,10 @@ const handleStartTask = async(downloadInfo: LX.Download.ListItem, isCurrent: () 
         setStatusText(downloadInfo, event.data)
         break
       case 'progress':
+        metadata.fileIdentity = event.data.fileIdentity
         setProgress(downloadInfo, event.data)
+        // 工作线程已限制进度上报频率，收到后即提交同一批字节数和版本，避免退出时只留下打开时的版本。
+        flushInBackground()
         break
       case 'error':
         delete metadata.tempPath
@@ -417,18 +420,13 @@ export const pauseDownloadTasks = async(list: LX.Download.ListItem[]) => {
             handleComplete(downloadInfo)
             return
           }
-          if (result.fileIdentity) {
-            downloadInfo.metadata.fileIdentity = result.fileIdentity
-            throttleUpdateTask([downloadInfo])
-          }
-          if (result.total) {
-            setProgress(downloadInfo, {
-              downloaded: result.downloaded,
-              total: result.total,
-              speed: '',
-              writeQueue: 0,
-            })
-          }
+          if (result.fileIdentity) downloadInfo.metadata.fileIdentity = result.fileIdentity
+          setProgress(downloadInfo, {
+            downloaded: result.downloaded,
+            total: result.total,
+            speed: '',
+            writeQueue: 0,
+          })
         }))
       }
       case DOWNLOAD_STATUS.WAITING:

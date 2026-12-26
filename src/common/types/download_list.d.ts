@@ -43,7 +43,7 @@ declare global {
       | DownloadTaskAction<'complete'>
       | DownloadTaskAction<'refreshUrl'>
       | DownloadTaskAction<'statusText', string>
-      | DownloadTaskAction<'progress', ProgressInfo>
+      | DownloadTaskAction<'progress', ProgressInfo & { fileIdentity: FileIdentity }>
       | DownloadTaskAction<'error', {
         error?: keyof Message
         message?: string

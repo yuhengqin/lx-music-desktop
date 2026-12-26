@@ -4,7 +4,7 @@ import { performance } from 'perf_hooks'
 import { STATUS } from './util'
 import type http from 'http'
 import { request, type Options as RequestOptions } from './request'
-import { prepareDownloadPaths, saveDownload, type DownloadPaths } from './file'
+import { getTempVersion, prepareDownloadPaths, saveDownload, type DownloadPaths } from './file'
 
 export interface Options {
   forceResume?: boolean
@@ -12,6 +12,7 @@ export interface Options {
   requestOptions?: RequestOptions
   taskId?: string
   paths?: DownloadPaths
+  initialProgress?: Pick<LX.Download.ProgressInfo, 'downloaded' | 'total'>
   skipExisting?: boolean
 }
 
@@ -29,6 +30,7 @@ class Task extends EventEmitter {
   readonly paths: Required<DownloadPaths>
   private controller?: AbortController
   private pending?: Promise<void>
+  private retryCleanup?: () => Promise<void>
   private timeout?: NodeJS.Timeout
   private lastUpdate = 0
   private lastBytes = 0
@@ -36,6 +38,7 @@ class Task extends EventEmitter {
   constructor(private downloadUrl: string, savePath: string, filename: string, private readonly options: Options = {}) {
     super()
     this.paths = prepareDownloadPaths(options.taskId ?? '', savePath, filename, options.paths)
+    if (options.initialProgress) Object.assign(this.progress, options.initialProgress)
   }
 
   private resetTimeout() {
@@ -62,16 +65,25 @@ class Task extends EventEmitter {
     }
   }
 
-  private reportProgress(downloaded: number) {
+  private async reportProgress(file: FileHandle, downloaded: number) {
     const now = performance.now()
     const { total } = this.progress
     this.progress.downloaded = downloaded
-    this.progress.progress = downloaded / total * 100
+    this.progress.progress = total ? downloaded / total * 100 : 0
     if (this.lastUpdate && now - this.lastUpdate < 1000 && downloaded < total) return
+    this.paths.fileIdentity.tempVersion = await getTempVersion(file)
     this.progress.speed = downloaded - this.lastBytes
     this.lastBytes = downloaded
     this.lastUpdate = now
     this.emit('progress', { ...this.progress, writeQueue: 0 })
+  }
+
+  private async truncate(file: FileHandle, total = 0) {
+    await file.truncate(0)
+    // 等待新响应期间也可能暂停或退出，立即同步截断后的字节数与文件版本。
+    this.progress.total = total
+    this.lastBytes = this.lastUpdate = 0
+    await this.reportProgress(file, 0)
   }
 
   private async transfer(file: FileHandle, size: number, signal: AbortSignal) {
@@ -86,15 +98,22 @@ class Task extends EventEmitter {
       this.emit('response', response)
       const length = Number(response.headers['content-length'])
       if (!Number.isSafeInteger(length) || length <= 0) throw new Error('Invalid content length')
-      const start = response.statusCode === 206 ? offset : 0
-      if (response.statusCode === 206) {
-        const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers['content-range'] ?? '')
+      const partial = response.statusCode === 206
+      const start = partial ? offset : 0
+      const contentRange = response.headers['content-range']
+      // 200 即使带 Content-Range，也必须覆盖从零开始的整个文件，校验通过后才允许截断。
+      if (partial || contentRange !== undefined) {
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange ?? '')
         if (!range || Number(range[1]) !== start || Number(range[2]) + 1 !== start + length || Number(range[3]) !== start + length) {
           throw new Error('Invalid Content-Range')
         }
+      }
+      if (partial) {
+        // 刷新地址后可能已经换了文件，重叠的尾块相同也不能跨不同总长度续写。
+        if (size && this.progress.total && this.progress.total !== start + length) throw new ResumeMismatch()
       } else if (size) {
         // 服务端忽略 Range，响应是完整文件。
-        await file.truncate(0)
+        await this.truncate(file, length)
         size = 0
         tail = Buffer.alloc(0)
       }
@@ -120,7 +139,7 @@ class Task extends EventEmitter {
           position += bytesWritten
           chunk = chunk.subarray(bytesWritten)
         }
-        this.reportProgress(position)
+        await this.reportProgress(file, position)
       }
       if (tail.length) throw new ResumeMismatch()
       if (!response.complete || position !== this.progress.total) throw new Error('Incomplete download')
@@ -130,7 +149,7 @@ class Task extends EventEmitter {
   }
 
   private async run(signal: AbortSignal) {
-    await saveDownload(this.paths, this.options.skipExisting ?? true, signal, async(file, size) => {
+    this.retryCleanup = await saveDownload(this.paths, this.options.skipExisting ?? true, signal, async(file, size) => {
       this.emit('start')
       try {
         await this.transfer(file, size, signal)
@@ -138,7 +157,7 @@ class Task extends EventEmitter {
         signal.throwIfAborted()
         // 只对已确认归属的临时文件重试一次全量请求，绝不删除目标文件。
         if (!size || !(err instanceof ResumeMismatch || (err instanceof ResponseError && err.response.statusCode === 416))) throw err
-        await file.truncate(0)
+        await this.truncate(file)
         await this.transfer(file, 0, signal)
       } finally {
         clearTimeout(this.timeout)
@@ -172,9 +191,13 @@ class Task extends EventEmitter {
   }
 
   async stop() {
-    if (!this.pending) return
-    this.controller?.abort()
-    await this.pending
+    if (this.pending) {
+      this.controller?.abort()
+      await this.pending
+    }
+    const cleanup = this.retryCleanup
+    this.retryCleanup = undefined
+    if (cleanup) await cleanup().catch(err => { console.warn('下载已完成，清理临时文件失败', err) })
   }
 
   refreshUrl(url: string) {

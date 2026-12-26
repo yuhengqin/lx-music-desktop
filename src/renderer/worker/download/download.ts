@@ -77,6 +77,7 @@ const download = (task: Task, paths: Required<DownloadPaths>, skipExistFile: boo
     fileName: info.metadata.fileName,
     taskId: info.id,
     paths,
+    initialProgress: { downloaded: info.downloaded, total: info.total },
     skipExisting: skipExistFile,
     proxy,
     onCompleted() {
@@ -104,7 +105,7 @@ const download = (task: Task, paths: Required<DownloadPaths>, skipExistFile: boo
     },
     onProgress(status) {
       Object.assign(info, status)
-      if (active(task)) callback({ action: 'progress', data: status })
+      if (active(task)) callback({ action: 'progress', data: { ...status, fileIdentity: { ...paths.fileIdentity } } })
     },
   })
 }
@@ -158,7 +159,7 @@ export const pauseTask = async(id: string): Promise<PauseResult | undefined> => 
   await task.downloader?.stop()
   await task.cleanup
   if (tasks.get(id) === task) tasks.delete(id)
-  const { downloaded, total } = task.downloader?.progress.total ? task.downloader.progress : task.info
+  const { downloaded, total } = task.downloader?.progress ?? task.info
   const { fileIdentity } = task.info.metadata
   return {
     completed: task.info.isComplate,

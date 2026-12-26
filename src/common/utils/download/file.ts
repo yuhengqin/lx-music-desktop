@@ -21,9 +21,11 @@ const isTaskPath = (id: string, paths: DownloadPaths): paths is DownloadPaths & 
 export const prepareDownloadPaths = (id: string, savePath: string, fileName: string, previous?: DownloadPaths): Required<DownloadPaths> => {
   if (!fileName || fileName !== path.basename(fileName) || fileName === '.' || fileName === '..') throw new Error('Invalid download file name')
   const resume = previous && isTaskPath(id, previous) && path.basename(previous.filePath) === fileName
-  if (resume && previous.fileIdentity) return { filePath: previous.filePath, tempPath: previous.tempPath, fileIdentity: previous.fileIdentity }
+  if (resume && previous.fileIdentity && (!previous.fileIdentity.temp || previous.fileIdentity.tempVersion)) {
+    return { filePath: previous.filePath, tempPath: previous.tempPath, fileIdentity: previous.fileIdentity }
+  }
   if (!resume && !savePath) throw new Error('Download directory is empty')
-  // 只有路径的旧任务保留原目录，另建临时文件，也没有覆盖现有成品的依据。
+  // 旧任务缺少文件身份或写入版本时保留原目录，另建临时文件，也没有覆盖现有成品的依据。
   const filePath = resume ? previous.filePath : path.resolve(savePath, fileName)
   return { filePath, tempPath: `${tempPrefix(id, filePath)}${randomUUID()}.part`, fileIdentity: resume ? { target: null } : {} }
 }
@@ -37,15 +39,17 @@ const statFile = async(file: string) => {
   }
 }
 
-// 用字符串无损保存大文件号和纳秒时间。写入时身份不变，关闭后另记版本以检查暂停期间的原地修改。
+// 用字符串无损保存大文件号和纳秒时间。原地修改不会改变文件身份，还需核对上次保存进度时的版本。
 const identity = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
 const version = (stat: BigIntStats) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
 const targetVersion = (stat: BigIntStats | null) => stat ? `${identity(stat)}:${version(stat)}` : null
 
-const matchesTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) => {
-  return stat.isFile() && stat.nlink === 1n && identity(stat) === expected.temp &&
-    (expected.tempVersion === undefined || expected.tempVersion === version(stat))
-}
+const isTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) =>
+  stat.isFile() && stat.nlink === 1n && identity(stat) === expected.temp
+const matchesTemp = (expected: LX.Download.FileIdentity, stat: BigIntStats) =>
+  isTemp(expected, stat) && expected.tempVersion === version(stat)
+
+export const getTempVersion = async(file: FileHandle) => version(await file.stat({ bigint: true }))
 
 export const removeDownloadTemp = async(id: string, paths: DownloadPaths) => {
   if (!isTaskPath(id, paths) || !paths.fileIdentity?.temp) return
@@ -64,7 +68,7 @@ const openTemp = async({ tempPath, fileIdentity }: Required<DownloadPaths>) => {
     const stat = await file.stat({ bigint: true })
     if (!stat.isFile() || stat.nlink !== 1n || (existing && !matchesTemp(fileIdentity, stat))) throw conflict()
     fileIdentity.temp = identity(stat)
-    delete fileIdentity.tempVersion
+    fileIdentity.tempVersion = version(stat)
     return { file, size: Number(stat.size) }
   } catch (err) {
     await file.close()
@@ -89,7 +93,8 @@ export const saveDownload = async(
   } finally {
     await file.close()
     const partial = await statFile(tempPath)
-    if (partial && matchesTemp(fileIdentity, partial)) fileIdentity.tempVersion = version(partial)
+    if (partial && isTemp(fileIdentity, partial)) fileIdentity.tempVersion = version(partial)
+    else delete fileIdentity.tempVersion
   }
   if (fileIdentity.tempVersion === undefined) throw conflict()
   if (existing) {
@@ -102,14 +107,32 @@ export const saveDownload = async(
 
   // 即使下载期间出现了同名文件，也不能覆盖。FAT 等不支持硬链接的卷用独占复制。
   signal.throwIfAborted()
+  let linked = true
   try {
     await fs.link(tempPath, filePath)
   } catch (err: any) {
     if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(err.code)) throw err
     signal.throwIfAborted()
     await fs.copyFile(tempPath, filePath, constants.COPYFILE_EXCL)
+    linked = false
   }
-  // 硬链接会改变链接数和 ctime，清理前仍需确认路径指向刚提交的文件。
-  const linked = await statFile(tempPath)
-  if (linked?.isFile() && identity(linked) === fileIdentity.temp) await fs.unlink(tempPath)
+  const cleanup = async() => {
+    // 硬链接会改变链接数和 ctime，只在成品与临时路径仍指向同一文件时移除额外链接。
+    if (linked) {
+      const target = await statFile(filePath)
+      if (!target?.isFile() || identity(target) !== fileIdentity.temp) return
+    }
+    const partial = await statFile(tempPath)
+    if (!partial) return
+    if (linked) {
+      if (!partial.isFile() || partial.nlink !== 2n || identity(partial) !== fileIdentity.temp) return
+    } else if (!matchesTemp(fileIdentity, partial)) return
+    await fs.unlink(tempPath)
+  }
+  try {
+    await cleanup()
+  } catch {
+    // 成品已提交，不能再发起下载。任务释放时再核验并重试一次清理。
+    return cleanup
+  }
 }

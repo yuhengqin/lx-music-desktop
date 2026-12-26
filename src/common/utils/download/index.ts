@@ -3,7 +3,7 @@ import { getRequestAgent } from './util'
 import { sizeFormate } from '@common/utils'
 import type http from 'http'
 
-export interface Options extends Pick<DownloaderOptions, 'taskId' | 'paths' | 'skipExisting'> {
+export interface Options extends Pick<DownloaderOptions, 'taskId' | 'paths' | 'initialProgress' | 'skipExisting'> {
   url: string
   path: string
   fileName: string
@@ -25,6 +25,7 @@ export const createDownload = ({
   fileName,
   taskId,
   paths,
+  initialProgress,
   skipExisting,
   headers,
   method = 'get',
@@ -40,6 +41,7 @@ export const createDownload = ({
   const dl = new Downloader(url, path, fileName, {
     taskId,
     paths,
+    initialProgress,
     skipExisting,
     requestOptions: {
       method,
