@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sumFootprint } from './footprint.mjs'
-import { commit, contracts, run, runTest, signalGroup } from './runner.mjs'
+import { probeFootprint, sumFootprint } from './footprint.mjs'
+import { appProcesses, usageDelta } from './startup.mjs'
+import { app, commit, contracts, run, runTest, signalGroup } from './runner.mjs'
 
 const self = [process.execPath, 'Scripts/verify_scripts.mjs']
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -60,9 +61,74 @@ function checkFootprint() {
   assert.throws(() => sumFootprint(targets, { processes: [{ pid: 1 }] }), /无效 footprint/)
 }
 
+function checkStartup() {
+  const table = '7 1 7 /tmp/空 窗口\n8 7 8 child\n9 8 9 grandchild\n10 1 7 helper\n11 1 11 LXSourceHost\n12 1 12 other'
+  const group = appProcesses(table, 7)
+  assert.deepEqual(group.map(p => p.pid), [7, 8, 9, 10, 11])
+  assert.equal(group.at(-1).type, 'LXSourceHost.xpc')
+  assert.throws(() => appProcesses(table, 13), /缺少主进程/)
+  const before = { cpuUserMs: 1, cpuSysMs: 3, wakeups: 2 }
+  const after = { cpuUserMs: 41, cpuSysMs: 23, wakeups: 5 }
+  const usage = usageDelta({ before, after }, 6e9)
+  assert.equal(usage.cpu.value, 1)
+  assert.equal(usage.wakeups.value, 3)
+  assert.throws(() => usageDelta({ before: after, after: before }, 6e9), /无效计数/)
+  assert.equal(usageDelta({ before, after: {} }, 6e9).wakeups.status, 'unmeasured')
+}
+
+async function checkDirectoryErrors(work) {
+  if (!existsSync(app)) return
+  const blocked = join(work, '只读')
+  mkdirSync(blocked, { mode: 0o500 })
+  try {
+    for (const dir of ['relative', blocked]) {
+      const result = await run([app, '--startup-probe'], { capture: true, env: { LX_NATIVE_DATA_DIR: dir } })
+      assert.equal(result.code, 1)
+      assert.match(result.stderr, /LX_NATIVE_DATA_DIR 初始化失败/)
+      gone(result.pid)
+    }
+  } finally {
+    chmodSync(blocked, 0o700)
+  }
+  const link = join(work, '链接')
+  symlinkSync(work, link)
+  const dir = join(work, '启动失败')
+  const result = await run(['Scripts/bench.sh', 'firstInstall', '--out', dir],
+    { capture: true, env: { TMPDIR: link }, timeout: 15000 })
+  assert.equal(result.code, 1, result.stdout + result.stderr)
+  const [record] = read(join(dir, 'environment.json')).rounds
+  gone(record.pid)
+  assert.equal(signalGroup(record.pid, 0), false)
+  for (const row of lines(readFileSync(join(dir, 'samples.jsonl'), 'utf8'))) {
+    assert.equal(row.status, 'failed')
+    assert.match(row.reason, /LX_NATIVE_DATA_DIR 初始化失败/)
+    assert.ok(!('value' in row))
+  }
+  console.log('非法路径、只读路径、符号链接失败归档及进程清理通过')
+}
+
+async function checkLifecycle(work) {
+  if (!existsSync(app)) return
+  const result = await run([app, '--lifecycle-check'], {
+    capture: true, timeout: 15000, env: { LX_NATIVE_DATA_DIR: join(work, '全新 数据') },
+  })
+  gone(result.pid)
+  if (result.code === 77) {
+    assert.match(result.stderr, /无可用图形会话/)
+    console.log('生命周期自检未测，当前无可用图形会话')
+    return
+  }
+  assert.equal(result.code, 0, result.stderr)
+  const events = ['数据目录已就绪', 'NSApplication 已初始化', '主窗口可见', '主窗口已关闭', '通过菜单重开', '应用即将退出']
+  const output = result.stdout.trim().split('\n')
+  assert.ok(events.every((event, i) => output[i]?.startsWith(event)), result.stdout)
+  console.log('生命周期自检通过')
+}
+
 async function checkEntries(work) {
   const bench = 'Scripts/bench.sh'
-  for (const command of [['Scripts/test.sh', 'unknown'], [bench, 'unknown'], [bench, 'effects', '--round', '0']]) {
+  for (const command of [['Scripts/test.sh', 'unknown'], [bench, 'unknown'], [bench, 'effects', '--round', '0'],
+    [bench, 'coldLaunch', '--rounds', '0'], [bench, 'coldLaunch', '--round', '2147483647', '--rounds', '2']]) {
     const result = await run(command, { capture: true })
     assert.equal(result.code, 2)
     assert.match(result.stderr, /用法/)
@@ -72,25 +138,47 @@ async function checkEntries(work) {
   const files = []
   for (const id of scenarios) {
     const dir = join(work, '第 2 轮', id)
-    const result = await run([bench, id, '--round', '2', '--out', dir], { capture: true, timeout: 60000 })
+    const rounds = id === 'coldLaunch' ? 2 : 1
+    const result = await run([bench, id, '--round', '2', '--rounds', String(rounds), '--out', dir],
+      { capture: true, timeout: 90000 })
     assert.equal(result.code, 0, result.stderr + result.stdout)
     const manifest = read(join(dir, 'environment.json'))
     assert.equal(manifest.commit, commit)
-    if (id === 'emptyStartup') {
-      const probe = manifest.footprintProbe
-      assert.ok(probe.status === 'ok' || (probe.status === 'unmeasured' && probe.reason))
-      assert.equal(new Set(probe.processes.map(p => p.pid)).size, 2)
-      for (const { pid } of probe.processes) gone(pid)
-      console.log('footprint 双进程冒烟（仅检查采样器）', JSON.stringify(probe))
-    }
     const file = join(dir, 'samples.jsonl')
     const rows = lines(readFileSync(file, 'utf8'))
+    const startup = ['coldLaunch', 'firstInstall', 'emptyStartup'].includes(id)
+    assert.deepEqual(manifest.rounds.map(r => r.round), rounds === 2 ? [2, 3] : [2])
+    if (startup) {
+      assert.equal(manifest.interactive.requests, rounds)
+      const valid = rows.filter(r => r.point === 'interactive' && r.status === 'ok')
+      assert.equal(manifest.interactive.valid, valid.length)
+      if (valid.length) assert.equal(manifest.interactive.maxMs, Math.max(...valid.map(r => r.value)))
+      for (const record of manifest.rounds) {
+        if (record.pid) gone(record.pid)
+        const batch = rows.filter(row => row.round === record.round)
+        assert.deepEqual(batch.map(row => row.metric), id === 'emptyStartup'
+          ? ['latency', 'latency', 'footprint', 'cpu', 'wakeups'] : ['latency', 'latency'])
+        if (batch[1].status === 'ok') {
+          assert.equal(batch[0].value, 0)
+          assert.ok(batch[1].value > 0 && batch[1].value === batch[1].monotonicNs / 1e6)
+          if (id === 'emptyStartup') {
+            assert.equal(batch[2].point, 'hidden6')
+            assert.ok(BigInt(record.mark.hiddenSampleNs) - BigInt(record.mark.hiddenCompleteNs) >= 6000000000n)
+          }
+        } else assert.match(batch[1].reason, /图形会话|Release 应用|进程枚举/)
+      }
+    }
     for (const row of rows) {
       assert.equal(row.scenario, id)
-      assert.equal(row.round, 2)
       assert.equal(row.outputPath, id)
-      assert.equal(row.status, 'unmeasured')
-      assert.ok(row.reason && !('value' in row))
+      if (row.status === 'ok') {
+        assert.ok(startup)
+        const { pid } = manifest.rounds.find(record => record.round === row.round)
+        assert.deepEqual(row.processes, [{ pid, type: 'main' }])
+      } else {
+        assert.equal(row.status, 'unmeasured')
+        assert.ok(row.reason && !('value' in row))
+      }
     }
     if (id === 'backgroundSource') {
       assert.deepEqual(rows.map(r => [r.point, r.metric]), [['hidden150', 'footprint'], ['window', 'energy'],
@@ -114,6 +202,14 @@ else {
     await control('wait', 'SIGINT', 'cancelled', 130)
     await control('wait', 'SIGTERM', 'cancelled', 143)
     checkFootprint()
+    const probe = await probeFootprint(work)
+    assert.ok(probe.status === 'ok' || (probe.status === 'unmeasured' && probe.reason))
+    assert.equal(new Set(probe.processes.map(p => p.pid)).size, 2)
+    for (const { pid } of probe.processes) gone(pid)
+    console.log('footprint 双进程冒烟（仅检查采样器）', JSON.stringify(probe))
+    checkStartup()
+    await checkDirectoryErrors(work)
+    await checkLifecycle(work)
     await checkEntries(work)
   } finally {
     rmSync(work, { recursive: true, force: true })

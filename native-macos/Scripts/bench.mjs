@@ -3,8 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { arch, cpus, release, tmpdir, totalmem } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { probeFootprint } from './footprint.mjs'
-import { app, cancellation, commit, contracts, git, native, run } from './runner.mjs'
+import { checkLinks, measureStartup } from './startup.mjs'
+import { app, cancellation, commit, contracts, git, native } from './runner.mjs'
 
 const schema = JSON.parse(readFileSync(join(contracts, 'benchmark-sample.schema.json'), 'utf8'))
 const scenarios = schema.properties.scenario.enum
@@ -21,9 +21,9 @@ const scroll = [['window', 'frames'], ['window', 'missedFrames']]
 // 保留待接入的观测点。缺少对应负载时不启动功能关闭的替代版本。
 function plan(id) {
   switch (id) {
-    case 'emptyStartup': return ['C01 待接入首次可操作判定和隐藏 6 秒采样', [...startup, ['hidden6', 'footprint']]]
+    case 'emptyStartup': return [null, [...startup, ['hidden6', 'footprint'], ['window', 'cpu'], ['window', 'wakeups']]]
     case 'coldLaunch':
-    case 'firstInstall': return ['C01 待接入隔离配置与首次可操作判定', startup]
+    case 'firstInstall': return [null, startup]
     case 'open50k': return ['C02 待接入五万首列表', [['firstRow', 'latency'], ['firstFrame', 'latency']]]
     case 'pasteCold': return ['C02 待接入即时粘贴搜索', [['firstRow', 'latency']]]
     case 'search20': return ['C02 待接入预热与连续换词',
@@ -47,15 +47,18 @@ function plan(id) {
 
 function options([scenario, ...args]) {
   if (!scenarios.includes(scenario)) return
-  let out, round
+  let out, round, rounds
   while (args.length) {
     const flag = args.shift(), value = args.shift()
     if (flag === '--out' && !out && value && !value.startsWith('--')) out = value
-    else if (flag === '--round' && !round && /^[1-9][0-9]*$/.test(value) &&
-      Number(value) <= schema.definitions.positiveInt.maximum) round = Number(value)
+    else if (flag === '--round' && !round && /^[1-9][0-9]*$/.test(value)) round = Number(value)
+    else if (flag === '--rounds' && !rounds && /^[1-9][0-9]*$/.test(value)) rounds = Number(value)
     else return
   }
-  return { scenario, out, round: round ?? 1 }
+  round ??= 1
+  rounds ??= 1
+  if (round + rounds - 1 > schema.definitions.positiveInt.maximum) return
+  return { scenario, out, round, rounds }
 }
 
 function archive(out) {
@@ -77,78 +80,107 @@ function archive(out) {
 }
 
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex')
-async function lifecycle(work, manifest) {
-  if (!existsSync(app)) return '未找到 Release 应用，请先运行 test.sh P0-02'
-  manifest.executableSHA256 = hash(app)
-  const gui = await run(['swift', '-e', 'import CoreGraphics; print(CGSessionCopyCurrentDictionary() != nil)'],
-    { capture: true, timeout: 30000 })
-  if (gui.code || gui.stdout.trim() !== 'true') return gui.code ? '无法查询图形会话' : '当前无可用图形会话'
-  manifest.launchArguments = ['--lifecycle-check']
-  const result = await run([app, ...manifest.launchArguments], {
-    env: { LX_NATIVE_DATA_DIR: join(work, '全新 数据') }, capture: true, timeout: 15000,
-  })
-  manifest.lifecyclePID = result.pid
-  const events = ['数据目录已就绪', 'NSApplication 已初始化', '主窗口可见', '主窗口已关闭', '通过菜单重开', '应用即将退出']
-  const lines = result.stdout.trim().split('\n')
-  if (result.code || !events.every((event, i) => lines[i]?.startsWith(event))) {
-    throw new Error('P0-02 生命周期自检未通过，退出码 ' + result.code)
-  }
-  return 'P0-02 生命周期自检通过，关窗间隔仅约 300 ms'
-}
-
-async function bench({ scenario, out, round }) {
+async function bench({ scenario, out, round, rounds }) {
   const [pending, points] = plan(scenario)
   const dir = archive(out)
   console.log('output=' + dir)
   const common = {
-    schemaVersion: schema.properties.schemaVersion.const, scenario, round, commit, build: 'native-macos Release',
-    cache: 'cold', audioOutput: 'none', outputPath: basename(dir), processGroup: 'native-' + scenario + '-' + round,
+    schemaVersion: schema.properties.schemaVersion.const, scenario, commit, build: 'native-macos Release',
+    cache: 'cold', audioOutput: 'none', outputPath: basename(dir),
   }
   const manifest = {
     ...common, startedAt: new Date().toISOString(), dirty: Boolean(git('status', '--porcelain', '--', '.')),
     platform: process.platform, kernel: release(), arch: arch(), cpu: cpus()[0]?.model, memoryBytes: totalmem(),
     macOS: execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim(),
     node: process.version, fixtureManifestSHA256: hash(join(native, 'Tests/Fixtures/manifest.json')),
-    clock: 'process.hrtime.bigint，单采集器，无跨进程时钟换算', launchArguments: [],
-    conditions: '未加载样本、无预热、无音频输出，未进行双端环境对齐',
+    clock: pending ? 'process.hrtime.bigint' : 'Node 拉起前取零点，DispatchTime.uptimeNanoseconds 用管道往返中点校准',
+    conditions: '无目标缓存，不清系统缓存，无预热，无音频输出，未进行双端环境对齐',
+    rounds: [],
   }
-  const work = mkdtempSync(join(tmpdir(), 'lx-sample-'))
-  const start = process.hrtime.bigint()
-  let status = 'unmeasured', reason = pending
-  try {
-    if (scenario === 'emptyStartup') {
-      manifest.lifecycle = await lifecycle(work, manifest)
-      reason += '。' + manifest.lifecycle
-      manifest.footprintProbe = await probeFootprint(work)
-      if (manifest.footprintProbe.reason) reason += '。' + manifest.footprintProbe.reason
+  let buildError
+  if (!pending && existsSync(app)) {
+    try {
+      manifest.executableSHA256 = hash(app)
+      checkLinks()
+      manifest.linkCheck = 'otool -L 和 nm -u 未发现直接音频或脚本运行时依赖'
+    } catch (error) {
+      buildError = error
     }
-  } catch (error) {
-    status = 'failed'
-    reason = error.message
-  } finally {
-    rmSync(work, { recursive: true, force: true })
   }
-  if (cancellation) {
-    status = 'cancelled'
-    reason = cancellation.signal
+  const rows = []
+  for (let index = 0; index < rounds; index++) {
+    const number = round + index
+    const group = { round: number, processGroup: 'native-' + scenario + '-' + number }
+    const record = { ...group, startedAt: new Date().toISOString() }
+    const start = process.hrtime.bigint()
+    let work, readings, reason = pending, status = 'unmeasured'
+    try {
+      if (!pending) {
+        if (process.env.LX_NATIVE_DATA_DIR !== undefined) {
+          throw new Error('基准要求独立的临时数据目录，请取消外部 LX_NATIVE_DATA_DIR')
+        }
+        if (buildError) throw buildError
+        if (!manifest.executableSHA256) reason = '未找到 Release 应用，请先运行 test.sh P0-02'
+        else {
+          work = mkdtempSync(join(tmpdir(), 'lx-sample-'))
+          const result = await measureStartup(scenario, work, record)
+          readings = result.readings
+          reason = result.reason
+        }
+      }
+    } catch (error) {
+      if (error.path === '/bin/ps' && ['EPERM', 'EACCES', 'ENOENT'].includes(error.code)) {
+        reason = '进程枚举不可用 ' + error.code
+      } else {
+        status = 'failed'
+        reason = error.message
+      }
+    } finally {
+      if (work) rmSync(work, { recursive: true, force: true })
+    }
+    if (cancellation) {
+      readings = undefined
+      status = 'cancelled'
+      reason = cancellation.signal
+    }
+    const batch = points.map(([point, metric]) => ({
+      ...common, ...group, point, metric, unit: units.get(metric),
+      ...(readings?.[metric === 'latency' ? point : metric] ?? {
+        monotonicNs: Number(process.hrtime.bigint() - start), processes: record.snapshots?.at(-1)?.processes ?? [],
+        status, reason,
+      }),
+    }))
+    rows.push(...batch)
+    const issue = batch.find(row => row.status !== 'ok')
+    manifest.rounds.push({ ...record, finishedAt: new Date().toISOString(),
+      status: issue?.status ?? 'ok', reason: issue?.reason })
+    if (issue) console.log('round=' + number, issue.status, issue.reason)
+    if (cancellation) break
   }
-  const rows = points.map(([point, metric]) => ({
-    ...common, point, metric, unit: units.get(metric), monotonicNs: Number(process.hrtime.bigint() - start),
-    processes: [], status, reason,
-  }))
+  if (!pending) {
+    const latency = rows.filter(row => row.point === 'interactive')
+    const values = latency.filter(row => row.status === 'ok').map(row => row.value).sort((a, b) => a - b)
+    const count = status => latency.filter(row => row.status === status).length
+    const percentile = p => values[Math.ceil(values.length * p) - 1]
+    manifest.interactive = {
+      requests: latency.length, valid: values.length, failed: count('failed'),
+      cancelled: count('cancelled'), unmeasured: count('unmeasured'),
+      p50Ms: percentile(0.5), p95Ms: percentile(0.95), maxMs: values.at(-1),
+    }
+    console.log('interactive=' + JSON.stringify(manifest.interactive))
+  }
   const path = join(dir, 'samples.jsonl')
   writeFileSync(path, rows.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' })
-  writeFileSync(join(dir, 'environment.json'), JSON.stringify({
-    ...manifest, finishedAt: new Date().toISOString(), status, reason,
-  }, null, 2) + '\n', { flag: 'wx' })
+  manifest.finishedAt = new Date().toISOString()
+  manifest.status = ['cancelled', 'failed', 'unmeasured'].find(s => rows.some(row => row.status === s)) ?? 'ok'
+  writeFileSync(join(dir, 'environment.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' })
   execFileSync(process.execPath, [validator, path], { stdio: 'inherit' })
-  console.log(status + ' ' + reason)
-  process.exitCode = cancellation?.code ?? (status === 'failed' ? 1 : 0)
+  process.exitCode = cancellation?.code ?? (manifest.status === 'failed' ? 1 : 0)
 }
 
 const config = options(process.argv.slice(2))
 if (!config) {
-  console.error('未知场景或参数错误。用法 bench.sh <场景> [--round 正整数] [--out 空目录]\n' + scenarios.join(' '))
+  console.error('未知场景或参数错误。用法 bench.sh <场景> [--round 起始轮号] [--rounds 轮数] [--out 空目录]\n' + scenarios.join(' '))
   process.exitCode = 2
 } else {
   try {

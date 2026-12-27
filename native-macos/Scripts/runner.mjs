@@ -13,15 +13,15 @@ export const commit = git('rev-parse', 'HEAD')
 export const cache = join(native, '.clang-module-cache')
 
 export let cancellation
-let stop
+const running = new Set()
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
   process.on(signal, () => {
     cancellation ??= { signal, code }
-    stop?.()
+    for (const stop of running) stop()
   })
 }
 
-// 每次只执行一条命令。独立进程组让取消、超时及组长提前退出共用清理路径。
+// 应用和采样工具各用独立进程组，取消时一起回收。
 export function signalGroup(pid, signal) {
   try {
     return process.kill(-pid, signal)
@@ -31,30 +31,30 @@ export function signalGroup(pid, signal) {
   }
 }
 
-export async function run(command, { env, capture = false, timeout, onOutput } = {}) {
+export async function run(command, { env, capture = false, timeout, onOutput, interact } = {}) {
   if (cancellation) throw new Error(cancellation.signal)
-  if (stop) throw new Error('请串行运行受控命令')
   const [file, ...args] = command
   const child = spawn(file, args, {
     cwd: native, detached: true,
     env: { ...process.env, CLANG_MODULE_CACHE_PATH: cache, SWIFTPM_MODULECACHE_OVERRIDE: cache, ...env },
-    stdio: capture ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
+    stdio: interact ? 'pipe' : capture ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
   })
   let stdout = '', stderr = '', timedOut = false, force
-  child.stdout?.setEncoding('utf8').on('data', data => {
+  if (!interact) child.stdout?.setEncoding('utf8').on('data', data => {
     stdout += data
     onOutput?.(child, stdout)
   })
   child.stderr?.setEncoding('utf8').on('data', data => { stderr += data })
-  stop = () => {
+  const stop = () => {
     if (!child.pid || force) return
     if (signalGroup(child.pid, 'SIGTERM')) {
       force = setTimeout(() => signalGroup(child.pid, 'SIGKILL'), 1500)
     }
   }
+  running.add(stop)
   const timer = timeout && setTimeout(() => { timedOut = true; stop() }, timeout)
   try {
-    const code = await new Promise((resolve, reject) => {
+    const closed = new Promise((resolve, reject) => {
       child.once('error', reject)
       child.once('exit', stop)
       child.once('close', (code, signal) => {
@@ -64,7 +64,14 @@ export async function run(command, { env, capture = false, timeout, onOutput } =
         else resolve(code)
       })
     })
-    return { code, stdout, stderr, pid: child.pid }
+    let interactionError
+    const abort = error => { interactionError ??= error; stop() }
+    child.stdin?.on('error', abort)
+    const interaction = interact?.(child).catch(abort)
+    const [result] = await Promise.allSettled([closed, interaction])
+    if (interactionError && !cancellation && !timedOut) throw interactionError
+    if (result.status === 'rejected') throw result.reason
+    return { code: result.value, stdout, stderr, pid: child.pid }
   } finally {
     clearTimeout(timer)
     try {
@@ -74,7 +81,7 @@ export async function run(command, { env, capture = false, timeout, onOutput } =
       }
     } finally {
       clearTimeout(force)
-      stop = undefined
+      running.delete(stop)
     }
   }
 }

@@ -1,14 +1,11 @@
 import AppKit
 import LXDomain
+import LXInterface
 import OSLog
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private lazy var window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
-        styleMask: [.titled, .closable, .miniaturizable, .resizable],
-        backing: .buffered, defer: false
-    )
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private lazy var window = MainWindowController()
     private let menu = NSMenu()
     private let reopen = NSMenuItem(
         title: "重新打开主窗口", action: #selector(showWindow), keyEquivalent: "0"
@@ -25,14 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(withTitle: "退出 LXMusicNative", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         NSApp.mainMenu = mainMenu
 
-        window.title = "LX Music 原生验证版"
-        window.delegate = self
-        window.isReleasedWhenClosed = false
-        window.isRestorable = false
-        window.center()
+        window.onClose = { lifecycle.emitEvent("WindowWillClose") }
         presentWindow()
         if selfCheck {
             Task { await checkLifecycle() }
+        } else if startupProbe {
+            Task { await measureStartup() }
         }
     }
 
@@ -52,14 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func presentWindow() {
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        window.show()
         if window.isVisible { lifecycle.emitEvent("WindowVisible") }
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        lifecycle.emitEvent("WindowWillClose")
     }
 
     private func checkLifecycle() async {
@@ -67,7 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             try await Task.sleep(for: .milliseconds(300))
             guard window.isVisible else { fail("主窗口未显示") }
             logCheck("主窗口可见，已加载 \(LXDomainModule.name)")
-            window.performClose(nil)
+            window.hide()
+            guard !window.isVisible && window.model.state == .hidden else { fail("隐藏主窗口失败") }
+            showWindow()
+            guard window.isVisible && window.model.state == .visible else { fail("恢复主窗口失败") }
+            window.close()
             try await Task.sleep(for: .milliseconds(300))
             guard !window.isVisible && NSApp.isRunning else { fail("关窗存活检查失败") }
             logCheck("主窗口已关闭，应用仍在运行")
@@ -82,7 +75,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        window.terminate()
         lifecycle.emitEvent("ApplicationWillTerminate")
         logCheck("应用即将退出")
+    }
+}
+
+private struct Usage: Encodable {
+    let cpuUserMs: Double?
+    let cpuSysMs: Double?
+    let wakeups: UInt64?
+
+    init() {
+        func milliseconds(_ time: timeval) -> Double {
+            Double(time.tv_sec) * 1000 + Double(time.tv_usec) / 1000
+        }
+        var usage = rusage()
+        let measured = getrusage(RUSAGE_SELF, &usage) == 0
+        cpuUserMs = measured ? milliseconds(usage.ru_utime) : nil
+        cpuSysMs = measured ? milliseconds(usage.ru_stime) : nil
+
+        var power = task_power_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: power) / MemoryLayout<integer_t>.stride)
+        let status = withUnsafeMutablePointer(to: &power) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_POWER_INFO), $0, &count)
+            }
+        }
+        wakeups = status == KERN_SUCCESS ? power.task_interrupt_wakeups : nil
+    }
+}
+
+private struct StartupMark: Encodable {
+    let pid = getpid()
+    // 绝对纳秒以十进制字符串传输，长时间开机也不丢精度。
+    let processStartNs: String
+    let interactiveNs: String
+    var syncNs: String?
+    var hiddenCompleteNs: String?
+    var hiddenSampleNs: String?
+    var before: Usage?
+    var after: Usage?
+
+    func emit() throws {
+        var data = try JSONEncoder().encode(self)
+        data.append(0x0A)
+        try FileHandle.standardOutput.write(contentsOf: data)
+    }
+}
+
+private extension AppDelegate {
+    func measureStartup() async {
+        let controlled = ProcessInfo.processInfo.environment["LX_NATIVE_PROBE_CONTROL"] == "1"
+        do {
+            // 在启动回调返回、主事件循环可将关闭命令路由到此窗口后计时。
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !window.isInteractive {
+                guard ContinuousClock.now < deadline else { fail("主窗口未能接受操作") }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let interactive = DispatchTime.now().uptimeNanoseconds
+            guard window.model.requiredResources.isEmpty else { fail("空窗口请求了音源或音频资源") }
+            var mark = StartupMark(processStartNs: String(processStartNs), interactiveNs: String(interactive))
+            try mark.emit()
+            var commands = FileHandle.standardInput.bytes.lines.makeAsyncIterator()
+            if controlled {
+                guard try await commands.next() == "sync" else { fail("启动探针时钟握手失败") }
+                mark.syncNs = String(DispatchTime.now().uptimeNanoseconds)
+                try mark.emit()
+            }
+            if let hideSeconds {
+                if controlled {
+                    guard try await commands.next() == "hide" else { fail("启动探针未收到隐藏指令") }
+                }
+                window.hide()
+                guard !window.isVisible else { fail("主窗口隐藏失败") }
+                mark.hiddenCompleteNs = String(DispatchTime.now().uptimeNanoseconds)
+                mark.before = Usage()
+                try await Task.sleep(for: .seconds(hideSeconds), tolerance: .zero)
+                mark.after = Usage()
+                mark.hiddenSampleNs = String(DispatchTime.now().uptimeNanoseconds)
+                guard !window.isVisible && window.model.state == .hidden else { fail("采样时主窗口未隐藏") }
+                try mark.emit()
+            }
+            if controlled {
+                guard try await commands.next() == "finish" else { fail("采集器提前离开") }
+            }
+            NSApp.terminate(nil)
+        } catch {
+            fail("启动探针中断，\(error)")
+        }
     }
 }
