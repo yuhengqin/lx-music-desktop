@@ -1,0 +1,11 @@
+.build/
+.derived-data/
+.swiftpm/
+.swiftpm-cache/
+.swiftpm-config/
+.swiftpm-security/
+.clang-module-cache/
+.source-packages/
+xcuserdata/
+*.xcresult
+com.apple.DeveloperTools/
