@@ -85,15 +85,20 @@ private final class ScriptExecutor {
     }
 }
 
+typealias SetUnhandledRejection = @convention(c) (
+    JSGlobalContextRef, JSObjectRef, UnsafeMutablePointer<JSValueRef?>?
+) -> Void
+
 final class SourceHostEngine {
     private let executor = ScriptExecutor()
     private let policy: SourceGlobalPolicy
     private let timeoutQueue: DispatchQueue
+    private let rejectionInstaller: SetUnhandledRejection?
     private let http: ((UInt64, String?) -> any ScriptRequestExecutor)?
     private var runtime: ScriptRuntime?
     // 串行消息入口和 VM 线程只在登记、撤权、裁决时持锁，锁内不等待 JS。
     private let requestLock = NSLock()
-    private var source: String?
+    private var source: (text: String, info: HostScriptInfo?)?
     private var generation: UInt64?
     private var requestIDs = Set<String>()
     // 退役 VM 仍占用名额，避免连续取消时积压执行监听器的线程。
@@ -103,8 +108,10 @@ final class SourceHostEngine {
     private var exits: [String: DispatchGroup] = [:]
     private let counters = OSAllocatedUnfairLock(initialState: RuntimeCounters())
 
-    init(policy: SourceGlobalPolicy = .minimal, timeoutQueue: DispatchQueue = .global()) {
+    init(policy: SourceGlobalPolicy = .minimal, timeoutQueue: DispatchQueue = .global(),
+         rejectionInstaller: SetUnhandledRejection? = ScriptRuntime.setUnhandledRejection) {
         self.timeoutQueue = timeoutQueue
+        self.rejectionInstaller = rejectionInstaller
         self.policy = policy
         http = nil
     }
@@ -116,6 +123,7 @@ final class SourceHostEngine {
     init(http: @escaping (UInt64, String?) -> any ScriptRequestExecutor) {
         policy = .minimal
         timeoutQueue = .global()
+        rejectionInstaller = ScriptRuntime.setUnhandledRejection
         self.http = http
     }
 
@@ -160,16 +168,27 @@ final class SourceHostEngine {
             case .ping:
                 guard let start = try? processStartTime(getpid()) else { throw SourceHostError.hostUnavailable }
                 return .pid(getpid(), startTime: start)
-            case .loadScript(let next, _, let text):
+            case .checkSyntax(let text):
+                guard let context = JSContext() else { throw SourceHostError.hostUnavailable }
+                let script = JSStringCreateWithCFString(text as CFString)
+                defer { JSStringRelease(script) }
+                try Self.checkSyntax(script, in: context)
+                return .done
+            case .loadScript(let next, _, let text, let info):
                 guard generation.map({ next > $0 }) ?? true else { throw SourceHostError.superseded }
                 reset()
                 requestLock.withLock { generation = next }
+                // 托管音源在独立请求中初始化，允许跨 await 的 HTTP，避免在无归属的共享 VM 重跑顶层副作用。
+                if let info {
+                    requestLock.withLock { source = (text, info) }
+                    return .done
+                }
                 let fresh = try ScriptRuntime(executor: executor, policy: policy, counters: counters,
                                               http: http?(next, nil))
                 _ = try Self.run(text, in: fresh.context)
                 fresh.endLoading()
                 runtime = fresh
-                requestLock.withLock { source = text }
+                requestLock.withLock { source = (text, nil) }
                 return .done
             case .unloadScript(let current):
                 guard generation == current else { throw SourceHostError.superseded }
@@ -213,7 +232,7 @@ final class SourceHostEngine {
             return nil
         }
         let deadline = start + .milliseconds(timeout)
-        let admission = requestLock.withLock { () -> (IsolatedRequest, String)? in
+        let admission = requestLock.withLock { () -> (IsolatedRequest, (text: String, info: HostScriptInfo?))? in
             do throws(SourceHostError) {
                 guard generation == current, let source else { throw SourceHostError.superseded }
                 guard !requestIDs.contains(id) else { throw SourceHostError.duplicateRequest }
@@ -242,7 +261,12 @@ final class SourceHostEngine {
             guard !request.timeout.isCancelled else { return }
             do throws(SourceHostError) {
                 let vm = try ScriptRuntime(executor: request.executor, policy: policy, counters: counters,
-                                           http: http?(current, id), requestTimeout: request.timeout)
+                                           http: http?(current, id), requestTimeout: request.timeout,
+                                           rejectionInstaller: rejectionInstaller,
+                                           script: source.info.map { info in
+                                               ["name": info.name, "description": info.description, "version": info.version,
+                                                "author": info.author, "homepage": info.homepage, "rawScript": source.text]
+                                           })
                 request.runtime = vm
                 guard !request.timeout.isCancelled else { return }
                 install(vm.context, RequestBinding(generation: current, requestId: id, signal: vm.signal))
@@ -251,10 +275,10 @@ final class SourceHostEngine {
                     throw SourceHostError.hostUnavailable
                 }
                 guard !request.timeout.isCancelled else { return }
-                _ = try Self.run(source, in: vm.context)
+                _ = try Self.run(source.text, in: vm.context)
                 guard !request.timeout.isCancelled else { return }
                 guard DispatchTime.now() < deadline else { throw SourceHostError.timeout }
-                let result = try Self.run(text, in: vm.context)
+                let result = try source.info == nil ? Self.run(text, in: vm.context) : vm.dispatch(text)
                 guard !request.timeout.isCancelled else { return }
                 try vm.watch(result) { [weak self, weak request, weak vm] ok, value in
                     guard let request, !request.timeout.isCancelled, let vm else { return }
@@ -292,11 +316,15 @@ final class SourceHostEngine {
         else { cleaned() }
     }
 
+    private static func checkSyntax(_ script: JSStringRef?, in context: JSContext) throws(SourceHostError) {
+        guard let script, JSCheckScriptSyntax(context.jsGlobalContextRef, script, nil, 1, nil) else { throw .syntaxError }
+    }
+
     private static func run(_ text: String, in context: JSContext) throws(SourceHostError) -> JSValue {
         defer { context.exception = nil }
         let script = JSStringCreateWithCFString(text as CFString)
         defer { JSStringRelease(script) }
-        guard JSCheckScriptSyntax(context.jsGlobalContextRef, script, nil, 1, nil) else { throw .syntaxError }
+        try checkSyntax(script, in: context)
         // 只取异常标志，不读取异常内容。
         var exception: JSValueRef?
         guard let result = JSEvaluateScript(context.jsGlobalContextRef, script, nil, nil, 1, &exception),
@@ -396,7 +424,9 @@ private final class ScriptRuntime {
     var signal: JSValue { control.forProperty("signal") }
 
     init(executor: ScriptExecutor, policy: SourceGlobalPolicy, counters: OSAllocatedUnfairLock<RuntimeCounters>,
-         http: (any ScriptRequestExecutor)? = nil, requestTimeout: DispatchSourceTimer? = nil) throws(SourceHostError) {
+         http: (any ScriptRequestExecutor)? = nil, requestTimeout: DispatchSourceTimer? = nil,
+         rejectionInstaller: SetUnhandledRejection? = nil,
+         script: [String: String]? = nil) throws(SourceHostError) {
         executor.check()
         self.executor = executor
         guard let context = JSContext() else { throw .hostUnavailable }
@@ -472,9 +502,32 @@ private final class ScriptRuntime {
         defer { context.exception = nil }
         guard let bootstrap = context.evaluateScript(Self.bootstrap),
               let api = bootstrap.call(withArguments: [schedule, clear, report, random, host, policy == .probe, utility,
-                                                         http != nil, validate, begin, stop]),
+                                                         http != nil, validate, begin, stop, script as Any]),
               context.exception == nil, api.isObject else { throw .hostUnavailable }
+        if script != nil {
+            // Promise.then 和独立 async 调用的未处理拒绝不会经过定时器或 HTTP 回调包装。
+            guard let install = rejectionInstaller, let handler = api.forProperty("unhandled"),
+                  let function = JSValueToObject(context.jsGlobalContextRef, handler.jsValueRef, nil)
+            else { throw .hostUnavailable }
+            var exception: JSValueRef?
+            install(context.jsGlobalContextRef, function, &exception)
+            guard exception == nil else { throw .hostUnavailable }
+        }
         control = api
+    }
+
+    // 与限时接口一样，SDK 公开头文件未声明此符号。仅托管模式需要它，缺失时拒绝初始化。
+    static let setUnhandledRejection: SetUnhandledRejection? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSGlobalContextSetUnhandledRejectionCallback")
+        else { return nil }
+        return unsafeBitCast(symbol, to: SetUnhandledRejection.self)
+    }()
+
+    func dispatch(_ message: String) throws(SourceHostError) -> JSValue {
+        defer { context.exception = nil }
+        guard let result = control.invokeMethod("dispatch", withArguments: [message]),
+              context.exception == nil else { throw .scriptException }
+        return result
     }
 
     func watch(_ value: JSValue, settle: @escaping @convention(block) (Bool, JSValue) -> Void) throws(SourceHostError) {
@@ -624,9 +677,14 @@ private final class ScriptRuntime {
 
 private extension ScriptRuntime {
     static let bootstrap = #"""
-    ((schedule, clear, report, random, canonicalHost, probe, utility, enabled, validate, begin, stop) => {
+    ((schedule, clear, recordError, random, canonicalHost, probe, utility, enabled, validate, begin, stop, script) => {
       'use strict'
       const root = globalThis
+      let failInitialization
+      const report = () => {
+        failInitialization?.()
+        recordError()
+      }
       Object.defineProperty(root, 'WebAssembly', { value: undefined, writable: false, configurable: false })
       const namedError = (name, message) => Object.assign(new Error(message), { name })
       const then = Function.call.bind(Promise.prototype.then)
@@ -634,7 +692,7 @@ private extension ScriptRuntime {
       const invoke = (fn, receiver, args) => {
         try {
           const result = Reflect.apply(fn, receiver, args)
-          if (result instanceof Promise) then(result, undefined, () => report())
+          if (!failInitialization && result instanceof Promise) then(result, undefined, () => report())
         } catch { report() }
       }
       const register = repeats => (fn, delay = 0, ...args) => {
@@ -788,7 +846,7 @@ private extension ScriptRuntime {
         }
       })
 
-      let receive, forgetRequest, abortRequests
+      let receive, forgetRequest, abortRequests, dispatch
       \#(sourceUtils)
       Object.assign(root, { setTimeout: register(false), setInterval: register(true),
         clearTimeout: cancel, clearInterval: cancel, console, queueMicrotask,
@@ -796,7 +854,7 @@ private extension ScriptRuntime {
       const signal = new AbortSignal(token)
       return {
         signal,
-        receive, forgetRequest,
+        receive, forgetRequest, dispatch, unhandled: () => failInitialization?.(),
         abort: () => { abortRequests?.(); abortSignal(signal) },
         async watch(value, settle) {
           try { settle(true, await value) } catch { settle(false, undefined) }
@@ -1570,6 +1628,9 @@ private extension ScriptRuntime {
       if (enabled) {
         \#(requestBridge)
       }
+      if (script) {
+        \#(userAPI)
+      }
       Object.defineProperty(root, 'lx', { value: Object.freeze(lx), enumerable: true })
     }
     """#
@@ -1704,6 +1765,81 @@ private extension ScriptRuntime {
         stop(id)
         complete(id, cancelled)
       }
+    }
+    """#
+}
+
+private extension ScriptRuntime {
+    // 入口仅由宿主控制对象持有。每个独立 VM 都等待自己的初始化并复查本次声明。
+    static let userAPI = #"""
+    const parse = JSON.parse, apply = Reflect.apply, create = Object.create, Failure = Error
+    const filter = Function.call.bind(Array.prototype.filter)
+    const includes = Function.call.bind(Array.prototype.includes)
+    const slice = Function.call.bind(String.prototype.slice)
+    const names = Object.freeze({request:'request', inited:'inited', updateAlert:'updateAlert'})
+    Object.assign(lx, {version:'2.0.0', env:'desktop', EVENT_NAMES:names, currentScriptInfo:Object.freeze(script)})
+    let handler, initialized = false, alerted = false, alert = null, complete, fail
+    const ready = new Promise((resolve, reject) => { complete = resolve; fail = reject })
+    failInitialization = () => {
+      initialized = true
+      failInitialization = undefined
+      fail(new Failure('Script initialization failed'))
+    }
+    lx.on = async function(eventName, fn) {
+      if (eventName !== 'request') throw new Failure('The event is not supported: ' + eventName)
+      handler = fn
+    }
+    lx.send = async function(eventName, data) {
+      if (eventName === 'inited') {
+        if (initialized) throw new Failure('Script is inited')
+        initialized = true
+        failInitialization = undefined
+        try {
+          if (!data) throw new Failure('Missing required parameter init info')
+          const sources = create(null)
+          for (const key of ['kw','kg','tx','wy','mg','local']) {
+            const value = data.sources[key]
+            if (!value || value.type !== 'music') continue
+            const local = key === 'local'
+            const actions = local ? ['musicUrl','lyric','pic'] : ['musicUrl']
+            const qualitys = local ? [] : ['128k','320k','flac','flac24bit']
+            sources[key] = {type:'music', actions:filter(actions, a => value.actions.includes(a)),
+                            qualitys:filter(qualitys, q => value.qualitys.includes(q))}
+          }
+          complete(sources)
+        } catch (error) { fail(error) }
+        return
+      }
+      if (eventName === 'updateAlert') {
+        if (alerted) throw new Failure('The update alert can only be called once.')
+        alerted = true
+        if (!data || typeof data !== 'object') throw new Failure('parameter format error.')
+        const log = data.log, url = data.updateUrl
+        if (!log || typeof log !== 'string') throw new Failure('log is required.')
+        alert = {__proto__:null, log:log.length > 1024 ? slice(log,0,1024) + '...' : log,
+                 updateUrl:typeof url === 'string' && url.length <= 1024 && !validate(url) ? url : null}
+        return
+      }
+      if (eventName === 'request') throw new Failure('Unknown event name: request')
+      throw new Failure('The event is not supported: ' + eventName)
+    }
+    dispatch = async message => {
+      const sources = await ready
+      const request = parse(message)
+      if (request === null) return {__proto__:null, sources, alert}
+      const {source, action, info} = request
+      const item = sources[source]
+      if (!item || !includes(item.actions, action)) return {__proto__:null, error:'unsupportedAction'}
+      if (source !== 'local' && !includes(item.qualitys, info.type)) return {__proto__:null, error:'unsupportedQuality'}
+      if (!handler) throw new Failure('Request event is not defined')
+      const value = await apply(handler, lx, [request])
+      if (action !== 'lyric') return typeof value === 'string' && value.length <= 2048 ? value : null
+      if (!value || typeof value !== 'object') return null
+      const lyric = value.lyric
+      if (typeof lyric !== 'string' || lyric.length > 51200) return null
+      const optional = (v, n) => typeof v === 'string' && v.length < n ? v : null
+      return {__proto__:null, lyric, tlyric:optional(value.tlyric,5120), rlyric:optional(value.rlyric,5120),
+              lxlyric:optional(value.lxlyric,8192)}
     }
     """#
 }

@@ -5,7 +5,7 @@ import OSLog
 
 /// 应用内共享一个 XPC 服务。同步 JS 串行派发，等待中的请求留在客户端。
 public actor SourceHostSession {
-    private static let client = ScriptHTTPClient()
+    static let client = ScriptHTTPClient()
     public static let shared = SourceHostSession(executor: client)
 
     public static func updateProxy(_ proxy: ScriptHTTPProxy?) { client.updateProxy(proxy) }
@@ -57,11 +57,38 @@ public actor SourceHostSession {
     private var parsing: [UUID: Job] = [:]
     private enum Cleanup { case ready, waiting(Task<Void, Never>), failed }
     private var cleanup = Cleanup.ready
+    private var managedTransition: Task<Void, any Error>?
 
     init(loadTimeout: Int = HostCommand.defaultTimeout,
          connect: @escaping @Sendable (@escaping DisconnectHandler) -> any HostConnection) {
         self.loadTimeout = loadTimeout
         self.connect = connect
+    }
+
+    // 两条连接的引擎和授权表独立，但可能共用 PID。正常交接只退役对应连接上的 VM。
+    nonisolated func candidateSession() -> SourceHostSession {
+        SourceHostSession(loadTimeout: loadTimeout, connect: connect)
+    }
+
+    func checkSyntax(_ source: String) async throws {
+        let command = HostCommand.checkSyntax(source)
+        try command.validate()
+        try await transition { session in
+            _ = try await session.submit(command, timeout: session.loadTimeout)
+        }
+        try Task.checkCancellation()
+    }
+
+    // 托管加载只登记原文。将其与有界卸载串行化，避免后来的换代或调用方取消
+    // 打断正在进行的清理。执行脚本的独立请求不进入此队列，仍可随时定向取消。
+    private func transition(_ operation: @escaping @Sendable (isolated SourceHostSession) async throws -> Void) async throws {
+        let task = Task { [previous = managedTransition] in
+            _ = await previous?.result
+            try await operation(self)
+        }
+        managedTransition = task
+        defer { if managedTransition == task { managedTransition = nil } }
+        try await task.value
     }
 
     public func ping() async throws -> Int32 {
@@ -83,6 +110,18 @@ public actor SourceHostSession {
     public func loadScript(generation next: UInt64, scriptId: String, source: String) async throws {
         let command = HostCommand.loadScript(generation: next, scriptId: scriptId, source: source)
         try command.validate()
+        try await loadValidated(command, generation: next)
+    }
+
+    func loadScript(generation next: UInt64, scriptId: String, source: String, info: HostScriptInfo) async throws {
+        let command = HostCommand.loadScript(generation: next, scriptId: scriptId, source: source, info: info)
+        try command.validate()
+        if let generation, next > generation { revokeManaged() }
+        try await transition { try await $0.loadValidated(command, generation: next) }
+        if Task.isCancelled { throw SourceHostError.cancelled }
+    }
+
+    private func loadValidated(_ command: HostCommand, generation next: UInt64) async throws {
         guard generation.map({ next > $0 }) ?? true else { throw SourceHostError.superseded }
         let previous = supersede()
         generation = next
@@ -96,13 +135,42 @@ public actor SourceHostSession {
     }
 
     public func unloadScript(generation current: UInt64) async throws {
+        if case .loadScript(_, _, _, .some) = script {
+            if generation == current { revokeManaged() }
+            try await transition { try await $0.unloadCurrent(current) }
+            return
+        }
+        try await unloadCurrent(current)
+    }
+
+    private func unloadCurrent(_ current: UInt64) async throws {
         guard generation == current else { throw SourceHostError.superseded }
         if terminationFailed { throw SourceHostError.terminationFailed }
         if script == nil && replacing != current {
             guard case .loadScript = jobs.first?.command else { throw SourceHostError.superseded }
         }
+        try await retire()
+    }
+
+    // 仅撤销旧代授权并中止在途独立请求，不等待取消回执。
+    func revokeHTTP(before next: UInt64) {
+        if let generation, next > generation { revokeManaged() }
+    }
+
+    // 即使旧加载尚未抵达会话，也先封住其代次，防止停用后又取得授权。
+    func unload(before next: UInt64) async throws {
+        revokeHTTP(before: next)
+        try await transition { session in
+            guard session.generation.map({ next > $0 }) ?? true else { throw SourceHostError.superseded }
+            try await session.retire(advancingTo: next)
+        }
+    }
+
+    private func retire(advancingTo next: UInt64? = nil) async throws {
+        let peer = supersede()
+        if let next { generation = next }
         var unloadError: (any Error)?
-        if let previous = supersede() {
+        if let previous = peer {
             do { try await unloadPeer(previous) } catch { unloadError = error }
         }
         // 连接可能在卸载前已经失效，也可能由本次撤权或卸载超时触发终止。
@@ -113,6 +181,10 @@ public actor SourceHostSession {
     }
 
     private func unloadPeer(_ previous: UInt64) async throws {
+        // 卸载会清空引擎的退出记录，必须先等每个取消回执或其原来的 500 ms 看门狗。
+        let owner = connectionID
+        for timer in cancellations.values { await timer.value }
+        guard owner == connectionID else { throw SourceHostError.hostUnavailable }
         _ = try await submit(.unloadScript(generation: previous), timeout: Self.cleanupTimeout)
     }
 
@@ -303,7 +375,7 @@ public actor SourceHostSession {
             parse(data, id: job.id, deadline: job.deadline)
             dispatchNext()
             return
-        case (.unloadScript, .done):
+        case (.unloadScript, .done), (.checkSyntax, .done):
             outcome = .success(.done)
         case (.loadScript, .done):
             // 上面的 token 与截止时间检查是加载的唯一裁决点。重载只推进原求值请求。
@@ -411,7 +483,9 @@ public actor SourceHostSession {
             return
         }
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
-        if index == 0 && inFlight != nil { reset(terminate: true) }
+        if index == 0 && inFlight != nil {
+            reset(terminate: reason != .cancelled || !registeringManagedScript)
+        }
         jobs.remove(at: index).complete(.failure(reason))
         dispatchNext()
     }
@@ -426,12 +500,33 @@ public actor SourceHostSession {
         dispatchNext()
     }
 
-    // 同一个 actor 回合内撤权。只有空闲且调用者仍有效的连接才尝试有界卸载。
+    // 断线后独立请求先握手并重新登记托管原文。此时尚未派发任何 JS，可安全丢弃连接。
+    private var registeringManagedScript: Bool {
+        guard needsRestore, jobs.first?.isolated == true,
+              case .loadScript(_, _, _, .some) = script else { return false }
+        return true
+    }
+
+    // 即使语法检查还占用控制队列，换代也必须在首次挂起前撤权并启动取消看门狗。
+    private func revokeManaged() {
+        guard case .loadScript(_, _, _, .some) = script else { return }
+        connection?.revokeHTTP()
+        for id in isolatedJobs.keys { abort(id, reason: .superseded) }
+    }
+
+    // 同一个 actor 回合内撤权。非托管脚本或在途同步执行仍遵守原有强制终止边界。
     private func supersede() -> UInt64? {
         connection?.revokeHTTP()
+        if inFlight != nil && registeringManagedScript { reset(terminate: false) }
         let previous = script != nil && !needsRestore ? generation : nil
-        let terminate = inFlight != nil || !isolatedJobs.isEmpty || !cancellations.isEmpty ||
-            (previous != nil && Task.isCancelled)
+        let terminate: Bool
+        if case .loadScript(_, _, _, .some) = script, previous != nil, inFlight == nil, !Task.isCancelled {
+            for id in isolatedJobs.keys { abort(id, reason: .superseded) }
+            terminate = false
+        } else {
+            terminate = inFlight != nil || !isolatedJobs.isEmpty || !cancellations.isEmpty ||
+                (previous != nil && Task.isCancelled)
+        }
         script = nil
         replacing = nil
         needsRestore = false

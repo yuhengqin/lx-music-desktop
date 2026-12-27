@@ -70,7 +70,7 @@ private final class ControlledHost: HostConnection {
             if handshaken, case .delayNextPing = loadTiming { Thread.sleep(forTimeInterval: 0.3) }
             handshaken = true
             reply(.pid(processIdentifier, startTime: 1))
-        case .loadScript(let generation, _, _):
+        case .loadScript(let generation, _, _, _):
             loaded = generation
             switch loadTiming {
             case .normal, .stallUnload: reply(.done)
@@ -89,7 +89,7 @@ private final class ControlledHost: HostConnection {
             }
             loaded = nil
             reply(.done)
-        case .checkSandbox: reply(.failure(.invalidRequest))
+        case .checkSandbox, .checkSyntax: reply(.failure(.invalidRequest))
         case .evaluate where delayAfterReply:
             // 故意阻塞模拟传输，让已投递的成功回调和超时处理都晚于截止时间。
             reply(.json(Data("1".utf8)))
