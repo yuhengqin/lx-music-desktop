@@ -13,7 +13,7 @@ const Change = {
   PlaylistIdentity: 16,
   // 更换 my_list 上的来源也会改变目录，单独保存来源快照则不会。
   SourceIdentity: 32,
-  // 单纯删除不会改变保留行的 (order, rowid)。插入、重排和重建后不能沿用原分界。
+  // 单纯删除不会改变保留行的 (order, rowid)。插入只有在写入方确认未改动原排序时才能沿用分界。
   OrderRewrite: 64,
 } as const
 
@@ -94,7 +94,7 @@ const observe = (db: Database.Database) => {
   let libraryChanges = new Map<string, PlaylistChanges>()
   const playlistRevision = (id: string) => versions.get(storedId(id))?.version ?? initial
   const orderRevision = (id: string) => versions.get(storedId(id))?.orderRevision ?? initial
-  const read = (listId?: string) => {
+  const read = (listId?: string, extendedList?: string) => {
     const pending = dirty.all()
     if (pending.length) {
       clear.run()
@@ -112,7 +112,7 @@ const observe = (db: Database.Database) => {
         }
         if (flags !== Change.Directory) {
           const previous = playlistRevision(id)
-          const resetOrder = flags & (Change.OrderRewrite | Change.PlaylistIdentity)
+          const resetOrder = (flags & Change.PlaylistIdentity) || (id !== extendedList && (flags & Change.OrderRewrite))
           versions.set(id, { version, previous, changes, orderRevision: resetOrder ? version : orderRevision(id) })
         }
         if (id !== LIST_IDS.TEMP) changed.set(id, changes)
@@ -181,10 +181,10 @@ export const getTrackChanges = (id: string, before: string, after: string) => {
 
 // 只复用本连接已提交的受控排序写入。其他写入产生新版本，下次读取仍做完整校验。
 const ordered = new WeakMap<Database.Database, Map<string, string>>()
-export const rememberOrderedPlaylists = (ids: Iterable<string>, db = getDB()) => {
+export const rememberOrderedPlaylists = (ids: Iterable<string>, db = getDB(), extendedList?: string) => {
   if (db.inTransaction) return
   const current = observer(db)
-  current.read()
+  current.read(undefined, extendedList)
   let verified = ordered.get(db)
   if (!verified) ordered.set(db, verified = new Map())
   for (const id of ids) verified.set(id, current.playlistRevision(id))

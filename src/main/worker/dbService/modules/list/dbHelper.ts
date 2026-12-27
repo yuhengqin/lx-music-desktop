@@ -201,10 +201,11 @@ export const insertMusicInfoList = (listId: string, list: LX.DBService.MusicInfo
     const ids = queryMusicIds(listId)
     const added = list.map(item => item.id)
     resetMusicOrder(listId, top ? [...added, ...ids] : [...ids, ...added])
-    return
+    return false
   }
   const insertOrder = createMusicInfoOrderInsertStatement()
   for (const [index, music] of list.entries()) insertOrder.run({ listId, musicInfoId: music.id, order: orders[index] })
+  return !bounds.repaired && bounds.max != null
 }
 
 /**

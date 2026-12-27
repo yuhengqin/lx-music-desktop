@@ -1406,3 +1406,17 @@ for (const fail of [false, true]) {
     assert.equal(cacheWrites.length, Number(!fail))
   })
 }
+
+test('分页歌单删除当前曲和前序曲后紧接尾加，通知合并时不跳过存活后继', async t => {
+  const lists = usePlaylistDB(t)
+  ids = orderedIds(503)
+  lists.musicOverwrite('default', ids.map(song))
+  await player.playListById('default', 'b')
+  await flush()
+  lists.musicsRemove('default', ['a', 'b'])
+  lists.musicsAdd('default', [song('tail')], 'bottom')
+  update([...ids.slice(2), 'tail'])
+  for (let i = 0; i < 8 && current() !== 'c'; i++) await flush()
+  assert.deepEqual(loads, ['normal-b', 'normal-c'])
+  assert.equal(playInfo.playIndex, 0)
+})

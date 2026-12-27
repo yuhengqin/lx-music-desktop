@@ -683,9 +683,27 @@ async function q2Blocked({ js, wait, dir, size }) {
   await js(`require('electron').ipcRenderer.invoke('player_list_music_remove', { listId: 'default', ids: ${JSON.stringify([files[0], files[2]])} })`)
   await wait('resumed.length >= 4')
   assert.deepEqual(await js('resumed'), [files[2], files[0], files[2], files[3]], '批量删除后不能跳过首个存活后继')
-  // 曲尾到达时旧预览仍在传输。正式推进不能等待或消费这个已被删除的候选。
+  // 同一轮位置核对前又有一次尾加，原第 3 首仍应是第一个后继。
   await js(`require('electron').ipcRenderer.invoke('player_list_music_add', {
     id: 'default', musicInfos: ${JSON.stringify(small.slice(0, 3))}, addMusicLocationType: 'top'
+  })`)
+  await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
+  await play(0)
+  await play(1)
+  await js(`(async() => {
+    const ipc = require('electron').ipcRenderer
+    await ipc.invoke('player_list_music_remove', { listId: 'default', ids: ${JSON.stringify(files.slice(0, 2))} })
+    await ipc.invoke('player_list_music_add', {
+      id: 'default', addMusicLocationType: 'bottom',
+      musicInfos: [{ id: 'wy_tail', name: '尾部', singer: '测试', source: 'wy', interval: null, meta: { songId: 'tail' } }],
+    })
+  })()`)
+  await wait('resumed.length >= 7')
+  assert.deepEqual(await js('resumed.slice(4)'), files.slice(0, 3), '删除后紧接尾加不能跳过后继')
+  await wait('stageAudio(2)?.currentTime > 0')
+  // 曲尾到达时旧预览仍在传输。正式推进不能等待或消费这个已被删除的候选。
+  await js(`require('electron').ipcRenderer.invoke('player_list_music_add', {
+    id: 'default', musicInfos: ${JSON.stringify(small.slice(0, 2))}, addMusicLocationType: 'top'
   })`)
   await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
   await play(0)

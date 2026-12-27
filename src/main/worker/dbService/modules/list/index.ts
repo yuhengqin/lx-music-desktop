@@ -110,6 +110,7 @@ const getCachedMusics = (id: string, revision?: string) => {
 }
 
 interface MusicEdit {
+  extendedList?: string
   checked: ReadonlySet<string>
   checkOrder: (listId: string, prependCount?: number) => ReturnType<typeof ensureMusicOrder>
   sourceEdit: (listId: string, addedIds?: string[], removedIds?: string[]) => LX.List.SourceListManualEdit | undefined
@@ -133,7 +134,7 @@ const editMusics = <T>(ids: string[], write: (edit: MusicEdit) => T) => {
   let directory = !db.inTransaction && userLists ? getUserLists() : undefined
   const checked = prepareMusicWrite(db, ids)
   const repaired = new Set<string>()
-  const result = db.transaction(() => write({
+  const edit: MusicEdit = {
     checked,
     checkOrder(listId, prependCount) {
       const order = ensureMusicOrder(listId, checked.has(listId), prependCount)
@@ -147,9 +148,10 @@ const editMusics = <T>(ids: string[], write: (edit: MusicEdit) => T) => {
       if (!list?.source || !list.sourceListId) return
       return { listId, source: list.source, sourceListId: list.sourceListId, addedIds, removedIds }
     },
-  }))()
+  }
+  const result = db.transaction(() => write(edit))()
   if (db.inTransaction) return result
-  if (checked.size) rememberOrderedPlaylists(checked, db)
+  if (checked.size) rememberOrderedPlaylists(checked, db, edit.extendedList)
   for (const id of repaired) dropMusicList(id)
   return result
 }
@@ -714,7 +716,8 @@ const editSingleList = <T extends { changed: boolean, saved?: SavedSourceState }
 }
 
 /** 新增与跨单移动共用同一条写入路径。只跟踪本次请求内的重复项。 */
-const addMusics = ({ checked, checkOrder, sourceEdit }: MusicEdit, listId: string, musics: LX.Music.MusicInfo[], location: LX.AddMusicLocationType, remoteEdit?: LX.List.SourceListManualEdit, cached?: LX.List.SourceListSyncState) => {
+const addMusics = (transaction: MusicEdit, listId: string, musics: LX.Music.MusicInfo[], location: LX.AddMusicLocationType, remoteEdit?: LX.List.SourceListManualEdit, cached?: LX.List.SourceListSyncState) => {
+  const { checked, checkOrder, sourceEdit } = transaction
   assertListExists(listId)
   const allowed = remoteEdit && new Set(remoteEdit.addedIds)
   const seen = new Set<string>()
@@ -739,7 +742,10 @@ const addMusics = ({ checked, checkOrder, sourceEdit }: MusicEdit, listId: strin
     if (!added.length && !update) return { added, edit, changed: false }
     saved = saveSourceListSyncState(update)
   }
-  if (bounds) insertMusicInfoList(listId, toDBMusicInfo(added, listId), location, bounds)
+  if (bounds && insertMusicInfoList(listId, toDBMusicInfo(added, listId), location, bounds)) {
+    // 首尾扩展不挪动旧行，连续删除和追加的通知合并时仍可计算原曲的后继。
+    transaction.extendedList = listId
+  }
   return { added, edit, changed: true, saved }
 }
 
