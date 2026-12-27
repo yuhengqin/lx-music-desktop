@@ -1,0 +1,36 @@
+{
+  "media": "runtime/20.wav",
+  "cover": "audio/编码.png",
+  "routes": {
+    "/media.wav": {"status": 200, "range": true},
+    "/delayed": {"status": 200, "delayMs": 120},
+    "/slow": {"status": 200, "chunkBytes": 32768, "intervalMs": 40},
+    "/timeout": {"status": 200, "delayMs": 61000},
+    "/redirect301": {"status": 301, "location": "/media.wav"},
+    "/redirect302": {"status": 302, "location": "/media.wav"},
+    "/expired403": {"status": 403},
+    "/missing": {"status": 404},
+    "/expired410": {"status": 410},
+    "/error": {"status": 500},
+    "/interrupted": {"status": 200, "cutAfter": 8192, "range": true},
+    "/limit": {"status": 200, "bytes": 5242880},
+    "/oversize": {"status": 200, "bytes": 5242881},
+    "/chunked": {"status": 200, "bytes": 5242881, "chunkBytes": 65536},
+    "/source/preload": {"status": 200, "delayMs": 500, "text": "https://media.example.invalid/media.wav?id=preload"},
+    "/source/play": {"status": 200, "delayMs": 180, "text": "https://media.example.invalid/media.wav?id=play"},
+    "/cover.png": {"status": 200, "image": true}
+  },
+  "guard": {
+    "allow": ["https://media.example.invalid/media.wav", "http://source.example.invalid/source/play"],
+    "invalid": ["", null, "bad url", "http://["],
+    "unsupported": ["file:///synthetic/test", "ftp://example.invalid/"],
+    "blocked": [
+      "http://localhost", "http://sub.localhost.", "http://host.local", "http://127.0.0.1",
+      "http://0.0.0.0", "http://10.0.0.1", "http://100.64.0.1", "http://169.254.1.2",
+      "http://172.16.1.1", "http://192.168.0.1", "http://224.0.0.1",
+      "http://[::]", "http://[::1]", "http://[::ffff:127.0.0.1]", "http://[fc00::1]",
+      "http://[fe80::1]", "http://[ff02::1]"
+    ],
+    "timeoutsMs": [[1, 1], [500.9, 500], [60000, 60000], [60001, 60000], [0, 60000], [null, 60000]]
+  }
+}

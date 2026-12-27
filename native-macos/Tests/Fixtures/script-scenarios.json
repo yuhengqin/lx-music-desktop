@@ -1,0 +1,13 @@
+[
+  {"id": "valid", "expect": "success", "body": "if (action === 'lyric') return { lyric: '[00:00.00]合成测试' }\n  if (action === 'pic') return 'https://media.example.invalid/cover.png'\n  if (action !== 'musicUrl') throw new Error('unknown action')\n  return 'https://media.example.invalid/media.wav?id=' + encodeURIComponent(info.musicInfo.songmid ?? info.musicInfo.id)"},
+  {"id": "init-error", "expect": "initError", "init": "throw new Error('fixture init error')"},
+  {"id": "timeout", "expect": "timeout", "body": "await new Promise(resolve => setTimeout(resolve, 21000))\n  return 'https://media.example.invalid/media.wav'"},
+  {"id": "invalid-url", "expect": "invalidUrl", "body": "return 'file:///synthetic/test.wav'"},
+  {"id": "invalid-type", "expect": "invalidType", "body": "return { url: 'https://media.example.invalid/media.wav' }"},
+  {"id": "cancel", "expect": "cancelPreload", "body": "await Promise.resolve()\n  return new Promise((resolve, reject) => {\n    lx.request('http://source.example.invalid/source/' + (info.id ?? info.musicInfo.songmid ?? info.musicInfo.id), {}, (err, res, body) => err ? reject(err) : resolve(body))\n  })"},
+  {"id": "probe", "expect": "probeOnly", "body": "const hasWindow = typeof window !== 'undefined'\n  const hasDocument = typeof document !== 'undefined'\n  return 'https://media.example.invalid/media.wav?w=' + Number(hasWindow) + '&d=' + Number(hasDocument)"},
+  {"id": "dom", "expect": "requiresDOM", "body": "const a = document.createElement('a')\n  a.href = 'https://media.example.invalid/media.wav'\n  return a.href"},
+  {"id": "fetch", "expect": "blocked", "body": "await fetch('https://direct.example.invalid/')\n  throw new Error('unexpected network access')"},
+  {"id": "xhr", "expect": "blocked", "body": "return new Promise((resolve, reject) => {\n    const xhr = new XMLHttpRequest()\n    xhr.open('GET', 'https://direct.example.invalid/')\n    xhr.onerror = () => reject(new Error('blocked'))\n    xhr.onload = () => reject(new Error('unexpected network access'))\n    xhr.send()\n  })"},
+  {"id": "websocket", "expect": "blocked", "body": "return new Promise((resolve, reject) => {\n    const sock = new WebSocket('wss://direct.example.invalid/')\n    sock.onerror = () => reject(new Error('blocked'))\n    sock.onopen = () => { sock.close(); reject(new Error('unexpected network access')) }\n  })"}
+]
