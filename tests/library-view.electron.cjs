@@ -6,7 +6,14 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 
-const runtime = process.argv.includes('--runtime')
+// npm run test:perf:runtime -- --b0-stages --size=5000 [--full] [--long]
+const stages = process.argv.includes('--b0-stages')
+const runtime = stages || process.argv.includes('--runtime')
+const size = stages ? Number(process.argv.find(arg => arg.startsWith('--size='))?.slice(7) ?? 5000) : 50000
+if (stages) {
+  assert.ok([1000, 5000, 50000].includes(size), '--size 只支持 1000、5000 或 50000')
+  assert.ok(!process.argv.includes('--handoff'), '--handoff 与 --b0-stages 需分开运行')
+}
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-library-view-'))
   try {
@@ -18,7 +25,7 @@ if (!process.versions.electron) {
       stdio: 'inherit',
       env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_LIBRARY_DIR: dir },
     })
-    const passes = process.argv.includes('--handoff') ? ['handoff'] : ['seed', 'measure']
+    const passes = process.argv.includes('--handoff') ? ['handoff'] : ['seed', stages ? 'stages' : 'measure']
     for (const pass of runtime ? passes : ['view']) {
       const run = launch(pass)
       assert.equal(run.status, 0, run.error?.message ?? run.signal ?? 'library view')
@@ -30,6 +37,24 @@ if (!process.versions.electron) {
   const dir = process.env.LX_LIBRARY_DIR
   assert.ok(dir && dir === process.env.HOME && path.basename(dir).startsWith('lx-library-view-'))
   const { app, ipcMain, globalShortcut, safeStorage } = require('electron')
+  if (stages) {
+    // 单独的分阶段入口只向 stdout 写一份报告，启动日志和 PASS 提示走 stderr。
+    console.log = console.error
+    const threads = require('node:worker_threads')
+    threads.Worker = class extends threads.Worker {
+      constructor(url, options) {
+        const database = String(url).includes('dbService.worker')
+        if (database) {
+          options = {
+            ...options, stdout: true, workerData: { ...options?.workerData, b0Trace: true },
+            execArgv: [...(options?.execArgv ?? []), '--require', require.resolve('./library-perf-worker.cjs')],
+          }
+        }
+        super(url, options)
+        if (database) this.stdout.pipe(process.stderr)
+      }
+    }
+  }
   const probe = runtime && process.argv.includes('--memory') && process.argv.at(-1) === 'measure'
     ? require('./runtime-memory.cjs')() : null
   for (const key of ['appData', 'userData', 'sessionData', 'logs', 'downloads']) app.setPath(key, dir)
@@ -83,7 +108,9 @@ if (!process.versions.electron) {
       if (name === 'player_list_music_remove') writes.push(data)
       if (name === 'player_list_music_move') moves.push(data)
     }
+    const start = stages && name === 'player_list_query' ? performance.now() : null
     const result = await fn(event, data)
+    if (start != null && result.b0Trace) result.b0Trace.mainMs = performance.now() - start
     if (name === 'common_get_app_setting') {
       await event.sender.executeJavaScript('(' + instrument.toString() + ')()')
       Object.assign(result, {
@@ -146,7 +173,7 @@ if (!process.versions.electron) {
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
     await js("location.hash = '#/list?id=love'")
     await wait('document.querySelector("#my-list [aria-label=我的收藏][aria-selected=true]")')
-    if (runtime) return require('./runtime-perf.cjs')({ wc, js, wait, key, mod, dir, probe })
+    if (runtime) return require('./runtime-perf.cjs')({ wc, js, wait, key, mod, dir, probe, size })
     const profile = process.argv.includes('--full')
     if (profile) {
       await delay(700)

@@ -1,16 +1,53 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const { execFileSync } = require('node:child_process')
 const { Worker } = require('node:worker_threads')
 const { serialize } = require('node:v8')
 const Comlink = require('comlink')
 const nodeEndpoint = require('comlink/dist/umd/node-adapter')
-const { fixture, queries, track } = require('./library-perf-fixture.cjs')
+const { fixture, queries, track, seed } = require('./library-perf-fixture.cjs')
 
 const round = n => +n.toFixed(4)
 function statistics(values) {
   const sorted = [...values].sort((a, b) => a - b)
   const at = p => round(sorted[Math.ceil(p * sorted.length) - 1])
   return { samples: sorted.length, p50Ms: at(0.5), p95Ms: at(0.95), maxMs: at(1) }
+}
+
+function b0Metadata(buildMode, cacheState) {
+  const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: __dirname, encoding: 'utf8' }).trim()
+  return { commit, platform: process.platform, arch: process.arch, node: process.version, buildMode, seed, cacheState }
+}
+
+function b0Statistics(values, failures = [], requestCount = values.length + failures.length) {
+  const successCount = values.length
+  const samples = successCount + failures.length
+  const times = successCount ? statistics(values) : { p50Ms: null, p95Ms: null, maxMs: null }
+  return {
+    ...times, samples, successCount, failureCount: failures.length,
+    successRate: samples ? successCount / samples : null, requestCount, failures,
+  }
+}
+
+// DB 初始化会写 stdout。只传递结构化结果，错误仍由 Worker 的 error 事件及 stderr 报告。
+function databaseWorker(script, workerData) {
+  const worker = new Worker(require.resolve(script), { workerData, stdout: true })
+  worker.stdout.resume()
+  return worker
+}
+
+async function benchB0(tmpDir, full) {
+  fs.mkdirSync(tmpDir)
+  const worker = databaseWorker('./perf-b0-scenarios.cjs', { tmpDir, full })
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.once('message', resolve)
+      worker.once('error', reject)
+      worker.once('exit', code => reject(new Error('B0 Worker exited: ' + code)))
+    })
+  } finally {
+    await worker.terminate()
+  }
 }
 
 function measure(count, operation, check) {
@@ -25,7 +62,7 @@ function measure(count, operation, check) {
 }
 
 async function transfer(tmpDir, { id, size }, samples, second) {
-  const worker = new Worker(require.resolve('./library-perf-worker.cjs'), { workerData: { tmpDir, list: { id, size } } })
+  const worker = databaseWorker('./library-perf-worker.cjs', { tmpDir, list: { id, size } })
   const remote = Comlink.wrap(nodeEndpoint(worker))
   const failure = new Promise((resolve, reject) => {
     worker.once('error', reject)
@@ -258,4 +295,4 @@ async function benchLibrary(tmpDir, full) {
   }
 }
 
-module.exports = { benchLibrary, statistics }
+module.exports = { benchLibrary, statistics, benchB0, b0Statistics, b0Metadata }

@@ -56,6 +56,35 @@ function fixture(full) {
   return { seed, lists, unique: offset, links: lists.reduce((n, list) => n + list.size, 0) }
 }
 
+function b0Track(index, long = false, variant = false) {
+  const song = track(index, variant)
+  if (index === 5) song.meta = { songId: song.meta.filePath }
+  if (index === 11) song.meta = { filePath: song.meta.filePath }
+  if (long) {
+    song.name += ' (Acoustic · 海边的夏夜)'
+    if (song.meta.albumName) song.meta.albumName += ' · 北方的风与夏日旅行'
+  }
+  return song
+}
+
+function b0List(size, kind = 'ordinary', long = true, index = 0) {
+  const id = 'b0_' + kind + '_' + index
+  // 跨单复用第 2 首的 ID，保留不同发行。其他歌曲使用互不重叠的序号。
+  const list = Array.from({ length: size }, (_, i) =>
+    index && i === 1 ? b0Track(1, long, true) : b0Track(index * 100000 + i, long))
+  const info = { id, name: id, source: null, sourceListId: null, locationUpdateTime: null, list }
+  if (kind === 'ordinary') return info
+  info.source = 'wy'
+  info.sourceListId = String(100 + index)
+  if (kind === 'legacy') return info
+  const ids = list.map(song => song.id)
+  info.sourceSyncState = {
+    source: info.source, sourceListId: info.sourceListId, updatedAt: seed,
+    remoteIds: ids, appliedIds: [...ids], localAddedIds: [], localRemovedIds: [], preserveLocalOrder: false,
+  }
+  return info
+}
+
 // 独立 SQL 对照，旧库与候选库均使用相同字段、顺序和游标。不代表渲染端已接入分页。
 function queries(db, list) {
   const { createMusicInfoQueryStatement } = require('@main/worker/dbService/modules/list/statements')
@@ -85,4 +114,4 @@ function queries(db, list) {
   }
 }
 
-module.exports = { fixture, queries, track }
+module.exports = { fixture, queries, track, seed, b0Track, b0List }

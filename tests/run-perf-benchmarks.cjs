@@ -5,7 +5,7 @@ const path = require('node:path')
 const { performance } = require('node:perf_hooks')
 
 // npm run test:perf -- --full 使用 10 万首独立歌曲、5 万首大单及 20 次常规采样。
-const { benchLibrary, statistics } = require('./library-perf.cjs')
+const { benchLibrary, statistics, benchB0, b0Metadata } = require('./library-perf.cjs')
 
 function makeWav(durationSec = 1) {
   const sampleRate = 8000
@@ -126,17 +126,28 @@ function benchPlaylistCache() {
 }
 
 ;(async() => {
+  const only = process.argv.includes('--b0-only')
+  const full = process.argv.includes('--full') || (only && !process.argv.includes('--quick'))
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-perf-'))
+  const log = console.log
   try {
-    const report = {
+    // 保留 stdout 给单份 JSON，避免数据库的启动提示混入报告。
+    console.log = (...args) => { if (args[0] !== 'db inited') console.error(...args) }
+    const report = b0Metadata('node-unit', {
+      coldStart: 'reopened-connection', search: 'page-open / index-hit / new-revision',
+      ids: 'page-open-first-ids', writes: 'verified-order', sync: 'trimmed / immediate-repeat',
+    })
+    if (!only) Object.assign(report, {
       sqlite: await benchSqlite(tmpDir),
       listSearch10k: benchListSearch(),
       localImport60Wav: await benchLocalImport(tmpDir),
       playlistCache15x5k: benchPlaylistCache(),
-      library: await benchLibrary(path.join(tmpDir, 'library'), process.argv.includes('--full')),
-    }
-    console.log(JSON.stringify(report, null, 2))
+      library: await benchLibrary(path.join(tmpDir, 'library'), full),
+    })
+    report.b0 = await benchB0(path.join(tmpDir, 'b0'), full)
+    log(JSON.stringify(report, null, 2))
   } finally {
+    console.log = log
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })().catch(err => {
