@@ -270,14 +270,14 @@ func utilsConcurrentRelease() async throws {
         let command = HostCommand.evaluate(generation: 1, requestId: label,
             expressionOrAction: label == "pending" ? "z.inflate(b.from('x')).catch(() => new Promise(()=>{}))" : "run('\(label)')",
             timeout: 10_000)
-        engine.startIsolated(command) { context, _ in
+        await engine.startIsolated(command) { context, _ in
             observation.context = context
             observation.thread = Thread.current
             let ready: @convention(block) () -> Bool = { released.withLock { $0 } }
             context.setObject(ready, forKeyedSubscript: "ready" as NSString)
         } completion: { result in
             results.withLock { $0[label, default: []].append(result) }
-        }
+        }?.waitForInitialEvaluation()
     }
     #expect(Set(observations.compactMap { $0.thread.map(ObjectIdentifier.init) }).count == 5)
     released.withLock { $0 = true }

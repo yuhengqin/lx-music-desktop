@@ -4,6 +4,14 @@ import os
 import Testing
 @testable import LXSource
 
+extension DispatchGroup {
+    func waitForInitialEvaluation() async {
+        await withCheckedContinuation { continuation in
+            notify(queue: .global()) { continuation.resume() }
+        }
+    }
+}
+
 private func eventually(_ predicate: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(3)
     while !predicate() && ContinuousClock.now < deadline {
@@ -117,7 +125,7 @@ private final class RequestLog: Sendable {
         var worker: Thread?
         let command = HostCommand.evaluate(generation: generation, requestId: id,
                                            expressionOrAction: expression, timeout: timeout)
-        engine.startIsolated(command) { context, binding in
+        engine.startIsolated(command) { [self] context, binding in
             let owner = binding.requestId, thread = Thread.current
             worker = thread
             let record: @convention(block) (String) -> Void = { [self] value in
@@ -133,7 +141,7 @@ private final class RequestLog: Sendable {
                 $0.completedAt[id] = .now
                 $0.results[id, default: []].append(result)
             }
-        }
+        }?.wait()
         return worker
     }
 }
@@ -419,7 +427,7 @@ func isolatedExceptionRelease() async throws {
     weak var observed: JSContext?
     var worker: Thread?
     let results = OSAllocatedUnfairLock(initialState: [HostResult]())
-    engine.startIsolated(.evaluate(generation: 1, requestId: "throw", expressionOrAction: "1", timeout: 1000)) {
+    await engine.startIsolated(.evaluate(generation: 1, requestId: "throw", expressionOrAction: "1", timeout: 1000)) {
         context, _ in
         observed = context
         worker = Thread.current
@@ -427,7 +435,7 @@ func isolatedExceptionRelease() async throws {
         #expect(context.exception != nil)
     } completion: { result in
         results.withLock { $0.append(result) }
-    }
+    }?.waitForInitialEvaluation()
     try await eventually { results.withLock { !$0.isEmpty } }
     #expect(results.withLock { $0 } == [.failure(.hostUnavailable)])
     try await eventually { observed == nil }
@@ -449,7 +457,7 @@ func isolatedShortDeadlines() async throws {
     let began = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
     let cancelled = OSAllocatedUnfairLock(initialState: [(HostResult, ContinuousClock.Instant)]())
     var worker: Thread?
-    engine.startIsolated(.evaluate(generation: 1, requestId: "A", expressionOrAction: expression, timeout: 5000)) {
+    await engine.startIsolated(.evaluate(generation: 1, requestId: "A", expressionOrAction: expression, timeout: 5000)) {
         context, binding in
         worker = Thread.current
         let started: @convention(block) () -> Void = { began.withLock { $0 = .now } }
@@ -457,7 +465,7 @@ func isolatedShortDeadlines() async throws {
         context.setObject(binding.signal, forKeyedSubscript: "testSignal" as NSString)
     } completion: { result in
         cancelled.withLock { $0.append((result, .now)) }
-    }
+    }?.waitForInitialEvaluation()
     // 先启动较长的定时器，缩小 5 ms 定时器注册与取消 A 之间的间隙。
     let cStart = ContinuousClock.now
     log.start(engine, "C", "new Promise(r => setTimeout(() => r(3), 25))", timeout: 65)
@@ -482,4 +490,20 @@ func isolatedShortDeadlines() async throws {
     try await eventually { worker?.isFinished == true }
     print("A 排序开始至观测到线程退出 \(sort.duration(to: .now))")
     #expect(cancelled.withLock { $0.map(\.0) } == [.failure(.cancelled)])
+}
+
+@Test("结果越过截止点但超时定时器尚未派发时，只提交超时并通知一次中止")
+func lateIsolatedSettlement() async throws {
+    let timers = DispatchQueue(label: "com.lxmusic.test.deferred-timeout")
+    timers.suspend()
+    defer { timers.resume() }
+    let engine = SourceHostEngine(timeoutQueue: timers), log = RequestLog()
+    try #require(engine.load() == .done)
+    let worker = try #require(log.start(engine, "late", """
+        testSignal.addEventListener('abort', () => record('abort'))
+        new Promise(resolve => setTimeout(() => { record('result'); resolve(42) }, 150))
+        """, timeout: 100))
+    try await eventually { worker.isFinished && !log.results("late").isEmpty }
+    #expect(log.results("late") == [.failure(.timeout)])
+    #expect(log.events("late") == ["result", "abort"])
 }

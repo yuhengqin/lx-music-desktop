@@ -3,6 +3,9 @@ import CryptoKit
 import Darwin
 import Foundation
 import JavaScriptCore
+#if !LX_PIPE_TEST
+import LXNetwork
+#endif
 import Security
 import os
 import zlib
@@ -59,6 +62,16 @@ private final class ScriptExecutor {
         job.perform(#selector(Job.execute), on: thread, with: nil, waitUntilDone: false)
     }
 
+    func submit(_ body: @escaping () -> Void) -> DispatchGroup {
+        let initial = DispatchGroup()
+        initial.enter()
+        async {
+            defer { initial.leave() }
+            body()
+        }
+        return initial
+    }
+
     func activate(_ timer: DispatchSourceTimer, _ action: @escaping () -> Void) {
         timer.setEventHandler { [weak self] in self?.async(action) }
         timer.activate()
@@ -75,28 +88,51 @@ private final class ScriptExecutor {
 final class SourceHostEngine {
     private let executor = ScriptExecutor()
     private let policy: SourceGlobalPolicy
+    private let timeoutQueue: DispatchQueue
+    private let http: ((UInt64, String?) -> any ScriptRequestExecutor)?
     private var runtime: ScriptRuntime?
+    // 串行消息入口和 VM 线程只在登记、撤权、裁决时持锁，锁内不等待 JS。
+    private let requestLock = NSLock()
     private var source: String?
     private var generation: UInt64?
     private var requestIDs = Set<String>()
     // 退役 VM 仍占用名额，避免连续取消时积压执行监听器的线程。
     private let slots = DispatchSemaphore(value: 8)
     private var pending: [String: IsolatedRequest] = [:]
+    // 终态先于线程退出。保留退出信号，使超时后才到达的 cancel 仍能等待真实清理。
+    private var exits: [String: DispatchGroup] = [:]
     private let counters = OSAllocatedUnfairLock(initialState: RuntimeCounters())
 
-    init(policy: SourceGlobalPolicy = .minimal) {
+    init(policy: SourceGlobalPolicy = .minimal, timeoutQueue: DispatchQueue = .global()) {
+        self.timeoutQueue = timeoutQueue
         self.policy = policy
+        http = nil
+    }
+
+    convenience init(requestExecutor: any ScriptRequestExecutor) {
+        self.init(http: { _, _ in requestExecutor })
+    }
+
+    init(http: @escaping (UInt64, String?) -> any ScriptRequestExecutor) {
+        policy = .minimal
+        timeoutQueue = .global()
+        self.http = http
     }
 
     var timerStatistics: (active: Int, fired: Int, errors: Int) {
-        // 请求线程可能正向引擎提交终态，不能在引擎线程上同步等待它。
-        let (main, requests) = executor.sync { (runtime?.timerCount ?? 0, Array(pending.values)) }
-        let active = requests.reduce(main) { $0 + $1.timerCount }
+        // 仅在锁内取得快照，查询计时器时各 VM 仍可提交终态。
+        let main = executor.sync { runtime?.timerCount ?? 0 }
+        let active = requestLock.withLock { Array(pending.values) }.reduce(main) { $0 + $1.timerCount }
         return counters.withLock { (active, $0.fired, $0.errors) }
     }
 
     func perform(_ command: HostCommand) -> HostResult {
         executor.sync { execute(command) }
+    }
+
+    @discardableResult
+    func enqueueShared(_ command: HostCommand, completion: @escaping @Sendable (HostResult) -> Void) -> DispatchGroup {
+        executor.submit { [self] in completion(execute(command)) }
     }
 
     deinit { executor.sync { reset(reason: .hostUnavailable) } }
@@ -105,10 +141,13 @@ final class SourceHostEngine {
         executor.check()
         runtime?.close()
         runtime = nil
-        source = nil
-        for request in pending.values { request.finish(.failure(reason)) }
-        pending.removeAll()
-        requestIDs.removeAll()
+        requestLock.withLock {
+            source = nil
+            requestIDs.removeAll()
+            for request in pending.values { request.finish(.failure(reason)) }
+            pending.removeAll()
+            exits.removeAll()
+        }
     }
 
     private func execute(_ command: HostCommand) -> HostResult {
@@ -124,11 +163,13 @@ final class SourceHostEngine {
             case .loadScript(let next, _, let text):
                 guard generation.map({ next > $0 }) ?? true else { throw SourceHostError.superseded }
                 reset()
-                generation = next
-                let fresh = try ScriptRuntime(executor: executor, policy: policy, counters: counters)
+                requestLock.withLock { generation = next }
+                let fresh = try ScriptRuntime(executor: executor, policy: policy, counters: counters,
+                                              http: http?(next, nil))
                 _ = try Self.run(text, in: fresh.context)
+                fresh.endLoading()
                 runtime = fresh
-                source = text
+                requestLock.withLock { source = text }
                 return .done
             case .unloadScript(let current):
                 guard generation == current else { throw SourceHostError.superseded }
@@ -136,7 +177,7 @@ final class SourceHostEngine {
                 return .done
             case .evaluate(let current, let id, let text, _):
                 guard generation == current, let context = runtime?.context else { throw SourceHostError.superseded }
-                guard requestIDs.insert(id).inserted else { throw SourceHostError.duplicateRequest }
+                guard requestLock.withLock({ requestIDs.insert(id).inserted }) else { throw SourceHostError.duplicateRequest }
                 let result = try Self.run(text, in: context)
                 return .json(try Self.serialize(result, in: context))
             }
@@ -155,45 +196,53 @@ final class SourceHostEngine {
 
     /// install 仅供受信任的桥在重放原文前绑定闭包。不得将请求键或控制器注入全局。
     /// JSValue 只在专用线程使用，完成回调在其他线程接收已序列化的终态。
+    /// 返回的组仅标记初始执行结束，用于解除同步阶段看门狗。取消确认仍须等待 exit。
+    @discardableResult
     func startIsolated(
         _ command: HostCommand,
-        install: (JSContext, RequestBinding) -> Void = { _, _ in },
+        install: @escaping (JSContext, RequestBinding) -> Void = { _, _ in },
         completion: @escaping @Sendable (HostResult) -> Void
-    ) {
+    ) -> DispatchGroup? {
         let start = DispatchTime.now()
         do { try command.validate() } catch {
-            return DispatchQueue.global().async { completion(.failure(error)) }
+            DispatchQueue.global().async { completion(.failure(error)) }
+            return nil
         }
         guard case .evaluate(let current, let id, let text, let timeout) = command else {
-            return DispatchQueue.global().async { completion(.failure(.invalidRequest)) }
+            DispatchQueue.global().async { completion(.failure(.invalidRequest)) }
+            return nil
         }
         let deadline = start + .milliseconds(timeout)
-        let admission = executor.sync { () -> (IsolatedRequest, String)? in
+        let admission = requestLock.withLock { () -> (IsolatedRequest, String)? in
             do throws(SourceHostError) {
                 guard generation == current, let source else { throw SourceHostError.superseded }
                 guard !requestIDs.contains(id) else { throw SourceHostError.duplicateRequest }
                 guard DispatchTime.now() < deadline else { throw SourceHostError.timeout }
                 guard slots.wait(timeout: .now()) == .success else { throw SourceHostError.hostUnavailable }
                 requestIDs.insert(id)
-                let request = IsolatedRequest(slots: slots, deadline: deadline, completion: completion)
+                let request = IsolatedRequest(slots: slots, deadline: deadline, queue: timeoutQueue,
+                                              notifyAbort: { $0.notifyAbort() }, completion: completion)
                 pending[id] = request
-                executor.activate(request.timeout) { [weak self, weak request] in
-                    guard let self, let request, self.pending[id] === request else { return }
-                    self.stop(id, reason: .timeout)
+                exits = exits.filter { $0.value.wait(timeout: .now()) != .success }
+                exits[id] = request.exit
+                request.timeout.setEventHandler { [weak self, weak request] in
+                    guard let request else { return }
+                    self?.settle(id, request, .failure(.timeout))
                 }
+                request.timeout.activate()
                 return (request, source)
             } catch {
                 DispatchQueue.global().async { completion(.failure(error)) }
                 return nil
             }
         }
-        guard let (request, source) = admission else { return }
-        // 调用方等待 install 返回，引擎线程始终可以处理其他请求的取消、超时与结算。
-        request.executor.sync {
+        guard let (request, source) = admission else { return nil }
+        // 串行入口只等登记完成。重放、初始求值及同步微任务均由请求线程自行推进。
+        return request.executor.submit { [self, request] in
             guard !request.timeout.isCancelled else { return }
             do throws(SourceHostError) {
                 let vm = try ScriptRuntime(executor: request.executor, policy: policy, counters: counters,
-                                           requestTimeout: request.timeout)
+                                           http: http?(current, id), requestTimeout: request.timeout)
                 request.runtime = vm
                 guard !request.timeout.isCancelled else { return }
                 install(vm.context, RequestBinding(generation: current, requestId: id, signal: vm.signal))
@@ -225,26 +274,22 @@ final class SourceHostEngine {
     }
 
     private func settle(_ id: String, _ request: IsolatedRequest, _ outcome: HostResult) {
-        executor.sync {
+        requestLock.withLock {
             guard pending[id] === request else { return }
-            if outcome == .failure(.timeout) { return stop(id, reason: .timeout) }
             pending.removeValue(forKey: id)
             request.finish(outcome)
         }
     }
 
-    func cancelIsolated(generation current: UInt64, requestId: String) {
-        executor.sync {
-            executor.check()
-            if generation == current { stop(requestId, reason: .cancelled) }
+    func cancelIsolated(generation current: UInt64, requestId: String,
+                        cleaned: @escaping @Sendable () -> Void = {}) {
+        let exit: DispatchGroup? = requestLock.withLock {
+            guard generation == current else { return nil }
+            pending.removeValue(forKey: requestId)?.finish(.failure(.cancelled))
+            return exits[requestId]
         }
-    }
-
-    private func stop(_ id: String, reason: SourceHostError) {
-        executor.check()
-        guard let request = pending.removeValue(forKey: id) else { return }
-        // 先撤销定时器并提交唯一终态。监听器即使兑现原 Promise 也不能再次结算。
-        request.finish(.failure(reason)) { $0.notifyAbort() }
+        if let exit { exit.notify(queue: .global(), execute: cleaned) }
+        else { cleaned() }
     }
 
     private static func run(_ text: String, in context: JSContext) throws(SourceHostError) -> JSValue {
@@ -276,31 +321,41 @@ final class SourceHostEngine {
 
 private final class IsolatedRequest {
     let executor: ScriptExecutor
-    let timeout = DispatchSource.makeTimerSource(queue: .global())
+    let exit = DispatchGroup()
+    let timeout: DispatchSourceTimer
     // runtime 仅由请求线程访问。跨线程只传递宿主终态和计时源的取消标志。
     var runtime: ScriptRuntime?
     var timerCount: Int { executor.sync { runtime?.timerCount ?? 0 } }
     private let deadline: DispatchTime
+    // 只在宿主创建请求时绑定，避免主程序通过引擎析构路径引入 JSC 限时接口。
+    private let notifyAbort: (ScriptRuntime) -> Void
     private let completion: @Sendable (HostResult) -> Void
 
-    init(slots: DispatchSemaphore, deadline: DispatchTime, completion: @escaping @Sendable (HostResult) -> Void) {
-        executor = ScriptExecutor { slots.signal() }
+    init(slots: DispatchSemaphore, deadline: DispatchTime, queue: DispatchQueue,
+         notifyAbort: @escaping (ScriptRuntime) -> Void, completion: @escaping @Sendable (HostResult) -> Void) {
+        self.notifyAbort = notifyAbort
+        timeout = DispatchSource.makeTimerSource(queue: queue)
+        exit.enter()
+        executor = ScriptExecutor { [exit] in
+            slots.signal()
+            exit.leave()
+        }
         self.deadline = deadline
         self.completion = completion
         timeout.schedule(deadline: deadline)
     }
 
-    // 仅由引擎线程在移除归属时调用。清理和通知不占用引擎线程。
-    // 仅显式中止路径传入通知，避免主程序经析构路径链接 JSC 执行限时逻辑。
-    func finish(_ result: HostResult, afterClose: ((ScriptRuntime) -> Void)? = nil) {
+    // 在移除归属的同一临界区只裁决一次，通知依据最终结果，不能依赖定时器先到。
+    func finish(_ result: HostResult) {
         timeout.cancel()
         let outcome = DispatchTime.now() < deadline ? result : .failure(.timeout)
+        let shouldAbort = outcome == .failure(.timeout) || outcome == .failure(.cancelled)
         DispatchQueue.global().async { [completion] in completion(outcome) }
         executor.async { [self] in
             guard let vm = runtime else { return }
             runtime = nil
             vm.close()
-            afterClose?(vm)
+            if shouldAbort { notifyAbort(vm) }
         }
     }
 }
@@ -319,8 +374,16 @@ private final class ScriptRuntime {
     private var armed = DispatchTime.distantFuture
     private let counters: OSAllocatedUnfairLock<RuntimeCounters>
     private let requestTimeout: DispatchSourceTimer?
-    private var isClosed: Bool { wakeup.isCancelled || requestTimeout?.isCancelled == true }
+    private var acceptsHTTP = true
+    private var revoked = false
+    private var isClosed: Bool { revoked || wakeup.isCancelled || requestTimeout?.isCancelled == true }
+
+    func endLoading() {
+        executor.check()
+        acceptsHTTP = false
+    }
     private var control: JSValue!
+    private var transfers: [Int32: ScriptHTTPCancel] = [:]
     private var nextID: Int32 = 0
     private struct Timer {
         var deadline: DispatchTime
@@ -333,7 +396,7 @@ private final class ScriptRuntime {
     var signal: JSValue { control.forProperty("signal") }
 
     init(executor: ScriptExecutor, policy: SourceGlobalPolicy, counters: OSAllocatedUnfairLock<RuntimeCounters>,
-         requestTimeout: DispatchSourceTimer? = nil) throws(SourceHostError) {
+         http: (any ScriptRequestExecutor)? = nil, requestTimeout: DispatchSourceTimer? = nil) throws(SourceHostError) {
         executor.check()
         self.executor = executor
         guard let context = JSContext() else { throw .hostUnavailable }
@@ -376,9 +439,40 @@ private final class ScriptRuntime {
                 return JSValue(newErrorFromMessage: error.message, in: self.context)
             }
         }
+        let validate: @convention(block) (String) -> String? = { [weak self] url in
+            guard let self, !self.isClosed else { return ScriptHTTPError.cancelled.rawValue }
+            do throws(ScriptHTTPError) { _ = try RequestGuard.validateUserApiUrl(url) } catch { return error.rawValue }
+            return nil
+        }
+        let begin: @convention(block) (Int32, String, String, Double, String, JSValue, Bool) -> String? = {
+            [weak self] id, url, method, timeout, fields, body, form in
+            guard let self, !self.isClosed, let http else { return ScriptHTTPError.cancelled.rawValue }
+            self.executor.check()
+            guard self.acceptsHTTP else { return ScriptHTTPError.cancelled.rawValue }
+            guard self.transfers.count < HTTPMessage.ownerLimit else { return ScriptHTTPError.overloaded.rawValue }
+            guard self.transfers[id] == nil,
+                  let headers = try? JSONDecoder().decode([String: String].self, from: Data(fields.utf8))
+            else { return ScriptHTTPError.invalidOptions.rawValue }
+            do {
+                let data = body.isUndefined ? nil : try SourceUtils.bytes(body, limit: ScriptHTTPRequest.bodyLimit)
+                let request = ScriptHTTPRequest(url: url, method: method, headers: headers,
+                    timeout: timeout.isFinite ? timeout : nil, body: data, formEncoded: form)
+                _ = try request.validated()
+                let delivery = HTTPDelivery(self, id)
+                self.transfers[id] = http.execute(request) { result in delivery.send(result) }
+                return nil
+            } catch {
+                return (error as? ScriptHTTPError ?? .invalidOptions).rawValue
+            }
+        }
+        let stop: @convention(block) (Int32) -> Void = { [weak self] id in
+            self?.executor.check()
+            self?.transfers.removeValue(forKey: id)?()
+        }
         defer { context.exception = nil }
         guard let bootstrap = context.evaluateScript(Self.bootstrap),
-              let api = bootstrap.call(withArguments: [schedule, clear, report, random, host, policy == .probe, utility]),
+              let api = bootstrap.call(withArguments: [schedule, clear, report, random, host, policy == .probe, utility,
+                                                         http != nil, validate, begin, stop]),
               context.exception == nil, api.isObject else { throw .hostUnavailable }
         control = api
     }
@@ -412,9 +506,67 @@ private final class ScriptRuntime {
         wakeup.cancel()
         context.exception = nil
         timers.removeAll()
+        cancelTransfers()
     }
 
-    deinit { wakeup.cancel() }
+    private func cancelTransfers() {
+        let active = transfers
+        transfers.removeAll()
+        for cancel in active.values { cancel() }
+    }
+
+    deinit {
+        wakeup.cancel()
+        cancelTransfers()
+    }
+
+    // 传输回调只提交值，JSValue 的读取和释放都留在所属 VM 的线程。
+    private final class HTTPDelivery: @unchecked Sendable {
+        private weak var runtime: ScriptRuntime?
+        private weak var executor: ScriptExecutor?
+        private let id: Int32
+
+        init(_ runtime: ScriptRuntime, _ id: Int32) {
+            self.runtime = runtime
+            executor = runtime.executor
+            self.id = id
+        }
+
+        func send(_ result: Result<ScriptHTTPResponse, ScriptHTTPError>) {
+            executor?.async { [self] in runtime?.deliver(id, result) }
+        }
+    }
+
+    private func deliver(_ id: Int32, _ result: Result<ScriptHTTPResponse, ScriptHTTPError>) {
+        executor.check()
+        guard !isClosed, transfers.removeValue(forKey: id) != nil else { return }
+        // 反向撤销可先于正向 cancel 到达。冻结独立 VM，保留 JS pending，
+        // 仅在退役时由 notifyAbort 在同一个 10 ms 预算内通知所有子请求。
+        if case .failure(.cancelled) = result {
+            if requestTimeout != nil {
+                revoked = true
+                cancelTransfers()
+            } else {
+                // 加载撤权后共享 VM 继续使用，只释放登记，不执行脚本回调。
+                control.invokeMethod("forgetRequest", withArguments: [id])
+                context.exception = nil
+            }
+            return
+        }
+        withWatchdog {
+            do {
+                let response = try result.get()
+                try response.checkSize()
+                let headers = try JSONEncoder().encode(response.headers)
+                let raw = try SourceUtils.array(response.raw, in: context)
+                control.invokeMethod("receive", withArguments: [id, NSNull(), response.statusCode, response.statusMessage,
+                    String(decoding: headers, as: UTF8.self), raw, String(decoding: response.raw, as: UTF8.self)])
+            } catch {
+                let failure = error as? ScriptHTTPError ?? .network
+                control.invokeMethod("receive", withArguments: [id, failure.rawValue])
+            }
+        }
+    }
 
     private func schedule(_ fn: JSValue, delay: Int, repeats: Bool, isUtility: Bool) -> Int32 {
         executor.check()
@@ -427,6 +579,20 @@ private final class ScriptRuntime {
             wakeup.schedule(deadline: deadline)
         }
         return nextID
+    }
+
+    private func withWatchdog(_ action: () -> Void) {
+        // 异步回调脱离了 XPC 单次命令的看门狗，异步死循环也须能结束宿主。
+        let watchdog = DispatchSource.makeTimerSource(queue: .global())
+        watchdog.schedule(deadline: .now() + .milliseconds(HostCommand.defaultTimeout + 1000))
+        watchdog.setEventHandler { _exit(EXIT_FAILURE) }
+        watchdog.activate()
+        defer { watchdog.cancel() }
+        action()
+        if context.exception != nil {
+            counters.withLock { $0.errors += 1 }
+            context.exception = nil
+        }
     }
 
     private func fire() {
@@ -446,17 +612,7 @@ private final class ScriptRuntime {
             timers.removeValue(forKey: id)
         }
         counters.withLock { $0.fired += 1 }
-        // 定时器脱离了 XPC 单次命令的看门狗，异步死循环也须能结束宿主。
-        let watchdog = DispatchSource.makeTimerSource(queue: .global())
-        watchdog.schedule(deadline: .now() + .milliseconds(HostCommand.defaultTimeout + 1000))
-        watchdog.setEventHandler { _exit(EXIT_FAILURE) }
-        watchdog.activate()
-        defer { watchdog.cancel() }
-        timer.callback.call(withArguments: [])
-        if context.exception != nil {
-            counters.withLock { $0.errors += 1 }
-            context.exception = nil
-        }
+        withWatchdog { timer.callback.call(withArguments: []) }
         if !isClosed, let next = timers.values.lazy.map(\.deadline).min(), next < armed {
             armed = next
             wakeup.schedule(deadline: next)
@@ -468,7 +624,7 @@ private final class ScriptRuntime {
 
 private extension ScriptRuntime {
     static let bootstrap = #"""
-    ((schedule, clear, report, random, canonicalHost, probe, utility) => {
+    ((schedule, clear, report, random, canonicalHost, probe, utility, enabled, validate, begin, stop) => {
       'use strict'
       const root = globalThis
       Object.defineProperty(root, 'WebAssembly', { value: undefined, writable: false, configurable: false })
@@ -632,6 +788,7 @@ private extension ScriptRuntime {
         }
       })
 
+      let receive, forgetRequest, abortRequests
       \#(sourceUtils)
       Object.assign(root, { setTimeout: register(false), setInterval: register(true),
         clearTimeout: cancel, clearInterval: cancel, console, queueMicrotask,
@@ -639,7 +796,8 @@ private extension ScriptRuntime {
       const signal = new AbortSignal(token)
       return {
         signal,
-        abort: () => abortSignal(signal),
+        receive, forgetRequest,
+        abort: () => { abortRequests?.(); abortSignal(signal) },
         async watch(value, settle) {
           try { settle(true, await value) } catch { settle(false, undefined) }
         }
@@ -1007,7 +1165,7 @@ private enum SourceUtils {
     }
 
     // 不经 NSArray/NSNumber 桥接。以 JSC 实际视图和底层存储为准，脚本可遮蔽长度和偏移属性。
-    private static func bytes(_ value: JSValue, limit: Int = limit) throws(Failure) -> Data {
+    static func bytes(_ value: JSValue, limit: Int = limit) throws(Failure) -> Data {
         if value.isString {
             guard let text = value.toString(), text.utf8.count <= limit else { throw Failure("Input exceeds limit") }
             return Data(text.utf8)
@@ -1027,7 +1185,7 @@ private enum SourceUtils {
         return Data(bytes: base.advanced(by: offset), count: count)
     }
 
-    private static func array(_ data: Data, in context: JSContext) throws(Failure) -> JSValue {
+    static func array(_ data: Data, in context: JSContext) throws(Failure) -> JSValue {
         let ctx = context.jsGlobalContextRef
         guard data.count <= limit,
               let view = JSObjectMakeTypedArray(ctx, kJSTypedArrayTypeUint8Array, data.count, nil)
@@ -1408,7 +1566,144 @@ private extension ScriptRuntime {
         buffer: Object.freeze({ from(...args) { return from(...args) }, bufToString }),
         zlib: Object.freeze({ inflate(buf) { return stream('inflate', buf) }, deflate(data) { return stream('deflate', data) } })
       })
-      Object.defineProperty(root, 'lx', { value: Object.freeze({ utils }), enumerable: true })
+      const lx = { utils }
+      if (enabled) {
+        \#(requestBridge)
+      }
+      Object.defineProperty(root, 'lx', { value: Object.freeze(lx), enumerable: true })
+    }
+    """#
+}
+
+private extension ScriptRuntime {
+    static let requestBridge = #"""
+    // 在执行脚本之前保存内建函数。选项只读自身数据属性，不调用 getter、toJSON 或隐式对象转换。
+    const descriptor = Object.getOwnPropertyDescriptor, has = Object.hasOwn, keys = Object.keys
+    const create = Object.create, isArray = Array.isArray, isView = ArrayBuffer.isView
+    const stringify = JSON.stringify, parse = JSON.parse, encode = encodeURIComponent
+    const lowerCase = Function.call.bind(String.prototype.toLowerCase)
+    const apply = Reflect.apply, Failure = Error, syntax = SyntaxError.prototype, scalar = String
+    const prototype = Object.getPrototypeOf
+    const pending = create(null), max = \#(ScriptHTTPRequest.bodyLimit)
+    const invalid = '\#(ScriptHTTPError.invalidOptions.rawValue)', cancelled = '\#(ScriptHTTPError.cancelled.rawValue)'
+    let sequence = 0, aborted = false
+    function read(object, name) {
+      const field = descriptor(object, name)
+      if (!field) return undefined
+      if (!has(field, 'value')) throw invalid
+      return field.value
+    }
+    function invokeCallback(fn, receiver, args) {
+      try { apply(fn, receiver, args) } catch { report() }
+    }
+    function optionsFor(options) {
+      const obj = options ?? create(null)
+      const method = read(obj, 'method') ?? 'GET', timeout = read(obj, 'timeout')
+      if (typeof method !== 'string' || method.length > 32) throw invalid
+      const headers = read(obj, 'headers') ?? create(null)
+      if (typeof headers !== 'object' || isView(headers) || isArray(headers)) throw invalid
+      const names = keys(headers), fields = create(null)
+      let size = 0, json = false
+      if (names.length > 128) throw invalid
+      for (let i = 0; i < names.length; i++) {
+        const key = names[i], value = read(headers, key)
+        if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') throw invalid
+        const text = scalar(value)
+        if ((size += key.length + text.length) > \#(ScriptHTTPRequest.headerLimit)) throw invalid
+        fields[key] = text
+        if (lowerCase(key) === 'content-type') json = lowerCase(text) === 'application/json'
+      }
+      const body = read(obj, 'body'), data = body || read(obj, 'form') || read(obj, 'formData')
+      const form = !body || !json
+      let payload, count = 0, budget = max
+      function charge(n) { if ((budget -= n) < 0) throw invalid }
+      function serialize(value, depth, prefix) {
+        if (++count > 8192 || depth > 32) throw invalid
+        if (value === null || typeof value !== 'object') {
+          if (typeof value === 'string') charge(value.length)
+          else if (value !== null && typeof value !== 'number' && typeof value !== 'boolean') throw invalid
+          const piece = form ? prefix + '=' + (value === null ? '' : encode(scalar(value))) : stringify(value)
+          charge(piece.length - (typeof value === 'string' ? value.length : 0))
+          return piece
+        }
+        if (isView(value)) throw invalid
+        const array = isArray(value), list = array ? null : keys(value)
+        const n = array ? read(value, 'length') : list.length
+        if (typeof n !== 'number' || n > 8192) throw invalid
+        let result = form ? '' : array ? '[' : '{'
+        for (let i = 0; i < n; i++) {
+          const key = array ? scalar(i) : list[i]
+          if (key.length > budget) throw invalid
+          const child = read(value, key)
+          if (form) {
+            const name = prefix ? prefix + '[' + (array ? '' : encode(key)) + ']' : encode(key)
+            if (name.length > budget) throw invalid
+            result += (i ? '&' : '') + serialize(child, depth + 1, name)
+          } else {
+            const label = array ? '' : stringify(key) + ':'
+            charge(label.length + 1)
+            result += (i ? ',' : '') + label + serialize(child, depth + 1, '')
+          }
+        }
+        return form ? result : result + (array ? ']' : '}')
+      }
+      if (data) {
+        if (typeof data === 'string') {
+          if (data.length > max) throw invalid
+          payload = data
+        } else if (isView(data)) {
+          if (kind(data) !== 'Uint8Array' || byteLength(data) > max) throw invalid
+          payload = data
+        } else payload = serialize(data, 0, '')
+      }
+      return { method, timeout: typeof timeout === 'number' ? timeout : 60000, fields: stringify(fields), payload, form }
+    }
+    forgetRequest = id => { delete pending[id] }
+    receive = complete
+    function complete(id, error, statusCode, statusMessage, fields, raw, text) {
+      const item = pending[id]
+      if (!item) return
+      delete pending[id]
+      if (error) return invokeCallback(item.fn, item.receiver, [new Failure(error), null, null])
+      let body
+      try { body = parse(text) } catch (e) {
+        if (prototype(e) !== syntax) throw e
+        body = text
+      }
+      const response = { statusCode, statusMessage, headers: parse(fields), bytes: byteLength(raw), raw, body }
+      invokeCallback(item.fn, item.receiver, [null, response, body])
+    }
+    abortRequests = () => {
+      aborted = true
+      const ids = keys(pending)
+      for (let i = 0; i < ids.length; i++) complete(ids[i], cancelled)
+    }
+    lx.request = function(url, options, callback) {
+      const fail = reason => {
+        const receiver = this
+        // 使用原生 await 排入微任务，不读取脚本可篡改的 Promise 构造器和 species。
+        void (async () => {
+          await 0
+          invokeCallback(callback, receiver, [new Failure(reason), null, null])
+        })()
+        return discard
+      }
+      if (aborted) return fail(cancelled)
+      if (typeof url !== 'string' || !url.length || url.length > 4096) return fail('Invalid request URL')
+      const error = validate(url)
+      if (error) return fail(error)
+      let args
+      try { args = optionsFor(options) } catch { return fail(invalid) }
+      if (sequence === 2147483647) return fail(invalid)
+      const id = ++sequence
+      const rejected = begin(id, url, args.method, args.timeout, args.fields, args.payload, args.form)
+      if (rejected) return fail(rejected)
+      pending[id] = { fn: callback, receiver: this }
+      return () => {
+        if (!pending[id]) return
+        stop(id)
+        complete(id, cancelled)
+      }
     }
     """#
 }

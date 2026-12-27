@@ -114,7 +114,7 @@
 		500000000000000000000002 /* LXSourceHost */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 800000000000000000000003 /* LXSourceHost */;
-			buildPhases = (300000000000000000000003 /* Sources */);
+			buildPhases = (300000000000000000000005 /* 构建 LXNetwork */, 300000000000000000000003 /* Sources */);
 			buildRules = ();
 			dependencies = ();
 			name = LXSourceHost;
@@ -147,6 +147,17 @@
 			files = ();
 			name = "构建 LXDomain、LXSource 与 LXInterface";
 			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXDomain.a", "$(DOMAIN_PRODUCTS)/libLXSource.a", "$(DOMAIN_PRODUCTS)/libLXInterface.a");
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh App/BuildDomain.sh";
+		};
+		300000000000000000000005 /* 构建 LXNetwork */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "构建 LXNetwork";
+			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXNetwork.a");
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh App/BuildDomain.sh";
@@ -218,7 +229,7 @@
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXInterface", "-lLXDomain");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXNetwork", "-lLXInterface", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -233,7 +244,7 @@
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXInterface", "-lLXDomain");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXNetwork", "-lLXInterface", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -246,6 +257,9 @@
 		700000000000000000000005 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXNetwork");
+				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;
 				CURRENT_PROJECT_VERSION = 1;
@@ -261,6 +275,9 @@
 		700000000000000000000006 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXNetwork");
+				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;
 				CURRENT_PROJECT_VERSION = 1;

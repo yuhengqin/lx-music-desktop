@@ -18,8 +18,14 @@ private func hasSandbox() -> Bool {
 }
 
 private final class Service: NSObject, SourceHostProtocol {
-    // NSXPCConnection 在各自的串行消息队列上同步调用，每条连接独占一个引擎。
-    private let engine = SourceHostEngine()
+    // 每个连接在串行消息队列上完成握手和准入，求值由各 VM 异步执行。
+    private let engine: SourceHostEngine
+
+    init(connection: NSXPCConnection? = nil) {
+        engine = SourceHostEngine { [weak connection] generation, requestId in
+            RemoteHTTPExecutor(connection, instanceId: Service.instanceId, generation: generation, requestId: requestId)
+        }
+    }
     private static let sandboxed = hasSandbox()
     private static let instanceId = UUID().uuidString
     private var binding = HostBinding(instanceId: Service.instanceId)
@@ -43,6 +49,10 @@ private final class Service: NSObject, SourceHostProtocol {
             let code = errno
             return code == EPERM || code == EACCES ? .accessDenied(code) : .failure(.invalidResponse)
         }
+        if case .ping = command {
+            guard let start = try? processStartTime(getpid()) else { return .failure(.hostUnavailable) }
+            return .pid(getpid(), startTime: start)
+        }
         // 客户端本身退出时，避免遗留无限运行的 JS。正常超时由客户端先裁决。
         let limit: Int
         if case .evaluate(_, _, _, let timeout) = command, (1...HostCommand.defaultTimeout).contains(timeout) {
@@ -60,7 +70,43 @@ private final class Service: NSObject, SourceHostProtocol {
         let result: HostReply
         if message.count <= HostCommand.wireLimit,
            let request = try? PropertyListDecoder().decode(HostRequest.self, from: message) {
-            result = execute(request)
+            if (request.mode != .regular || request.command.requestId != nil), Self.sandboxed {
+                let command = request.command
+                let admission = binding.respond(to: request) { _ in
+                    guard case .evaluate = command else { return .failure(.invalidRequest) }
+                    do throws(SourceHostError) { try command.validate() } catch { return .failure(error) }
+                    return .done
+                }
+                if admission.result == .done, case .evaluate(let generation, let id, _, let timeout) = command {
+                    if request.mode == .cancel {
+                        // 不在 XPC 消息队列上等待退役，线程退出并归还并发名额才确认。
+                        engine.cancelIsolated(generation: generation, requestId: id) {
+                            reply((try? PropertyListEncoder().encode(admission)) ?? Data())
+                        }
+                        return
+                    }
+                    let respond: @Sendable (HostResult) -> Void = { outcome in
+                        let response = HostReply(generation: generation, requestId: id,
+                            instanceId: Service.instanceId, result: outcome)
+                        reply((try? PropertyListEncoder().encode(response)) ?? Data())
+                    }
+                    // 覆盖排队、重放与初始求值，不能在 XPC 入口返回时提前解除。
+                    let watchdog = DispatchWorkItem { _exit(EXIT_FAILURE) }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeout + 1000), execute: watchdog)
+                    let initial = request.mode == .isolated
+                        ? engine.startIsolated(command, completion: respond)
+                        : engine.enqueueShared(command, completion: respond)
+                    if let initial {
+                        initial.notify(queue: .global(), work: DispatchWorkItem { watchdog.cancel() })
+                    } else {
+                        watchdog.cancel()
+                    }
+                    return
+                }
+                result = admission
+            } else {
+                result = execute(request)
+            }
         } else {
             result = HostReply(generation: nil, requestId: nil, instanceId: Self.instanceId, result: .failure(.invalidRequest))
         }
@@ -75,7 +121,8 @@ private final class Service: NSObject, SourceHostProtocol {
 private final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.exportedInterface = NSXPCInterface(with: SourceHostProtocol.self)
-        connection.exportedObject = Service()
+        connection.remoteObjectInterface = NSXPCInterface(with: SourceHTTPProtocol.self)
+        connection.exportedObject = Service(connection: connection)
         connection.resume()
         return true
     }

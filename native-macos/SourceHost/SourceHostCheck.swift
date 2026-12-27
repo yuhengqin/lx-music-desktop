@@ -1,5 +1,28 @@
 import Foundation
+import LXNetwork
 @_spi(HostCheck) import LXSource
+import os
+
+// 真实 XPC 往返使用内存应答，只有主程序能产生此次随机值。
+private final class CheckHTTP: ScriptRequestExecutor {
+    let marker = UUID().uuidString
+    let pending = OSAllocatedUnfairLock(initialState: false)
+    let computing = OSAllocatedUnfairLock(initialState: false)
+
+    func execute(_ request: ScriptHTTPRequest, completion: @escaping ScriptHTTPCompletion) -> ScriptHTTPCancel {
+        switch request.url {
+        case "https://source.example.invalid/wait":
+            pending.withLock { $0 = true }
+            return { [self] in pending.withLock { $0 = false } }
+        case "https://source.example.invalid/check":
+            computing.withLock { $0 = true }
+            completion(.success(ScriptHTTPResponse(statusCode: 200, statusMessage: "OK",
+                                                  headers: [:], raw: Data(marker.utf8))))
+        default: completion(.failure(.invalidURL))
+        }
+        return {}
+    }
+}
 
 private struct CheckFailed: Error {
     let stage: String
@@ -14,7 +37,8 @@ private func expect(_ error: SourceHostError, operation: () async throws -> Void
 
 func checkSourceHost() async -> Never {
     DispatchQueue.global().asyncAfter(deadline: .now() + 60) { fail("XPC 自检超过 60 秒") }
-    let host = SourceHostSession.shared
+    let transport = CheckHTTP()
+    let host = SourceHostSession(executor: transport)
     func evaluate(_ text: String, timeout: Int = 20_000) async throws -> String {
         let result = try await host.evaluate(
             generation: 2, requestId: UUID().uuidString, expressionOrAction: text, timeout: timeout
@@ -48,7 +72,7 @@ func checkSourceHost() async -> Never {
         let isolated = try await evaluate("""
             (() => {
               const names = ['require','process','fetch','XMLHttpRequest','WebSocket','FileManager',
-                'ObjC','URLSession','NSFileManager','NSProcessInfo','SecItemCopyMatching','utility','Buffer'];
+                'ObjC','URLSession','NSFileManager','NSProcessInfo','SecItemCopyMatching','utility','Buffer','WebAssembly'];
               if (!names.every(k => typeof globalThis[k] === 'undefined')) return false;
               const binding = Object.getOwnPropertyDescriptor(globalThis, 'lx');
               if (!binding || binding.writable !== false || binding.configurable || !binding.value) return false;
@@ -59,7 +83,7 @@ func checkSourceHost() async -> Never {
                   return field?.enumerable && field.writable === false;
                 });
               const groups = ['crypto','buffer','zlib'];
-              if (!frozenKeys(lx, ['utils']) || !frozenKeys(lx.utils, groups)
+              if (!frozenKeys(lx, ['utils','request']) || typeof lx.request !== 'function' || !frozenKeys(lx.utils, groups)
                 || !groups.every(k => frozenObject(lx.utils[k]))) return false;
               if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return false;
               try { setTimeout('0', 0); return false } catch (e) { if (!(e instanceof TypeError)) return false }
@@ -79,6 +103,44 @@ func checkSourceHost() async -> Never {
             """)
         guard isolated == "true" else { throw CheckFailed(stage: "脚本隔离") }
         print("语法错误、运行期异常、JSON 和隔离探针通过")
+        let script = """
+            (async () => {
+              await Promise.resolve()
+              return new Promise((resolve, reject) => lx.request('https://source.example.invalid/check', {},
+                (err, resp, body) => err ? reject(err) : resolve(body)))
+            })()
+            """
+        let wait = script.replacingOccurrences(of: "/check", with: "/wait")
+        let waiting = Task { try await host.evaluateIsolated(generation: 2, requestId: "A", expressionOrAction: wait) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !transport.pending.withLock({ $0 }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard transport.pending.withLock({ $0 }) else { throw CheckFailed(stage: "反向请求未到达主程序") }
+        // 用 B 的反向请求确认其已进入同步阶段，保持串行 XPC 入口可接收 A 的取消。
+        let busy = Task {
+            try await host.evaluateIsolated(generation: 2, requestId: "B", expressionOrAction: """
+                new Promise((resolve, reject) => {
+                  lx.request('https://source.example.invalid/check', {},
+                    (err, resp, body) => err ? reject(err) : resolve(body))
+                  const end = Date.now() + 800
+                  while (Date.now() < end) {}
+                })
+                """)
+        }
+        let running = ContinuousClock.now + .seconds(3)
+        while !transport.computing.withLock({ $0 }) && ContinuousClock.now < running {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard transport.computing.withLock({ $0 }) else { throw CheckFailed(stage: "B 未进入同步计算") }
+        await host.cancel(generation: 2, requestId: "A")
+        try await expect(.cancelled) { _ = try await waiting.value }
+        let answer = try await host.evaluateIsolated(generation: 2, requestId: "C", expressionOrAction: script)
+        let expected = try JSONEncoder().encode(transport.marker)
+        guard !transport.pending.withLock({ $0 }), answer.bytes == expected,
+              try await busy.value.bytes == expected, try await host.checkedPeer() == original
+        else { throw CheckFailed(stage: "反向 HTTP 或独立取消") }
+        print("反向 HTTP、B 同步计算 800 ms 期间跨 await 取消 A、B 和 C 同宿主完成")
         let start = ContinuousClock.now
         try await expect(.timeout) { _ = try await evaluate("n = 0; while (true) {}", timeout: 300) }
         let elapsed = start.duration(to: .now)
