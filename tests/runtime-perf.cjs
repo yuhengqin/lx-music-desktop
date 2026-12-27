@@ -757,7 +757,7 @@ function setupP1Search() {
 }
 
 // 与 usePlay、播放器及事件钩子共用渲染进程的 performance.now()。IPC 只观察白名单调用，
-// 绝不保存参数、返回值、异常文本或媒体地址。预载的第二次 SQLite 查询是有效期复核。
+// 绝不保存参数、返回值、异常文本或媒体地址。过期样本从预载保存参数取得截止时间，无需再次查询。
 async function setupP1(origin, samples) {
   const ipc = require('electron').ipcRenderer
   const invoke = ipc.invoke.bind(ipc)
@@ -781,6 +781,7 @@ async function setupP1(origin, samples) {
     if (!op || !(source || save || read)) return invoke(name, ...args)
     const attempt = op.attempt
     const verify = read && op.preloading && op.saved
+    if (save && op.preloading && Number.isFinite(args[0].expiresAt)) op.expiresAt = args[0].expiresAt
     const id = ++op.requestId
     const start = source ? 'urlSourceStart' : save ? 'urlCacheSaveStart' : verify ? 'preloadVerifyStart' : 'urlCacheRead'
     const done = source ? 'urlSourceDone' : save ? 'urlCacheSaveDone' : 'preloadVerifyDone'
@@ -796,7 +797,6 @@ async function setupP1(origin, samples) {
     const promise = invoke(name, ...args)
     void promise.then(result => {
       if (save && result) op.saved = true
-      if (verify && result?.expiresAt != null) op.expiresAt = result.expiresAt
       if (read && !verify) op.mark(result ? 'urlCacheHit' : 'urlCacheMiss', 'sqlite', attempt, id)
       else op.mark(done, result ? 'success' : 'rejected', attempt, id)
     }, () => op.mark(read && !verify ? 'urlCacheError' : done, 'failed', attempt, id))
@@ -985,6 +985,7 @@ function p1Mismatch(row, config) {
   if (config.toggle && (!has('prepareError') || row.toggleCount !== 1 || row.requestCount !== 2)) return 'fallback'
   if (config.cache && (!has('urlCacheHit', config.cache) || row.requestCount)) return 'cache'
   if (config.entry === 'natural' && !has('ended')) return 'ended'
+  if (config.preload && has('preloadVerifyStart')) return 'redundant-cache-read'
   if (config.preload === 'expired') {
     if (!has('preloadInvalidated', 'expired') || !has('preloadState', 'none') || row.requestCount !== 2) return 'expiry'
   } else if (config.preload && !has('preloadActivate', config.preload)) return 'handoff'
@@ -1037,6 +1038,7 @@ async function p1Stages({ wc, js, wait, p1 }) {
     let row
     try {
       if (config.entry === 'playlist') {
+        await wait('document.querySelector("#my-list .list-item")')
         await js('p1Scroll(' + (target - 1000) + ')')
         await wait('p1Button(' + target + ')')
       }

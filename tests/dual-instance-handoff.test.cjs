@@ -69,6 +69,7 @@ class AudioContext {
   }
 }
 global.window = { Audio, AudioContext, app_event: bus, key_event: new EventEmitter(), lx: {}, lxData: {}, i18n: { t: key => key } }
+window.lx.apiInitPromise = [Promise.resolve(true), true]
 global.document = new EventTarget()
 const appSetting = vue.reactive({})
 const account = vue.shallowRef({ revision: 0 })
@@ -84,17 +85,33 @@ stub('@renderer/store/list/state', {})
 stub('@renderer/store/list/action', { getListMusicsFromCache: () => songs })
 stub('@renderer/store/player/recentPlays', { saveRecentSource: () => ({}) })
 stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
-stub('@renderer/utils', { setTitle() {} })
-stub('@renderer/utils/ipc', {
+stub('@renderer/utils', { setTitle() {}, toOldMusicInfo: song => song, toNewMusicInfo: song => song })
+const ipc = {
   savePlayInfo() {},
-  async getMusicUrlCache(key) { return { ...key, url: 'https://test/' + key.musicId, expiresAt } },
-})
-stub('@renderer/core/music/utils', { getPlayQuality: quality => quality })
+  async getMusicUrlCache() { return null },
+  async saveMusicUrlCache() { return true },
+}
+stub('@renderer/utils/ipc', ipc)
+stub('@renderer/utils/music', {})
+stub('@renderer/store/download/utils', {})
+stub('@renderer/store', { qualityList: vue.ref({ wy: ['128k', '320k'], kg: ['128k', '320k'] }) })
+stub('@renderer/store/utils', { assertApiSupport: () => true })
+stub('@renderer/utils/musicSdk/api-source', {})
+const api = {
+  getMusicUrl(song, type) {
+    return { promise: Promise.resolve({ url: 'https://test/' + song.id, type, expiresAt }) }
+  },
+}
+const sdk = { wy: api, kg: api, findMusic: async() => [] }
+stub('@renderer/utils/musicSdk', sdk)
+// 保留真实的多来源取址、缓存和预载交接。只隔离媒体、音源和 IPC。
+const { getMusicUrl } = require('@renderer/core/music')
+const { withPlaybackSources } = require('@renderer/core/music/playbackSources')
 stub('@renderer/core/music', {
-  async getMusicUrl({ musicInfo }) {
-    requests.push(musicInfo.id)
+  async getMusicUrl(options) {
+    requests.push(options.musicInfo.id)
     if (latency) await delay(latency)
-    return 'https://test/' + musicInfo.id
+    return getMusicUrl(options)
   },
   async getPicPath() { return null },
   async getLyricInfo() { return { rawlrcInfo: {} } },
@@ -120,12 +137,12 @@ const player = require('@renderer/core/player')
 const { queuePlan, removeQueueRow } = require('@renderer/core/player/playQueue')
 const { attempts, tempPlayList, playMusicInfo } = require('@renderer/store/player/state')
 const { playProgress } = require('@renderer/store/player/playProgress')
-const { bumpProviderRevision } = require('@renderer/core/music/urlCache')
+const { bumpProviderRevision, getCurrentUrlProvider, musicRelease } = require('@renderer/core/music/urlCache')
 media.createAudio()
 require(hooks + 'usePlayerEvent').default()
 require(hooks + 'usePlayer').default()
 bus.on('playbackStarted', ({ musicInfo }) => starts.push(musicInfo.id))
-const song = id => ({ id, source: 'wy', meta: {}, interval: '01:40' })
+const song = id => ({ id, source: 'wy', meta: { _qualitys: { '128k': {}, '320k': {} } }, interval: '01:40' })
 const track = musicInfo => ({ id: musicInfo.id, musicInfo })
 const insert = () => tempPlayList.push({ musicInfo: song('temp'), isTempPlay: true, listId: null, playSource: 'temp' })
 const latest = () => elements.at(-1)
@@ -141,6 +158,7 @@ async function start(mode = 'list') {
     'player.playQuality': '128k', 'common.apiSource': 'test', 'player.togglePlayMethod': 'list',
     'player.autoSkipOnError': true, 'player.mediaDeviceId': 'default',
   })
+  bumpProviderRevision()
   await media.setMediaDeviceId('default')
   player.playList('list', 0)
   await flush()
@@ -436,8 +454,9 @@ for (const change of ['完成', '自然结束', '暂停', '切歌', '切源']) {
     t.mock.method(sdk, 'getMusicUrl', async opts => {
       if (active) return original(opts)
       active = opts.signal
-      requests.push(opts.musicInfo.id)
-      return gate.promise
+      const url = await original(opts)
+      await gate.promise
+      return url
     })
     a.fire('timeupdate')
     await flush()
@@ -455,3 +474,160 @@ for (const change of ['完成', '自然结束', '暂停', '切歌', '切源']) {
     else assert.equal(latest().src, 'https://test/' + (change === '切歌' ? 'c' : 'b'))
   })
 }
+
+for (const mode of ['降档', '聚合换源降档', '模糊换源降档', '手动换源', '备用缓存', '首源缓存', '保存拒绝', '保存异常']) {
+  test('P2 预载' + mode + '按实际键交接，不回读有效期，起播仍属于原曲', async t => {
+    const a = await start()
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+    const target = songs[1]
+    const backup = { ...song('alternate'), source: 'kg' }
+    backup.meta.albumAudioId = 'release'
+    const toggle = mode === '手动换源'
+    const grouped = mode === '聚合换源降档' || mode === '备用缓存'
+    const fallback = grouped || mode === '模糊换源降档'
+    const cached = mode === '备用缓存' || mode === '首源缓存'
+    const actual = toggle || fallback ? backup : target
+    appSetting['player.playQuality'] = '320k'
+    if (toggle) target.meta.toggleMusicInfo = backup
+    if (grouped) songs[1] = withPlaybackSources(target, [{ song: target, quality: '320k' }, { song: backup, quality: '320k' }])
+    const find = t.mock.method(sdk, 'findMusic', async() => [backup])
+    const url = 'https://test/actual'
+    const expiresAt = 1100
+    const key = (song, quality) => ({ ...getCurrentUrlProvider(), musicId: song.id, source: song.source, quality })
+    const actualKey = key(actual, mode.includes('降档') ? '128k' : '320k')
+    const reads = t.mock.method(ipc, 'getMusicUrlCache', async query =>
+      cached && query.musicId === actual.id ? { ...query, url, expiresAt } : null)
+    const saves = t.mock.method(ipc, 'saveMusicUrlCache', async() => {
+      if (mode === '保存异常') throw Error('unavailable')
+      return mode !== '保存拒绝'
+    })
+    const error = t.mock.method(console, 'error', () => {})
+    const resolve = t.mock.method(api, 'getMusicUrl', song => {
+      if (fallback && song.id === target.id) throw Error('missing')
+      return { promise: Promise.resolve({ type: actualKey.quality, url, expiresAt }) }
+    })
+    const results = []
+    const music = require('@renderer/core/music')
+    const original = music.getMusicUrl
+    t.mock.method(music, 'getMusicUrl', async opts => original({
+      ...opts,
+      onResolved(entry) {
+        results.push(entry)
+        opts.onResolved(entry)
+      },
+    }))
+    a.fire('timeupdate')
+    await flush()
+    const b = latest()
+    assert.notEqual(b, a)
+    assert.equal(b.src, url)
+    b.fire('canplay')
+    await flush()
+    assert.deepEqual(starts, ['a'])
+    t.mock.timers.tick(99)
+    a.fire('ended')
+    await flush()
+    assert.equal(latest(), b)
+    assert.equal(b.calls.at(-1), 'play')
+    b.fire('playing')
+    b.fire('playing')
+    assert.deepEqual(starts, ['a', 'b'])
+    assert.deepEqual(requests, ['a', toggle ? backup.id : 'b'])
+    assert.equal(find.mock.callCount(), Number(mode === '模糊换源降档'))
+    assert.equal(resolve.mock.callCount(), Number(fallback) + Number(!cached))
+    assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), (fallback ? [target, backup] : [actual]).map(s => key(s, '320k')))
+    assert.deepEqual(results, [{ ...actualKey, release: musicRelease(actual), url, expiresAt }])
+    assert.equal(saves.mock.callCount(), Number(!cached))
+    if (!cached) {
+      const { requestSeq, resolvedAt, lastUsedAt, ...saved } = saves.mock.calls[0].arguments[0]
+      assert.deepEqual(saved, { ...actualKey, url, expiresAt })
+    }
+    assert.equal(error.mock.callCount(), Number(mode === '保存异常'))
+  })
+}
+
+for (const change of ['到期', '原曲发行改变', '备用发行改变', '备用音质改变', '清缓存']) {
+  test('P2 换源降档预载后' + change + '，拒绝交接旧媒体', async t => {
+    const a = await start()
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+    const alternate = { ...song('alternate'), source: 'kg' }
+    const plan = [{ song: songs[1], quality: '320k' }, { song: alternate, quality: '320k' }]
+    songs[1] = withPlaybackSources(songs[1], plan)
+    const resolve = t.mock.method(api, 'getMusicUrl', info => {
+      if (info.id === 'b') throw Error('missing')
+      return { promise: Promise.resolve({ url: 'https://test/' + Date.now(), expiresAt: Date.now() + 100, type: '128k' }) }
+    })
+    const reads = t.mock.method(ipc, 'getMusicUrlCache')
+    a.fire('timeupdate')
+    await flush()
+    const standby = latest()
+    assert.equal(standby.src, 'https://test/1000')
+    assert.equal(reads.mock.callCount(), 2)
+    standby.fire('canplay')
+    await flush()
+    t.mock.timers.tick(change === '到期' ? 100 : 1)
+    if (change === '原曲发行改变') songs[1].meta.albumId = 'other'
+    if (change === '备用发行改变') alternate.meta.albumAudioId = 'new'
+    if (change === '备用音质改变') plan[1].quality = 'flac'
+    if (change === '清缓存') require('@renderer/core/music/urlCache').clearUrlCache()
+    await player.playNext()
+    await flush()
+    assert.notEqual(latest(), standby)
+    assert.equal(standby.src, '')
+    assert.ok(!standby.calls.includes('play'))
+    assert.equal(latest().src, 'https://test/' + Date.now())
+    assert.equal(resolve.mock.callCount(), 4)
+    assert.deepEqual(requests, ['a', 'b', 'b'])
+  })
+}
+
+for (const field of ['无详情', 'url', 'providerRevision', 'musicId', 'source', 'release', 'quality', 'expiresAt']) {
+  test('P2 预载无法核对 ' + field + '，不回读 SQLite，正式切歌重新取址', async t => {
+    const a = await start()
+    const music = require('@renderer/core/music')
+    const original = music.getMusicUrl
+    t.mock.method(music, 'getMusicUrl', async opts => original({
+      ...opts,
+      onResolved: field === '无详情' ? undefined : result => opts.onResolved({ ...result, [field]: undefined }),
+    }), { times: 1 })
+    const reads = t.mock.method(ipc, 'getMusicUrlCache')
+    a.fire('timeupdate')
+    await flush()
+    assert.equal(latest(), a)
+    assert.equal(reads.mock.callCount(), 1)
+    await player.playNext()
+    await flush()
+    assert.deepEqual(requests, ['a', 'b', 'b'])
+    assert.equal(latest().src, 'https://test/b')
+    latest().fire('playing')
+    assert.deepEqual(starts, ['a', 'b'])
+  })
+}
+
+test('P2 备用源取址中接管后到期，正式重取，迟到结果不装载', async t => {
+  const a = await start()
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const alternate = { ...song('other'), source: 'kg' }
+  songs[1] = withPlaybackSources(songs[1], [{ song: songs[1], quality: '320k' }, { song: alternate, quality: '320k' }])
+  const pending = Promise.withResolvers()
+  const resolve = t.mock.method(api, 'getMusicUrl', info => {
+    if (info.id === 'b') throw Error('missing')
+    return pending
+  })
+  const reads = t.mock.method(ipc, 'getMusicUrlCache')
+  a.fire('timeupdate')
+  await flush()
+  assert.equal(resolve.mock.callCount(), 2)
+  await player.playNext()
+  resolve.mock.mockImplementation(() => ({ promise: Promise.resolve({ url: 'https://test/fresh', type: '320k' }) }))
+  t.mock.timers.tick(100)
+  pending.resolve({ url: 'https://test/expired', type: '128k', expiresAt: 1100 })
+  await flush()
+  assert.deepEqual(requests, ['a', 'b', 'b'])
+  assert.equal(reads.mock.callCount(), 3)
+  assert.equal(resolve.mock.callCount(), 3)
+  assert.equal(latest().src, 'https://test/fresh')
+  assert.ok(!elements.some(element => element.calls.includes('https://test/expired')))
+  latest().fire('playing')
+  assert.deepEqual(starts, ['a', 'b'])
+})

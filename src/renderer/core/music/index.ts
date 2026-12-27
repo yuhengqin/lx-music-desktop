@@ -8,6 +8,7 @@ import {
   getMusicUrl as getOnlineMusicUrl,
   getPicUrl as getOnlinePicUrl,
   getLyricInfo as getOnlineLyricInfo,
+  type ResolvedMusicUrl,
 } from './online'
 import {
   getMusicUrl as getDownloadMusicUrl,
@@ -28,6 +29,7 @@ export const getMusicUrl = async({
   isRefresh = false,
   onToggleSource,
   allowToggleSource,
+  onResolved,
 }: {
   musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   signal?: AbortSignal
@@ -35,6 +37,7 @@ export const getMusicUrl = async({
   quality?: LX.Quality
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   allowToggleSource?: boolean
+  onResolved?: (result: ResolvedMusicUrl) => void
 }): Promise<string> => {
   if ('progress' in musicInfo) {
     return getDownloadMusicUrl({ musicInfo, isRefresh, onToggleSource, allowToggleSource, signal })
@@ -45,12 +48,12 @@ export const getMusicUrl = async({
     if (sources && !sources[0].allowSearchFallback) {
       // 仅在已确认同一录音的来源间切换，避免再次模糊搜索到其他版本。
       return tryPlaybackSources(allowToggleSource === false ? sources.slice(0, 1) : sources, async({ song, quality }) =>
-        getOnlineMusicUrl({ musicInfo: song, quality, isRefresh, allowToggleSource: false, signal }), song => {
+        getOnlineMusicUrl({ musicInfo: song, quality, isRefresh, allowToggleSource: false, signal, onResolved }), song => {
         checkCancelled(signal)
         onToggleSource?.(song)
       })
     }
-    return getOnlineMusicUrl({ musicInfo, isRefresh, quality, onToggleSource, allowToggleSource, signal })
+    return getOnlineMusicUrl({ musicInfo, isRefresh, quality, onToggleSource, allowToggleSource, signal, onResolved })
   }
 }
 

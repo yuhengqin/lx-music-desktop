@@ -468,3 +468,11 @@ node tests/search-navigation.electron.cjs cold-search
   - 停留 2 秒后开框即粘贴（`dwell`）：`off` `108.1 ms`（P95 `176.2`）→ **`500 ms` `15.2 ms`（P95 `20.1`，缩短 `92.9 ms` / -85.9%）**；`1500 ms` `15.6 ms`（P95 `18.5`，缩短 `92.5 ms`）。远超 ≥25 ms 门禁。
   - 刚进页立即开框（`immediate`，单列）：`off` `93.4 ms`、`500 ms` `94.2 ms`、`1500 ms` `93.5 ms`（无退步）。
 - **选型理由**：`500 ms` 与 `1500 ms` 稳态收益一致，前者额外覆盖 0.5–1.5 秒停留场景；后台内存与无搜索场景回归将在 Z 阶段继续核实。
+
+### 10.11 P2　缩短在线点播路径（保持同步保存时序）
+
+- **状态**：已采用并提交。
+- **变更**：改造 `src/renderer/core/music/index.ts`、`online.ts`、`urlCache.ts`、`src/renderer/core/player/prepareClick.ts`、`usePreloadNextMusic.ts`，保留 `finish()` 同步保存与切源复核时序及 P1 诊断钩子。点播缓存命中直接返回已核验有效地址（失效则回退正式取址）；消除无分组首源失败后的重复请求（保留单平台模糊换源边界）；预载通过结构化结果直接携带实际命中的 `musicId/source/quality/expiresAt/url`（不再额外回读 SQLite，备用地址只写实际命中键）。同时修复 `tests/runtime-perf.cjs` 中 `p1Scroll` 未等待 `.list-item` 就绪导致的偶发 `PLAYLIST_STALE` 夹具竞态。
+- **验证**：`player-music-requests.test.cjs`（保留 74 条原断言）、`music-url-cache.test.cjs`（保留 98 条原断言）、`dual-instance-handoff.test.cjs`、`player-list-intent.test.cjs` 共 184/184 通过，补充回归 121/121 通过，`vue-tsc`、`eslint`、`npm run build` 通过。
+- **受控对照收益（每组 20 次，模拟音源/媒体）**：普通预载缓存读取 `40 → 20`，换源音源请求 `60 → 40`，降档音源请求 `40 → 20`，换源/降档预载接管 `0/20 → 20/20`。
+- **Electron 13 组 × 20 样本验证（`--p1-stages --full`，成功率均 100%，`preloadVerifyStart` 全部归零）**：`online` `314.6`（`saveWaitP50` `0.9`）、`single` `319.4`（`0.8`）、`fallback` `498.4`（`0.9`）、`playlist` `317.3`（`0.5`）、`manual` `208.5`（`0.5`）、`buffering` `93.4`（`0`）、`natural` `3.7`（`0`）、`expired` `319.5`（`0.6`）、`cache` `15.7`（`0`）、`sqlite` `138.1`（`0`）、`fast` `50.1`（`0.3`）、`slow` `715.7`（`0.8`）、`interrupted` `778.4`（`1.5`）。注：常规 `online/single/fallback` 绝对毫秒数因后台 S3 任务与会话抖动较 P1 高约 8–10 ms，受控夹具收益体现在消除冗余读取与请求。

@@ -158,6 +158,57 @@ test('换源后降档仅缓存实际曲目和音质，备用源命中后不再�
   assert.equal(urls.musicUrlCount(), 1)
 })
 
+test('P2 换源降档的解析、内存及磁盘命中均返回实际发行和有效期，不另查 SQLite', async t => {
+  const { musicRelease } = require('@renderer/core/music/urlCache')
+  const backup = song('other', 'kg')
+  backup.meta.albumAudioId = 'release-2'
+  const expiresAt = Date.now() + 60000
+  const url = 'https://test/backup'
+  t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async() => [backup])
+  const resolve = t.mock.method(api, 'getMusicUrl', info => {
+    if (info.source === 'wy') throw Error('missing')
+    return { promise: Promise.resolve({ type: '128k', url, expiresAt }) }
+  })
+  const { providerId, providerRevision } = getCurrentUrlProvider()
+  const actual = key('other', '128k', 'kg')
+  const reads = t.mock.method(ipc, 'getMusicUrlCache')
+  const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+  const results = []
+  const onResolved = entry => results.push(entry)
+  assert.equal(await play('a', { quality: '320k', onResolved }), url)
+  assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), [key('a', '320k'), key('other', '320k', 'kg')])
+  assert.equal(saves.mock.callCount(), 1)
+  assert.equal(urls.getMusicUrlCache(key('a', '320k')), null)
+  assert.equal(urls.getMusicUrlCache(key('other', '320k', 'kg')), null)
+  assert.equal(urls.getMusicUrlCache(actual).expiresAt, expiresAt)
+  assert.equal(await play('a', { onResolved }), url)
+  assert.equal(reads.mock.callCount(), 3)
+  assert.equal(await getMusicUrl({ musicInfo: backup, isRefresh: false, onResolved }), url)
+  assert.equal(reads.mock.callCount(), 3)
+  bumpProviderRevision(providerId, providerRevision)
+  assert.equal(await play('a', { onResolved }), url)
+  assert.deepEqual(reads.mock.calls.slice(3).map(c => c.arguments[0]), [key('a'), actual])
+  assert.equal(resolve.mock.callCount(), 4)
+  assert.equal(saves.mock.callCount(), 1)
+  assert.deepEqual(results, Array(4).fill({ ...actual, release: musicRelease(backup), url, expiresAt }))
+})
+
+test('P2 同一 ID 的不同发行分别解析，补封面不影响命中', async t => {
+  const resolve = t.mock.method(api, 'getMusicUrl', info => ({
+    promise: Promise.resolve({ type: '128k', url: 'https://test/' + info.meta.albumId }),
+  }))
+  const track = song('edition')
+  track.meta.albumId = 'old'
+  const playEdition = () => getMusicUrl({ musicInfo: track, isRefresh: false })
+  assert.equal(await playEdition(), 'https://test/old')
+  track.meta.picUrl = 'cover'
+  assert.equal(await playEdition(), 'https://test/old')
+  track.meta.albumId = 'new'
+  assert.equal(await playEdition(), 'https://test/new')
+  assert.equal(await playEdition(), 'https://test/new')
+  assert.equal(resolve.mock.callCount(), 2)
+})
+
 test('本地文件缺失时复用在线解析结果，过期后重新解析', async t => {
   let now = 100
   t.mock.method(Date, 'now', () => now)

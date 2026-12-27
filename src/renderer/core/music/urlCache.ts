@@ -9,7 +9,17 @@ type Provider = Pick<MusicUrlCacheKey, 'providerId' | 'providerRevision'>
 let provider: Provider | undefined
 let providerGeneration = 0
 let requestSeq = 0
-const cache = new Map<string, MusicUrlCacheEntry>()
+interface CachedUrl extends MusicUrlCacheEntry {
+  release?: string
+  invalidated?: boolean
+}
+const cache = new Map<string, CachedUrl>()
+
+// 封面可能在取址期间补全，手动换源由选曲方单独核对。发行信息只留在渲染进程。
+export const musicRelease = (song: LX.Music.MusicInfo) => {
+  const { picUrl, toggleMusicInfo, ...meta } = song.meta ?? {}
+  return JSON.stringify([song.id, song.source, song.name, song.singer, song.interval, meta])
+}
 
 // 磁盘按脚本内容复用地址。即使脚本相同，每次加载也要隔离上一个实例的在途请求。
 export const bumpProviderRevision = (providerId = appSetting['common.apiSource'], scriptRevision?: string) => {
@@ -40,29 +50,39 @@ const isActive = (key: Provider) => {
   return key.providerId === current.providerId && key.providerRevision === current.providerRevision
 }
 
-const remember = (id: string, entry: MusicUrlCacheEntry) => {
+const remember = (id: string, entry: CachedUrl) => {
   cache.delete(id)
   cache.set(id, entry)
-  if (cache.size > 200) cache.delete(cache.keys().next().value!)
+  if (cache.size > 200) {
+    const [oldest, evicted] = cache.entries().next().value!
+    evicted.invalidated = true
+    cache.delete(oldest)
+  }
 }
 
-export const readUrlCache = async(key: MusicUrlCacheKey): Promise<string | null> => {
+const readUrlCacheEntry = async(key: MusicUrlCacheKey, release?: string): Promise<CachedUrl | null> => {
   const snapshot = getCurrentUrlProvider()
   if (!isActive(key)) return null
   const id = cacheKey(key)
-  let entry: MusicUrlCacheEntry | null | undefined = cache.get(id)
+  let entry: CachedUrl | null | undefined = cache.get(id)
   if (!entry) {
     const stored = await getMusicUrlCache?.(key)
     if (snapshot !== getCurrentUrlProvider()) return null
     // 查询期间可能已有刷新写入。磁盘记录的序号也可能来自上次启动。
-    entry = cache.get(id) ?? (stored && { ...stored, requestSeq: 0 })
+    entry = cache.get(id) ?? (stored && cacheKey(stored) === id ? { ...stored, requestSeq: 0 } : null)
   }
-  if (!entry || (entry.expiresAt != null && entry.expiresAt <= Date.now())) return null
+  if (!entry?.url || (entry.expiresAt != null && entry.expiresAt <= Date.now())) return null
+  if (release && entry.release && release !== entry.release) return null
+  // 磁盘键不含发行，首次按歌曲读取时绑定，后续同 ID 更换发行不能再复用。
+  entry.release ??= release
   remember(id, entry)
-  return entry.url
+  return entry
 }
 
-export const writeUrlCache = async(entry: MusicUrlCacheEntry, signal?: AbortSignal): Promise<boolean> => {
+export const readUrlCache = async(key: MusicUrlCacheKey): Promise<string | null> =>
+  (await readUrlCacheEntry(key))?.url ?? null
+
+export const writeUrlCache = async(entry: MusicUrlCacheEntry, signal?: AbortSignal, release?: string): Promise<boolean> => {
   const id = cacheKey(entry)
   const snapshot = getCurrentUrlProvider()
   const canWrite = () => !signal?.aborted && snapshot === getCurrentUrlProvider() && isActive(entry) && (cache.get(id)?.requestSeq ?? -1) < entry.requestSeq
@@ -71,7 +91,9 @@ export const writeUrlCache = async(entry: MusicUrlCacheEntry, signal?: AbortSign
   requestSeq = Math.max(requestSeq, entry.requestSeq)
   if (saveMusicUrlCache && !await saveMusicUrlCache(entry)) return false
   if (!canWrite()) return false
-  remember(id, entry)
+  const previous = cache.get(id)
+  if (previous) previous.invalidated = true
+  remember(id, { ...entry, release })
   return true
 }
 
@@ -100,19 +122,28 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal) => {
   const snapshot = getCurrentUrlProvider()
   const generation = providerGeneration
   const seq = nextUrlRequestSeq()
+  let lookup: { song: LX.Music.MusicInfo, release: string, hit: CachedUrl | null } | undefined
+  // 使用发起本次查找时的发行。取址或保存等待期间同一个对象可能被原地修改。
+  const releaseFor = (song: LX.Music.MusicInfo) => lookup?.song === song ? lookup.release : musicRelease(song)
   const key = ({ id, source }: LX.Music.MusicInfo, quality: LX.Quality) => ({ ...snapshot, musicId: id, source, quality })
   // 普通清缓存只更换缓存快照，不中止当前实例的播放。
   const checkProvider = () => {
     if (!isActive(snapshot) || generation !== providerGeneration) throw new Error(requestMsg.cancelRequest)
   }
   return {
+    provider: snapshot,
+    releaseFor,
+    // 换源工具沿用字符串接口。命中条目只跟随这一次串行解析，保留实际键和有效期。
+    get hit(): Readonly<CachedUrl> | null { return lookup?.hit ?? null },
     async read(song: LX.Music.MusicInfo, quality: LX.Quality) {
       checkProvider()
       if (snapshot !== getCurrentUrlProvider()) return null
-      const url = isRefresh ? null : await readUrlCache(key(song, quality))
+      const release = musicRelease(song)
+      const hit = isRefresh ? null : await readUrlCacheEntry(key(song, quality), release)
       checkCancelled(signal)
       checkProvider()
-      return url
+      lookup = { song, release, hit }
+      return hit?.url ?? null
     },
     finish: async({ musicInfo, quality, url, expiresAt, isFromCache }: {
       musicInfo: LX.Music.MusicInfo
@@ -135,7 +166,7 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal) => {
           resolvedAt: now,
           lastUsedAt: now,
           expiresAt: typeof expiresAt === 'number' && Number.isFinite(expiresAt) ? expiresAt : null,
-        }, signal).catch((error: unknown) => {
+        }, signal, releaseFor(musicInfo)).catch((error: unknown) => {
           // 缓存写入失败不影响已解析成功的播放地址。
           console.error('Failed to cache music URL', error)
         })

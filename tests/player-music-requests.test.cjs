@@ -10,6 +10,8 @@ global.window = { app_event: bus, lxData: {}, lx: { apiInitPromise: [Promise.res
 window.lx.worker = { main: { getMusicFilePic: async() => '', getMusicFileLyric: async() => null } }
 const appSetting = vue.reactive({ 'player.autoSkipOnError': false, 'player.togglePlayMethod': 'list', 'player.playQuality': '128k' })
 const loaded = []
+const records = []
+let playing
 const savedLyrics = new Map()
 let songs, apiStatus
 const ipc = {
@@ -20,6 +22,7 @@ const ipc = {
   async sendUserApiRequest() { return { data: { url: appSetting['common.apiSource'] } } },
   async getMusicUrlCache() { return null },
   async saveMusicUrlCache() { return true },
+  async recordRecentPlay({ musicInfo }) { records.push(musicInfo.id) },
   async getPlayerLyric(song) {
     const raw = savedLyrics.get(song.id) ?? { lyric: '' }
     return { ...raw, rawlrcInfo: raw }
@@ -30,18 +33,23 @@ const ipc = {
 }
 stub('@common/utils/vueTools', { ...vue, onBeforeUnmount() {} })
 stub('@common/utils/electron', {})
-stub('@renderer/plugins/Dialog', {})
+stub('@renderer/plugins/Dialog', { dialog: assert.fail })
 stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
-stub('@renderer/plugins/player', {
-  tracePlay: require('@renderer/plugins/player').tracePlay,
-  async setResource(url) { loaded.push(url) },
+const media = {
+  ...require('@renderer/plugins/player'),
+  async setResource(url, attempt) {
+    loaded.push(url)
+    media.activeResourceAttemptId = attempt
+  },
+  onPlaying(fn) { playing = fn },
   isEmpty: () => true,
   getCurrentTime: () => 0,
-  setStop() {},
+  setStop() { media.activeResourceAttemptId = -1 },
   setPause() {},
   onTimeupdate() {},
   onVisibilityChange() {},
-})
+}
+stub('@renderer/plugins/player', media)
 stub('@renderer/store', { userApi: {}, qualityList: vue.ref({}), apiSource: vue.ref('') })
 stub('@renderer/store/setting', { appSetting })
 stub('@renderer/store/download/state', { downloadList: [] })
@@ -50,7 +58,7 @@ stub('@renderer/store/list/action', { getListMusicsFromCache: () => songs, async
 stub('@renderer/store/list/state', { defaultList: { id: 'default' } })
 stub('@renderer/store/dislikeList', {})
 stub('@renderer/core/dislikeList', {})
-stub('@renderer/core/player/heartMode', { exitHeart() {} })
+stub('@renderer/core/player/heartMode', { exitHeart() {}, onHeartPlaying() {} })
 stub('@renderer/utils/ipc', ipc)
 stub('@renderer/utils/music', { getLocalFilePath: async song => song.meta.filePath, getDownloadFilePath: async() => '' })
 stub('@renderer/utils', { toOldMusicInfo: info => info, toNewMusicInfo: info => info })
@@ -60,20 +68,25 @@ const wy = {
   getLyric: song => ({ promise: Promise.resolve({ lyric: '[00:01.00]' + song.id, tlyric: '', lxlyric: '', rlyric: '' }) }),
   getPic: async song => 'cover-' + song.id,
 }
-stub('@renderer/utils/musicSdk', { wy, findMusic: async() => [] })
+const kg = { ...wy, getMusicUrl: (song, type) => apis('kg').getMusicUrl(song, type) }
+stub('@renderer/utils/musicSdk', { wy, kg, findMusic: async() => [] })
 
 // 保留选曲、初始化、用户音源请求、缓存读写和播放器重试，仅隔离设备与外部 I/O。
 const player = require('@renderer/core/player')
+const urlCache = require('@renderer/core/music/urlCache')
 const { getOtherSource } = require('@renderer/core/music/utils')
 const state = require('@renderer/store/player/state')
 const { setUserApi } = require('@renderer/core/apiSource')
 require('@renderer/core/useApp/useInitUserApi').default()
 require('@renderer/core/useApp/usePlayer/usePlayProgress').default()
 require('@renderer/core/useApp/usePlayer/usePlayEvent').default()
+require('@renderer/core/useApp/usePlayer/usePlayerEvent').default()
+require('@renderer/store/player/recentPlays').useRecentPlays()
+const support = { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
 const ready = () => apiStatus({
   params: {
     status: true,
-    apiInfo: { id: appSetting['common.apiSource'], sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } },
+    apiInfo: { id: appSetting['common.apiSource'], sources: { wy: support, kg: support } },
   },
 })
 const changeSource = async(id, reply = true) => {
@@ -86,6 +99,7 @@ test.beforeEach(async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   songs = ['A', 'B'].map(id => ({ id, name: id, singer: '', source: 'wy', interval: '01:40', meta: { picUrl: '', _qualitys: { '128k': {} } } }))
   loaded.length = 0
+  records.length = 0
   savedLyrics.clear()
   await changeSource('user_api_old')
 })
@@ -329,6 +343,244 @@ function traceSelection(t, opId) {
   })
   return events
 }
+
+function confirmPlayback(expected) {
+  assert.deepEqual(records, [])
+  playing(state.attempts.current)
+  playing(state.attempts.current)
+  assert.deepEqual(records, [expected])
+}
+
+const cacheEntry = (key, url = 'cached', expiresAt = null) => ({
+  ...key, url, expiresAt, requestSeq: urlCache.nextUrlRequestSeq(), resolvedAt: Date.now(), lastUsedAt: Date.now(),
+})
+const currentKey = () => ({ musicId: 'A', source: 'wy', quality: '128k', ...urlCache.getCurrentUrlProvider() })
+
+for (const memory of [false, true]) {
+  test('P2 点播复用' + (memory ? '内存' : 'SQLite') + '命中，只启动一次地址查询，起播只记录一次', async t => {
+    const events = traceSelection(t, 11)
+    if (memory) await urlCache.writeUrlCache(cacheEntry(currentKey()))
+    const lookups = t.mock.method(urlCache, 'startUrlRequest')
+    const reads = t.mock.method(ipc, 'getMusicUrlCache', async key => cacheEntry(key))
+    const requests = t.mock.method(ipc, 'sendUserApiRequest')
+    const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+    const write = Promise.withResolvers()
+    t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+    useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+    await flush()
+    assert.deepEqual(loaded, [])
+    write.resolve()
+    await flush()
+    assert.deepEqual(loaded, ['cached'])
+    assert.equal(lookups.mock.callCount(), 1)
+    assert.equal(reads.mock.callCount(), Number(!memory))
+    assert.equal(requests.mock.callCount(), 0)
+    assert.equal(saves.mock.callCount(), 0)
+    assert.deepEqual(events.slice(-2).map(e => e.name), ['prepareHit', 'urlDone'])
+    confirmPlayback('A')
+  })
+}
+
+test('P2 清缓存时旧 SQLite 读取尚未返回，只由正式路径发起一次新请求', async t => {
+  const events = traceSelection(t, 18)
+  const read = Promise.withResolvers()
+  const write = Promise.withResolvers()
+  const key = currentKey()
+  t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+  const reads = t.mock.method(ipc, 'getMusicUrlCache', () => read.promise, { times: 1 })
+  const requests = t.mock.method(ipc, 'sendUserApiRequest')
+  useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+  await flush()
+  assert.equal(reads.mock.callCount(), 1)
+  urlCache.clearUrlCache()
+  read.resolve(cacheEntry(key, 'old'))
+  await flush()
+  assert.equal(requests.mock.callCount(), 0)
+  write.resolve()
+  await flush()
+  assert.equal(requests.mock.callCount(), 1)
+  assert.deepEqual(loaded, ['user_api_old'])
+  assert.ok(events.some(e => e.name === 'urlStart' && e.state === 'direct'))
+  confirmPlayback('A')
+})
+
+for (const reason of ['过期', '清缓存', '切源', '同脚本重载', '账号版本', '刷新覆盖', '同 ID 不同发行', '音质变化']) {
+  test('P2 准备命中后' + reason + '，按最终选择正式取址', async t => {
+    const events = traceSelection(t, 12)
+    const account = require('@renderer/store/heartMode/account').account
+    const now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    if (reason === '音质变化') {
+      songs[0].meta._qualitys['320k'] = {}
+      require('@renderer/store').qualityList.value.wy = ['128k', '320k']
+    }
+    await urlCache.writeUrlCache(cacheEntry(currentKey(), 'old', now + 100))
+    const write = Promise.withResolvers()
+    t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+    useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+    await flush()
+    assert.deepEqual(loaded, [])
+    if (reason === '过期') Date.now.mock.mockImplementation(() => now + 100)
+    if (reason === '清缓存') urlCache.clearUrlCache()
+    if (reason === '切源') await changeSource('user_api_new')
+    if (reason === '同脚本重载') {
+      const { providerId, providerRevision } = urlCache.getCurrentUrlProvider()
+      urlCache.bumpProviderRevision(providerId, providerRevision)
+    }
+    if (reason === '账号版本') {
+      account.value = { ...account.value, revision: account.value.revision + 1 }
+      t.mock.method(require('@renderer/core/music'), 'getMusicUrl', async() => 'current-account')
+    }
+    if (reason === '刷新覆盖') await urlCache.writeUrlCache(cacheEntry(currentKey(), 'fresh'))
+    if (reason === '同 ID 不同发行') songs[0] = { ...songs[0], meta: { ...songs[0].meta, albumId: 'another' } }
+    if (reason === '音质变化') {
+      appSetting['player.playQuality'] = '320k'
+      t.after(() => { appSetting['player.playQuality'] = '128k' })
+    }
+    write.resolve()
+    await flush()
+    assert.ok(events.some(e => e.name === 'urlStart' && e.state === 'direct'))
+    assert.deepEqual(loaded, [reason === '刷新覆盖' ? 'fresh' : reason === '账号版本' ? 'current-account' : appSetting['common.apiSource']])
+    confirmPlayback('A')
+  })
+}
+
+for (const mode of ['无分组', '单平台', '手选发行']) {
+  for (const failure of ['缺失', '超时']) {
+    test('P2 ' + mode + '首源' + failure + '，写入确认后只尝试一次备用来源', async t => {
+      const events = traceSelection(t, 13)
+      const write = Promise.withResolvers()
+      const primary = Promise.withResolvers()
+      t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+      const song = songs[0]
+      const other = { ...songs[1], source: 'kg' }
+      const playback = [{ song, quality: '128k', allowSearchFallback: mode === '单平台' }]
+      if (mode === '手选发行') playback.push({ song: other, quality: '128k' })
+      const sourceGroups = mode === '无分组' ? undefined : new Map([[song.id, { playback }]])
+      const find = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async() => [song, other])
+      const reads = t.mock.method(ipc, 'getMusicUrlCache')
+      const first = t.mock.method(wy, 'getMusicUrl', () => {
+        if (failure === '缺失') throw Error('missing')
+        return primary
+      })
+      const second = t.mock.method(kg, 'getMusicUrl', () => ({ promise: Promise.resolve({ url: 'other', type: '128k' }) }))
+      const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+      useOnlinePlay({ list: songs, sourceGroups }, assert.fail).actions.play(0)
+      await flush()
+      assert.equal(first.mock.callCount(), Number(mode !== '单平台'))
+      assert.equal(find.mock.callCount(), 0)
+      assert.equal(second.mock.callCount(), 0)
+      assert.deepEqual(loaded, [])
+      write.resolve()
+      await flush()
+      if (failure === '超时') primary.reject(Error('timeout'))
+      await flush()
+      assert.deepEqual(loaded, ['other'])
+      assert.equal(first.mock.callCount(), 1)
+      assert.equal(second.mock.callCount(), 1)
+      assert.equal(find.mock.callCount(), Number(mode !== '手选发行'))
+      assert.deepEqual(reads.mock.calls.map(c => c.arguments[0].musicId), ['A', 'B'])
+      assert.deepEqual(saves.mock.calls.map(c => c.arguments[0].musicId), ['B'])
+      assert.ok(events.some(e => e.name === 'urlSourceToggle'))
+      confirmPlayback('A')
+    })
+  }
+}
+
+for (const action of ['写入失败', '暂停', 'A→B→C']) {
+  test('P2 预取后' + action + '，取消或失败的点播不装载、不记录最近播放', async t => {
+    traceSelection(t, 14)
+    songs.push({ ...songs[1], id: 'C', name: 'C' })
+    const writes = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()]
+    t.mock.method(require('@renderer/store/list/action'), 'addListMusics', (_, [song]) => writes[songs.indexOf(song)].promise)
+    const dialog = t.mock.method(require('@renderer/plugins/Dialog'), 'dialog', () => {})
+    const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+    t.mock.method(ipc, 'sendUserApiRequest', async({ data }) => ({ data: { url: data.info.musicInfo.id } }))
+    const { actions } = useOnlinePlay({ list: songs }, assert.fail)
+    actions.play(0)
+    await flush()
+    if (action === '写入失败') {
+      t.mock.method(console, 'error', () => {})
+      writes[0].reject(Error('write failed'))
+    } else if (action === '暂停') {
+      player.pause()
+      writes[0].resolve()
+    } else {
+      actions.play(1)
+      await flush()
+      actions.play(2)
+      await flush()
+      writes[2].resolve()
+      await flush()
+      writes[1].resolve()
+      writes[0].resolve()
+    }
+    await flush()
+    const expected = action === 'A→B→C' ? ['C'] : []
+    assert.deepEqual(loaded, expected)
+    assert.deepEqual(saves.mock.calls.map(c => c.arguments[0].musicId), expected)
+    assert.equal(dialog.mock.callCount(), Number(action === '写入失败'))
+    if (expected.length) confirmPlayback('C')
+    else assert.deepEqual(records, [])
+  })
+}
+
+test('P2 跨平台手选既定发行和音质，缓存命中不请求默认平台或模糊搜索', async t => {
+  const events = traceSelection(t, 15)
+  const { resolveGroup } = require('@renderer/store/search/music/groups')
+  const manual = songs[1] = { ...songs[1], source: 'kg', meta: { albumAudioId: 'release', _qualitys: { '128k': {}, '320k': {} } } }
+  const group = resolveGroup(songs, { wy: ['128k'], kg: ['128k', '320k'] }, '128k', 'kg:320k')
+  assert.equal(group.selected.song, manual)
+  const find = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic')
+  const requests = t.mock.method(ipc, 'sendUserApiRequest')
+  const reads = t.mock.method(ipc, 'getMusicUrlCache', async key => cacheEntry(key, 'manual'))
+  useOnlinePlay({ list: songs, sourceGroups: new Map([[manual.id, group]]) }, assert.fail).playRelease(manual)
+  await flush()
+  assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), [{ ...currentKey(), musicId: 'B', source: 'kg', quality: '320k' }])
+  assert.equal(requests.mock.callCount(), 0)
+  assert.equal(find.mock.callCount(), 0)
+  assert.deepEqual(loaded, ['manual'])
+  assert.equal(events.at(-2).name, 'prepareHit')
+  confirmPlayback('B')
+})
+
+for (const mode of ['成功', '拒绝', '异常', '切源', '暂停']) {
+  test('P2 首源已准备，缓存保存应答前不装载，' + mode, async t => {
+    traceSelection(t, 16)
+    const gate = Promise.withResolvers()
+    const error = t.mock.method(console, 'error', () => {})
+    const saves = t.mock.method(ipc, 'saveMusicUrlCache', () => gate.promise, { times: 1 })
+    const requests = t.mock.method(ipc, 'sendUserApiRequest')
+    useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+    await flush()
+    assert.equal(saves.mock.callCount(), 1)
+    assert.deepEqual(loaded, [])
+    if (mode === '切源') await changeSource('user_api_new')
+    if (mode === '暂停') player.pause()
+    if (mode === '异常') gate.reject(Error('cache unavailable'))
+    else gate.resolve(mode !== '拒绝')
+    await flush()
+    assert.equal(error.mock.callCount(), Number(mode === '异常'))
+    assert.equal(requests.mock.callCount(), mode === '切源' ? 2 : 1)
+    assert.deepEqual(loaded, mode === '暂停' ? [] : [appSetting['common.apiSource']])
+    if (mode === '暂停') assert.deepEqual(records, [])
+    else confirmPlayback('A')
+    if (['拒绝', '异常', '暂停'].includes(mode)) assert.equal(await urlCache.readUrlCache(currentKey()), null)
+  })
+}
+
+test('P2 全部来源失败不装载、不记录，手选发行不越界搜索', async t => {
+  traceSelection(t, 17)
+  const playback = songs.map(song => ({ song, quality: '128k' }))
+  const find = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic')
+  const requests = t.mock.method(ipc, 'sendUserApiRequest', async() => { throw Error('unavailable') })
+  useOnlinePlay({ list: songs, sourceGroups: new Map([['A', { playback }]]) }, assert.fail).actions.play(0)
+  await flush()
+  assert.equal(find.mock.callCount(), 0)
+  assert.deepEqual(requests.mock.calls.map(c => c.arguments[0].data.info.musicInfo.id), ['A', 'B', 'A', 'B', 'A', 'B'])
+  assert.deepEqual(loaded, [])
+  assert.deepEqual(records, [])
+})
 
 for (const single of [false, true]) {
   test('P1 在线列表' + (single ? '单平台等待写入后取址' : '首源与写入重叠，提交前不装载'), async t => {

@@ -7,13 +7,15 @@ import { musicInfo, tempPlayList } from '@renderer/store/player/state'
 import { getNextPlayMusicInfo, registerPreloadConsumer, selectingPreload } from '@renderer/core/player'
 import { queueRevision } from '@renderer/core/player/playQueue'
 import { getMusicUrl } from '@renderer/core/music'
+import type { ResolvedMusicUrl } from '@renderer/core/music/online'
 import { appSetting } from '@renderer/store/setting'
 import type { account as heartAccount } from '@renderer/store/heartMode/account'
-import { getCurrentUrlProvider } from '@renderer/core/music/urlCache'
+import { getCurrentUrlProvider, musicRelease } from '@renderer/core/music/urlCache'
 import { getPlaybackSources } from '@renderer/core/music/playbackSources'
 import { getPlayQuality } from '@renderer/core/music/utils'
 import type { PreparedClick } from '@renderer/core/player/prepareClick'
-import { getMusicUrlCache } from '@renderer/utils/ipc'
+
+type Resource = ResolvedMusicUrl | { url: string, expiresAt: null }
 
 interface Preload {
   musicId: string
@@ -26,8 +28,8 @@ interface Preload {
   queueRevision: number
   accountKey: string
   accountRevision: number | undefined
-  resource: Promise<{ url: string, expiresAt: number | null } | null>
-  media?: { url: string, expiresAt: number | null, ready: boolean }
+  resource: Promise<Resource | null>
+  media?: Resource & { ready: boolean }
 }
 
 type Music = LX.Player.PlayMusicInfo['musicInfo']
@@ -39,16 +41,16 @@ const describeMusic = (music: Music) => {
   const original = 'progress' in music ? music.metadata.musicInfo : music
   const toggle = original.meta.toggleMusicInfo
   const target = toggle ?? original
+  const sources = target.source === 'local' ? undefined : getPlaybackSources(target)
   const quality: Preload['quality'] = !toggle && 'progress' in music
     ? 'download'
     : target.source === 'local'
       ? 'local'
-      : getPlaybackSources(target)?.[0]?.quality ?? getPlayQuality?.(appSetting['player.playQuality'], target) ?? appSetting['player.playQuality']
-  const meta = target.meta
+      : sources?.[0]?.quality ?? getPlayQuality?.(appSetting['player.playQuality'], target) ?? appSetting['player.playQuality']
+  // 交接仍按原曲和选定的发行顺序核对，实际命中的备用源和降档音质只属于本次资源。
   const release = JSON.stringify([
-    target.id, meta.songId, meta.albumName,
-    'albumId' in meta && meta.albumId, 'copyrightId' in meta && meta.copyrightId, 'albumAudioId' in meta && meta.albumAudioId,
-    'filePath' in meta && meta.filePath, 'progress' in music && music.metadata.filePath,
+    musicRelease(original), toggle && musicRelease(toggle), 'progress' in music && music.metadata.filePath,
+    sources?.map(item => [musicRelease(item.song), item.quality, item.allowSearchFallback]),
   ])
   return { musicId: music.id, toggleId: toggle?.id ?? '', source: target.source, quality, release }
 }
@@ -127,7 +129,7 @@ const matches = (snapshot: Preload, music: Music) => {
   return snapshot.musicId === target.musicId && snapshot.toggleId === target.toggleId && snapshot.release === target.release &&
     snapshot.source === target.source && snapshot.quality === target.quality && snapshot.provider === getCurrentUrlProvider() &&
     snapshot.accountKey === (account?.value?.resumeKey ?? '') && snapshot.accountRevision === account?.value?.revision &&
-    snapshot.deviceId === getOutputDeviceId()
+    snapshot.deviceId === (getOutputDeviceId?.() ?? '')
 }
 
 export const consumeReadyPreload = (music: Music, manual = false): { url: string } | { prepared: PreparedClick } | null => {
@@ -178,16 +180,31 @@ const preloadNextMusicUrl = async(curTime: number) => {
     const targetMusicInfo = info.musicInfo
     const target = describeMusic(targetMusicInfo)
     const toggle = ('progress' in targetMusicInfo ? targetMusicInfo.metadata.musicInfo : targetMusicInfo).meta.toggleMusicInfo
-    const resolve = async(isRefresh: boolean) => {
-      const url = toggle
-        ? await getMusicUrl({ musicInfo: toggle, signal, isRefresh, allowToggleSource: false })
-        : await getMusicUrl({ musicInfo: info.musicInfo, signal, isRefresh })
-      if (signal.aborted || !url) return null
-      if (!prepareStandbyResource || !/^https?:/i.test(url)) return { url, expiresAt: null }
-      const entry = await getMusicUrlCache({
-        ...provider, musicId: target.toggleId || target.musicId, source: target.source, quality: target.quality,
+    const resolve = async(isRefresh: boolean): Promise<Resource | null> => {
+      const song = toggle ?? targetMusicInfo
+      const online = 'progress' in song || song.source === 'local' ? undefined : song
+      const first = online && getPlaybackSources(online)?.[0]
+      let selected = first && !first.allowSearchFallback ? first.song : online
+      let entry: ResolvedMusicUrl | undefined
+      const url = await getMusicUrl({
+        musicInfo: song,
+        signal,
+        isRefresh,
+        allowToggleSource: !toggle,
+        onToggleSource(next) { selected = next },
+        onResolved(result) { entry = result },
       })
-      return entry?.url === url ? { url, expiresAt: entry.expiresAt } : null
+      if (signal.aborted || !url) return null
+      // 本地文件和旧播放器的地址探测不需要在线缓存。无法核对来源的网络地址留给正式取址。
+      if (!entry) {
+        if (!prepareStandbyResource || !/^https?:/i.test(url)) return { url, expiresAt: null }
+        return null
+      }
+      if (!selected || entry.url !== url || entry.musicId !== selected.id || entry.source !== selected.source ||
+        entry.release !== musicRelease(selected) || !entry.quality || entry.providerId !== provider.providerId ||
+        entry.providerRevision !== provider.providerRevision ||
+        (entry.expiresAt !== null && (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()))) return null
+      return entry
     }
     for (const isRefresh of [false, true]) {
       const snapshot: Preload = {
@@ -201,7 +218,7 @@ const preloadNextMusicUrl = async(curTime: number) => {
       }
       preload = snapshot
       const entry = await snapshot.resource
-      if (!isCurrent() || !entry) return
+      if (!isCurrent() || !entry || !matches(snapshot, targetMusicInfo)) return
       if (!prepareStandbyResource) {
         if (await checkMusicUrl(entry.url, signal) !== 'failed' || !isCurrent()) return
         continue
