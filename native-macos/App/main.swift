@@ -9,6 +9,11 @@ func fail(_ message: String) -> Never {
     exit(EXIT_FAILURE)
 }
 
+if CommandLine.arguments.contains("--source-host-check") {
+    Task { await checkSourceHost() }
+    dispatchMain()
+}
+
 let selfCheck = CommandLine.arguments.contains("--lifecycle-check")
 func logCheck(_ event: String) {
     if selfCheck { FileHandle.standardOutput.write(Data("\(event)\n".utf8)) }
