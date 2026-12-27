@@ -146,13 +146,13 @@ const song = id => ({ id, source: 'wy', meta: { _qualitys: { '128k': {}, '320k':
 const track = musicInfo => ({ id: musicInfo.id, musicInfo })
 const insert = () => tempPlayList.push({ musicInfo: song('temp'), isTempPlay: true, listId: null, playSource: 'temp' })
 const latest = () => elements.at(-1)
-async function start(mode = 'list') {
+async function start(mode = 'list', ids = ['a', 'b', 'c']) {
   latency = 0
   requests = []
   starts = []
   expiresAt = null
   switchSink = null
-  songs = ['a', 'b', 'c'].map(song)
+  songs = ids.map(song)
   dislikeInfo.rules = null
   Object.assign(appSetting, {
     'player.playQuality': '128k', 'common.apiSource': 'test', 'player.togglePlayMethod': 'list',
@@ -186,6 +186,297 @@ async function prepare(a) {
   assert.ok(!b.calls.includes('play'))
   return b
 }
+
+function traceHandoff(t) {
+  const events = []
+  window.__lxPlayTrace = { opId: 42, record: mark => events.push(mark) }
+  t.after(() => {
+    delete window.__lxPlayTrace
+    assert.doesNotMatch(JSON.stringify(events), /https?:|private-title|musicInfo|songId|providerId/)
+  })
+  return name => events.filter(e => e.name === name).map(e => [e.attempt, e.state])
+}
+
+async function advance(audio, time) {
+  audio.currentTime = time
+  audio.fire('timeupdate')
+  await flush()
+}
+
+for (const stage of ['取址中', '缓冲中', '就绪']) {
+  test('P3 setProgress 回拖立即释放' + stage + '的预载，重新拖入后走满 3 秒才再次预载', async t => {
+    const a = await start()
+    const lookup = t.mock.method(require('@renderer/core/music'), 'getMusicUrl')
+    const pending = Promise.withResolvers()
+    if (stage === '取址中') t.mock.method(api, 'getMusicUrl', () => pending, { times: 1 })
+    await advance(a, 96)
+    const signal = lookup.mock.calls[0].arguments[0].signal
+    const old = latest()
+    if (stage === '取址中') assert.equal(old, a)
+    else {
+      assert.equal(old.src, 'https://test/b')
+      if (stage === '就绪') {
+        old.fire('canplay')
+        await flush()
+      }
+    }
+    bus.setProgress(94)
+    assert.equal(signal.aborted, false)
+    if (old !== a) assert.equal(old.src, 'https://test/b')
+    bus.setProgress(70)
+    assert.equal(a.currentTime, 70)
+    assert.equal(a.src, 'https://test/a')
+    if (stage !== '就绪') assert.ok(signal.aborted)
+    if (old !== a) assert.deepEqual(old.calls.slice(-3), ['pause', 'src', 'load'])
+    bus.setProgress(92)
+    await advance(a, 94.99)
+    assert.equal(lookup.mock.callCount(), 1)
+    await advance(a, 95)
+    assert.equal(lookup.mock.callCount(), 2)
+    const current = latest()
+    assert.notEqual(current, old)
+    assert.equal(current.src, 'https://test/b')
+    pending.resolve({ url: 'https://test/late', type: '128k' })
+    if (old !== a) old.fire('canplay')
+    await flush()
+    assert.equal(latest(), current)
+    assert.equal(current.src, 'https://test/b')
+    assert.deepEqual(starts, ['a'])
+  })
+}
+
+test('P3 直接推进媒体时钟保持固定窗口，回拖和短曲都释放备用媒体', async() => {
+  const a = await start()
+  await advance(a, 90)
+  assert.deepEqual(requests, ['a'])
+  await advance(a, 90.01)
+  const b = latest()
+  b.fire('canplay')
+  await flush()
+  assert.equal(b.src, 'https://test/b')
+  await advance(a, 80)
+  assert.equal(b.src, '')
+  await advance(a, 91)
+  const fresh = latest()
+  assert.notEqual(fresh, b)
+  assert.equal(fresh.src, 'https://test/b')
+  bus.setProgress(8, 10)
+  assert.equal(fresh.src, '')
+  await advance(a, 9)
+  assert.deepEqual(requests, ['a', 'b', 'b'])
+  assert.equal(a.src, 'https://test/a')
+})
+
+test('P3 预载初试和刷新均失败后，重复 timeupdate 与回拖重入不再取址', async t => {
+  const a = await start()
+  const trace = traceHandoff(t)
+  await advance(a, 93)
+  for (let i = 0; i < 2; i++) {
+    latest().fire('error')
+    await flush()
+  }
+  for (const time of [94, 95, 96, 97]) await advance(a, time)
+  bus.setProgress(60)
+  for (const time of [91, 93, 95, 97]) await advance(a, time)
+  assert.deepEqual(requests, ['a', 'b', 'b'])
+  await player.playNext()
+  await flush()
+  assert.deepEqual(trace('preloadMiss'), [[attempts.current, 'media_failed']])
+  assert.equal(latest().src, 'https://test/b')
+})
+
+test('P3 缓冲中接管后短时断流，等待当前资源恢复，不重取地址、不重复起播', async t => {
+  const a = await start()
+  const trace = traceHandoff(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await advance(a, 95)
+  const b = latest()
+  await player.playNext()
+  const attempt = attempts.current
+  b.fire('waiting')
+  t.mock.timers.tick(1000)
+  b.fire('waiting')
+  t.mock.timers.tick(4000)
+  t.mock.timers.tick(4900)
+  b.fire('loadeddata')
+  b.currentTime = 0.1
+  b.fire('playing')
+  await advance(b, 1)
+  t.mock.timers.tick(25000)
+  await flush()
+  assert.deepEqual(trace('waiting'), [[attempt, undefined], [attempt, undefined]])
+  assert.deepEqual(trace('preloadActivate'), [[attempt, 'buffering']])
+  assert.equal(media.activeResourceAttemptId, attempt)
+  assert.equal(latest(), b)
+  assert.deepEqual(requests, ['a', 'b'])
+  assert.deepEqual(starts, ['a', 'b'])
+})
+
+for (const [reason, change] of [
+  ['not_triggered', null],
+  ['queued', '排队'],
+  ['queued', '曲尾未就绪'],
+  ['expiring', '过期'],
+  ['device_changed', '设备'],
+  ['candidate_changed', '队列'],
+  ['candidate_changed', '模式'],
+  ['candidate_changed', '屏蔽'],
+  ['candidate_changed', '发行'],
+  ['media_failed', '媒体错误'],
+  ['media_failed', '播放被拒'],
+]) {
+  test('P3 交接未命中只记录一次匿名原因 ' + reason + ' ' + (change ?? '未触发'), async t => {
+    const a = await start()
+    songs[1].name = 'private-title'
+    const trace = traceHandoff(t)
+    const gate = Promise.withResolvers()
+    if (change === '排队') {
+      t.mock.method(require('@renderer/core/player/action'), 'getNextPlayMusicInfo', () => gate.promise)
+      await advance(a, 95)
+    } else if (change === '曲尾未就绪') {
+      await advance(a, 95)
+    } else if (change) {
+      if (change === '过期') {
+        t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+        expiresAt = 1100
+      }
+      const b = await prepare(a)
+      if (change === '过期') t.mock.timers.tick(100)
+      if (change === '设备') bus.playerDeviceChanged()
+      if (change === '队列') removeQueueRow('list:b')
+      if (change === '模式') appSetting['player.togglePlayMethod'] = 'listLoop'
+      if (change === '屏蔽') dislikeInfo.rules = 'b'
+      if (change === '发行') songs[1].meta.albumId = 'changed'
+      if (change === '媒体错误') b.error = { code: 2 }
+      if (change === '播放被拒') b.fail = true
+    }
+    assert.deepEqual(trace('preloadMiss'), [])
+    if (change === '曲尾未就绪') a.fire('ended')
+    else await player.playNext()
+    gate.resolve({ musicInfo: songs[1] })
+    await flush()
+    assert.deepEqual(trace('preloadMiss'), [[attempts.current, reason]])
+    const id = change === '队列' || change === '屏蔽' ? 'c' : 'b'
+    assert.equal(latest().src, 'https://test/' + id)
+  })
+}
+
+for (const stage of ['fetching', 'buffering', 'ready']) {
+  test('P3 正式接管 ' + stage + ' 后回拖、队列和模式变化不会取消取址或释放正在播放的元素', async t => {
+    const a = await start()
+    const trace = traceHandoff(t)
+    const lookup = t.mock.method(require('@renderer/core/music'), 'getMusicUrl')
+    const pending = Promise.withResolvers()
+    if (stage === 'fetching') t.mock.method(api, 'getMusicUrl', () => pending, { times: 1 })
+    await advance(a, 95)
+    const standby = latest()
+    if (stage === 'ready') {
+      standby.fire('canplay')
+      await flush()
+    }
+    await player.playNext()
+    const attempt = attempts.current
+    assert.deepEqual(trace('preloadActivate'), [[attempt, stage]])
+    bus.setProgress(20)
+    insert()
+    appSetting['player.togglePlayMethod'] = 'listLoop'
+    dislikeInfo.rules = 'c'
+    if (stage === 'fetching') {
+      assert.equal(standby, a)
+      assert.equal(lookup.mock.calls[0].arguments[0].signal.aborted, false)
+      pending.resolve({ url: 'https://test/b', type: '128k' })
+    }
+    await flush()
+    const b = latest()
+    if (stage !== 'fetching') assert.equal(b, standby)
+    b.fire('loadeddata')
+    b.fire('playing')
+    bus.setProgress(15)
+    await advance(b, 16)
+    assert.equal(b.src, 'https://test/b')
+    assert.equal(media.activeResourceAttemptId, attempt)
+    assert.deepEqual(trace('preloadMiss'), [])
+    assert.deepEqual(requests, ['a', 'b'])
+    assert.deepEqual(starts, ['a', 'b'])
+  })
+}
+
+test('P3 备用实例实际输出漂移，重新绑定失败也不会从默认设备播放', async t => {
+  const a = await start()
+  const trace = traceHandoff(t)
+  await media.setMediaDeviceId('usb')
+  const b = await prepare(a)
+  assert.equal(b.sinkId, 'usb')
+  b.sinkId = ''
+  switchSink = async() => { throw Error('offline') }
+  await player.playNext()
+  await flush()
+  assert.deepEqual(trace('preloadMiss'), [[attempts.current, 'device_changed']])
+  assert.equal(b.src, '')
+  assert.ok(!b.calls.includes('play'))
+  assert.deepEqual(latest().calls, ['sink:usb', 'sink:usb'])
+  assert.equal(media.activeResourceAttemptId, null)
+  assert.deepEqual(starts, ['a'])
+})
+
+test('P3 手动切歌时备用设备仍在绑定，迟到的绑定不能给旧元素加载地址', async t => {
+  const a = await start()
+  const trace = traceHandoff(t)
+  await media.setMediaDeviceId('usb')
+  const pending = Promise.withResolvers()
+  switchSink = () => pending.promise
+  await advance(a, 95)
+  const old = latest()
+  assert.deepEqual(old.calls, ['sink:usb'])
+  switchSink = null
+  await player.playNext()
+  await flush()
+  assert.deepEqual(trace('preloadMiss'), [[attempts.current, 'queued']])
+  const current = latest()
+  assert.equal(current.src, 'https://test/b')
+  assert.equal(current.sinkId, 'usb')
+  pending.resolve()
+  await flush()
+  assert.deepEqual(old.calls, ['sink:usb', 'pause', 'src', 'load'])
+  assert.equal(latest(), current)
+  current.currentTime = 1
+  current.fire('playing')
+  assert.deepEqual(starts, ['a', 'b'])
+})
+
+test('P3 直接推进时钟后连续 10 次手动接管，逐次核对成功取址、媒体和起播目标', async t => {
+  const ids = Array.from({ length: 11 }, (_, index) => 'target-' + index)
+  const source = t.mock.method(api, 'getMusicUrl')
+  let current = await start('list', ids)
+  assert.equal(current.src, 'https://test/' + ids[0])
+  const trace = traceHandoff(t)
+  const activations = []
+  for (let index = 1; index < ids.length; index++) {
+    const pending = Promise.withResolvers()
+    source.mock.mockImplementation(() => pending)
+    await advance(current, current.duration - 5)
+    const expected = ids.slice(0, index + 1)
+    assert.deepEqual(source.mock.calls.map(c => c.arguments[0].id), expected)
+    await player.playNext()
+    activations.push([attempts.current, 'fetching'])
+    assert.deepEqual(trace('preloadActivate'), activations)
+    assert.equal(current.src, '')
+    const url = 'https://test/' + ids[index]
+    pending.resolve({ url, type: '128k' })
+    await flush()
+    current = latest()
+    assert.equal(current.src, url)
+    current.currentTime = 1
+    current.fire('loadeddata')
+    current.fire('playing')
+    assert.deepEqual(requests, expected)
+    assert.deepEqual(starts, expected)
+    assert.deepEqual(trace('preloadMiss'), [])
+  }
+  assert.equal(source.mock.callCount(), 11)
+  assert.equal(trace('playbackStarted').length, 10)
+})
+
 for (const mode of ['list', 'temp', 'heart']) {
   test(mode + ' 自然结束直接交接，迟到事件不重复起播', async() => {
     const a = await start(mode)
@@ -672,6 +963,7 @@ for (const field of ['无详情', 'url', 'providerRevision', 'musicId', 'source'
 
 test('P2 备用源取址中接管后到期，正式重取，迟到结果不装载', async t => {
   const a = await start()
+  const trace = traceHandoff(t)
   t.mock.timers.enable({ apis: ['Date'], now: 1000 })
   const alternate = { ...song('other'), source: 'kg' }
   songs[1] = withPlaybackSources(songs[1], [{ song: songs[1], quality: '320k' }, { song: alternate, quality: '320k' }])
@@ -693,6 +985,7 @@ test('P2 备用源取址中接管后到期，正式重取，迟到结果不装�
   assert.equal(reads.mock.callCount(), 3)
   assert.equal(resolve.mock.callCount(), 3)
   assert.equal(latest().src, 'https://test/fresh')
+  assert.deepEqual(trace('preloadMiss'), [[attempts.current, 'expiring']])
   assert.ok(!elements.some(element => element.calls.includes('https://test/expired')))
   latest().fire('playing')
   assert.deepEqual(starts, ['a', 'b'])

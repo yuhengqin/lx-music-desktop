@@ -495,3 +495,11 @@ node tests/search-navigation.electron.cjs cold-search
 - **状态**：**放弃异步持久化，保留 P2 同步保存与切源边界**。
 - **决策依据**：P1 与 P2 两次 20 样本真实 Electron 生产构建实测中，正常负载 `urlCacheSaveWaitP50Ms` 仅 `0.3–0.9 ms`（`online` `0.9`、`single` `0.8`、`playlist` `0.5`、`manual` `0.5`、`fast` `0.3`、`slow` `0.8`、`interrupted` `1.5 ms`），远低于采用门槛（较 P2 降 ≥10% 或 ≥20 ms）。因此不修改生产保存时序、不放宽 `player-music-requests.test.cjs` 装载边界断言。
 - **变更与验证**：仅在 `tests/player-music-requests.test.cjs`、`tests/music-url-cache.test.cjs`、`tests/dual-instance-handoff.test.cjs` 新增 15 项回归用例，完整覆盖 5 组交错场景（延迟成功、保存 `false`/抛错、保存未回复切源及备用媒体接管、A→B→同脚本 A 迟到、暂停/换曲/旧写乱序/清缓存不中断播放/SQLite 重开与旧窗口隔离）；143/143 全部通过，未发现既有缺陷。
+
+### 10.14 P3　预加载时机与缓冲交接优化
+
+- **状态**：已采用并提交（**保留固定 10 秒预载窗口**，沿用 P2 同步保存路径）。
+- **变更**：改造 `src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts`、`src/renderer/plugins/player/index.ts`、`src/renderer/core/player/action.ts`，补齐 `dual-instance-handoff.test.cjs`、`player-buffering-recovery.test.cjs` 和 `runtime-perf.cjs` 覆盖。修复真实 `setProgress` 向回拖动离开预载窗口时未取消在途取址及未释放 `standbyAudio` 的缺陷（保留 3 秒冷却和单曲失败上限，兼顾 `currentAudio.currentTime` 直接推进路径）；新增六类匿名未命中原因上报（`not_triggered`/`queued`/`expiring`/`device_changed`/`candidate_changed`/`media_failed`）；确保正式接管后不会误释放资源、设备复核失败不意外外放。
+- **提前量决策**：弱网合成样本未显示 `not_triggered`/`queued` 为主要损失，且无法可靠计量客户端实际接收总字节，未满足自适应提前量试验门禁，保留固定 10 秒窗口。
+- **验证**：`dual-instance-handoff.test.cjs`、`player-buffering-recovery.test.cjs`、`media-device-sound-effect.test.cjs`、`library-playback.test.cjs` 共 204/204 通过，`vue-tsc`、`eslint`、`npm run build`、`node tests/user-api-cancel.electron.cjs` 通过。Electron `--handoff --full` 交接核心指标通过：冷播 `443.4 ms`，10 次手动切歌 P50 `213.1 ms` / P95 `216.5 ms` / max `216.5 ms`，请求 `11` 次、成功 `11` 次、接管 `10` 次逐次核对匹配（注：该轮后续 `sampleHidden` 因 `document.hidden === false` 未触发回收，将在 Z 阶段复核）。
+- **未验证范围**：真实弱网、客户端实际接收总字节与物理音频输出。

@@ -1,5 +1,5 @@
 import { onBeforeUnmount, watch } from '@common/utils/vueTools'
-import { onTimeupdate, getCurrentTime, prepareStandbyResource, releaseStandbyResource, getOutputDeviceId } from '@renderer/plugins/player'
+import { onTimeupdate, getCurrentTime, prepareStandbyResource, releaseStandbyResource, getOutputDeviceId, type PreloadMiss } from '@renderer/plugins/player'
 import { playProgress } from '@renderer/store/player/playProgress'
 import { session, exiting } from '@renderer/store/heartMode/state'
 import { dislikeInfo } from '@renderer/store/dislikeList'
@@ -16,6 +16,7 @@ import { getPlayQuality } from '@renderer/core/music/utils'
 import type { PreparedClick } from '@renderer/core/player/prepareClick'
 
 type Resource = ResolvedMusicUrl | { url: string, expiresAt: null }
+const PRELOAD_WINDOW = 10
 
 interface Preload {
   musicId: string
@@ -110,52 +111,77 @@ const preloadMusicInfo = {
   info: null as LX.Player.PlayMusicInfo | null,
 }
 let generation = 0
-const resetPreloadInfo = () => {
+let lastMiss: PreloadMiss = 'not_triggered'
+
+// 正式播放接管后，预载的监听器不再持有媒体或取址的取消权。
+const detachPreload = () => {
   generation++
   preload = null
-  releaseStandbyResource?.()
-  activeController?.abort()
   activeController = null
-  cancelMedia?.()
-  cancelMedia = null
-  releaseAudio()
+  lastMiss = 'not_triggered'
   preloadMusicInfo.preProgress = 0
   preloadMusicInfo.info = null
   preloadMusicInfo.isLoading = false
 }
 
-const matches = (snapshot: Preload, music: Music) => {
-  const target = describeMusic(music)
-  return snapshot.musicId === target.musicId && snapshot.toggleId === target.toggleId && snapshot.release === target.release &&
-    snapshot.source === target.source && snapshot.quality === target.quality && snapshot.provider === getCurrentUrlProvider() &&
-    snapshot.accountKey === (account?.value?.resumeKey ?? '') && snapshot.accountRevision === account?.value?.revision &&
-    snapshot.deviceId === (getOutputDeviceId?.() ?? '')
+const resetPreloadInfo = () => {
+  const controller = activeController
+  detachPreload()
+  releaseStandbyResource?.()
+  controller?.abort()
+  cancelMedia?.()
+  cancelMedia = null
+  releaseAudio()
 }
 
-export const consumeReadyPreload = (music: Music, manual = false): { url: string } | { prepared: PreparedClick } | null => {
+const mismatch = (snapshot: Preload, music: Music, entry?: Resource | null): PreloadMiss | undefined => {
+  if (snapshot.deviceId !== (getOutputDeviceId?.() ?? '')) return 'device_changed'
+  const target = describeMusic(music)
+  if (snapshot.musicId !== target.musicId || snapshot.toggleId !== target.toggleId || snapshot.release !== target.release ||
+    snapshot.source !== target.source || snapshot.quality !== target.quality || snapshot.provider !== getCurrentUrlProvider() ||
+    snapshot.accountKey !== (account?.value?.resumeKey ?? '') || snapshot.accountRevision !== account?.value?.revision) return 'candidate_changed'
+  if (entry && entry.expiresAt !== null && (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now())) return 'expiring'
+}
+
+export const consumeReadyPreload = (music: Music, manual = false, onMiss?: (reason: PreloadMiss) => void): { url: string } | { prepared: PreparedClick } | null => {
   const snapshot = preload
-  if (!snapshot || snapshot.queueRevision !== queueRevision.value || !matches(snapshot, music)) {
+  const miss = (reason: PreloadMiss) => {
     resetPreloadInfo()
+    onMiss?.(reason)
     return null
   }
+  if (!snapshot) return miss(activeController ? 'queued' : lastMiss)
+  if (snapshot.queueRevision !== queueRevision.value) return miss('candidate_changed')
   const media = snapshot.media
-  preload = null
-  if (media && (media.ready || manual) && (media.expiresAt == null || media.expiresAt > Date.now())) return { url: media.url }
-  const controller = activeController
-  if (media != null || !controller) {
-    resetPreloadInfo()
-    return null
+  const reason = mismatch(snapshot, music, media)
+  if (reason) return miss(reason)
+  if (media) {
+    if (!media.ready && !manual) return miss('queued')
+    detachPreload()
+    return { url: media.url }
   }
 
   // 正式切歌同步接管尚未完成的取址。旧预载不再创建媒体，选曲后的队列换版也不能取消新播放。
-  generation++
-  activeController = null
+  const controller = activeController
+  if (!controller) return miss('media_failed')
+  detachPreload()
   return {
     prepared: {
       cancel: () => { controller.abort() },
       async consume(current, valid) {
-        const entry = await snapshot.resource
-        if (!entry || !valid() || !matches(snapshot, current) || (entry.expiresAt != null && entry.expiresAt <= Date.now())) return null
+        let entry
+        try {
+          entry = await snapshot.resource
+        } catch (error) {
+          if (valid()) onMiss?.(mismatch(snapshot, current) ?? 'media_failed')
+          throw error
+        }
+        if (!valid()) return null
+        const reason = mismatch(snapshot, current, entry)
+        if (reason || !entry) {
+          onMiss?.(reason ?? 'media_failed')
+          return null
+        }
         return entry.url
       },
     },
@@ -172,7 +198,11 @@ const preloadNextMusicUrl = async(curTime: number) => {
   preloadMusicInfo.isLoading = true
   try {
     const info = await getNextPlayMusicInfo()
-    if (!isCurrent() || !info) return
+    if (!isCurrent()) return
+    if (!info) {
+      lastMiss = 'candidate_changed'
+      return
+    }
     preloadMusicInfo.info = info
     const queueRev = queueRevision.value
     const provider = getCurrentUrlProvider()
@@ -202,8 +232,7 @@ const preloadNextMusicUrl = async(curTime: number) => {
       }
       if (!selected || entry.url !== url || entry.musicId !== selected.id || entry.source !== selected.source ||
         entry.release !== musicRelease(selected) || !entry.quality || entry.providerId !== provider.providerId ||
-        entry.providerRevision !== provider.providerRevision ||
-        (entry.expiresAt !== null && (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()))) return null
+        entry.providerRevision !== provider.providerRevision) return null
       return entry
     }
     for (const isRefresh of [false, true]) {
@@ -218,21 +247,35 @@ const preloadNextMusicUrl = async(curTime: number) => {
       }
       preload = snapshot
       const entry = await snapshot.resource
-      if (!isCurrent() || !entry || !matches(snapshot, targetMusicInfo)) return
+      if (!isCurrent()) return
+      const reason = mismatch(snapshot, targetMusicInfo, entry)
+      if (reason || !entry) {
+        lastMiss = reason ?? 'media_failed'
+        return
+      }
       if (!prepareStandbyResource) {
         if (await checkMusicUrl(entry.url, signal) !== 'failed' || !isCurrent()) return
         continue
       }
       snapshot.media = { ...entry, ready: false }
       const { status, deviceId } = await prepareStandbyResource(entry.url, signal)
-      if (!isCurrent() || status === 'cancelled') return
+      if (!isCurrent()) return
+      if (status === 'cancelled') {
+        lastMiss = mismatch(snapshot, targetMusicInfo, entry) ?? 'media_failed'
+        return
+      }
       if (status === 'failed') continue
       snapshot.deviceId = deviceId
       snapshot.media.ready = true
       return
     }
-  } catch (err) {
-    if (isCurrent()) console.warn('Preload failed', err)
+    releaseAudio()
+    lastMiss = 'media_failed'
+  } catch {
+    if (isCurrent()) {
+      const reason = preload && preloadMusicInfo.info && mismatch(preload, preloadMusicInfo.info.musicInfo)
+      lastMiss = reason ?? 'media_failed'
+    }
   } finally {
     if (isCurrent()) {
       if (!preload?.media?.ready) preload = null
@@ -244,11 +287,27 @@ const preloadNextMusicUrl = async(curTime: number) => {
 
 export default (currentAccount: AccountRef) => {
   account = currentAccount
-  registerPreloadConsumer?.(consumeReadyPreload, () => {
-    if (preload ?? activeController) resetPreloadInfo()
-  })
-  const setProgress = (time: number) => {
+  const invalidate = (reason: PreloadMiss) => {
+    if (!preload && !activeController && !preloadMusicInfo.info) return
+    resetPreloadInfo()
+    lastMiss = reason
+  }
+  const deviceChanged = () => { invalidate('device_changed') }
+  const candidateChanged = () => { invalidate('candidate_changed') }
+  registerPreloadConsumer?.(consumeReadyPreload, candidateChanged)
+
+  const updatePreloadWindow = (time: number, duration = playProgress.maxPlayTime) => {
+    const remaining = duration - time
+    if (duration <= PRELOAD_WINDOW || remaining > PRELOAD_WINDOW) {
+      // 只重武装被取消的任务。失败后保留 info，避免每次 timeupdate 都重新取址。
+      if (preload ?? activeController ?? audio?.src) resetPreloadInfo()
+      return false
+    }
+    return remaining < PRELOAD_WINDOW
+  }
+  const setProgress = (time: number, duration?: number) => {
     if (!musicInfo.id) return
+    updatePreloadWindow(time, duration)
     preloadMusicInfo.preProgress = time
   }
 
@@ -258,21 +317,23 @@ export default (currentAccount: AccountRef) => {
 
   watch([
     queueRevision, () => appSetting['player.togglePlayMethod'], session, exiting,
-    () => appSetting['player.playQuality'], () => appSetting['player.mediaDeviceId'], () => appSetting['common.apiSource'],
+    () => appSetting['player.playQuality'], () => appSetting['common.apiSource'],
     () => session.value?.history, () => session.value?.historyIndex, () => dislikeInfo.rules,
     () => account?.value?.resumeKey, () => account?.value?.revision,
-  ], resetPreloadInfo, { flush: 'sync' })
-  watch([() => session.value?.queue, () => tempPlayList[0], () => tempPlayList.length], resetSelection, { flush: 'sync' })
+  ], candidateChanged, { flush: 'sync' })
+  watch(() => appSetting['player.mediaDeviceId'], deviceChanged, { flush: 'sync' })
+  watch([() => session.value?.queue, () => tempPlayList[0], () => tempPlayList.length], () => {
+    if (!selectingPreload) candidateChanged()
+  }, { flush: 'sync' })
 
   window.app_event.on('setProgress', setProgress)
   window.app_event.on('musicToggled', resetSelection)
   window.app_event.on('stop', resetPreloadInfo)
-  window.app_event.on('playerDeviceChanged', resetPreloadInfo)
+  window.app_event.on('playerDeviceChanged', deviceChanged)
 
   const rOnTimeupdate = onTimeupdate(() => {
     const time = getCurrentTime()
-    const duration = playProgress.maxPlayTime
-    if (duration > 10 && duration - time < 10 && !preloadMusicInfo.info) {
+    if (updatePreloadWindow(time) && !preloadMusicInfo.info) {
       void preloadNextMusicUrl(time)
     }
   })
@@ -285,6 +346,6 @@ export default (currentAccount: AccountRef) => {
     registerPreloadConsumer?.()
     window.app_event.off('musicToggled', resetSelection)
     window.app_event.off('stop', resetPreloadInfo)
-    window.app_event.off('playerDeviceChanged', resetPreloadInfo)
+    window.app_event.off('playerDeviceChanged', deviceChanged)
   })
 }

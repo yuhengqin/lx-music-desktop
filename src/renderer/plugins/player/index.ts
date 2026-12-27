@@ -5,11 +5,12 @@ type PlayMark =
   | 'playStart' | 'addListStart' | 'addListDone' | 'prepareStart' | 'prepareHit' | 'prepareMiss' | 'prepareError'
   | 'locateStart' | 'locateDone' | 'selectionDone' | 'urlStart' | 'urlSourceToggle' | 'urlDone' | 'setResource'
   | 'loadstart' | 'canplay' | 'waiting' | 'playbackStarted' | 'clockAdvance' | 'ended' | 'mediaError'
-  | 'preloadStart' | 'preloadState' | 'preloadActivate' | 'preloadInvalidated' | 'outcome'
+  | 'preloadStart' | 'preloadState' | 'preloadActivate' | 'preloadInvalidated' | 'preloadMiss' | 'outcome'
+export type PreloadMiss = 'not_triggered' | 'queued' | 'expiring' | 'device_changed' | 'candidate_changed' | 'media_failed'
 type PlayState =
   | 'online' | 'single' | 'playlist' | 'manual' | 'natural' | 'prepared' | 'direct' | 'refresh'
   | 'fetching' | 'buffering' | 'ready' | 'none' | 'standby' | 'device' | 'media' | 'released' | 'play-rejected'
-  | 'success' | 'cancelled' | 'failed' | 'timeout'
+  | 'success' | 'cancelled' | 'failed' | 'timeout' | PreloadMiss
 declare global {
   interface Window {
     __lxPlayTrace?: {
@@ -613,12 +614,28 @@ const replaceAudio = (previous: HTMLAudioElementChrome, element: HTMLAudioElemen
   }
 }
 
-export const activateStandbyResource = async(src: string, attempt: number, isCurrent: () => boolean, allowLoading = false): Promise<boolean> => {
-  if (!audio || !standbyAudio || (!standbyReady && !(allowLoading && standbyAudio.src)) || standbySrc !== src || !isCurrent()) return false
+export const activateStandbyResource = async(src: string, attempt: number, isCurrent: () => boolean, allowLoading = false, onMiss?: (reason: PreloadMiss) => void): Promise<boolean> => {
+  if (!isCurrent()) return false
+  if (!audio || !standbyAudio || standbySrc !== src) {
+    onMiss?.('media_failed')
+    return false
+  }
   const element = standbyAudio
   if (outputNeedsRepair || standbyDeviceId !== getOutputDeviceId() || element.error != null ||
     (audioContext && normalizeContextSinkId((audioContext as SinkContext).sinkId ?? '') !== standbyDeviceId)) {
+    onMiss?.(element.error != null ? 'media_failed' : 'device_changed')
     releaseStandbyResource(element.error != null ? 'media' : 'device')
+    return false
+  }
+  if (!standbyReady && !(allowLoading && element.src)) {
+    // 设置输出期间还没有 src，立即撤销，避免异步完成后才装载过期地址。
+    releaseStandbyResource()
+    onMiss?.('queued')
+    return false
+  }
+  if (!audioContext && normalizeContextSinkId(element.sinkId ?? '') !== standbyDeviceId) {
+    onMiss?.('device_changed')
+    releaseStandbyResource('device')
     return false
   }
   const loaded = standbyReady || element.readyState >= 2
@@ -633,6 +650,7 @@ export const activateStandbyResource = async(src: string, attempt: number, isCur
     await element.play()
     return true
   } catch {
+    onMiss?.('media_failed')
     if (trace) tracePlay('preloadInvalidated', attempt, 'play-rejected', trace)
     return false
   }

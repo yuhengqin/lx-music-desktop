@@ -254,12 +254,27 @@ async function handoff(wc, js, wait, timed) {
   assert.ok(await js('lx.apiInitPromise[0]'))
   await js(`
     window.calls = 0
+    window.resolvedTargets = []
+    window.startedTargets = []
+    window.recordStarted = ({ musicInfo }) => startedTargets.push(Number(musicInfo.meta.songId))
+    window.app_event.on('playbackStarted', recordStarted)
+    window.traceSwitch = opId => {
+      window.switchMarks = []
+      window.__lxPlayTrace = { opId, record: ({ name, attempt, state }) => {
+        if (['preloadActivate', 'preloadMiss', 'playbackStarted'].includes(name)) switchMarks.push({ name, attempt, state })
+      } }
+    }
     const ipc = require('electron').ipcRenderer
     const invoke = ipc.invoke.bind(ipc)
     ipc.invoke = (name, ...args) => {
       if (name === 'winMain_request_user_api' && args[0].data.action === 'musicUrl') {
         calls++
         window.requestAt = performance.now()
+        const target = Number(args[0].data.info.musicInfo.songmid)
+        return invoke(name, ...args).then(result => {
+          if (result?.data?.url === '${origin}' + (target + 1) + '.wav') resolvedTargets.push(target)
+          return result
+        })
       }
       return invoke(name, ...args)
     }
@@ -279,19 +294,34 @@ async function handoff(wc, js, wait, timed) {
   await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
   await wait('document.querySelector("#my-list .num button")')
   const coldMs = await timed(`timeTrack('网络 0', () => document.querySelector('#my-list .num button').click())`)
+  assert.deepEqual(await js('[calls, resolvedTargets, startedTargets]'), [1, [0], [0]])
   const samples = []
   for (let i = 1; i <= 10; i++) {
     await wait('currentAudio.currentTime > 0 && currentAudio.currentTime < 5')
     const before = await js('calls')
-    await js('currentAudio.currentTime = currentAudio.duration - 5')
+    await js(`traceSwitch(${i}); currentAudio.currentTime = currentAudio.duration - 5`)
     await wait('calls > ' + before)
     const sample = await timed(`new Promise(resolve => setTimeout(() => {
       resolve(timeTrack('网络 ${i}', () => playerButton('next').click()))
     }, Math.max(0, requestAt + 100 - performance.now())))`)
     samples.push(sample)
     assert.equal(await js('calls'), before + 1, '手动切歌重复取址')
+    const expected = Array.from({ length: i + 1 }, (_, index) => index)
+    const { resolvedTargets, startedTargets, switchMarks, correctMedia } = await js(`({
+      resolvedTargets, startedTargets, switchMarks, correctMedia: currentAudio.currentSrc === '${origin}${i + 1}.wav'
+    })`)
+    assert.deepEqual(resolvedTargets, expected, '成功取址目标不匹配')
+    assert.deepEqual(startedTargets, expected, '起播目标不匹配')
+    assert.ok(correctMedia)
+    assert.deepEqual(switchMarks.map(e => e.name), ['preloadActivate', 'playbackStarted'])
+    assert.equal(switchMarks[0].state, 'fetching')
+    assert.equal(switchMarks[0].attempt, switchMarks[1].attempt)
   }
-  console.log(JSON.stringify({ coldMs, manual: statistics(samples), requests: await js('calls') }))
+  await js("window.app_event.off('playbackStarted', recordStarted); delete window.__lxPlayTrace")
+  console.log(JSON.stringify({
+    coldMs, manual: statistics(samples), requests: await js('calls'),
+    successfulRequests: await js('resolvedTargets.length'), handoffs: samples.length,
+  }))
 }
 
 // 以下事件和端到端时间全部来自同一渲染进程。主进程和 DB Worker 仅回传各自的区间时长。
@@ -630,6 +660,8 @@ async function q2Blocked({ js, wait, dir, size }) {
 // P1 只替换音源应答和媒体传输。列表、URL 缓存、选曲、重试和媒体元素均走生产路径。
 const p1Origin = 'https://p1.example.invalid/'
 const baseline = { sourceMs: 180, mediaMs: 120 }
+const weakNetwork = { sourceMs: 400, mediaMs: 700 }
+const tracksPerRound = 13
 const p1Cases = {
   online: { entry: 'online' },
   single: { entry: 'single' },
@@ -644,23 +676,48 @@ const p1Cases = {
   fast: { entry: 'playlist', sourceMs: 20, mediaMs: 20 },
   slow: { entry: 'playlist', sourceMs: 400, mediaMs: 300 },
   interrupted: { entry: 'playlist', interrupt: true },
+  // 按时钟切歌，不等待预载进入指定阶段。跳歌组明确跨过一个已缓冲的候选。
+  weakManual: { ...weakNetwork, entry: 'manual', preload: 'observe', clickAfterMs: 650 },
+  weakNatural: { ...weakNetwork, entry: 'natural', preload: 'observe', remaining: 1.5 },
+  weakSkip: { ...weakNetwork, entry: 'playlist', skip: true },
+}
+
+// 同一首合成信号即使刷新地址也按相同偏移计重。仅统计夹具给出的响应体，不能推断取消时客户端实际收到的字节数。
+function recordBody(job, target, start, length) {
+  job.responseBytes += length
+  if (target !== job.target) job.skippedBytes += length
+  let left = start
+  let right = start + length
+  const ranges = []
+  for (const [from, to] of job.ranges.get(target) ?? []) {
+    if (from > right || to < left) ranges.push([from, to])
+    else {
+      job.duplicateBytes += Math.min(right, to) - Math.max(left, from)
+      left = Math.min(left, from)
+      right = Math.max(right, to)
+    }
+  }
+  ranges.push([left, right])
+  job.ranges.set(target, ranges)
 }
 
 function createP1Fixture() {
   const wav = signal(20)
   const api = { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
   let active
+  const targetFor = (job, request) => job.skip && request === 1 ? job.target - 1 : job.target
   const resolve = async({ source, info }) => {
     const job = active
     const request = ++job.requests
-    if (Number(info.musicInfo.songmid) !== job.target || info.type !== '128k') job.mismatch = true
+    const target = targetFor(job, request)
+    if (Number(info.musicInfo.songmid) !== target || info.type !== '128k') job.mismatch = true
     await delay(job.sourceMs)
     if (job.toggle && request === 1) {
       job.firstSource = source
       throw new Error('P1_SOURCE_UNAVAILABLE')
     }
     if (job.toggle && job.firstSource === source) job.mismatch = true
-    const data = { url: p1Origin + job.target + '/' + request + '.wav' }
+    const data = { url: p1Origin + target + '/' + request + '.wav' }
     if (job.preload === 'expired' && request === 1) data.expiresAt = Date.now() + 500
     return { data }
   }
@@ -679,34 +736,42 @@ function createP1Fixture() {
       if (name === 'winMain_get_palyer_lyric') return { lyric: '[00:00.00]P1', tlyric: '', rlyric: '', lxlyric: '' }
     },
     begin(config, target) {
-      active = { ...config, target, requests: 0, mediaRequests: 0, responseBytes: 0, breaks: 0 }
+      active = {
+        ...config, target, requests: 0, mediaRequests: 0, responseBytes: 0, breaks: 0,
+        ranges: new Map(), rangeRequests: 0, resumeRangeRequests: 0, duplicateBytes: 0, skippedBytes: 0,
+      }
       return active
     },
     async respond(req) {
       const job = active
       if (!job || !req.url.startsWith(p1Origin)) return new Response(null, { status: 404 })
       const parts = req.url.slice(p1Origin.length).match(/^(\d+)\/(\d+)\.wav$/)
-      if (!parts || Number(parts[1]) !== job.target) {
+      if (!parts || Number(parts[1]) !== targetFor(job, Number(parts[2]))) {
         job.mismatch = true
         return new Response(null, { status: 404 })
       }
       job.mediaRequests++
       await delay(job.mediaMs)
-      const range = req.headers.get('range')?.match(/^bytes=(\d+)-(\d*)$/)
+      const header = req.headers.get('range')
+      const range = header?.match(/^bytes=(\d+)-(\d*)$/)
       const start = Number(range?.[1] ?? 0)
       const end = Math.min(Number(range?.[2] || wav.length - 1), wav.length - 1)
-      if (start > end) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + wav.length } })
+      if ((header != null && !range) || start > end) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + wav.length } })
       // 首个地址只送出 WAV 头的前缀便断流，后续 Range 也无法补全。刷新地址才恢复。
       const broken = job.interrupt && parts[2] === '1'
       if (broken) job.breaks++
       if (broken && start) return new Response(null, { status: 503 })
       const body = wav.subarray(start, broken ? Math.min(16, end + 1) : end + 1)
-      job.responseBytes += body.length
+      if (range && body.length === end + 1 - start) {
+        job.rangeRequests++
+        if (start > 0) job.resumeRangeRequests++
+      }
+      recordBody(job, Number(parts[1]), start, body.length)
       return new Response(body, {
-        status: 206,
+        status: range ? 206 : 200,
         headers: {
           'Content-Type': 'audio/wav', 'Content-Length': String(end + 1 - start),
-          'Content-Range': 'bytes ' + start + '-' + end + '/' + wav.length,
+          ...(range && { 'Content-Range': 'bytes ' + start + '-' + end + '/' + wav.length }),
           'Access-Control-Allow-Origin': '*', 'Timing-Allow-Origin': '*', 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes',
         },
       })
@@ -758,7 +823,7 @@ function setupP1Search() {
 
 // 与 usePlay、播放器及事件钩子共用渲染进程的 performance.now()。IPC 只观察白名单调用，
 // 绝不保存参数、返回值、异常文本或媒体地址。过期样本从预载保存参数取得截止时间，无需再次查询。
-async function setupP1(origin, samples) {
+async function setupP1(origin, samples, tracksPerRound) {
   const ipc = require('electron').ipcRenderer
   const invoke = ipc.invoke.bind(ipc)
   let active
@@ -768,7 +833,10 @@ async function setupP1(origin, samples) {
   Object.defineProperty(proto, 'src', { ...src, set(value) {
     if (value.startsWith(origin)) {
       const target = Number(value.slice(origin.length).split('/')[0])
-      this.addEventListener('playing', () => { playing = { audio: this, target } }, { capture: true })
+      this.addEventListener('playing', () => {
+        playing = { audio: this, target }
+        if (active?.target === target) active.mark('playing')
+      }, { capture: true })
     }
     src.set.call(this, value)
   } })
@@ -879,10 +947,11 @@ async function setupP1(origin, samples) {
       if (name === 'urlDone') op.preloading = false
       row.events.push(mark)
       // 在渲染进程中安排触发，不把主进程的轮询间隔算入交接。
-      if (!preload || trigger != null) return
+      if (trigger != null || preload === 'observe') return
       if (preload === 'fetching' && name === 'urlSourceStart') trigger = setTimeout(click, 100)
       if (preload === 'buffering' && name === 'setResource') trigger = setTimeout(click, 30)
       if (name === 'preloadState' && state === 'ready') {
+        if (config.skip) trigger = setTimeout(click, 0)
         if (preload === 'expired') trigger = setTimeout(click, 550)
         if (entry === 'natural') trigger = setTimeout(() => {
           // 只缩短等待尾音的时间，交接由原生 ended 和正式自动选曲触发。
@@ -891,27 +960,30 @@ async function setupP1(origin, samples) {
       }
     }
     const op = active = {
-      opId, record, finish, attempt: 0, requestId: 0,
+      opId, target, record, finish, attempt: 0, requestId: 0,
       mark(name, state, attempt = op.attempt, requestId) {
         record({ opId, attempt, at: performance.now(), name, state, requestId })
       },
     }
     window.__lxPlayTrace = op
     window.app_event.on('playbackStarted', started)
-    if (!preload) click()
+    if (!preload && !config.skip) click()
     else if (!playing || playing.audio.paused || !(playing.audio.duration > 10)) finish('failed', 'missing-lead')
-    else playing.audio.currentTime = playing.audio.duration - 5
+    else {
+      playing.audio.currentTime = playing.audio.duration - (config.remaining ?? 5)
+      if (config.clickAfterMs) trigger = setTimeout(click, config.clickAfterMs)
+    }
   })
   await invoke('player_list_music_add', {
     id: 'default', addMusicLocationType: 'bottom',
-    musicInfos: Array.from({ length: samples * 9 }, (_, i) => ({
+    musicInfos: Array.from({ length: samples * tracksPerRound }, (_, i) => ({
       id: 'kw_' + (1000 + i), source: 'kw', name: 'P1 ' + (1000 + i), singer: 'S', interval: '00:20',
       meta: { albumName: 'P1', songId: 1000 + i, qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } },
     })),
   })
   // 只填磁盘，不经渲染端内存缓存。每轮使用独立目标，防止上轮命中污染。
   for (let i = 0; i < samples; i++) {
-    const id = 1000 + 9 * i + 8
+    const id = 1000 + tracksPerRound * i + 8
     const now = Date.now()
     const saved = await invoke('winMain_save_music_url_cache', {
       providerId: 'user_api_p1', providerRevision: 'p1', source: 'kw', quality: '128k', musicId: 'kw_' + id,
@@ -988,17 +1060,37 @@ function p1Mismatch(row, config) {
   if (config.preload && has('preloadVerifyStart')) return 'redundant-cache-read'
   if (config.preload === 'expired') {
     if (!has('preloadInvalidated', 'expired') || !has('preloadState', 'none') || row.requestCount !== 2) return 'expiry'
-  } else if (config.preload && !has('preloadActivate', config.preload)) return 'handoff'
+    if (!has('preloadMiss', 'expiring')) return 'expiry-reason'
+  } else if (config.preload === 'observe') {
+    if (!has('preloadActivate') && !has('preloadMiss')) return 'missing-handoff'
+  } else if (config.preload && (!has('preloadActivate', config.preload) || has('preloadMiss'))) return 'handoff'
+  if (config.skip && (!has('preloadState', 'ready') || !has('preloadInvalidated', 'released') ||
+      has('preloadActivate') || row.requestCount !== 2 || !row.skippedBytes)) return 'skip'
   if (config.interrupt && (!row.breaks || !has('mediaError') || !row.retryCount)) return 'interruption'
   if (!config.cache && (!row.requestCount || !has('urlCacheSaveDone'))) return 'missing-request'
 }
 
 function p1Summary(raw, config) {
-  const sum = key => raw.reduce((n, row) => n + row[key], 0)
+  const sum = key => raw.every(row => Number.isFinite(row[key])) ? raw.reduce((n, row) => n + row[key], 0) : null
   const successes = raw.filter(row => row.outcome === 'success')
   const failures = raw.filter(row => row.outcome !== 'success').map(({ opId, outcome, reason }) => ({ opId, outcome, reason }))
   const timing = successes.map(p1Timing)
   const median = values => values.length ? statistics(values).p50Ms : null
+  const misses = { not_triggered: 0, queued: 0, expiring: 0, device_changed: 0, candidate_changed: 0, media_failed: 0 }
+  const recoveryMs = []
+  let unresolvedWaits = 0
+  for (const row of raw) {
+    let waiting
+    for (const { name, state, at } of row.events) {
+      if (name === 'preloadMiss') misses[state]++
+      if (name === 'waiting') waiting ??= at
+      if (name === 'playing' && waiting != null) {
+        recoveryMs.push(at - waiting)
+        waiting = undefined
+      }
+    }
+    if (waiting != null) unresolvedWaits++
+  }
   const stageP50Ms = Object.fromEntries(['selection', 'url', 'media', 'handoff'].map(key => [key, median(timing.map(t => t.stages[key]))]))
   const bottlenecks = Object.keys(stageP50Ms).filter(key => stageP50Ms[key] != null).sort((a, b) => stageP50Ms[b] - stageP50Ms[a])
   const stats = b0Statistics(timing.map(t => t.totalMs), failures, sum('requestCount'))
@@ -1008,6 +1100,9 @@ function p1Summary(raw, config) {
     timeoutCount: failures.filter(row => row.outcome === 'timeout').length,
     retryCount: sum('retryCount'), toggleCount: sum('toggleCount'), mediaRequestCount: sum('mediaRequests'),
     responseBytes: sum('responseBytes'), waitingCount: sum('waitingCount'),
+    rangeRequests: sum('rangeRequests'), resumeRangeRequests: sum('resumeRangeRequests'),
+    duplicateBytes: sum('duplicateBytes'), skippedBytes: sum('skippedBytes'),
+    preloadMisses: misses, recoveryMs, recoveryP50Ms: median(recoveryMs), unresolvedWaits,
     cacheSaveFailureCount: raw.reduce((n, row) => n + row.events.filter(e => e.name === 'urlCacheSaveDone' && e.state !== 'success').length, 0),
     stageP50Ms, bottlenecks,
     writeP50Ms: median(timing.map(t => t.writeMs)), locateP50Ms: median(timing.map(t => t.locateMs)),
@@ -1028,6 +1123,7 @@ async function p1Stages({ wc, js, wait, p1 }) {
   const report = {
     ...b0Metadata('electron-prod', 'synthetic-only'), electron: process.versions.electron,
     samples, p1: {}, realSource: 'unmeasured', physicalAudio: 'unmeasured',
+    mediaByteBasis: 'protocol-response-body', receivedBytes: null,
   }
   let operation = 0
   const measure = async(name, target) => {
@@ -1051,6 +1147,8 @@ async function p1Stages({ wc, js, wait, p1 }) {
       requestCount: count('urlSourceStart'), retryCount: count('selectionDone', 'refresh'),
       toggleCount: count('urlSourceToggle'), waitingCount: count('waiting'),
       mediaRequests: job.mediaRequests, responseBytes: job.responseBytes, breaks: job.breaks,
+      rangeRequests: job.rangeRequests, resumeRangeRequests: job.resumeRangeRequests,
+      duplicateBytes: job.duplicateBytes, skippedBytes: job.skippedBytes,
     })
     if (job.mismatch || job.requests !== row.requestCount || row.opId !== opId) row.reason = 'request-mismatch'
     if (row.outcome === 'success') row.reason ??= p1Mismatch(row, config)
@@ -1067,7 +1165,7 @@ async function p1Stages({ wc, js, wait, p1 }) {
     await wait('lx.apiInitPromise[1]')
     assert.ok(await js('lx.apiInitPromise[0]'))
     await js('(' + setupP1Search.toString() + ')()')
-    await js('(' + setupP1.toString() + ')(' + JSON.stringify(p1Origin) + ',' + samples + ')')
+    await js('(' + setupP1.toString() + ')(' + JSON.stringify(p1Origin) + ',' + samples + ',' + tracksPerRound + ')')
     for (let i = 0; i < samples; i++) {
       p1.phase = 'search'
       const first = 1 + i * 3
@@ -1081,7 +1179,7 @@ async function p1Stages({ wc, js, wait, p1 }) {
     await js("location.hash = '#/list?id=default'")
     await wait('document.querySelector("#my-list .list-item")')
     for (let i = 0; i < samples; i++) {
-      const first = 1000 + 9 * i
+      const first = 1000 + tracksPerRound * i
       await measure('playlist', first)
       await measure('manual', first + 1)
       await measure('buffering', first + 2)
@@ -1092,6 +1190,9 @@ async function p1Stages({ wc, js, wait, p1 }) {
       await measure('slow', first + 6)
       await measure('interrupted', first + 7)
       await measure('sqlite', first + 8)
+      await measure('weakManual', first + 9)
+      await measure('weakNatural', first + 10)
+      await measure('weakSkip', first + 12)
     }
   } finally {
     for (const [name, rows] of Object.entries(groups)) report.p1[name] = p1Summary(rows, { ...baseline, ...p1Cases[name] })

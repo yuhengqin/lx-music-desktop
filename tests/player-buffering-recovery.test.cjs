@@ -196,6 +196,60 @@ for (const [delay, event] of [[500, 'Playing'], [3200, 'Playing'], [2000, 'Timeu
   })
 }
 
+test('P3 弱网夹具只统计有效 Range，重复字节按同曲区间并集计，跳过的预载不归给正式播放', async t => {
+  t.mock.timers.reset()
+  const fixture = require('./runtime-perf.cjs').createP1Fixture()
+  const resolve = async songmid => (await fixture.handle('winMain_request_user_api', {
+    data: { source: 'kw', action: 'musicUrl', info: { musicInfo: { songmid }, type: '128k' } },
+  })).data.url
+  const request = (url, range) => fixture.respond(new Request(url, { headers: { range } }))
+  const job = fixture.begin({ sourceMs: 0, mediaMs: 0, skip: true }, 2)
+  const skipped = await resolve(1)
+  for (const range of ['0-99', '200-299', '50-249', '0-299']) {
+    const response = await request(skipped, 'bytes=' + range)
+    assert.equal(response.status, 206)
+    assert.equal(response.headers.get('content-range'), 'bytes ' + range + '/320044')
+  }
+  assert.equal((await request(skipped, 'bytes=99-10')).status, 416)
+  assert.equal((await request(skipped, 'bytes=invalid')).status, 416)
+  const current = await resolve(2)
+  const full = await fixture.respond(new Request(current))
+  assert.equal(full.status, 200)
+  assert.equal((await full.arrayBuffer()).byteLength, 320044)
+  assert.ok(!job.mismatch)
+  assert.deepEqual([job.mediaRequests, job.rangeRequests, job.resumeRangeRequests], [7, 4, 2])
+  assert.deepEqual([job.responseBytes, job.duplicateBytes, job.skippedBytes], [320744, 400, 700])
+
+  const interrupted = fixture.begin({ sourceMs: 0, mediaMs: 0, interrupt: true }, 3)
+  const first = await resolve(3)
+  assert.equal((await (await request(first, 'bytes=0-')).arrayBuffer()).byteLength, 16)
+  assert.equal((await request(first, 'bytes=16-')).status, 503)
+  await request(await resolve(3), 'bytes=0-43')
+  assert.deepEqual([interrupted.rangeRequests, interrupted.resumeRangeRequests], [1, 0])
+  assert.deepEqual([interrupted.responseBytes, interrupted.duplicateBytes, interrupted.skippedBytes], [60, 16, 0])
+})
+
+test('P3 弱网统计合并连续 waiting，未恢复的等待单列，不把失败当作零耗时', () => {
+  const { p1Summary } = require('./runtime-perf.cjs')
+  const row = {
+    outcome: 'timeout', reason: 'deadline', requestCount: 1, retryCount: 0, toggleCount: 0, mediaRequests: 1,
+    responseBytes: 10, rangeRequests: 1, resumeRangeRequests: 0, duplicateBytes: 2, skippedBytes: 0,
+  }
+  const summary = p1Summary([
+    { ...row, opId: 1, waitingCount: 2, events: [
+      { name: 'preloadMiss', state: 'queued', at: 1 },
+      { name: 'waiting', at: 20 }, { name: 'waiting', at: 50 }, { name: 'playing', at: 320 },
+    ] },
+    { ...row, opId: 2, waitingCount: 1, events: [{ name: 'waiting', at: 30 }] },
+  ])
+  assert.deepEqual(summary.recoveryMs, [300])
+  assert.deepEqual([summary.waitingCount, summary.recoveryP50Ms, summary.unresolvedWaits], [3, 300, 1])
+  assert.deepEqual([summary.rangeRequests, summary.duplicateBytes, summary.skippedBytes], [2, 4, 0])
+  assert.deepEqual(summary.preloadMisses, {
+    not_triggered: 0, queued: 1, expiring: 0, device_changed: 0, candidate_changed: 0, media_failed: 0,
+  })
+})
+
 test('缓冲中多次拖动和重复 waiting 以最新位置为准', async t => {
   await start()
   fire('Waiting')

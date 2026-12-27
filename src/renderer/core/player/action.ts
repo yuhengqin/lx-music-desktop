@@ -1,7 +1,7 @@
 import { watch } from '@common/utils/vueTools'
 import { LIST_IDS } from '@common/constants'
 import { playProgress, savePlayProgress } from '@renderer/store/player/playProgress'
-import { activateStandbyResource, releaseStandbyResource, getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop, tracePlay } from '@renderer/plugins/player'
+import { activateStandbyResource, releaseStandbyResource, getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop, tracePlay, type PreloadMiss } from '@renderer/plugins/player'
 import { attempts, clearRecoveryTimer, MAX_FAULT_REFRESHES, recovery, scheduleRecovery, isVirtualPlay, canPause, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
   getList,
@@ -70,7 +70,7 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
   })
 }
 
-type PreloadConsumer = (music: LX.Player.PlayMusicInfo['musicInfo'], manual: boolean) => { url: string } | { prepared: PreparedClick } | null
+type PreloadConsumer = (music: LX.Player.PlayMusicInfo['musicInfo'], manual: boolean, onMiss?: (reason: PreloadMiss) => void) => { url: string } | { prepared: PreparedClick } | null
 let consumeReadyPreload: PreloadConsumer | undefined
 let cancelPreload: (() => void) | undefined
 export const registerPreloadConsumer = (consume?: PreloadConsumer, cancel?: () => void) => {
@@ -119,16 +119,20 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   const load = async() => {
     let click = options?.prepared
     if (options?.usePreload && !isRefresh) {
+      const onMiss = trace && ((reason: PreloadMiss) => {
+        if (isFetching()) tracePlay('preloadMiss', attempt, reason, trace)
+      })
       try {
         const manual = options.usePreload === 'manual'
-        const matched = consumeReadyPreload?.(musicInfo, manual)
+        const matched = consumeReadyPreload?.(musicInfo, manual, onMiss)
         if (matched && 'prepared' in matched) {
           if (trace) tracePlay('preloadActivate', attempt, 'fetching', trace)
           click = preparingUrl = matched.prepared
-        } else if (matched && await activateStandbyResource(matched.url, attempt, isCurrent, manual)) return null
+        } else if (matched && await activateStandbyResource(matched.url, attempt, isCurrent, manual, onMiss)) return null
         else if (trace) tracePlay('preloadState', attempt, 'none', trace)
-      } catch (err) {
-        if (isFetching()) console.warn('Standby playback failed', err)
+      } catch {
+        onMiss?.('media_failed')
+        if (isFetching()) console.warn('Standby playback failed')
       }
       if (!isFetching()) return null
       releaseStandbyResource()
