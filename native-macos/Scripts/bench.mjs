@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { arch, cpus, release, tmpdir, totalmem } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { checkLinks, measureStartup } from './startup.mjs'
+import { adapterKind, listPoints, measureList, prepareFixtures } from './list.mjs'
 import { app, cancellation, commit, contracts, git, native } from './runner.mjs'
 
 const schema = JSON.parse(readFileSync(join(contracts, 'benchmark-sample.schema.json'), 'utf8'))
@@ -20,14 +21,11 @@ const scroll = [['window', 'frames'], ['window', 'missedFrames']]
 
 // 保留待接入的观测点。缺少对应负载时不启动功能关闭的替代版本。
 function plan(id) {
+  if (listPoints.has(id)) return [null, listPoints.get(id).map(point => [point, 'latency'])]
   switch (id) {
     case 'emptyStartup': return [null, [...startup, ['hidden6', 'footprint'], ['window', 'cpu'], ['window', 'wakeups']]]
     case 'coldLaunch':
     case 'firstInstall': return [null, startup]
-    case 'open50k': return ['C02 待接入五万首列表', [['firstRow', 'latency'], ['firstFrame', 'latency']]]
-    case 'pasteCold': return ['C02 待接入即时粘贴搜索', [['firstRow', 'latency']]]
-    case 'search20': return ['C02 待接入预热与连续换词',
-      Array.from({ length: 20 }, (_, i) => ['firstRow/' + (i + 1), 'latency'])]
     case 'localPlayback':
     case 'controlledOnline': return ['C03 待接入取址与播放输出', playback]
     case 'backgroundSource':
@@ -38,7 +36,7 @@ function plan(id) {
     case 'spectrum':
     case 'effectsSpectrum': return ['B05 待接入音效与频谱', [['window', 'gpu'], ...energy]]
     case 'scroll120':
-    case 'scroll60': return ['C02 待接入固定滚动轨迹与呈现时限采样', scroll]
+    case 'scroll60': return ['未取得目标刷新率下固定滚动轨迹的真实显示回调与呈现时限，无法统计帧数', scroll]
     case 'operationLoop': return ['C03/C06 待接入操作循环', [['window', 'duration']]]
     case 'continuous8h': return ['C03/C06 待接入连续播放', [['window', 'duration']]]
     default: throw new Error('缺少场景映射')
@@ -80,13 +78,15 @@ function archive(out) {
 }
 
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex')
+let generated
 async function bench({ scenario, out, round, rounds }) {
   const [pending, points] = plan(scenario)
+  const list = listPoints.has(scenario)
   const dir = archive(out)
   console.log('output=' + dir)
   const common = {
     schemaVersion: schema.properties.schemaVersion.const, scenario, commit, build: 'native-macos Release',
-    cache: 'cold', audioOutput: 'none', outputPath: basename(dir),
+    cache: scenario === 'search20' ? 'warm' : 'cold', audioOutput: 'none', outputPath: basename(dir),
   }
   const manifest = {
     ...common, startedAt: new Date().toISOString(), dirty: Boolean(git('status', '--porcelain', '--', '.')),
@@ -97,12 +97,24 @@ async function bench({ scenario, out, round, rounds }) {
     conditions: '无目标缓存，不清系统缓存，无预热，无音频输出，未进行双端环境对齐',
     rounds: [],
   }
-  let buildError
+  let buildError, directory
+  if (list) {
+    manifest.adapterKind = adapterKind
+    manifest.conditions = '每轮新进程，从空单首开 P0-03 长文本样本，含磁盘解码，无音频输出。' +
+      '搜索使用样本实际标题前缀，与旧版“曲目”前缀不同。' +
+      (scenario === 'search20' ? '聚焦后等待 180 毫秒，以 4567 预热，再依次输入 4568 至 4587。' : '无搜索预热。')
+    manifest.firstFrameSource = 'AppKit 提交绘制后的首次窗口显示刷新回调，无法确认像素实际呈现'
+  }
   if (!pending && existsSync(app)) {
     try {
       manifest.executableSHA256 = hash(app)
       checkLinks()
       manifest.linkCheck = 'otool -L 和 nm -u 未发现直接音频或脚本运行时依赖'
+      if (list && process.env.LX_NATIVE_DATA_DIR === undefined) {
+        if (!process.env.LX_FIXTURES_DIR) generated = mkdtempSync(join(tmpdir(), 'lx-fixtures-'))
+        directory = generated ?? resolve(process.env.LX_FIXTURES_DIR)
+        manifest.librarySHA256 = await prepareFixtures(directory, Boolean(generated))
+      }
     } catch (error) {
       buildError = error
     }
@@ -123,7 +135,7 @@ async function bench({ scenario, out, round, rounds }) {
         if (!manifest.executableSHA256) reason = '未找到 Release 应用，请先运行 test.sh P0-02'
         else {
           work = mkdtempSync(join(tmpdir(), 'lx-sample-'))
-          const result = await measureStartup(scenario, work, record)
+          const result = list ? await measureList(scenario, directory, work, record) : await measureStartup(scenario, work, record)
           readings = result.readings
           reason = result.reason
         }
@@ -157,17 +169,20 @@ async function bench({ scenario, out, round, rounds }) {
     if (issue) console.log('round=' + number, issue.status, issue.reason)
     if (cancellation) break
   }
-  if (!pending) {
-    const latency = rows.filter(row => row.point === 'interactive')
+  const summaries = pending ? [] : [...new Set(points.map(([point]) => point.split('/')[0]))]
+  for (const name of summaries) {
+    if (!list && name !== 'interactive') continue
+    const latency = rows.filter(row => row.point.split('/')[0] === name)
     const values = latency.filter(row => row.status === 'ok').map(row => row.value).sort((a, b) => a - b)
     const count = status => latency.filter(row => row.status === status).length
     const percentile = p => values[Math.ceil(values.length * p) - 1]
-    manifest.interactive = {
+    manifest[name] = {
       requests: latency.length, valid: values.length, failed: count('failed'),
       cancelled: count('cancelled'), unmeasured: count('unmeasured'),
       p50Ms: percentile(0.5), p95Ms: percentile(0.95), maxMs: values.at(-1),
     }
-    console.log('interactive=' + JSON.stringify(manifest.interactive))
+    if (list && !values.length) Object.assign(manifest[name], { p50Ms: null, p95Ms: null, maxMs: null })
+    console.log(name + '=' + JSON.stringify(manifest[name]))
   }
   const path = join(dir, 'samples.jsonl')
   writeFileSync(path, rows.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' })
@@ -188,5 +203,7 @@ if (!config) {
   } catch (error) {
     console.error(error.message)
     process.exitCode = cancellation?.code ?? 1
+  } finally {
+    if (generated) rmSync(generated, { recursive: true, force: true })
   }
 }

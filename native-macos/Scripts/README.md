@@ -83,3 +83,49 @@ SwiftPM、Clang 和 Xcode 缓存使用工程已忽略的路径。仅当受限环
 - `samples.jsonl` 每行一个观测点和指标，写出后运行冻结的单端校验器。退出 0 只表示归档通过校验。检查每行 status，只有 ok 计入有效结果。缺构建、图形会话或测量权限时记 unmeasured。启动或核验失败记 failed，返回非零。SIGINT、SIGTERM 记 cancelled，返回 130、143。非成功行仅写原因，不带 value。
 - `environment.json` 含 HEAD、工作区状态、系统与工具信息、可执行文件和共享样本清单的 SHA-256、各轮原始标记、进程清单、时间和失败原因。工作区有改动时 HEAD 只标识基底。interactive 汇总请求、有效、失败、取消、未测数，按升序第 ceil(p × n) 个有效值报告 P50、P95 和最大值。少于 20 个有效样本仅供冒烟，补样时从下一轮号开始另存。双端对照仍须按 P0-05 同机交替复测。
 - 其余场景保留原有观测点和 unmeasured 原因。主对照保留 hidden150 整组内存及负载、空载各两行能量与时长。双 sleep 进程的采样器冒烟仅在 `verify_scripts.sh` 运行，不计入应用性能。
+
+## C02 原生大列表
+
+仅 `--list-probe` 装入列表面板。普通启动、生命周期自检和启动探针仍走空窗口，均不读取夹具或建立搜索索引。面板可切换四档长文本歌单和两张短歌单，筛选曲名、歌手与专辑。筛掉当前曲目时暂时隐藏选中项，清除筛选后恢复。换单后按成员标识重定位，找不到时清空。
+
+`prototypeFixtureAdapter` 在后台把完整 JSON 读成内存摘要，首个非空查询才建立搜索索引。每页默认 200 首，表格按需取页、保留两页并复用行和单元格。P0-03 批量文件没有数据库坐标，按原始零基序号和一基行号补齐 order、rowid，有坐标时保留原值。这里的开销包含原型载入工作，与 D02 的正式 SQLite 冷读、分页和索引查询分开报告。
+
+### 无图形会话的契约自检
+
+在仓库根目录执行。仅生成并校验 23 行合成协议样例，检查错误首尾标识、缺少换词和未测首帧等分支。临时输出在自检退出时删除。
+
+```sh
+node native-macos/Scripts/verify_scripts.mjs --list-contracts
+```
+
+### 宿主机验收
+
+在已登录的 macOS 图形会话、同一工作树的 Release 构建下执行。以下命令保留样本、探针输出和基准归档。可以复用已有的完整 `LX_FIXTURES_DIR`，基准会核对全部五个歌单文件的 SHA-256。未设置时每次调用基准自动生成一份临时夹具，供各轮共用，退出后清理。生成依赖见 [P0-03](../Tests/Fixtures/README.md)。
+
+```sh
+set -eu
+unset LX_NATIVE_DATA_DIR
+S=native-macos/Scripts
+exe="$PWD/native-macos/.derived-data/Build/Products/Release/LXMusicNative.app/Contents/MacOS/LXMusicNative"
+out=$(mktemp -d)
+echo "归档目录 $out"
+export LX_FIXTURES_DIR="$out/fixtures"
+node native-macos/Tests/Fixtures/generate_fixtures.mjs --seed 20261226 --full --out "$LX_FIXTURES_DIR"
+"$S/verify_scripts.sh"
+for scenario in open50k pasteCold search20; do
+  LX_NATIVE_DATA_DIR="$out/隔离数据-$scenario" "$exe" --list-probe --scenario "$scenario" \
+    --fixtures "$LX_FIXTURES_DIR" --round 1 > "$out/$scenario.json"
+  "$S/bench.sh" "$scenario" --rounds 20 --out "$out/$scenario"
+done
+node native-macos/Tests/Compatibility/Contracts/validate_benchmark_jsonl.mjs "$out"/*/samples.jsonl
+```
+
+手动检查时运行 `LX_NATIVE_DATA_DIR="$out/手动检查" "$exe" --list-probe --fixtures "$LX_FIXTURES_DIR"`。省略场景会从空单开始并保留窗口。核对长文本截断、键盘选择、跨页滚动、连续切换歌单和搜索清空后的选中恢复。
+
+### 读数口径
+
+- 每轮启动新进程，沿用管道往返中点校准。应用内用 DispatchTime 单调纳秒计时，原始绝对纳秒保存为十进制字符串。列表仅登记由采集器启动并核对的主进程 PID，不做整组资源测量。
+- `open50k` 从空单切换到五万首，`firstRow` 包含读取、解码、投影、首批查询和首行标题出现在可见区域的时间。`fixtureLoadMs` 单列读取、解码及内存快照构造，`queryMs` 单列筛选和首批分页。两者均包含在对应动作总耗时内。首尾应为 `kw_0`、`wy_49999`。各场景计时后还验证跨页、跳至尾行、快速切单取消、选中保持和实际复用计数。核验失败整轮记 failed。
+- `firstFrame` 记录 AppKit 提交绘制后首个有效窗口 CADisplayLink 回调的到达时间。这是显示刷新观测点，不能确认像素实际呈现。窗口不可见或超时无回调则写 unmeasured。`scroll120` 和 `scroll60` 尚无对应刷新率下固定往返轨迹的连续回调和呈现时限证据，保留 frames、missedFrames 两个未测位置，不用单次首帧推算丢帧。
+- `pasteCold` 聚焦后立即将序号 4567 的标题前缀一次送入搜索框原生编辑器，不访问系统剪贴板。`search20` 聚焦后等 180 毫秒，以 4567 预热，随后逐次输入 4568 至 4587，核对首行后再换词。P0-03 原始标题前缀为 Track 或星辰大海，与 Electron 的“曲目”不同。保留实际词和命中数，不据此宣称双端输入完全相同。
+- `environment.json` 的 rounds[].mark 保留 opening、warmup、searches、首帧、载入耗时、首尾标识、取消及复用计数。firstRow 和 firstFrame 分别汇总请求数、有效数、失败数、取消数、未测数及 P50、P95、最大值，无有效值时分位数为空。`samples.jsonl` 每轮首开两行、冷粘贴一行、预热换词二十行。换词汇总仅包含 warm 的 `firstRow/1` 至 `firstRow/20`，预热单列在清单中。旧请求取消计数独立于整个基准被信号取消的次数。
