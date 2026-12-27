@@ -733,7 +733,12 @@ async function q2Blocked({ js, wait, dir, size }) {
   await js(`document.querySelector('#player [data-queue-trigger]').click()
     window.queueNext = () => document.querySelector('#play-queue [data-index="1"] button[aria-description]')
     void 0`)
-  const displayed = index => wait(`queueNext()?.getAttribute('aria-description') === ${JSON.stringify(small[index].name)}`)
+  const displayed = async index => {
+    await wait(`queueNext()?.getAttribute('aria-description') === ${JSON.stringify(small[index].name)}`)
+    // 队列有捕获阶段监听。Vue 会忽略与行事件绑定同毫秒的冒泡点击，等新行绘制后再操作。
+    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
+    assert.equal(await js("queueNext()?.getAttribute('aria-description')"), small[index].name)
+  }
   await displayed(1)
   await db.musicsRemove('default', [files[1]])
   await js('queueNext().click()')
@@ -742,7 +747,7 @@ async function q2Blocked({ js, wait, dir, size }) {
   await js('queueNext().click()')
   await wait('resumed.length > 1')
   assert.deepEqual(await js('resumed'), [files[0], files[2]])
-  console.log('PASS 预载后延迟通知、大/小歌单批量删除续播与队列点击复核')
+  console.log('PASS 预览在途、预载后延迟通知、大/小歌单批量删除续播与队列点击复核')
 }
 
 // P1 只替换音源应答和媒体传输。列表、URL 缓存、选曲、重试和媒体元素均走生产路径。
