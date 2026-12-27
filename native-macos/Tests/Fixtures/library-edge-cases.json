@@ -1,0 +1,16 @@
+{
+  "tracks": [
+    {"id": 7, "name": "短", "singer": "甲", "source": "kw", "interval": null, "meta": {"songId": 7}},
+    {"id": "7", "name": "七", "singer": "乙", "source": "kw", "meta": {"songId": "7", "albumName": "数字文本"}},
+    {"id": "7.0", "name": "七点零", "singer": "丙", "source": "kw", "interval": "00:01", "meta": {"songId": "7.0", "qualitys": [], "_qualitys": {}}},
+    {"id": "wy_mix", "name": "合成样本 · Test 日本語 한글 🎧", "singer": "中文 Artist かな 가수", "source": "wy", "interval": "00:01", "meta": {"songId": "mix", "albumName": "很长的合成专辑名称用于核对窄列截断、换行、搜索与重排 · Album with spaces / テスト / 테스트", "qualitys": [], "_qualitys": {}}},
+    {"source": "local", "id": "audio/中文 空格 #1.wav", "name": "本地", "singer": "测试", "interval": "00:01", "meta": {"filePath": "audio/中文 空格 #1.wav", "songId": "audio/中文 空格 #1.wav", "ext": "wav"}},
+    {"source": "local", "id": "audio/missing.wav", "name": "缺失", "singer": "测试", "meta": {"songId": "audio/missing.wav"}}
+  ],
+  "legacyListIds": [42, "42", "42.0"],
+  "insertions": [
+    {"entryId": "first", "listId": "b0_ordinary_0", "id": "wy_1"},
+    {"entryId": "repeat", "listId": "b0_ordinary_0", "id": "wy_1"},
+    {"entryId": "variant", "listId": "b0_ordinary_1", "id": "wy_1"}
+  ]
+}

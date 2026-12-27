@@ -1,0 +1,12 @@
+{
+  "playback": [
+    {"case": "cold", "target": "kw_6", "actions": ["select", "playToEnd"], "events": ["selected", "resolved", "ready", "started", "ended"], "sourceRequests": 1, "mediaRequests": 1},
+    {"case": "urlCacheHit", "target": "kw_6", "actions": ["select", "pause", "resume"], "events": ["selected", "cacheHit", "ready", "started", "paused", "resumed"], "sourceRequests": 0, "mediaRequests": 1},
+    {"case": "firstSourceFailed", "target": "kw_6", "actions": ["select", "retryOtherSource"], "events": ["selected", "sourceFailed", "resolved", "ready", "started"], "sourceRequests": 2, "mediaRequests": 1},
+    {"case": "expired", "target": "kw_6", "actions": ["select", "receive410"], "events": ["selected", "resolved", "expired", "failed"], "sourceRequests": 1, "mediaRequests": 1},
+    {"case": "rapidSwitch", "actions": ["select:kw_6", "select:kw_12", "select:kw_18", "resolve:kw_18", "resolve:kw_12", "resolve:kw_6"], "events": ["selected:kw_6", "selected:kw_12", "selected:kw_18", "resolved:kw_18", "ready:kw_18", "started:kw_18"]}
+  ],
+  "queue": {"input": "library-edge-cases.json#insertions", "consume": ["first", "repeat", "variant"], "remaining": []},
+  "cancel": {"requests": ["preload", "play"], "afterBothPending": "preload", "responses": ["play"]},
+  "files": {"audio/missing.wav": "missing", "audio/empty.wav": "empty", "audio/broken.flac": "invalid", "audio/truncated.wav": "incomplete"}
+}
