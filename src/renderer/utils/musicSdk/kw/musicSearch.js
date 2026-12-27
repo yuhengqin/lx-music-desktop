@@ -87,7 +87,7 @@ export default {
         //   : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${info.album.mid}.jpg`
         songmid: songId,
         albumId: decodeName(info.ALBUMID || ''),
-        interval: Number.isNaN(interval) ? 0 : formatPlayTime(interval),
+        interval: Number.isNaN(interval) ? null : formatPlayTime(interval),
         albumName: info.ALBUM ? decodeName(info.ALBUM) : '',
         lrc: null,
         img: null,

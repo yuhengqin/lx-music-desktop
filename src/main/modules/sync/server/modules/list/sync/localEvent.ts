@@ -1,3 +1,4 @@
+import { legacyPeerFormat } from '@main/modules/sync/legacyListFormat'
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { getAffectedSourceListIds, getListSyncActionsForPeer, sendListSyncAction, registerListActionEvent, withSourceListOrders } from '../../../../listEvent'
 import { getUserSpace } from '../../../user'
@@ -28,7 +29,10 @@ export const sendListActions = (
     let metadataChanged = false
     for (const item of actions(orders)) {
       if (!client.moduleReadys.list) return
-      if (await sendListSyncAction(client, item)) metadataChanged = true
+      const format = legacyPeerFormat(client)
+      const message = format?.outgoing(item) ?? item
+      if (await sendListSyncAction(client, message)) metadataChanged = true
+      format?.apply(message, false)
     }
     if (!client.moduleReadys.list) return
     // 导入或校时时采纳了对端名称、位置或时间，发送前的快照已过期。

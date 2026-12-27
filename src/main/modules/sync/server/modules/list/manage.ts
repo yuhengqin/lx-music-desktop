@@ -1,7 +1,8 @@
 import { type UserDataManage } from '../../user'
 import { SnapshotDataManage, validateListSnapshot } from './snapshotDataManage'
 import { toMD5 } from '../../utils'
-import { LegacyFormat } from '@main/modules/sync/legacyListFormat'
+import { storedId, storedListData } from '@common/utils/playlistId'
+import { LegacyFormat, rememberLegacyPeer } from '@main/modules/sync/legacyListFormat'
 import { getLegacyTimes, getLocalListData, getSourceListOrders, withoutSourceSyncState } from '@main/modules/sync/listEvent'
 
 interface Snapshot {
@@ -20,7 +21,7 @@ const isLegacyDesktop = (info: Partial<LX.Sync.ServerKeyInfo>, list: LX.Sync.Lis
 const getLegacyKey = (data: LX.Sync.List.ListData) => toMD5(JSON.stringify(withoutSourceSyncState(data)))
 
 const getLegacySourceMembershipKey = (data: LX.Sync.List.ListData) => {
-  const legacy = withoutSourceSyncState(data)
+  const legacy = withoutSourceSyncState(storedListData(data))
   return toMD5(JSON.stringify({
     ...legacy,
     userList: legacy.userList.map(list => list.source && list.sourceListId
@@ -115,7 +116,7 @@ export class ListManage {
   }
 
   getOrdersForSnapshot = async(snapshot: Snapshot, listIds: string[]) => {
-    const ids = [...new Set(listIds)]
+    const ids = [...new Set(listIds.map(storedId))]
     if (!ids.length) return []
     const { revision, key } = snapshot
     const db = global.lx.worker.dbService
@@ -149,6 +150,8 @@ export class ListManage {
     if (!expected) return false
     const actual = includeState ? await socket.remoteQueueList.list_sync_get_md5(true) : await socket.remoteQueueList.list_sync_get_md5()
     let exact = actual === expected
+    // 旧端冷读后可能已改用 SQLite 文本键，字节完全一致时丢弃上次热缓存的数字映射。
+    if (exact && !includeState && this.confirmations.get(clientId) === token) rememberLegacyPeer(socket)
     let sameMembership = false
     if (!exact && allowLegacyMembership) {
       const times = getLegacyTimes(socket)
@@ -178,6 +181,8 @@ export class ListManage {
       }
       if (!exact && !includeState) {
         const remote = await socket.remoteQueueList.list_sync_get_list_data()
+        if (this.confirmations.get(clientId) !== token) return false
+        rememberLegacyPeer(socket, remote)
         sameMembership = getLegacySourceMembershipKey(remote) === getLegacySourceMembershipKey(snapshot)
       }
     }

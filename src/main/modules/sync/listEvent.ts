@@ -1,5 +1,5 @@
 import { LIST_IDS } from '@common/constants'
-import { storedId, storedEdit, storedSong, storedSongs } from '@common/utils/playlistId'
+import { storedId, storedEdit, storedSong, storedSongs, storedListInfo } from '@common/utils/playlistId'
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { buildUserListInfoFull, isSourceListSyncState } from '@common/utils/listSync'
 
@@ -25,7 +25,7 @@ export const withLegacySourceMerge = (data: LX.List.ListActionMusicOverwrite, ba
   return {
     ...data,
     sourceMerge: {
-      ids: matching?.list.map(music => music.id) ?? [],
+      ids: matching?.list.map(music => storedId(music.id)) ?? [],
       state: isSourceListSyncState(matching?.sourceSyncState, source, sourceListId) ? matching.sourceSyncState : undefined,
       mode: 'merge',
     },
@@ -35,30 +35,31 @@ export const withLegacySourceMerge = (data: LX.List.ListActionMusicOverwrite, ba
 export const getAffectedSourceListIds = (action: LX.Sync.List.ActionList): string[] => {
   switch (action.action) {
     case 'list_music_add':
-      return [action.data.id]
+      return [storedId(action.data.id)]
     case 'list_music_move':
-      return [action.data.fromId, action.data.toId]
+      return [storedId(action.data.fromId), storedId(action.data.toId)]
     case 'list_music_remove':
     case 'list_music_update_position':
     case 'list_music_overwrite':
-      return [action.data.listId]
+      return [storedId(action.data.listId)]
     case 'list_music_clear':
-      return action.data
+      return action.data.map(storedId)
     default: return []
   }
 }
 
 // 顺序以服务端提交后的实际列表为准，附加在原同步操作上，兼容忽略此字段的旧客户端。
 export const getSourceListOrders = (action: LX.Sync.List.ActionList | string[], data: LX.Sync.List.ListData): LX.List.SourceListOrder[] => {
-  const affected = new Set(Array.isArray(action) ? action : getAffectedSourceListIds(action))
+  const affected = new Set(Array.isArray(action) ? action.map(storedId) : getAffectedSourceListIds(action))
   const orders: LX.List.SourceListOrder[] = []
   for (const list of data.userList) {
-    if (!affected.has(list.id) || !list.source || !list.sourceListId) continue
+    const listId = storedId(list.id)
+    if (!affected.has(listId) || !list.source || !list.sourceListId) continue
     orders.push({
-      listId: list.id,
+      listId,
       source: list.source,
       sourceListId: list.sourceListId,
-      ids: list.list.map(music => music.id),
+      ids: list.list.map(music => storedId(music.id)),
       preserveLocalOrder: !!list.sourceSyncState?.preserveLocalOrder,
     })
   }
@@ -154,7 +155,7 @@ const refreshLegacyPosition = (socket: LX.Sync.Client.Socket, state: LegacyPosit
     state.active = { pending: [], finished: false, backupConflict }
     // v0.0.10 服务端不能回读元数据，且会把未确认的名称当作共同基线。
     // 仅本次新建碰到对端同 ID 时，交由旧端已有的同步模式选择处理冲突。
-    void socket.remote.onFeatureChanged({ list: { skipSnapshot: backupConflict, sourceListSync: !!socket.sourceListSync } }).then(async() => {
+    void socket.remote.onFeatureChanged({ list: { skipSnapshot: backupConflict, sourceListSync: !!socket.sourceListSync, ...(socket.listBackupSync && { listBackupSync: true }) } }).then(async() => {
       // 旧服务端会吞掉模块错误，只有收到 list_sync_finished 才能继续发送增量。
       if (!state.active?.finished) {
         socket.moduleReadys.list = false
@@ -179,6 +180,13 @@ const getPositionState = (socket: LX.Sync.Client.Socket) => {
   return state
 }
 
+export const requestLegacyRefresh = (socket: LX.Sync.Client.Socket) => {
+  if (!socket.isReady || !socket.moduleReadys.list || !socket.sourceListSync) return
+  const state = getPositionState(socket)
+  state.requested = true
+  refreshLegacyPosition(socket, state)
+}
+
 const sameList = (local: LX.List.UserListInfo, peer?: LX.List.UserListInfo) => peer?.id === local.id &&
   peer.name === local.name && peer.source == local.source && peer.sourceListId == local.sourceListId
 
@@ -193,10 +201,7 @@ export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.
   if (locationUpdateTime === undefined || !socket.moduleReadys.list) return
   if (!('feature' in socket)) {
     // 只有支持条件合并的旧服务端才能主动校时，其他旧端在正常重连时对齐。
-    if (!socket.isReady || !socket.sourceListSync) return
-    const state = getPositionState(socket)
-    state.requested = true
-    refreshLegacyPosition(socket, state)
+    requestLegacyRefresh(socket)
     return
   }
   const peer = knownPeer ?? (await socket.remoteQueueList.list_sync_get_list_data()).userList
@@ -405,9 +410,8 @@ export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList,
       await global.lx.event_list.list_remove(data.map(storedId), true)
       break
     case 'list_update':
-      await global.lx.event_list.list_update(data.map(list => ({
+      await global.lx.event_list.list_update(data.map(list => storedListInfo({
         ...list,
-        id: storedId(list.id),
         source: list.source ?? undefined,
         sourceListId: list.sourceListId ?? undefined,
       })), true)

@@ -1,6 +1,7 @@
 // 这个文件导出的方法将暴露给服务端调用，第一个参数固定为当前 socket 对象
 import {
   getLegacyPositionSync,
+  requestLegacyRefresh,
   handleRemoteListAction,
   getLocalListData,
   setLocalListData,
@@ -11,7 +12,7 @@ import { LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { toMD5 } from '@common/utils/nodejs'
 import { removeSelectModeListener, sendCloseSelectMode, sendSelectMode } from '@main/modules/winMain'
 import log from '@main/modules/sync/log'
-import { legacyFormat } from '@main/modules/sync/legacyListFormat'
+import { legacyFormat, saveLegacyIds } from '@main/modules/sync/legacyListFormat'
 import { registerEvent, unregisterEvent } from './localEvent'
 
 const logInfo = (eventName: string, success = false) => {
@@ -64,7 +65,16 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
   async list_sync_get_md5(socket, includeSourceSyncState = false) {
     logInfo('list:sync:list_sync_get_md5')
     const format = legacyFormat(socket)
-    if (format?.needed) return toMD5(JSON.stringify(format.project(await getLocalListData(includeSourceSyncState))))
+    if (format) {
+      const digest = format.needed ? toMD5(JSON.stringify(format.project(await getLocalListData(includeSourceSyncState)))) : undefined
+      await saveLegacyIds(format)
+      // v0.0.12 淘汰歌曲缓存后会按 SQLite 的字段顺序重新计算摘要，但不通知客户端确认失败。
+      // 仅异构布局在增量确认后请求一次带共同基线的复核，复核自身的摘要请求不再触发。
+      if (digest !== undefined) {
+        if (includeSourceSyncState && socket.listBackupSync && format.hasSongLayouts && !getLegacyPositionSync(socket)) requestLegacyRefresh(socket)
+        return digest
+      }
+    }
     const db = global.lx.worker.dbService
     if (typeof db.getListDataMD5 === 'function') return db.getListDataMD5(includeSourceSyncState)
     return toMD5(JSON.stringify(await getLocalListData(includeSourceSyncState)))
@@ -100,7 +110,10 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
       expectedMD5 = toMD5(JSON.stringify(local))
     }
     await setLocalListData(data, expectedMD5)
-    format?.replace(data)
+    if (format) {
+      format.replace(data)
+      await saveLegacyIds(format)
+    }
   },
 
   async list_sync_finished(socket) {

@@ -6,6 +6,8 @@
 import { getUserSpace } from '@main/modules/sync/server/user'
 import { getListSyncActionsForPeer, handleRemoteListAction, updateLegacyListPosition, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
 import { prepareListSnapshot, sendListActions, supportsSourceOrders } from './localEvent'
+import { storedId, storedSongs } from '@common/utils/playlistId'
+import { legacyPeerFormat } from '@main/modules/sync/legacyListFormat'
 import { restoreSourceListState } from '@common/utils/listSync'
 import { randomUUID } from 'node:crypto'
 // import { encryptMsg } from '@/utils/tools'
@@ -153,13 +155,14 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
     if (!socket.moduleReadys.list) return
     const userSpace = getUserSpace(socket.userInfo.name)
     const capable = supportsSourceOrders(socket)
+    const original = action
     let legacySourceUpdate: LX.List.ListActionMusicOverwrite | undefined
     if (!capable && action.action === 'list_music_overwrite' && !action.data.sourceMerge && !action.data.backupList) {
-      const overwrite = action.data
+      const overwrite = { ...action.data, listId: storedId(action.data.listId), musicInfos: storedSongs(action.data.musicInfos) }
       const list = (await global.lx.worker.dbService.getAllUserList()).find(list => list.id === overwrite.listId)
       if (list?.source && list.sourceListId) {
         const baseline = await userSpace.listManage.getDeviceSnapshot(socket.keyInfo.clientId)
-        const base = baseline?.userList.find(list => list.id === overwrite.listId)
+        const base = baseline?.userList.find(list => storedId(list.id) === overwrite.listId)
         legacySourceUpdate = overwrite
         const state = overwrite.sourceSyncState ?? restoreSourceListState(list.source, list.sourceListId, overwrite.musicInfos.map(music => music.id), undefined, randomUUID())
         action = { ...action, data: withLegacySourceMerge({ ...overwrite, sourceSyncState: state }, base) }
@@ -175,6 +178,7 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
     }
     const resolved = await handleRemoteListAction(action)
     if (!resolved) return
+    if (!capable) legacyPeerFormat(socket)?.apply(original, false)
     // 客户端刚从备份新建同 ID 歌单，先让它有条件地采纳服务端现有信息，再核对共同快照。
     if (socket.feature.list && socket.feature.list.listBackupSync && action.action === 'list_music_overwrite' && action.data.backupList?.created &&
       resolved.action === 'list_music_overwrite' && resolved.data.backupList && !resolved.data.backupList.created) {

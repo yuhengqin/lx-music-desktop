@@ -2055,3 +2055,107 @@ test('旧客户端仅有格式差异时按原摘要对齐，实际字段变化�
   assert.equal(JSON.stringify(peer), JSON.stringify(local))
   assert.equal(writes, 2)
 })
+
+test('旧端跨连接只恢复已确认的数字身份，不泄漏到其他配对或新版，删除后清理', async t => {
+  const path = require('node:path')
+  const fs = require('node:fs')
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-legacy-ids-'))
+  setupListEvent()
+  global.lxDataPath = dir
+  t.after(() => {
+    delete global.lx
+    delete global.lxDataPath
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const { getEnabledFeatures } = require('@main/modules/sync/client/sync/handler').default
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const connect = async(clientId, canonicalList) => {
+    const socket = { moduleReadys: { list: true }, data: { keyInfo: { clientId } } }
+    await getEnabledFeatures(socket, 'desktop-app', { list: 1, sourceListSync: 1, canonicalList })
+    return socket
+  }
+  const first = await connect('one')
+  const old = { defaultList: [], loveList: [], userList: [{ ...info, id: 42, list: [{ ...track('secret-name'), id: 7 }, track('7')] }] }
+  await client.list_sync_set_list_data(first, structuredClone(old), lists.getListDataMD5(true))
+  assert.equal(await client.list_sync_get_md5(first, true), digest(old))
+  const files = () => fs.readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.json'))
+  assert.equal(files().length, 1)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, files()[0]), 'utf8')), { lists: [42], songs: [['42.0', [7]]] })
+  reopenLibrary()
+  setupListEvent()
+  const second = await connect('one')
+  const read = async socket => {
+    const [list] = (await client.list_sync_get_list_data(socket)).userList
+    return [list.id, trackIds(list.list)]
+  }
+  assert.deepEqual(await read(second), [42, [7, '7']])
+  assert.deepEqual(await read(await connect('two')), ['42.0', ['7.0', '7']])
+  assert.deepEqual(await read(await connect('one', 1)), ['42.0', ['7.0', '7']])
+  await client.onListSyncAction(second, { action: 'list_remove', data: [42] })
+  await client.list_sync_get_md5(second, true)
+  assert.deepEqual(files(), [])
+})
+
+test('旧端数字零时长只在原线格式中还原，后续时长变化仍参与确认', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const socket = { moduleReadys: { list: true } }
+  await require('@main/modules/sync/client/sync/handler').default.getEnabledFeatures(socket, 'desktop-app', { list: 1, sourceListSync: 1 })
+  const old = { defaultList: [{ ...track('zero'), interval: 0 }], loveList: [], userList: [] }
+  await client.list_sync_set_list_data(socket, old, lists.getListDataMD5(true))
+  lists.trimMusicLists(null, null)
+  assert.equal(lists.getListMusics('default')[0].interval, null)
+  assert.equal(await client.list_sync_get_md5(socket, true), digest(old))
+  lists.musicsUpdate([{ id: 'default', musicInfo: track('zero') }])
+  assert.notEqual(await client.list_sync_get_md5(socket, true), digest(old))
+  lists.musicsUpdate([{ id: 'default', musicInfo: old.defaultList[0] }])
+  assert.equal(lists.getListMusics('default')[0].interval, null)
+  assert.equal(await client.list_sync_get_md5(socket, true), digest(old))
+})
+
+test('旧端缓存复核在增量确认后合并请求，保留备份能力并阻止嵌套复核', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const { getEnabledFeatures } = require('@main/modules/sync/client/sync/handler').default
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const syncs = []
+  const socket = {
+    moduleReadys: { list: true }, isReady: true, close: assert.fail,
+    remote: { async onFeatureChanged(options) {
+      syncs.push(options.list)
+      await client.list_sync_get_md5(socket, true)
+      await client.list_sync_finished(socket)
+    } },
+  }
+  await getEnabledFeatures(socket, 'desktop-app', { list: 1, sourceListSync: 1, listBackupSync: 1 })
+  const data = { defaultList: [{ name: 'a', ...track('a') }], loveList: [], userList: [] }
+  await client.list_sync_set_list_data(socket, data, lists.getListDataMD5(true))
+  // Worker 忙时，不能在旧端仍等待摘要的窗口提前令它暂停接收增量。
+  const gate = Promise.withResolvers()
+  t.mock.method(global.lx.worker.dbService, 'getListDataForSync', async() => {
+    await gate.promise
+    return lists.getListDataForSync(true)
+  }, { times: 2 })
+  const replies = Promise.all([client.list_sync_get_md5(socket, true), client.list_sync_get_md5(socket, true)])
+  await tick()
+  await tick()
+  const early = syncs.length
+  gate.resolve()
+  await replies
+  assert.equal(early, 0)
+  await tick()
+  await tick()
+  assert.deepEqual(syncs, [{ skipSnapshot: false, sourceListSync: true, listBackupSync: true }])
+  await client.list_sync_set_list_data(socket, { ...data, defaultList: tracks('a') }, digest(data))
+  await client.list_sync_get_md5(socket, true)
+  await tick()
+  assert.equal(syncs.length, 1)
+})

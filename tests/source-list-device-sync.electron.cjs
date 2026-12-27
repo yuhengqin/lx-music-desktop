@@ -185,6 +185,19 @@ async function runInstance() {
       const { name, singer, source, interval, meta } = track(String(id))
       await events.list_music_add('local', [{ name, singer, interval, source, id, meta }], 'bottom')
     },
+    async addNumeric() { await events.list_music_add('local', [{ ...track('numeric'), id: 7 }], 'bottom') },
+    async evictSongs() { for (let i = 0; i < 16; i++) await database.getListMusics('extra' + i) },
+    async seedNumericSource() {
+      await events.list_create(-1, [{ ...listInfo, id: 42 }])
+      await events.list_music_overwrite(42, [track('a')])
+    },
+    async replaceNumericSource() { await events.list_music_overwrite(42, tracks(['a', 'c'])) },
+    async addNumericSource() { await events.list_music_add((await database.getAllUserList())[0].id, [track('b')], 'bottom') },
+    async numericSource() {
+      const id = (await database.getAllUserList())[0]?.id
+      if (id === undefined) return null
+      return { id, ids: (await database.getListMusics(id)).map(song => song.id), state: revision !== 'release' && !!(await database.getSourceListSyncState(id)) }
+    },
     async removeLocalSong(id) { await events.list_music_remove('local', [id]) },
     async trimSongs() { await database.trimPlaylistCaches(null, null, null) },
     async moveOtherList() { await events.list_update_position(1, [listInfo.id]) },
@@ -639,7 +652,10 @@ async function run() {
     await client.exit()
     await server.exit()
     await link.close()
-    if (legacy) await mixed(root, current, legacy, 'release', processes, relays)
+    if (legacy) {
+      await numericLegacyClient(root, current, legacy, processes, relays)
+      await mixed(root, current, legacy, 'release', processes, relays)
+    }
     for (const [dir, revision] of [[previous, 'previous'], [v12, 'v12']]) {
       if (!dir) continue
       for (const modernHost of [true, false]) await legacySnapshot(root, current, dir, revision, processes, relays, modernHost)
@@ -654,6 +670,39 @@ async function run() {
   }
 }
 
+async function numericLegacyClient(root, current, legacy, processes, relays) {
+  const port = await freePort()
+  const link = await relay(port)
+  relays.push(link)
+  const server = await instance(root, 'numeric-host', current, 'new')
+  processes.push(server)
+  const client = await instance(root, 'numeric-peer', legacy, 'release')
+  processes.push(client)
+  await client.call('seedNumericSource')
+  const code = await server.call('startServer', port)
+  await client.call('connect', link.port, code)
+  await connected(server, client)
+  const confirmed = async ids => waitFor('旧端数字来源歌单 ' + ids.join(','), async() => {
+    const { server: status } = await server.call('status')
+    const a = await server.call('numericSource')
+    const b = await client.call('numericSource')
+    const file = path.join(server.dir, 'LxDatas/sync/server/list/snapshotInfo.json')
+    if (!a || !b || !status.count || !fs.existsSync(file)) return [a, b]
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')).clients[status.clientIds[0]]
+    return (same(sorted(a.ids), ids) && same(sorted(b.ids), ids) && (ids.length === 1 || a.state) &&
+      saved?.snapshotKey === digest(await server.call('fullData'))) || [a, b, !!saved?.snapshotKey]
+  })
+  await confirmed(['a'])
+  await overlapping(link, server, client, [['addNumericSource']], [['replaceNumericSource']])
+  await confirmed(['a', 'b', 'c'])
+  await disconnected(server, client)
+  await server.call('stopServer')
+  await client.exit()
+  await server.exit()
+  await link.close()
+  console.log('PASS v0.0.10 数字来源歌单基线和并发增改')
+}
+
 // 首次握手前在旧端创建缺省来源的歌单。必须等到设备基线落盘，短暂在线不足以证明同步成功。
 async function legacySnapshot(root, current, older, revision, processes, relays, modernHost) {
   const port = await freePort()
@@ -664,8 +713,11 @@ async function legacySnapshot(root, current, older, revision, processes, relays,
   processes.push(old)
   const modern = await instance(root, label + '-new', current, 'new')
   processes.push(modern)
-  const [server, client] = modernHost ? [modern, old] : [old, modern]
+  const server = modernHost ? modern : old
+  let client = modernHost ? old : modern
   await old.call('createLocalList')
+  const evict = !modernHost && revision === 'v12'
+  if (evict) for (let i = 0; i < 16; i++) await old.call('createWithoutSending', 'extra' + i, 'other' + i)
   await old.call('addNonCanonical', 'a')
   const code = await server.call('startServer', port)
   await client.call('connect', link.port, code)
@@ -684,7 +736,16 @@ async function legacySnapshot(root, current, older, revision, processes, relays,
   await modern.call('trimSongs')
   await old.call('addNonCanonical', 'b')
   await confirmed(['a', 'b'])
-  await client.call('editLocalList', true)
+  if (evict) {
+    await client.call('editLocalList', true)
+    await confirmed(['a', 'b', 'X'])
+    await client.call('editLocalList', false)
+    await confirmed(['a', 'b'])
+    const hot = digest(await old.call('fullData'))
+    await old.call('evictSongs')
+    assert.notEqual(digest(await old.call('fullData')), hot, '旧端冷读必须确实发生布局变化')
+  }
+  await (evict ? old : client).call('editLocalList', true)
   await confirmed(['a', 'b', 'X'])
   await disconnected(server, client)
   await client.call('editLocalList', false)
@@ -699,6 +760,18 @@ async function legacySnapshot(root, current, older, revision, processes, relays,
   await confirmed(['a', 'b', 7, '7'])
   await modern.call('removeLocalSong', '7.0')
   await confirmed(['a', 'b', '7'])
+  if (!modernHost) {
+    await old.call('addNumeric')
+    await confirmed(['a', 'b', '7', 7])
+    await disconnected(server, client)
+    await client.exit()
+    await old.call('removeLocalSong', 7)
+    client = await instance(root, label + '-new', current, 'new')
+    processes.push(client)
+    await client.call('connect', link.port)
+    await connected(server, client)
+    await confirmed(['a', 'b', '7'])
+  }
   await disconnected(server, client)
   await server.call('stopServer')
   await client.exit()

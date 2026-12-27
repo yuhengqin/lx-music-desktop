@@ -543,3 +543,89 @@ test('历史共同快照的数字 ID 与 SQLite 文本键参与同一次三方�
   await sync(socket)
   await assertMerged(socket, 'new')
 })
+
+const numericSource = { id: 42, name: 'source', source: 'kw', sourceListId: '42', locationUpdateTime: null }
+
+for (const [label, listId, songId] of [['已落库键', '42.0', 'c'], ['数字歌单', 42, 'c'], ['数字歌曲', 42, 7]]) {
+  test('旧客户端整单覆盖保留并发添加和来源状态 ' + label, async t => {
+    const handler = require('@main/modules/sync/server/modules/list/sync/handler').default
+    const socket = listPeer()
+    socket.feature.list.sourceListSync = false
+    socket.moduleReadys.list = true
+    const sent = []
+    socket.remoteQueueList.onListSyncAction = async action => sent.push(action)
+    const done = Promise.withResolvers()
+    t.mock.method(listManage, 'confirmDeviceSnapshot', async() => { done.resolve(); return true })
+    socket.close = code => done.reject(new Error('closed ' + code))
+    service.listDataOverwrite({ ...listData(), userList: [{ ...numericSource, list: [track('a')] }] })
+    const stored = service.getAllUserList()[0].id
+    await listManage.updateDeviceSnapshotKey('peer', await listManage.createSnapshot())
+    service.musicsAdd(stored, [track('b')], 'bottom')
+    await handler.onListSyncAction(socket, { action: 'list_music_overwrite', data: { listId, musicInfos: [track('a'), { ...track('c'), id: songId }] } })
+    await done.promise
+    assert.deepEqual(service.getListMusics(stored).map(song => song.id).sort(), ['a', 'b', songId === 7 ? '7.0' : 'c'].sort())
+    assert.ok(service.getSourceListSyncState(stored))
+    assert.deepEqual(sent.map(action => [action.data.id, action.data.musicInfos.map(song => song.id)]), [[listId, ['b']]])
+  })
+}
+
+test('数字歌单增量可重复取到同版来源顺序，兼容快照回退', async() => {
+  const { handleRemoteListAction, getSourceListOrders, getAffectedSourceListIds } = require('@main/modules/sync/listEvent')
+  const { prepareListSnapshot } = require('@main/modules/sync/server/modules/list/sync/localEvent')
+  listPeer()
+  service.listDataOverwrite({ ...listData(), userList: [{ ...numericSource, list: [track('a')] }] })
+  const action = await handleRemoteListAction({ action: 'list_music_add', data: { id: 42, musicInfos: [track('b')], addMusicLocationType: 'bottom' } })
+  const expected = [{ listId: '42.0', source: 'kw', sourceListId: '42', ids: ['a', 'b'], preserveLocalOrder: true }]
+  assert.deepEqual(getAffectedSourceListIds(action), ['42.0'])
+  assert.deepEqual((await prepareListSnapshot(listManage, [action])).orders, expected)
+  assert.deepEqual(await listManage.getOrdersForSnapshot(await listManage.ensureSnapshot(), [42, '42.0']), expected)
+  assert.deepEqual(getSourceListOrders(action, service.getListDataForSync(true)), expected)
+})
+
+test('旧端歌单及来源均为数字，创建、全量写入和后续增量使用同一键', async() => {
+  const { handleRemoteListAction } = require('@main/modules/sync/listEvent')
+  const info = { ...numericSource, sourceListId: 42 }
+  for (const action of [
+    { action: 'list_create', data: { position: -1, listInfos: [info] } },
+    { action: 'list_data_overwrite', data: { ...listData(), userList: [{ ...info, list: [] }] } },
+  ]) {
+    await handleRemoteListAction(action)
+    await handleRemoteListAction({ action: 'list_music_add', data: { id: 42, musicInfos: [track('a')], addMusicLocationType: 'bottom' } })
+    assert.equal(info.id, 42)
+    const [list] = service.getAllUserList()
+    assert.equal(list.sourceListId, '42')
+    assert.deepEqual(service.getListMusics(list.id), [track('a')])
+  }
+})
+
+test('酷我历史未知时长 0 在热缓存、SQLite 冷读、片段和条件写中一致', () => {
+  const song = require('@common/utils/tools').toNewMusicInfo({ name: 'zero', singer: 'artist', songmid: '123', source: 'kw', interval: 0, types: [], _types: {}, img: null, albumName: '' })
+  service.getListMusics('love')
+  service.musicsAdd('love', [song], 'bottom')
+  const hot = service.getVersionedListSnapshot({ includeJson: true })
+  service.trimMusicLists(null, null)
+  const full = service.getListDataForSync(true)
+  service.trimSnapshotCache()
+  const cold = service.getVersionedListSnapshot({ includeJson: true })
+  assert.equal(hot.key, cold.key)
+  assert.equal(hot.key, digest(full))
+  assert.equal(full.loveList[0].interval, null)
+  service.listDataOverwrite(full, hot.key)
+})
+
+test('旧客户端冷读后切换为文本键，下一条增量不再沿用数字身份', async() => {
+  const { legacyPeerFormat } = require('@main/modules/sync/legacyListFormat')
+  const { withoutSourceSyncState } = require('@main/modules/sync/listEvent')
+  const socket = listPeer()
+  socket.feature.list.sourceListSync = false
+  socket.remoteData = { ...listData(), userList: [{ ...numericSource, list: [{ ...track('numeric'), id: 7 }] }] }
+  service.listDataOverwrite(socket.remoteData)
+  const key = await listManage.createSnapshot()
+  const remove = { action: 'list_music_remove', data: { listId: '42.0', ids: ['7.0'] } }
+  await listManage.confirmDeviceSnapshot(socket, key)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), key)
+  assert.deepEqual(legacyPeerFormat(socket).outgoing(remove).data, { listId: 42, ids: [7] })
+  socket.remoteData = withoutSourceSyncState(service.getListDataForSync(true))
+  assert.equal(await listManage.confirmDeviceSnapshot(socket, key), true)
+  assert.deepEqual(legacyPeerFormat(socket).outgoing(remove), remove)
+})

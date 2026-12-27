@@ -5,6 +5,7 @@ import { buildUserListInfoFull, getLocalListData, setLocalListData } from '@main
 import { LIST_SYNC_CHANGED, SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { isSourceListSyncState, mergeMusicLists, mergeSourceListReplicas } from '@common/utils/listSync'
 import { toMD5 } from '../../../utils'
+import { rememberLegacyPeer } from '@main/modules/sync/legacyListFormat'
 import { storedListData } from '@common/utils/playlistId'
 // import { LIST_IDS } from '@common/constants'
 
@@ -24,7 +25,9 @@ const patchListData = (listData: Partial<LX.Sync.List.ListData>): LX.Sync.List.L
 
 const getRemoteListData = async(socket: LX.Sync.Server.Socket): Promise<LX.Sync.List.ListData> => {
   console.log('getRemoteListData')
-  return patchListData(await socket.remoteQueueList.list_sync_get_list_data())
+  const data = patchListData(await socket.remoteQueueList.list_sync_get_list_data())
+  rememberLegacyPeer(socket, data)
+  return data
 }
 
 // const getLocalListData = async(socket: LX.Sync.Server.Socket): Promise<LX.Sync.List.ListData> => {
@@ -77,7 +80,10 @@ const overwriteRemoteListData = async(socket: LX.Sync.Server.Socket, listData: L
         const expected = await userSpace.listManage.getDeviceCurrentSnapshotKey(client.keyInfo.clientId)
         if (!expected) throw new Error(LIST_SYNC_CHANGED)
         await client.remoteQueueList.list_sync_set_list_data(listData, expected)
-      } else await client.remoteQueueList.onListSyncAction(action)
+      } else {
+        await client.remoteQueueList.onListSyncAction(action)
+        rememberLegacyPeer(client, listData)
+      }
       if (!await userSpace.listManage.confirmDeviceSnapshot(client, key) && supportsSourceSync(client)) throw new Error(LIST_SYNC_CHANGED)
     })().catch(err => {
       // TODO send status
@@ -91,7 +97,10 @@ const overwriteRemoteListData = async(socket: LX.Sync.Server.Socket, listData: L
 }
 const setRemotelList = async(socket: LX.Sync.Server.Socket, listData: LX.Sync.List.ListData, key: string, expectedMD5: string): Promise<void> => {
   if (supportsSourceSync(socket)) await socket.remoteQueueList.list_sync_set_list_data(listData, expectedMD5)
-  else await socket.remoteQueueList.list_sync_set_list_data(listData)
+  else {
+    await socket.remoteQueueList.list_sync_set_list_data(listData)
+    rememberLegacyPeer(socket, listData)
+  }
   const userSpace = getUserSpace(socket.userInfo.name)
   if (!await userSpace.listManage.confirmDeviceSnapshot(socket, key) && supportsSourceSync(socket)) throw new Error(LIST_SYNC_CHANGED)
 }
