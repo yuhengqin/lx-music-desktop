@@ -54,9 +54,9 @@
 - [ ] **P0-01 冻结功能矩阵**（无）。在 `native-macos/Tests/Compatibility/features.md` 按用户入口列出功能、默认值、旧实现、对照用例、迁移编号、状态和已知差异。对照 [README](../README.md)、[默认设置](../src/common/defaultSetting.ts)、[快捷键](../src/common/hotKey.ts)、[语言清单](../src/lang/languages.json)和 [Electron 测试入口](../tests/run-electron-tests.cjs)。逐项核对菜单、快捷操作和配置，未分配项为零。仅其他系统适用的设置注明原因并保留导入兼容性。
 - [ ] **P0-02 建立原生工程**（无）。创建 arm64 App 和可单独测试的 Swift 包，明确本机验证系统与拟支持的最低 macOS 版本，记录依赖及最低 API 要求。Release 构建可从干净目录启动、关窗、重开和退出，原版仍可独立启动，测试不写原版目录。
 - [ ] **P0-03 固定共享样本**（P0-01）。复用[曲库夹具](../tests/library-perf-fixture.cjs)和[播放基准](../tests/runtime-perf.cjs)，覆盖空库、1 千、1 万、5 万首，短长文本、混合语言、同 ID 不同发行、旧数字 ID、缺失字段和重复插播。加入本地合成音频、受控 HTTP 服务、脚本及网络错误样本。固定种子重复生成两次，业务数据和预期事件一致。
-- [ ] **P0-04 重测 Electron 基线**（P0-03）。在独立副本构建 v0.0.13，按[对照方法](#性能对照与验收目标)逐场景保存原始数据、失败次数和环境信息。仓库现有 Electron 性能脚本默认带 `--mute-audio` 且不加载自定义音源窗口，也不包含冷启动、120 Hz 滚动、桌面歌词、音效和真实功耗入口；本任务除重跑现有回归命令外，须另补双端同口径的隔离测量入口（含加载同脚本音源的后台持续播放、去静音的功耗/输出基线、冷启动与固定滚动脚本），以支撑 C04、C05 和第一轮决策。缺失的功耗或物理输出数据标为未测，不能用旧版静音事件代替。
+- [ ] **P0-04 重测 Electron 基线**（P0-03）。在独立副本构建 v0.0.13，按[对照方法](#性能对照与验收目标)逐场景保存原始数据、失败次数和环境信息，并制定双端共用的测量规范。职责边界：`P0-04` 负责 Electron 基线与共享规范、`P0-06` 负责原生测量基础设施、`C03` 接通原生最小播放器、`C04` 与 `C05` 执行双端实际对照。仓库现有 `--handoff --full` 已覆盖自定义音源隔离窗口（见 [runtime-perf.cjs](../tests/runtime-perf.cjs)）与桌面歌词窗口采样，但 `--memory` 后台长测未加载自定义音源窗口，且 `library-view.electron.cjs` 各入口默认带 `--mute-audio`。本任务除重跑现有回归命令外，须在 Electron 侧补齐“加载同一音源、实际输出音频、持续后台播放”的等价功耗/输出基线，以及冷启动、120 Hz 滚动、音效/频谱基线。缺失的功耗或物理输出数据标为未测，不能用旧版静音事件代替。
 - [ ] **P0-05 固定跨模块契约**（P0-01、P0-02）。在 `LXDomain` 和 `Tests/Compatibility/` 建立下表类型、序列化和错误样本。旧版 JSON 解码再编码时业务值、缺省与空值、数字与字符串身份保持一致。按同步协议需要另验字段顺序及字节。
-- [ ] **P0-06 建立测试与性能入口**（P0-02、P0-03、P0-05）。在 `Scripts/` 提供 `test.sh <任务编号>`、`bench.sh <场景>`，统一输出版本、轮次、时间点、进程清单和失败原因。用一项通过、一项故意失败和一次取消验证退出码与清理逻辑。Release 构建可用 OSSignposter 标记关键阶段。
+- [ ] **P0-06 建立测试与性能入口**（P0-02、P0-03、P0-05）。在 `Scripts/` 构建原生测量基础设施（`test.sh <任务编号>`、`bench.sh <场景>`），与 P0-04 共享规范对齐，供 C04、C05 做双端对照。统一输出版本、轮次、时间点、进程清单和失败原因。用一项通过、一项故意失败和一次取消验证退出码与清理逻辑。Release 构建可用 OSSignposter 标记关键阶段。
 
 ### P0-05 的交接约定
 
@@ -86,7 +86,7 @@ npm run test:perf:runtime -- --memory --full --long --stay --playing --no-search
 npm run test:perf:runtime -- --memory --full --long --stay --playing
 ```
 
-以上现有 Electron 性能命令默认带 `--mute-audio` 且不加载自定义音源窗口，仅用于既有性能口径对照；第一轮决策所需的同负载基线（加载同脚本音源的后台持续播放、去静音功耗/输出、冷启动与 120 Hz 滚动）由 P0-04 补充脚本提供。
+以上现有 Electron 性能入口中，`--handoff --full` 已覆盖自定义音源隔离窗口与桌面歌词窗口采样，但 `--memory` 后台长测未加载自定义音源窗口，且 `library-view.electron.cjs` 各入口默认带 `--mute-audio`。第一轮决策所需的“同音源实际输出音频并持续后台播放”等价功耗基线、冷启动、120 Hz 滚动与音效/频谱基线，由 P0-04 在 Electron 侧补齐，原生测量基础设施由 P0-06 构建，双端实际对照在 C04、C05 完成。
 
 原生工程及脚本由 P0-02、P0-06 创建。第一批并行任务为 P0-01 和 P0-02。P0-05 的播放身份和取消语义确定后，音源和音频小组即可分别用样本开发。
 
@@ -98,15 +98,15 @@ A、B、C 三组可并行起步。脚本采用固定响应和本地合成信号�
 
 对照[脚本宿主](../src/main/modules/userApi/main.ts)、[预加载桥](../src/main/modules/userApi/renderer/preload.js)、[请求限制](../src/main/modules/userApi/renderer/requestGuard.js)和[音源选择](../src/renderer/utils/musicSdk/api-source.js)。平台 SDK 和用户脚本分别测试，不能用平台搜索成功推断自定义源取址成功。
 
-本机裸 `JSContext` 实测有 `Promise`、`Uint8Array`、`BigInt` 和 `globalThis`，且无 `AsyncContext` / `AsyncLocalStorage`。缺失对象须分为三类处理：
+在原版同配置 Electron（`contextIsolation: true` + [user-api.html](../src/main/modules/userApi/renderer/user-api.html)）中，上下文隔离不会移除页面 DOM，因此 `window`、`document`、`fetch`、`XMLHttpRequest`、`WebSocket` 对象均存在，但网络连接受 `CSP: default-src 'none'` 在执行期阻断；Node `Buffer` 等 Node API 则不存在。本机裸 `JSContext` 实测有 `Promise`、`Uint8Array`、`BigInt` 和 `globalThis`，但无上述浏览器对象，也无 `AsyncContext` / `AsyncLocalStorage`。必须区分“对象是否存在”与“网络请求是否允许执行”，并分三类处理：
 
 1. 旧版脚本世界允许使用、原生按需补齐的无副作用标准接口：`setTimeout`/`setInterval`、`TextEncoder`/`TextDecoder`、`URL`、`atob`/`btoa`、`AbortController`、`crypto.getRandomValues` 等。
-2. 旧版已由 [user-api.html](../src/main/modules/userApi/renderer/user-api.html)（`CSP: default-src 'none'`）与 `contextIsolation` 阻断或未暴露的能力：`fetch`、`XMLHttpRequest`、`WebSocket`、Node `Buffer` / `crypto` / 文件系统、`window`、`document`。**禁止在 A03 暴露会绕过 `requestGuard`（SSRF 拦截、5 MiB 响应上限、禁重定向、代理）的网络全局对象。**
+2. 存在性探测 vs 网络执行：原生 `JSContext` 继续**禁止暴露任何可绕过 `requestGuard`（SSRF 拦截、5 MiB 响应上限、禁重定向、代理）直连网络的能力**；同时须区分脚本仅探测 `window`/`document` 等浏览器对象存在性，还是实际依赖 DOM/网络全局对象执行，避免误判现有音源兼容性。
 3. 异步请求上下文绑定：旧版 [preload.js](../src/main/modules/userApi/renderer/preload.js) 依赖 Node `AsyncLocalStorage` 实现并发 `async` 请求跨 `await` 精准取消（见 [user-api-cancel.electron.cjs](../tests/user-api-cancel.electron.cjs)），而本机 macOS 27.0 的 `JavaScriptCore` 无 `AsyncContext`。按实际脚本依赖逐项补齐并验证，不因存在同名对象就宣称兼容。
 
 - [ ] **A01 提取脚本协议**（P0-05）。为 `lx.version`、`env`、`currentScriptInfo`、`EVENT_NAMES`、`on`、`send`、`request` 和 `utils` 建立旧版输入输出样本。核对 `2.0.0`、`desktop`、原始脚本文本、初始化及更新提醒次数。五个平台按声明开放 `musicUrl`，本地源另测 `lyric`、`pic`。未知动作、无效音质和非法返回值按旧版拒绝。
 - [ ] **A02 建立隔离宿主**（P0-05）。在 `SourceHost/` 启动独立 [XPC 服务](https://developer.apple.com/documentation/xpc)和 [JavaScriptCore 上下文](https://developer.apple.com/documentation/javascriptcore/jscontext)。只暴露约定能力，单独验证沙盒和宿主权限。测试加载、卸载、脚本异常、无响应、宿主崩溃和重连。失败只结束相关请求，主程序仍可播放本地文件，脚本不能直接读曲库或账号凭据。
-- [ ] **A03 补齐脚本运行环境**（A02）。仅按需补齐无副作用标准接口（定时器、取消、字符编码、`URL`、`atob`/`btoa`、`crypto.getRandomValues` 及已确认需要的对象），记录每个样本的缺失能力。**不得暴露会绕过 `requestGuard` 的 `fetch`、`XMLHttpRequest`、`WebSocket` 等全局网络对象。** 同时针对 `JavaScriptCore` 无 `AsyncContext` 的限制，设计并验证跨 `await` 的请求上下文隔离方案（如并发隔离上下文池或可验证的异步上下文绑定，明确与脚本共享状态的边界）。对照回调次序、异步异常和卸载后定时器清理。依赖 DOM 的样本单列，不能静默忽略调用。
+- [ ] **A03 补齐脚本运行环境**（A02）。仅按需补齐无副作用标准接口（定时器、取消、字符编码、`URL`、`atob`/`btoa`、`crypto.getRandomValues` 及已确认需要的对象），记录每个样本的缺失能力。**不得暴露任何可绕过 `requestGuard` 直连网络的能力。** 针对原版存在但裸 `JSContext` 缺失的浏览器对象（`window`、`document`、`fetch`、`XMLHttpRequest`、`WebSocket`），增补存在性探测与实际依赖区分测试，避免误判兼容性。同时针对 `JavaScriptCore` 无 `AsyncContext` 的限制，设计并验证跨 `await` 的请求上下文隔离方案（如并发隔离上下文池或可验证的异步上下文绑定，明确与脚本共享状态的边界）。对照回调次序、异步异常和卸载后定时器清理。依赖真实 DOM 的样本单列，不能静默忽略调用。
 - [ ] **A04 兼容工具接口**（A01、A03）。覆盖 `lx.utils.crypto`、`buffer`、`zlib`。用固定非敏感输入对照旧版编码、摘要、加密和压缩接口，核对二进制边界、解压结果及错误。对合法非确定输出验证长度和往返行为。
 - [ ] **A05 实现请求桥**（A01、A03）。覆盖请求头、请求体、表单、代理、回调和取消函数。分别验证现有脚本 HTTP 请求超时上限 60 秒、5 MiB 响应上限、分块超限、禁用自动重定向和地址限制。落实 A03 验证过的异步上下文隔离机制（不假设单 `JSContext` 天然具备 `AsyncLocalStorage`），并发请求跨 `await` 取消时只终止目标任务，回调不重复。测试网络替身必须保留实际校验入口。
 - [ ] **A06 管理音源生命周期**（A04、A05）。实现本地与在线导入、原文和旧压缩格式读取、启用、更新、删除、切源和缓存失效。单次取源沿用 20 秒超时。验证 A→B→A、同标识同版本换脚本、保存失败和删除失败，旧结果不污染新会话，失败不丢失已保存脚本。
@@ -118,9 +118,9 @@ A、B、C 三组可并行起步。脚本采用固定响应和本地合成信号�
 
 对照[现有播放器](../src/renderer/plugins/player/index.ts)、[预载逻辑](../src/renderer/core/useApp/usePlayer/usePreloadNextMusic.ts)和[选曲入口](../src/renderer/core/player/action.ts)。分别验证 [AVPlayer](https://developer.apple.com/documentation/avfoundation/avplayer) 的普通播放和 [AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine) 的 PCM 处理链。B06 需要独立解决流式解码，不能假设两者可直接串接。
 
-- [ ] **B01 本地播放**（P0-03、P0-05）。旧版[本地文件导入](../src/renderer/views/List/MyList/actions.ts)支持 `mp3`、`flac`、`ogg`、`oga`、`wav`、`m4a`；macOS `AVFoundation` / `AudioToolbox` 原生不解码 `.ogg`/`.oga`（Ogg Vorbis/Opus）。按代表编码及可用的 44.1、48、96 kHz 样本逐项记录实际解码、起播、暂停、定位、结束和时钟前进，明确列出系统原生通过格式与需独立解码器支持的格式边界。同时验证[本地音轨元数据与内嵌封面/歌词](../src/renderer/utils/music.ts)读取（含同名 `.jpg`/`.png`、`.lrc` 编码检测、`.krc` 及 `[awlrc:...]` 复合标签）。路径含空格及特殊字符、文件缺失或损坏时有可诊断结果。
+- [ ] **B01 本地播放**（P0-03、P0-05）。旧版[本地文件导入](../src/renderer/views/List/MyList/actions.ts)支持 `mp3`、`flac`、`ogg`、`oga`、`wav`、`m4a`。实测当前 macOS 27.0 上 `AVAssetReader` 可原生解码 OGG/OGA Vorbis 与 Opus（48,000 采样帧完整读出；OGG/OGA FLAC 解码失败），`AVAudioFile` 对这 6 类 OGG/OGA 均失败（`OSStatus -39`）。因此**不预先引入第三方 OGG 解码库**，须按**容器 × 编码（含 OGG/OGA 下的 Vorbis、Opus、FLAC）× 播放/解码 API（`AVPlayer`、`AVAudioFile`、`AVAssetReader`）× 拟支持的最低 macOS 版本**分别验证解码与实际出声边界，及可用的 44.1、48、96 kHz 样本；仅对实测不支持的编码或系统版本再走额外解码评估。同时验证[本地音轨元数据与内嵌封面/歌词](../src/renderer/utils/music.ts)读取（含同名 `.jpg`/`.png`、`.lrc` 编码检测、`.krc` 及 `[awlrc:...]` 复合标签）。路径含空格及特殊字符、文件缺失或损坏时有可诊断结果。
 - [ ] **B02 在线播放**（B01）。用受控 HTTP 服务验证首字节、缓冲、Range 拖动、重定向、代理、超时、断流恢复和过期地址。区分脚本取址请求和媒体数据请求。对照冷播、缓存命中和首源失败的请求数及播放目标。
-- [ ] **B03 输出设备**（B01）。用 Core Audio 设备标识验证系统默认输出、应用指定输出、耳机、蓝牙、可用的 USB 声卡以及 `player.isMaxOutputChannelCount`（最大输出声道数）。验证 `AVAudioEngine` 切换设备（`kAudioOutputUnitProperty_CurrentDevice`）与 `AVAudioEngineConfigurationChange` 恢复。绑定失败保留选择并阻止误播，切换中旧响应不夺回设备。旧版配置中的 Chromium `mediaDeviceId` 哈希值与 macOS Core Audio `DeviceUID` 不互通，迁移时不可直接沿用，须安全回退默认输出或提示重选。拔出暂停、重连和睡眠唤醒分别实测。缺设备的场景保留为未测。
+- [ ] **B03 输出设备**（B01）。用 Core Audio 设备标识验证系统默认输出、应用指定输出、耳机、蓝牙、可用的 USB 声卡以及 `player.isMaxOutputChannelCount`（最大输出声道数）。验证 `AVAudioEngine` 切换设备（`kAudioOutputUnitProperty_CurrentDevice`）与 `AVAudioEngineConfigurationChange` 恢复。绑定失败保留选择并阻止误播，切换中旧响应不夺回设备。旧版配置若为 `'default'` 则沿用系统默认；若为**用户明确指定的非默认输出设备**，因 Chromium `mediaDeviceId` 哈希值与 macOS Core Audio `DeviceUID` 不互通，迁移时**保留原选择记录并暂停/阻止自动起播，提示用户重新选择目标输出设备**，禁止静默回退默认扬声器导致意外外放。拔出暂停、重连和睡眠唤醒分别实测。缺设备的场景保留为未测。
 - [ ] **B04 连续播放与预载**（B02、B03）。以现有 10 秒预载窗口为对照，分别测试取址中、缓冲中、已就绪、失败和过期。手动切歌能接管有效任务，自然结束只接管合格资源。快速 A→B→C、回拖、插播、切源和切设备后旧任务不得抢播。绑定完成再校验有效期。
 - [ ] **B05 原生音效**（B01、B03）。逐项验证十段均衡器（`Q = 1.4`、9 组内置预设及自定义预设）、变速保调、独立变调（`AVAudioUnitTimePitch` 对照旧版 `phase-vocoder`）、卷积混响、空间定位、增益和频谱。macOS `AVAudioUnitReverb` 仅支持内置算法混响，不支持加载旧版 13 个自定义 `.wav` 脉冲响应文件（[filters](../src/renderer/assets/medias/filters/)），卷积混响须验证 Accelerate/`vDSP` 分段卷积或自定义 `AUAudioUnit`（含干湿增益与动态压缩）。用相同测试信号比较频率、时长、声道和峰值，覆盖开关组合、输出切换、静音和音量恢复。关闭音效后停止不必要的处理。
 - [ ] **B06 在线音效组合**（B02、B05）。对具有效果处理的媒体验证下载、解码、缓冲、定位和取消，记录 CPU、峰值内存、额外请求、欠载和输出延迟。给出各格式的默认播放路径、音效路径及缺口。若需额外解码器先走取舍评估。
@@ -168,20 +168,24 @@ A、B、C 三组可并行起步。脚本采用固定响应和本地合成信号�
 按以下顺序判定。主对照场景是五万首长文本歌单、未搜索、后台持续播放。内存取隐藏 150 秒的整组占用，能耗按上述配对方法测量。音源服务使用同一脚本和相同请求负载，不能只在原生版关闭该服务。
 
 1. **暂停全面迁移并讨论**。若已确认核心功能必须依赖完整 Chromium，主要音源或输出设备无法兼容，或针对性复验后仍没有实质资源收益，保留旧版与实验结果，比较替代方案。
-2. **先补证据或局部修正**。常用脚本、主要格式、设备安全、音效可行性、稳定性或能耗证据不足，或整组内存降幅低于 50%、能耗降幅低于 30% 时，记录影响与复验任务。修正后再判定。
+2. **先补证据或局部修正**。常用脚本、主要格式、设备安全、音效可行性、稳定性或能耗证据不足，或整组内存降幅低于 50%、能耗降幅低于 30% 时，记录影响与复验任务。修正后再判定。**停止条件：针对性优化与补证最多进行两轮；两轮后若仍有指标未达预设门槛（例如内存降幅 45%、能耗降幅 35%），不再循环调优，直接基于实测收益、缺口原因和剩余改造成本重新讨论是否继续迁移、调整目标或暂停路线。**
 3. **建议全面迁移**。前两项均不适用且核心行为通过时进入 D 组。第一轮以相对降幅判断路线，表中的绝对性能目标用于后续调优。例如内存由 260 降至 120 MiB 达到相对目标，仍需在 Z02 复核与 100 MiB 目标的差距。差距和未测项均须记录，不能据此自行删减功能。
 
 ## 三、曲库与持久化
 
 D01 及以下正式迁移任务以 C06 的路线评审通过为前提。保留 [SQLite v7 结构](../src/main/worker/dbService/tables.ts)、[曲库优化结果](library-optimization-plan.md)和[歌单同步契约](playlist-playback-sync-plan.md)。开发期间只用临时副本，正式试用也要先通过 D05。
 
-- [ ] **D01 备份及兼容读取**（C06）。通过 SQLite Online Backup 或 `VACUUM INTO` 生成离线一致性快照再做只读校验与导入，避免直接打开旧版目录触发写锁或 `PRAGMA optimize` 改动原库，覆盖 WAL 中已提交但尚未写回主文件的数据。核对全部核心表完整性，包括歌单及来源快照、`my_list_music_info`/`order`、歌曲身份与排序、`dislike_list`（不喜欢规则）、`music_info_other_source`（已保存换源记录）、`music_url`/`music_url_cache`、下载记录、歌词及最近播放。损坏、未知版本、空间不足和备份中断时保持原数据不变。
+- [ ] **D01 备份及兼容读取**（C06）。通过 SQLite Online Backup 或 `VACUUM INTO` 生成离线一致性快照再做只读校验与导入，避免直接打开旧版目录触发写锁或 `PRAGMA optimize` 改动原库，覆盖 WAL 中已提交但尚未写回主文件的数据。核对全部核心表完整性，包括歌单及来源快照、`my_list_music_info`/`order`、歌曲身份与排序、`dislike_list`（不喜欢规则）、`music_info_other_source`（已保存换源记录）、`music_url`/`music_url_cache`、下载记录、`lyric` 表（**含原始歌词与已编辑歌词**，见 [music.ts](../src/main/modules/winMain/rendererEvent/music.ts)）及最近播放。损坏、未知版本、空间不足和备份中断时保持原数据不变。
 - [ ] **D02 曲库读写和分页**（D01）。保留稀疏排序、首尾增量添加、按页读取、按 ID 定位、批量移动、删除、去重和来源歌单更新。验证并发读写、版本过期、事务回滚及重启后冷读。五万首重复添加零冗余排序写入，常规首屏不传整张歌单。用真实数据库替换 C02 适配器复测。
 - [ ] **D03 搜索与索引**（D02）。移植分块索引、精确与模糊匹配、输入法合成、粘贴、预热和后台回收。对照旧版逐项比较 ID、位置和同分顺序。覆盖 Unicode、长文本、高命中、改名、换封面及置顶，修改后的结果与全量重建一致。
-- [ ] **D04 设置、缓存、备份与导出**（D01、D02）。保留 10 个 JSON store（`config_v2`、`data`、`heart_queue`、`sync`、`hot_key`、`user_api`、`lyrics`、`lyrics_edited`、`theme`、`sound_effect`，见 [constants.ts](../src/common/constants.ts)）的配置、主题、脚本、快捷键、音效预设、歌词编辑和播放状态，以及 [`.lxmc` 备份格式](../src/common/utils/backup.ts)（含 `allData`/`allData_v2`、`playList`/`playList_v2`、`playListPart`/`playListPart_v2`、`setting`/`setting_v2` 和历史 `defautlList` 兼容）的导入、覆盖与合并、文本及 CSV 导出。迁移时对与 Core Audio `DeviceUID` 不互通的 `mediaDeviceId` 执行安全回退或提示重选。用旧版备份导入并往返复核。坏文件、目标同名、拒写和取消不能丢失原文件。临时缓存可按契约重建，不能把未读数据当成空列表。
-- [ ] **D05 迁移与回退演练**（D02、D03、D04）。先测旧版副本→原生版写入→旧版隔离副本重新打开。对比新增、删除、重排、换源、设置、下载任务和续播。模拟迁移中断、磁盘满和切换后回退。无法无损返回的状态单列保存及恢复路径，未解决前禁止替换日用版。
+- [ ] **D04 设置、缓存、备份与导出**（D01、D02）。保留当前活跃的 7 个 JSON store（`config_v2`、`data`、`heart_queue`、`hot_key`、`user_api`、`theme`、`sound_effect`，见 [constants.ts](../src/common/constants.ts)）的配置、主题、脚本、快捷键、音效预设和播放状态，以及 SQLite `lyric` 表中的歌词编辑。旧版 `lyrics`/`lyrics_edited` JSON 与 `sync.json` 仅属历史迁移兼容源（见 [migrate.ts](../src/main/utils/migrate.ts)、[sync/migrate.ts](../src/main/modules/sync/migrate.ts)）。同时迁移并核对两类非 SQLite/JSON 活跃状态：**（1）Chromium `localStorage` 中的下载完成兜底凭据**（`lx.download.completed.*`，见 [completion.ts](../src/renderer/store/download/completion.ts)，避免把已完成任务误判为未完成；滚动锚点、红心匹配缓存和提示标记属可重建缓存或提示状态）；**（2）`LxDatas/sync/client/` 与 `LxDatas/sync/server/` 同步配对、共同快照及兼容记录**。保留 [`.lxmc` 备份格式](../src/common/utils/backup.ts)（含 `allData`/`allData_v2`、`playList`/`playList_v2`、`playListPart`/`playListPart_v2`、`setting`/`setting_v2` 和历史 `defautlList` 兼容）的导入、覆盖与合并、文本及 CSV 导出。迁移时对用户明确指定的非默认 `mediaDeviceId` 保留选择记录并阻止自动起播、提示重选（禁止静默回退默认扬声器）。用旧版备份导入并往返复核。坏文件、目标同名、拒写和取消不能丢失原文件。临时缓存可按契约重建，不能把未读数据当成空列表。
+- [ ] **D05 迁移与回退演练**（D02、D03、D04）。先测旧版副本→原生版写入→旧版隔离副本重新打开。对比新增、删除、重排、换源、设置、下载任务（含 `localStorage` 下载完成兜底凭据核对）、歌词编辑和续播。**覆盖原同步配对状态（`sync/client`、`sync/server`）下的迁移、离线编辑、回退及重新连接。** 模拟迁移中断、磁盘满和切换后回退。无法无损返回的状态单列保存及恢复路径，未解决前禁止替换日用版。
 
-**首次写入前就要落实保护。** 旧版默认目录为两层路径：核心 SQLite（`lx.data.db`）、上述 10 个 JSON 配置与同步数据位于 `~/Library/Application Support/lx-music-desktop/LxDatas/`，而 `netease.session`（及 `.likes`、`.logout`）位于其父目录 `~/Library/Application Support/lx-music-desktop/`。迁移、只读保护与回退必须覆盖这两层路径。原生版建议使用 `~/Library/Application Support/LXMusicNative/` 或独立应用容器。两版不能同时写同一个数据库、下载临时文件、会话文件或同步配对记录。导入时记录源版本与校验结果，验证成功后再启用新副本。回退前先保存原生版新增编辑并在副本验证回放，不能只恢复迁移前旧快照。凭据通过受支持的安全存储迁移或重新认证，禁止明文中转。
+**首次写入前就要落实保护。** 旧版默认目录为两层路径：
+- `~/Library/Application Support/lx-music-desktop/LxDatas/`：核心 SQLite（`lx.data.db`，含原始与已编辑歌词）、7 个活跃 JSON store，以及 `sync/client/` 与 `sync/server/` 同步配对与快照目录；
+- `~/Library/Application Support/lx-music-desktop/`：`netease.session`（及 `.likes`、`.logout`）与 Chromium `Local Storage`（含下载完成兜底凭据 `lx.download.completed.*`）。
+
+迁移、只读保护与回退必须覆盖这两层路径。原生版建议使用 `~/Library/Application Support/LXMusicNative/` 或独立应用容器。两版不能同时写同一个数据库、下载临时文件、会话文件或同步配对记录。导入时记录源版本与校验结果，验证成功后再启用新副本。回退前先保存原生版新增编辑并在副本验证回放，不能只恢复迁移前旧快照。凭据通过受支持的安全存储迁移或重新认证，禁止明文中转。
 
 对照[数据库迁移测试](../tests/library-migration.test.cjs)、[排序测试](../tests/library-order.test.cjs)、[查询测试](../tests/library-queries.test.cjs)、[备份测试](../tests/backup.test.cjs)和[来源歌单测试](../tests/source-list-sync-db.test.cjs)。
 
@@ -199,9 +203,9 @@ D01 及以下正式迁移任务以 C06 的路线评审通过为前提。保留 [
 
 ## 五、在线服务与账号
 
-当前五平台 SDK 经核实仅依赖 HTTP、压缩（`zlib.inflate`）、加解密（AES/RSA/MD5/SHA）及可选 DNS 缓存，不依赖复杂 Node.js 子系统。优先直接以 Swift 原生能力实现，必要时再使用极简受控桥接，无需预设常驻 Node 进程。平台 SDK 只访问其业务所需的受信接口，用户脚本不直接持有账号凭据。
+当前五平台 SDK 代码总计约一万行（`kw` 1,775、`kg` 2,952、`tx` 2,222、`wy` 1,558、`mg` 1,693），仅依赖 HTTP、压缩（`zlib.inflate`）、加解密（AES/RSA/MD5/SHA）及可选 DNS 缓存，但长期维护成本可能来自上游接口变更与第三方响应兼容，且搜索体验由网络延迟主导。**不宜过早确定五平台全部用 Swift 重写**；须先通过代表平台实验决定迁移方式。平台 SDK 只访问其业务所需的受信接口，用户脚本不直接持有账号凭据。
 
-- [ ] **F01 五平台服务**（C06、A07、P0-05）。酷我、酷狗、QQ 音乐、网易云、咪咕各自交付一个适配器和一组固定响应，分别验收。对照[平台入口](../src/renderer/utils/musicSdk/index.js)核对歌曲、专辑、歌词、封面、来源及平台实际支持的动作。取消、代理、限流、空响应和字段缺失可区分，不跨请求污染状态。**注意高危实现细节：** QQ 音乐 QRC 歌词解密（[qrcDecode.js](../src/renderer/utils/musicSdk/tx/qrcDecode.js)）使用非标准 DES S-box（`S2[23]=15`、`S4[53]=10`），移植 Swift 时不可直接替换为标准 CommonCrypto 3DES，须用固定密文样本逐字节比对。并在本项完成后接通 E04 的真实跨平台匹配（`findMusic`）复验。
+- [ ] **F01 五平台服务**（C06、A07、P0-05）。**首步实验（可在 A05/P0-05 就绪后提前开展）：** 选取一个复杂度较高的代表平台（如 `kg` 或 `tx`），对照实验三种路线——**Swift 原生实现**、**`JavaScriptCore` 复用现有纯 JS 逻辑 + Swift 宿主桥**、**按需启动的独立 JS 兼容服务**——综合比较内存、性能、代码量、维护成本和兼容性后再确定其余四平台的迁移方式。酷我、酷狗、QQ 音乐、网易云、咪咕各自交付一个适配器和一组固定响应，分别验收。对照[平台入口](../src/renderer/utils/musicSdk/index.js)核对歌曲、专辑、歌词、封面、来源及平台实际支持的动作。取消、代理、限流、空响应和字段缺失可区分，不跨请求污染状态。**注意高危实现细节：** QQ 音乐 QRC 歌词解密（[qrcDecode.js](../src/renderer/utils/musicSdk/tx/qrcDecode.js)）使用非标准 DES S-box（`S2[23]=15`、`S4[53]=10`），若采用 Swift 重写，不可直接替换为标准 CommonCrypto 3DES，须用固定密文样本逐字节比对。并在本项完成后接通 E04 的真实跨平台匹配（`findMusic`）复验。
 - [ ] **F02 聚合搜索与发行选择**（F01、D03、E04）。保留历史、热搜、输入建议、草稿、歌曲与歌单搜索、动态首批、分组、仅浏览发行、手选平台与音质。四快一慢时早到结果可操作，补齐后不丢选择。验证自动换源范围、刷新失败保留旧结果和重启筛选规则。
 - [ ] **F03 排行榜、在线歌单与评论**（F01、D02）。覆盖榜单、分类、标签、分页、详情、收藏、手动及自动更新、合并与覆盖、评论游标和部分加载失败。迟到响应不覆盖新页，远端不完整时不误删本地歌曲。
 - [ ] **F04 网易云账号与红心**（F01、D04）。扫码登录，使用 Keychain 管理凭据，验证不可持久化时的会话提示、换号、退出、离线缓存和重新同步。跨平台匹配要尊重所选发行和歧义，红心与本地收藏互不混淆。写入结果不明时不得自动重发。
@@ -216,14 +220,14 @@ D01 及以下正式迁移任务以 C06 的路线评审通过为前提。保留 [
 - [ ] **G01 主窗口与导航**（C02、D04）。用 AppKit 管理窗口、全屏、隐藏和重开。恢复页面、历史、筛选、滚动位置和输入草稿。覆盖首次协议、排行榜默认页、歌单详情返回、刷新、无历史和重新激活，验证取消刷新不改变播放。
 - [ ] **G02 统一歌曲表格**（G01、D03、E03）。支持多选、连选、批量、行内快捷操作、右键菜单、拖放、换源、收藏、排序、去重、本地文件导入及元数据提取（[music.ts](../src/renderer/utils/music.ts)）、添加不喜欢规则及键盘导航。用样本覆盖所有歌曲列表变体，选区内外操作数量准确。复测大单首开和滚动。
 - [ ] **G03 播放栏与详情**（G01、E05）。实现进度预览、拖动与取消、音量、静音、倍速、音效、封面、队列和设备选择。核对不同进度条样式、未知时长、拖出窗口、快速切歌和全屏。关闭详情后停止不可见动画。
-- [ ] **G04 歌词与桌面歌词**（G03、F01）。复用 `LXPlayback` 的无头歌词时间轴引擎。保留普通和逐字歌词、本地同名 `.lrc`（含编码识别）、`.krc`、内嵌 `[awlrc:...]` 复合歌词、翻译、罗马音、简繁转换、时间偏移、编辑与 `lyrics_edited.json` 持久化、选择与显示设置。独立 NSPanel 验证锁定、置顶、鼠标穿透、悬停隐藏、暂停隐藏、全屏隐藏、方向和频谱。多屏、Spaces、拔掉显示器及睡眠恢复后窗口仍可找回。
+- [ ] **G04 歌词与桌面歌词**（G03、F01）。复用 `LXPlayback` 的无头歌词时间轴引擎。保留普通和逐字歌词、本地同名 `.lrc`（含编码识别）、`.krc`、内嵌 `[awlrc:...]` 复合歌词、翻译、罗马音、简繁转换、时间偏移、编辑与 SQLite `lyric` 表持久化、选择与显示设置。独立 NSPanel 验证锁定、置顶、鼠标穿透、悬停隐藏、暂停隐藏、全屏隐藏、方向和频谱。多屏、Spaces、拔掉显示器及睡眠恢复后窗口仍可找回。
 - [ ] **G05 设置、主题与语言**（G01、D04）。对照配置矩阵实现所有适用项、默认值、即时生效、重启及导入恢复，并保留[不喜欢列表管理弹窗](../src/renderer/views/Setting/components/DislikeListModal.vue)与音效预设管理。保留字体、字号、动画、浅深色、自定义主题、网络代理及四种现有语言（简体中文、繁体中文、英语、韩语）。测试长文案与缺失字体。
 
 对照[导航与刷新](toolbar-navigation.md)、[歌曲行与来源选择](search-results.md)、[歌词窗口](../tests/lyric-window-lifecycle.test.cjs)和[全屏验收](../tests/fullscreen.electron.cjs)。各页检查窄窗口、Retina 缩放、键盘焦点、VoiceOver 和减少动态效果。60 Hz 与 120 Hz 分别验收。使用实际画面与交互证据，缺少显示设备时记录未测。跨模块真实入口在 Z01 串联复验。
 
 ## 七、下载同步与系统集成
 
-- [ ] **H01 下载与文件管理**（F01、D04、E04）。保留音质选择、并发限制、暂停续传、分组目录、命名、歌词与封面写入、磁盘恢复和任务重启。测试同名文件、磁盘满、远端版本变化、临时文件被替换、标签写入失败和完成记录拒写。取消、重试、退出或移除任务不得误删已有成品，提交前复核内容归属和大小。
+- [ ] **H01 下载与文件管理**（F01、D04、E04）。保留音质选择、并发限制、暂停续传、分组目录、命名、歌词与封面写入、磁盘恢复和任务重启。测试同名文件、磁盘满、远端版本变化、临时文件被替换、标签写入失败、完成记录拒写，以及旧版 `localStorage` 下载完成兜底凭据（`lx.download.completed.*`）迁移与恢复衔接。取消、重试、退出或移除任务不得误删已有成品，提交前复核内容归属和大小。
 - [ ] **H02 设备同步**（D05）。实现原有同步传输与加密契约（HTTP 认证、WebSocket、AES-128-ECB、RSA-OAEP 与 `cg_` gzip 压缩），保留客户端与服务端、认证、普通及来源歌单、`dislike_list` 不喜欢规则、快照、备份和重连，保持与移动端及独立同步服务端的协议兼容（缺设备时标注未测）。按下表交换双方角色，核对歌曲身份、列表顺序、来源状态及共同基线。只支持 Mac 客户端仍要保留跨设备同步。
 - [ ] **H03 系统集成**（G03、G04、G05）。媒体键与控制中心通过 `MPNowPlayingInfoCenter` 与 `MPRemoteCommandCenter` 实现（无需沿用旧版[静音音频占位](../src/renderer/core/useApp/usePlayer/useMediaSessionInfo.ts)）；另接入菜单栏、状态栏歌词、应用菜单、Dock 图标点击恢复隐藏窗口（`applicationShouldHandleReopen`）、`player.powerSaveBlocker` 播放期间防休眠（`IOPMAssertion` / `ProcessInfo.beginActivity`）、全局和局部快捷键、睡眠与唤醒。全局快捷键优先使用无需“辅助功能”系统权限的 macOS API（如 Carbon `RegisterEventHotKey`），避免无故引入系统权限申请。快捷键冲突时保留旧配置并反馈。暂停、停止、关窗和退出后验证系统媒体状态、唤醒和资源释放。
 - [ ] **H04 外部控制**（E05、F02、F03、G01）。对照 [Scheme 分发](../src/renderer/core/useApp/useDeeplink/index.ts)和 [OpenAPI](../src/main/modules/openApi/index.ts)，验证音乐（含 `lxmusic://music/searchPlay`）、歌单和播放器唤起（含 `player/dislike`）、状态查询、复用无头歌词引擎的歌词输出、控制及订阅。覆盖启动前到达、重复链接、非法参数、端口占用、绑定范围、重配失败及退出关闭。测试不抢占日用协议和端口。
@@ -252,8 +256,8 @@ D01 及以下正式迁移任务以 C06 的路线评审通过为前提。保留 [
 | 触发条件 | 优先验证的选项 | 归属 |
 |---|---|---|
 | 常用自定义脚本依赖 DOM 或完整浏览器 | 先补必要 API，再对少数脚本按需启动隔离 WebKit，并计入能耗。需要 Chromium 常驻时重新评估整体路线 | A07、C06 |
-| 未来上游平台 SDK 改版引入强混淆或原生 Node.js 运行时依赖 | 当前五平台仅需网络/压缩/加密（注意 QRC 非标准 DES），若未来出现强依赖再按平台比较直接移植、复用纯 JS 和隔离 Node 辅助进程，明确兼容进程退出条件 | F01、Z02 |
-| 特殊格式（如 `.ogg`/`.oga`）解码或自定义 IR 卷积混响、在线音效无法保留 | 比较系统解码、独立解码库（Ogg Vorbis/Opus）及 Accelerate/`vDSP` 分段卷积或自定义 `AUAudioUnit` 的正确性、许可、体积及 CPU | B01、B05、B06、B07 |
+| 平台 SDK 迁移路线选型或上游改版引入强依赖 | 在代表平台完成 Swift 原生、`JavaScriptCore` 复用纯 JS、按需独立 JS 兼容服务三路线对照实验后再决定其余平台；明确任何兼容进程的退出条件（注意 QRC 非标准 DES） | F01、Z02 |
+| 目标系统版本或特定容器编码（如 OGG FLAC）解码失败，或自定义 IR 卷积混响、在线音效无法保留 | 比较系统 API（`AVPlayer`/`AVAssetReader`）、独立解码库及 Accelerate/`vDSP` 分段卷积或自定义 `AUAudioUnit` 的正确性、许可、体积及 CPU | B01、B05、B06、B07 |
 | 老版本同步无法恢复部分编辑 | 展示双方数据、兼容协议限制、保留策略和可回退范围 | D05、H02 |
 | 账号凭据或心动状态无法直接迁移 | 比较受支持的安全迁移和重新登录，分别验证缓存与队列隔离 | F04、F05 |
 | 文件标签写入风险过高 | 逐格式验证原子替换和损坏恢复，说明需要额外依赖的范围 | H01 |
