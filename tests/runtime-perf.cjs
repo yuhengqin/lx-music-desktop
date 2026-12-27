@@ -1106,19 +1106,20 @@ async function setupP1(origin, samples, tracksPerRound, sanitizeError) {
       if (config.clickAfterMs) trigger = setTimeout(click, config.clickAfterMs)
     }
   })
-  await invoke('player_list_music_add', {
-    id: 'default', addMusicLocationType: 'bottom',
-    musicInfos: Array.from({ length: samples * tracksPerRound }, (_, i) => ({
-      id: 'kw_' + (1000 + i), source: 'kw', name: 'P1 ' + (1000 + i), singer: 'S', interval: '00:20',
-      meta: { albumName: 'P1', songId: 1000 + i, qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } },
-    })),
-  })
+  const musicInfos = Array.from({ length: samples * tracksPerRound }, (_, i) => ({
+    id: 'kw_' + (1000 + i), source: 'kw', name: 'P1 ' + (1000 + i), singer: 'S', interval: '00:20',
+    meta: { albumName: 'P1', songId: 1000 + i, qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } },
+  }))
+  await invoke('player_list_music_add', { id: 'default', addMusicLocationType: 'bottom', musicInfos })
   // 只填磁盘，不经渲染端内存缓存。每轮使用独立目标，防止上轮命中污染。
   for (let i = 0; i < samples; i++) {
     const id = 1000 + tracksPerRound * i + 8
+    const song = musicInfos[id - 1000]
+    const release = JSON.stringify([song.id, song.source, song.name, song.singer, song.interval, song.meta])
+    const providerRevision = JSON.stringify(['p1', require('node:crypto').createHash('sha256').update(release).digest('hex')])
     const now = Date.now()
     const saved = await invoke('winMain_save_music_url_cache', {
-      providerId: 'user_api_p1', providerRevision: 'p1', source: 'kw', quality: '128k', musicId: 'kw_' + id,
+      providerId: 'user_api_p1', providerRevision, source: 'kw', quality: '128k', musicId: 'kw_' + id,
       url: origin + id + '/1.wav', requestSeq: 1, expiresAt: null, resolvedAt: now, lastUsedAt: now,
     })
     if (!saved) throw new Error('P1_CACHE_SEED')

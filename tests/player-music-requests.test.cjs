@@ -360,7 +360,7 @@ const currentKey = () => ({ musicId: 'A', source: 'wy', quality: '128k', ...urlC
 async function seedCache(song, entry, memory = false) {
   assert.equal(await urlCache.writeUrlCache(entry, undefined, urlCache.musicRelease(song)), true)
   if (!memory) urlCache.bumpProviderRevision(entry.providerId, entry.providerRevision)
-  return entry
+  return urlCache.releaseCacheKey(entry, urlCache.musicRelease(song))
 }
 
 for (const memory of [false, true]) {
@@ -389,7 +389,7 @@ for (const memory of [false, true]) {
 }
 
 for (const different of [false, true]) {
-  test('P2 未确认点播读取发行未知的磁盘地址，' + (different ? '另一专辑不污染最终原曲命中' : '同一专辑也须正式核验'), async t => {
+  test('P2 点播准备拒绝未标记发行的旧地址，' + (different ? '按最终原曲重新解析' : '仅解析一次'), async t => {
     const events = traceSelection(t, 22)
     const original = songs[0]
     original.meta.albumId = 'original'
@@ -406,12 +406,14 @@ for (const different of [false, true]) {
     assert.deepEqual(loaded, [])
     write.resolve()
     await flush()
-    assert.deepEqual(loaded, ['https://test/original'])
-    assert.ok(!events.some(e => e.name === 'prepareHit'))
-    assert.ok(events.some(e => e.name === 'urlStart' && e.state === 'direct'))
-    assert.equal(reads.mock.callCount(), 1)
-    assert.equal(requests.mock.callCount(), 0)
-    assert.equal(saves.mock.callCount(), 0)
+    assert.deepEqual(loaded, ['user_api_old'])
+    assert.equal(events.some(e => e.name === 'prepareHit'), !different)
+    assert.equal(events.some(e => e.name === 'urlStart' && e.state === 'direct'), different)
+    assert.equal(reads.mock.callCount(), different ? 2 : 1)
+    assert.equal(requests.mock.callCount(), different ? 2 : 1)
+    assert.equal(saves.mock.callCount(), 1)
+    assert.equal(saves.mock.calls[0].arguments[0].providerRevision,
+      urlCache.releaseCacheKey(currentKey(), urlCache.musicRelease(original)).providerRevision)
     confirmPlayback('A')
   })
 }
@@ -518,7 +520,7 @@ for (const reason of ['过期', '清缓存', '切源', '同脚本重载', '账�
       account.value = { ...account.value, revision: account.value.revision + 1 }
       t.mock.method(require('@renderer/core/music'), 'getMusicUrl', async() => 'current-account')
     }
-    if (reason === '刷新覆盖') await urlCache.writeUrlCache(cacheEntry(currentKey(), 'fresh'))
+    if (reason === '刷新覆盖') await urlCache.writeUrlCache(cacheEntry(currentKey(), 'fresh'), undefined, urlCache.musicRelease(songs[0]))
     if (reason === '同 ID 不同发行') songs[0] = { ...songs[0], meta: { ...songs[0].meta, albumId: 'another' } }
     if (reason === '音质变化') {
       appSetting['player.playQuality'] = '320k'
@@ -647,7 +649,9 @@ test('P2 跨平台手选既定发行和音质，缓存命中不请求默认平�
   const reads = t.mock.method(ipc, 'getMusicUrlCache', async() => ({ ...stored }))
   useOnlinePlay({ list: songs, sourceGroups: new Map([[manual.id, group]]) }, assert.fail).playRelease(manual)
   await flush()
-  assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), [{ ...currentKey(), musicId: 'B', source: 'kg', quality: '320k' }])
+  assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), [urlCache.releaseCacheKey({
+    ...currentKey(), musicId: 'B', source: 'kg', quality: '320k',
+  }, urlCache.musicRelease(manual))])
   assert.equal(requests.mock.callCount(), 0)
   assert.equal(find.mock.callCount(), 0)
   assert.deepEqual(loaded, ['manual'])

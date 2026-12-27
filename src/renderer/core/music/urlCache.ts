@@ -1,4 +1,5 @@
 import type { MusicUrlCacheEntry, MusicUrlCacheKey } from '@common/ipcNames'
+import { createHash } from 'node:crypto'
 import { appSetting } from '@renderer/store/setting'
 import { getMusicUrlCache, saveMusicUrl, saveMusicUrlCache } from '@renderer/utils/ipc'
 import { requestMsg } from '@renderer/utils/message'
@@ -10,9 +11,7 @@ let provider: Provider | undefined
 let providerGeneration = 0
 let requestSeq = 0
 interface CachedUrl extends MusicUrlCacheEntry {
-  storedRequestSeq?: number
   release?: string
-  invalidated?: boolean
 }
 interface UrlResult {
   musicInfo: LX.Music.MusicInfo
@@ -49,13 +48,18 @@ export const musicRelease = (song: LX.Music.MusicInfo) => {
   return JSON.stringify([song.id, song.source, song.name, song.singer, song.interval, meta])
 }
 
+// SQLite v7 的解析版本列是文本。只在落盘和查盘时细分到发行，旧的无发行地址自然失效。
+export const releaseCacheKey = <T extends MusicUrlCacheKey>(key: T, release: string): T => ({
+  ...key,
+  providerRevision: JSON.stringify([key.providerRevision, createHash('sha256').update(release).digest('hex')]),
+})
+
 // 磁盘按脚本内容复用地址。即使脚本相同，每次加载也要隔离上一个实例的在途请求。
 export const bumpProviderRevision = (providerId = appSetting['common.apiSource'], scriptRevision?: string) => {
   providerGeneration++
   provider = { providerId, providerRevision: scriptRevision ?? `${Date.now()}-${providerGeneration}` }
   lastWrite = {}
-  // 重载后必须重新查盘。保留最近写入的发行，仅用于核对读回的是否为同一条记录。
-  for (const entry of cache.values()) entry.invalidated = true
+  cache.clear()
 }
 
 export const getCurrentUrlProvider = (): Provider => {
@@ -84,41 +88,35 @@ const isActive = (key: Provider) => {
 const remember = (id: string, entry: CachedUrl) => {
   cache.delete(id)
   cache.set(id, entry)
-  if (cache.size > 200) {
-    const [oldest, evicted] = cache.entries().next().value!
-    evicted.invalidated = true
-    cache.delete(oldest)
-  }
+  if (cache.size > 200) cache.delete(cache.keys().next().value!)
 }
 
-const readUrlCacheEntry = async(key: MusicUrlCacheKey, release?: string, speculative = false): Promise<CachedUrl | null> => {
+const readUrlCacheEntry = async(key: MusicUrlCacheKey, release?: string): Promise<CachedUrl | null> => {
   const snapshot = getCurrentUrlProvider()
   if (!isActive(key)) return null
   const id = cacheKey(key)
   let entry = cache.get(id)
-  if (!entry || entry.invalidated) {
-    const stored = await getMusicUrlCache?.(key)
+  if (!entry || (release && entry.release !== release)) {
+    const previous = entry
+    const diskKey = release ? releaseCacheKey(key, release) : key
+    const stored = await getMusicUrlCache?.(diskKey)
     if (snapshot !== getCurrentUrlProvider()) return null
     // 查询期间可能已有刷新写入。
     entry = cache.get(id)
-    if (!entry || entry.invalidated) {
-      if (!stored || cacheKey(stored) !== id) return null
-      const original = entry && (entry.storedRequestSeq ?? entry.requestSeq) === stored.requestSeq && entry.resolvedAt === stored.resolvedAt &&
-        entry.url === stored.url && entry.expiresAt === stored.expiresAt ? entry : undefined
-      // 磁盘序号用于重载后识别同一条记录，不参与当前会话的写入排序。
-      entry = { ...stored, storedRequestSeq: stored.requestSeq, requestSeq: original?.requestSeq ?? 0, release: original?.release }
+    if (!entry || entry === previous) {
+      if (!stored || cacheKey(stored) !== cacheKey(diskKey)) return null
+      // 磁盘序号可能来自上次启动，不参与当前会话的写入排序。
+      entry = { ...stored, providerRevision: key.providerRevision, requestSeq: 0, release }
     }
   }
   if (!entry.url || (entry.expiresAt != null && entry.expiresAt <= Date.now())) return null
-  if (release && entry.release && release !== entry.release) return null
-  // 磁盘键不含发行，仅首次正式播放时绑定，预载和点播准备不能替用户确认发行。
-  if (!speculative && release) entry.release ??= release
+  if (release && release !== entry.release) return null
   remember(id, entry)
   return entry
 }
 
-export const readUrlCache = async(key: MusicUrlCacheKey): Promise<string | null> =>
-  (await readUrlCacheEntry(key))?.url ?? null
+export const readUrlCache = async(key: MusicUrlCacheKey, release?: string): Promise<string | null> =>
+  (await readUrlCacheEntry(key, release))?.url ?? null
 
 export const writeUrlCache = async(entry: MusicUrlCacheEntry, signal?: AbortSignal, release?: string): Promise<boolean> => {
   const id = cacheKey(entry)
@@ -132,15 +130,13 @@ export const writeUrlCache = async(entry: MusicUrlCacheEntry, signal?: AbortSign
   lastWrite.next = write
   lastWrite = write
   try {
-    if (saveMusicUrlCache && !await saveMusicUrlCache(entry)) return false
+    if (saveMusicUrlCache && !await saveMusicUrlCache(release ? releaseCacheKey(entry, release) : entry)) return false
     write.state = 'saved'
   } finally {
     if (write.state === 'pending') write.state = 'failed'
     resolve(undefined)
   }
   if (!canWrite() || hasNewerWrite(write, id, entry.requestSeq)) return false
-  const previous = cache.get(id)
-  if (previous) previous.invalidated = true
   remember(id, { ...entry, release })
   return true
 }
@@ -189,7 +185,7 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal, specu
       checkProvider()
       if (snapshot !== getCurrentUrlProvider()) return null
       const release = musicRelease(song)
-      const hit = isRefresh ? null : await readUrlCacheEntry(key(song, quality), release, speculative)
+      const hit = isRefresh ? null : await readUrlCacheEntry(key(song, quality), release)
       checkCancelled(signal)
       checkProvider()
       lookup = { song, release, hit }
@@ -202,7 +198,7 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal, specu
       if (isFromCache && (!hit || hit.url !== url || hit.release !== targetRelease)) return
       // 只有保存成功的同发行或未知发行刷新才能取代原地址。等待期间可能又有写入或缓存被替换。
       while (snapshot === getCurrentUrlProvider() && !signal?.aborted) {
-        if (hit && (hit !== cache.get(id) || hit !== lookup?.hit || hit.invalidated)) return
+        if (hit && (hit !== cache.get(id) || hit !== lookup?.hit)) return
         const pending: Array<Promise<void>> = []
         if (hasNewerWrite(since, id, hit?.requestSeq ?? seq, targetRelease, pending)) return
         if (!pending.length) return targetRelease

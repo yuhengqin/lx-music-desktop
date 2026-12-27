@@ -133,6 +133,20 @@ test('完整重建渲染模块并重开磁盘库，原脚本命中，同 ID 同�
   assert.equal(await cache.createUrlRequest(false).read(song, '128k'), null)
 })
 
+test('重建渲染模块并重开磁盘库，首个请求为另一发行时不能认领原地址', async t => {
+  const albumA = { ...song, meta: { albumId: 'A' } }
+  const albumB = { ...song, meta: { albumId: 'B' } }
+  let cache = await restart()
+  await cache.createUrlRequest(true).finish({ musicInfo: albumA, quality: '128k', url: 'A', isFromCache: false })
+  init(t.dir)
+  cache = await restart()
+  assert.equal(await cache.createUrlRequest(false).read(albumB, '128k'), null)
+  await cache.createUrlRequest(true).finish({ musicInfo: albumB, quality: '128k', url: 'B', isFromCache: false })
+  assert.equal(await cache.createUrlRequest(false, undefined, true).read(albumA, '128k'), 'A')
+  assert.equal(await cache.createUrlRequest(false, undefined, true).read(albumB, '128k'), 'B')
+  assert.equal(dbService.musicUrlCount(), 2)
+})
+
 test('主进程已发出响应但渲染端尚未消费时切源，拒绝旧地址', async() => {
   await restart()
   const pending = start()
@@ -203,7 +217,9 @@ test('只重开主窗口时，首次刷新可覆盖上一窗口的高序号地�
   cache = await restart()
   await cache.createUrlRequest(true).finish({ ...entry, url: 'fresh' })
   const save = handles.get('winMain_save_music_url_cache')
-  const late = { ...cache.getCurrentUrlProvider(), musicId: song.id, source: song.source, quality: '128k', url: 'late', requestSeq: 99, resolvedAt: 1, expiresAt: null, lastUsedAt: 1 }
+  const late = cache.releaseCacheKey({
+    ...cache.getCurrentUrlProvider(), musicId: song.id, source: song.source, quality: '128k', url: 'late', requestSeq: 99, resolvedAt: 1, expiresAt: null, lastUsedAt: 1,
+  }, cache.musicRelease(song))
   assert.equal(await save({ sender: oldSender, senderFrame: oldSender.mainFrame }, late), false)
   assert.equal(await save({ sender, senderFrame: {} }, late), false)
   assert.equal(dbService.getMusicUrlCache(late).url, 'fresh')

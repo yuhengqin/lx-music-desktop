@@ -137,7 +137,7 @@ const player = require('@renderer/core/player')
 const { queuePlan, removeQueueRow } = require('@renderer/core/player/playQueue')
 const { attempts, tempPlayList, playMusicInfo } = require('@renderer/store/player/state')
 const { playProgress } = require('@renderer/store/player/playProgress')
-const { bumpProviderRevision, getCurrentUrlProvider, musicRelease } = require('@renderer/core/music/urlCache')
+const { bumpProviderRevision, getCurrentUrlProvider, musicRelease, releaseCacheKey } = require('@renderer/core/music/urlCache')
 media.createAudio()
 require(hooks + 'usePlayerEvent').default()
 require(hooks + 'usePlayer').default()
@@ -910,7 +910,7 @@ for (const mode of ['降档', '聚合换源降档', '模糊换源降档', '手�
       bumpProviderRevision(actualKey.providerId, actualKey.providerRevision)
     }
     const reads = t.mock.method(ipc, 'getMusicUrlCache', async query =>
-      cached && query.musicId === actual.id ? { ...stored } : null)
+      cached && query.musicId === actual.id ? releaseCacheKey(stored, musicRelease(actual)) : null)
     const saves = t.mock.method(ipc, 'saveMusicUrlCache', async() => {
       if (mode === '保存异常') throw Error('unavailable')
       return mode !== '保存拒绝'
@@ -949,12 +949,12 @@ for (const mode of ['降档', '聚合换源降档', '模糊换源降档', '手�
     assert.deepEqual(requests, ['a', toggle ? backup.id : 'b'])
     assert.equal(find.mock.callCount(), Number(mode === '模糊换源降档'))
     assert.equal(resolve.mock.callCount(), Number(fallback) + Number(!cached))
-    assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), (fallback ? [target, backup] : [actual]).map(s => key(s, '320k')))
+    assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), (fallback ? [target, backup] : [actual]).map(s => releaseCacheKey(key(s, '320k'), musicRelease(s))))
     assert.deepEqual(results, [{ ...actualKey, release: musicRelease(actual), url, expiresAt }])
     assert.equal(saves.mock.callCount(), Number(!cached))
     if (!cached) {
       const { requestSeq, resolvedAt, lastUsedAt, ...saved } = saves.mock.calls[0].arguments[0]
-      assert.deepEqual(saved, { ...actualKey, url, expiresAt })
+      assert.deepEqual(saved, { ...releaseCacheKey(actualKey, musicRelease(actual)), url, expiresAt })
     }
     assert.equal(error.mock.callCount(), Number(mode === '保存异常'))
   })
