@@ -1,5 +1,6 @@
 import Foundation
 import LXNetwork
+import os
 
 typealias HostCallback = @Sendable (Result<HostReply, SourceHostError>) -> Void
 typealias DisconnectHandler = @Sendable () -> Void
@@ -13,7 +14,55 @@ protocol HostConnection: AnyObject {
     func invalidate() -> HostCleanup?
 }
 
+// Application 服务可能为多条连接复用同一进程。只有故障终止才通知同一启动身份下
+// 的所有连接撤权并共用退出结果，常规卸载不接触进程及其他连接。
+final class HostPeers: Sendable {
+    private struct Group {
+        let peer: HostProcess
+        var listeners: [UUID: DisconnectHandler] = [:]
+        var termination: Task<Void, any Error>?
+    }
+    private let groups = OSAllocatedUnfairLock(initialState: [Int32: Group]())
+
+    func bind(_ peer: HostProcess, id: UUID, disconnect: @escaping DisconnectHandler) throws {
+        try groups.withLock { groups in
+            if groups[peer.pid]?.peer != peer { groups[peer.pid] = Group(peer: peer) }
+            guard groups[peer.pid]?.termination == nil else { throw SourceHostError.hostUnavailable }
+            groups[peer.pid]?.listeners[id] = disconnect
+        }
+    }
+
+    func remove(_ peer: HostProcess, id: UUID) {
+        groups.withLock { groups in
+            guard groups[peer.pid]?.peer == peer else { return }
+            groups[peer.pid]?.listeners[id] = nil
+            if groups[peer.pid]?.listeners.isEmpty == true && groups[peer.pid]?.termination == nil {
+                groups[peer.pid] = nil
+            }
+        }
+    }
+
+    func terminate(_ peer: HostProcess, using kill: @escaping HostCleanup) async throws {
+        let (task, listeners) = groups.withLock { groups -> (Task<Void, any Error>, [DisconnectHandler]) in
+            if groups[peer.pid] == nil { groups[peer.pid] = Group(peer: peer) }
+            guard let group = groups[peer.pid], group.peer == peer else { return (Task.detached(operation: kill), []) }
+            if let existing = group.termination { return (existing, []) }
+            let task = Task.detached(operation: kill)
+            groups[peer.pid]?.termination = task
+            return (task, Array(group.listeners.values))
+        }
+        for disconnect in listeners { disconnect() }
+        try await task.value
+        groups.withLock { groups in
+            if groups[peer.pid]?.peer == peer { groups[peer.pid] = nil }
+        }
+    }
+}
+
 final class SourceHostConnection: HostConnection {
+    private static let peers = HostPeers()
+    private let id = UUID()
+    private let disconnect: DisconnectHandler
     private let connection = NSXPCConnection(serviceName: "com.lxmusic.native.validation.source-host")
 
     private let broker: HTTPBroker
@@ -23,21 +72,22 @@ final class SourceHostConnection: HostConnection {
         let remote = connection.processIdentifier
         guard pid == remote, let current = try HostProcess.lookup(remote),
               current.startTime == startTime, peer == nil || peer == current else { throw SourceHostError.hostUnavailable }
+        try Self.peers.bind(current, id: id, disconnect: disconnect)
         peer = current
         return current
     }
 
     init(executor: any ScriptRequestExecutor, onDisconnect: @escaping DisconnectHandler) {
         broker = HTTPBroker(executor)
-        connection.exportedInterface = NSXPCInterface(with: SourceHTTPProtocol.self)
-        connection.exportedObject = broker
-        connection.remoteObjectInterface = NSXPCInterface(with: SourceHostProtocol.self)
-        let disconnected: DisconnectHandler = { [broker] in
+        disconnect = { [broker] in
             broker.invalidate()
             onDisconnect()
         }
-        connection.interruptionHandler = disconnected
-        connection.invalidationHandler = disconnected
+        connection.exportedInterface = NSXPCInterface(with: SourceHTTPProtocol.self)
+        connection.exportedObject = broker
+        connection.remoteObjectInterface = NSXPCInterface(with: SourceHostProtocol.self)
+        connection.interruptionHandler = disconnect
+        connection.invalidationHandler = disconnect
         connection.resume()
     }
 
@@ -73,13 +123,18 @@ final class SourceHostConnection: HostConnection {
         }
     }
 
+    deinit {
+        if let peer { Self.peers.remove(peer, id: id) }
+        connection.invalidate()
+    }
+
     func revokeHTTP() { broker.invalidate() }
 
     func invalidate() -> HostCleanup? {
         broker.invalidate()
         connection.invalidate()
         guard let peer else { return nil } // 尚在首次握手，未派发脚本。
-        return { try await peer.terminate() }
+        return { try await Self.peers.terminate(peer) { try await peer.terminate() } }
     }
 }
 
@@ -122,7 +177,7 @@ final class HTTPBroker: NSObject, SourceHTTPProtocol, @unchecked Sendable {
         guard let instance = request.expectedInstanceId else { return }
         let removed: [Entry] = lock.withLock {
             switch request.command {
-            case .loadScript(let generation, _, _):
+            case .loadScript(let generation, _, _, _):
                 let entries = clear()
                 self.instance = instance
                 self.generation = generation

@@ -9,10 +9,20 @@ public enum SourceHostError: String, Error, Codable, Sendable {
     case superseded, cancelled, timeout, hostUnavailable, instanceMismatch, sandboxRequired, terminationFailed
 }
 
+// 只有托管音源携带这五项，原文另传，来源、账号及请求身份不进入脚本。
+struct HostScriptInfo: Codable, Sendable, Equatable {
+    let name: String
+    let description: String
+    let version: String
+    let author: String
+    let homepage: String
+}
+
 enum HostCommand: Codable, Sendable, Equatable {
     case ping
     case checkSandbox(UUID)
-    case loadScript(generation: UInt64, scriptId: String, source: String)
+    case checkSyntax(String)
+    case loadScript(generation: UInt64, scriptId: String, source: String, info: HostScriptInfo? = nil)
     case unloadScript(generation: UInt64)
     case evaluate(generation: UInt64, requestId: String, expressionOrAction: String, timeout: Int)
 
@@ -25,8 +35,8 @@ enum HostCommand: Codable, Sendable, Equatable {
 
     var generation: UInt64? {
         switch self {
-        case .loadScript(let value, _, _), .unloadScript(let value), .evaluate(let value, _, _, _): value
-        case .ping, .checkSandbox: nil
+        case .loadScript(let value, _, _, _), .unloadScript(let value), .evaluate(let value, _, _, _): value
+        case .ping, .checkSandbox, .checkSyntax: nil
         }
     }
 
@@ -37,8 +47,16 @@ enum HostCommand: Codable, Sendable, Equatable {
 
     func validate() throws(SourceHostError) {
         switch self {
-        case .loadScript(_, let id, let text):
-            guard (1...256).contains(id.utf8.count), !text.isEmpty else { throw .invalidRequest }
+        case .loadScript(_, let id, let text, let info):
+            if let info {
+                guard info.name.utf16.count <= 128, info.description.utf16.count <= 39,
+                      info.version.utf16.count <= 39, info.author.utf16.count <= 59,
+                      info.homepage.utf16.count <= 1027 else { throw .invalidRequest }
+            }
+            guard (1...256).contains(id.utf8.count) else { throw .invalidRequest }
+            fallthrough
+        case .checkSyntax(let text):
+            guard !text.isEmpty else { throw .invalidRequest }
             guard text.utf8.count <= Self.scriptLimit else { throw .scriptTooLarge }
         case .evaluate(_, let id, let text, let timeout):
             guard (1...256).contains(id.utf8.count), !text.isEmpty, (1...Self.defaultTimeout).contains(timeout)
