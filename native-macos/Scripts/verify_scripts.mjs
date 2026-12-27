@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { probeFootprint, sumFootprint } from './footprint.mjs'
+import { adapterKind, listPoints, listReadings } from './list.mjs'
+import fixture from '../../tests/library-perf-fixture.cjs'
 import { appProcesses, usageDelta } from './startup.mjs'
 import { app, commit, contracts, run, runTest, signalGroup } from './runner.mjs'
 
@@ -74,6 +76,57 @@ function checkStartup() {
   assert.equal(usage.wakeups.value, 3)
   assert.throws(() => usageDelta({ before: after, after: before }, 6e9), /无效计数/)
   assert.equal(usageDelta({ before, after: {} }, 6e9).wakeups.status, 'unmeasured')
+}
+
+// 仅构造管道协议样例，不运行应用，不计作性能测量。
+async function checkListContracts(work) {
+  const samples = []
+  for (const [scenario, points] of listPoints) {
+    const event = (index, point, start) => {
+      const track = fixture.b0Track(index, true)
+      return { point, keyword: index ? track.name.split(' (')[0] : '', firstID: track.id,
+        startNs: String(start), firstRowNs: String(start + 2000000), firstRow: 2,
+        queryMs: 0.25, matches: index ? 1 : 50000 }
+    }
+    const mark = {
+      scenario, pid: 42, round: 1, adapterKind, loadedRows: 50000, lastID: 'wy_49999', fixtureLoadMs: 1,
+      cancelled: 3, selectionStatus: 'valid', createdRows: 16, createdCells: 64, reusedRows: 8, reusedCells: 32,
+      opening: event(0, 'firstRow', 1000000), firstFrame: 4, firstFrameNs: '5000000',
+      warmup: scenario === 'search20' ? event(4567, 'firstRow', 200000000) : undefined,
+      searches: scenario === 'open50k' ? [] : points.map((point, i) =>
+        event((scenario === 'pasteCold' ? 4567 : 4568) + i, point, 210000000 + i * 3000000)),
+    }
+    const record = { pid: 42, round: 1, mark, calibration: { sent: 1, offsetNs: '-10' } }
+    const convert = () => listReadings(scenario, record, 300000000)
+    const readings = convert()
+    assert.deepEqual(Object.keys(readings), points)
+    for (const point of points) {
+      assert.equal(readings[point].value, point === 'firstFrame' ? 4 : 2)
+      samples.push({ schemaVersion: 1, scenario, commit, build: 'native-macos Release', round: 1,
+        cache: scenario === 'search20' ? 'warm' : 'cold', audioOutput: 'none', outputPath: '合成协议自检',
+        processGroup: '列表自检', point, metric: 'latency', unit: 'ms', ...readings[point] })
+    }
+    mark.lastID = '错误'
+    assert.throws(convert, /尾行/)
+    mark.lastID = 'wy_49999'
+    if (scenario === 'open50k') {
+      mark.frameReason = '未取得显示刷新回调'
+      assert.throws(convert, /未测首帧/)
+      delete mark.firstFrame
+      delete mark.firstFrameNs
+      assert.equal(convert().firstFrame.status, 'unmeasured')
+    } else {
+      mark.searches.at(-1).firstID = '旧结果'
+      assert.throws(convert, /首行/)
+      mark.searches.pop()
+      assert.throws(convert, /次数/)
+    }
+  }
+  assert.equal(samples.length, 23)
+  const path = join(work, '列表协议自检.jsonl')
+  writeFileSync(path, samples.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' })
+  const validation = await run([process.execPath, join(contracts, 'validate_benchmark_jsonl.mjs'), path])
+  assert.equal(validation.code, 0)
 }
 
 async function checkDirectoryErrors(work) {
@@ -147,7 +200,18 @@ async function checkEntries(work) {
     const file = join(dir, 'samples.jsonl')
     const rows = lines(readFileSync(file, 'utf8'))
     const startup = ['coldLaunch', 'firstInstall', 'emptyStartup'].includes(id)
+    const list = listPoints.has(id)
     assert.deepEqual(manifest.rounds.map(r => r.round), rounds === 2 ? [2, 3] : [2])
+    if (list) {
+      assert.equal(manifest.adapterKind, adapterKind)
+      assert.deepEqual(rows.map(row => row.point), listPoints.get(id))
+      assert.equal(manifest.firstRow.requests, id === 'search20' ? 20 : 1)
+      const valid = rows.filter(row => row.status === 'ok' && row.point.startsWith('firstRow'))
+      assert.equal(manifest.firstRow.valid, valid.length)
+      if (valid.length) assert.equal(manifest.firstRow.maxMs, Math.max(...valid.map(row => row.value)))
+      if (id === 'open50k') assert.equal(manifest.firstFrame.requests, 1)
+      for (const record of manifest.rounds) if (record.pid) gone(record.pid)
+    }
     if (startup) {
       assert.equal(manifest.interactive.requests, rounds)
       const valid = rows.filter(r => r.point === 'interactive' && r.status === 'ok')
@@ -172,7 +236,7 @@ async function checkEntries(work) {
       assert.equal(row.scenario, id)
       assert.equal(row.outputPath, id)
       if (row.status === 'ok') {
-        assert.ok(startup)
+        assert.ok(startup || list)
         const { pid } = manifest.rounds.find(record => record.round === row.round)
         assert.deepEqual(row.processes, [{ pid, type: 'main' }])
       } else {
@@ -194,7 +258,14 @@ async function checkEntries(work) {
 const [action, mode] = process.argv.slice(2)
 if (action === '--worker') await worker(mode)
 else if (action === '--case') await runTest('P0-06', 'probe', [[...self, '--worker', mode]])
-else {
+else if (action === '--list-contracts') {
+  const work = mkdtempSync(join(tmpdir(), 'lx-list-verify-'))
+  try {
+    await checkListContracts(work)
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+} else {
   const work = mkdtempSync(join(tmpdir(), 'lx-verify-'))
   try {
     await control('pass', null, 'ok', 0)
@@ -208,6 +279,7 @@ else {
     for (const { pid } of probe.processes) gone(pid)
     console.log('footprint 双进程冒烟（仅检查采样器）', JSON.stringify(probe))
     checkStartup()
+    await checkListContracts(work)
     await checkDirectoryErrors(work)
     await checkLifecycle(work)
     await checkEntries(work)

@@ -72,3 +72,12 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
         model.terminate()
     }
 }
+
+extension MainWindowController {
+    func installPlaylist(directory: URL) -> PlaylistViewController {
+        let controller = PlaylistViewController(directory: directory)
+        window.contentViewController = controller
+        window.contentMinSize = NSSize(width: 660, height: 320)
+        return controller
+    }
+}

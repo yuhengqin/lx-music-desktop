@@ -20,6 +20,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 LXMusicNative", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        if listProbe {
+            let edit = NSMenu(title: "编辑")
+            edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+            edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+            mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
+        }
         NSApp.mainMenu = mainMenu
 
         window.onClose = { lifecycle.emitEvent("WindowWillClose") }
@@ -28,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await checkLifecycle() }
         } else if startupProbe {
             Task { await measureStartup() }
+        } else if let listOptions {
+            Task { await measureList(listOptions) }
         }
     }
 
@@ -125,6 +135,32 @@ private struct StartupMark: Encodable {
 }
 
 private extension AppDelegate {
+    func measureList(_ options: ListOptions) async {
+        do {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !window.isInteractive {
+                guard ContinuousClock.now < deadline else { fail("列表窗口未能接受操作") }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let output = FileHandle.standardOutput
+            if ProcessInfo.processInfo.environment["LX_NATIVE_PROBE_CONTROL"] == "1" {
+                try output.write(contentsOf: Data("准备就绪\n".utf8))
+                var commands = FileHandle.standardInput.bytes.lines.makeAsyncIterator()
+                guard try await commands.next() == "sync" else { fail("列表探针时钟握手失败") }
+                try output.write(contentsOf: Data("\(DispatchTime.now().uptimeNanoseconds)\n".utf8))
+            }
+            if var data = try await window.runPlaylist(
+                directory: options.directory, scenario: options.scenario, round: options.round
+            ) {
+                data.append(0x0A)
+                try output.write(contentsOf: data)
+                NSApp.terminate(nil)
+            }
+        } catch {
+            fail("列表探针中断，\(error)")
+        }
+    }
+
     func measureStartup() async {
         let controlled = ProcessInfo.processInfo.environment["LX_NATIVE_PROBE_CONTROL"] == "1"
         do {
