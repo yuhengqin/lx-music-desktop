@@ -526,7 +526,7 @@ test('P1 点播首源失败后，确认换源时正式消费的 SQLite 地址也
 test('本地文件缺失时复用在线解析结果，过期后重新解析', async t => {
   let now = 100
   t.mock.method(Date, 'now', () => now)
-  const requests = t.mock.method(api, 'getMusicUrl', () => ({ promise: Promise.resolve({ url: String(now), expiresAt: 200 }) }))
+  const requests = t.mock.method(api, 'getMusicUrl', () => ({ promise: Promise.resolve({ url: String(now), expiresAt: now + 100 }) }))
   const resolve = () => local.getMusicUrl({ musicInfo: song('file', 'local'), isRefresh: false })
   assert.equal(await resolve(), '100')
   now = 199

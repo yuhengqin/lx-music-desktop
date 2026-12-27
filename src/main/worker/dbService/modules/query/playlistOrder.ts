@@ -134,10 +134,10 @@ export class PlaylistOrder {
     `).pluck().get(this.listId, anchor.order, anchor.rowid)!
   }
 
-  playbackAnchor(id: string) {
-    if (this.legacy || this.total <= 500) return
-    const position = this.coordinate(id)
-    if (position) return { id, listId: this.listId, orderRevision: getOrderRevision(this.db, this.listId), ...position }
+  playbackAnchor(id: string, position?: Anchor) {
+    if (this.legacy) return
+    position ??= this.coordinate(id)
+    if (position) return { id, listId: this.listId, orderRevision: getOrderRevision(this.db, this.listId), order: position.order, rowid: position.rowid }
   }
 
   removedIndex(anchor: LX.Playlist.PlaybackAnchor) {

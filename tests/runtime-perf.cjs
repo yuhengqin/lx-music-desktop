@@ -656,7 +656,7 @@ async function q2Blocked({ js, wait, dir, size }) {
     process.stdout.write(JSON.stringify(report) + '\n', error => error ? reject(error) : resolve())
   })
   for (const group of Object.values(report.q2)) assert.notEqual(group.reductionMs, null, 'Q2 样本异常')
-  // 计时外检查两个删除竞态。仅在隔离测试库直接提交，固定通知晚于自然曲尾的交错。
+  // 计时外检查删除竞态。仅在隔离测试库直接提交，固定通知晚于选曲的交错。
   await js(`window.lxData.appSetting['player.togglePlayMethod'] = 'list'
     require('electron').ipcRenderer.invoke('dislike_overwrite_dislike_music_infos', ${JSON.stringify(rows[4].name)})`)
   await delay(180)
@@ -670,6 +670,7 @@ async function q2Blocked({ js, wait, dir, size }) {
     stageAudio(0).currentTime = stageAudio(0).duration - 7`)
   await wait('stageAudio(1)?.readyState >= 2')
   const db = global.lx.worker.dbService
+  const small = await Promise.all(files.slice(0, 4).map(async id => (await db.queryPlaylist({ type: 'track', listId: 'default', id })).track))
   await db.musicsRemove('default', [files[1]])
   const next = await db.queryPlaylist({ type: 'page', listId: 'default', offset: 1, limit: 1 })
   assert.equal(next.rows[0].id, files[2])
@@ -682,7 +683,36 @@ async function q2Blocked({ js, wait, dir, size }) {
   await js(`require('electron').ipcRenderer.invoke('player_list_music_remove', { listId: 'default', ids: ${JSON.stringify([files[0], files[2]])} })`)
   await wait('resumed.length >= 4')
   assert.deepEqual(await js('resumed'), [files[2], files[0], files[2], files[3]], '批量删除后不能跳过首个存活后继')
-  console.log('PASS 预载后延迟通知与批量删除续播')
+  // 直接点播未展开的小歌单，移除当前曲和前一首。
+  const reset = async() => {
+    await js(`require('electron').ipcRenderer.invoke('player_list_music_overwrite', { listId: 'default', musicInfos: ${JSON.stringify(small)} })`)
+    await wait('document.querySelectorAll("#my-list .num button").length === 4')
+    await js('resumed.length = 0')
+  }
+  await reset()
+  await js('document.querySelectorAll("#my-list .num button")[1].click()')
+  await wait('resumed.length > 0')
+  await js(`require('electron').ipcRenderer.invoke('player_list_music_remove', { listId: 'default', ids: ${JSON.stringify(files.slice(0, 2))} })`)
+  await wait('resumed.length > 1')
+  assert.deepEqual(await js('resumed'), [files[1], files[2]], '小歌单按删除后的真实位置续播')
+  // 预览后展开队列，曲目在显示后被删除。真实按钮必须拒绝旧版本，并允许重新点击存活项。
+  await reset()
+  await play(0)
+  await js('stageAudio(0).currentTime = stageAudio(0).duration - 7')
+  await wait('stageAudio(1)?.readyState >= 2')
+  await js(`document.querySelector('#player [data-queue-trigger]').click()
+    window.queueNext = () => document.querySelector('#play-queue [data-index="1"] button[aria-description]')
+    void 0`)
+  const displayed = index => wait(`queueNext()?.getAttribute('aria-description') === ${JSON.stringify(small[index].name)}`)
+  await displayed(1)
+  await db.musicsRemove('default', [files[1]])
+  await js('queueNext().click()')
+  await displayed(2)
+  assert.deepEqual(await js('resumed'), [files[0]], '已删除的预览曲目不能起播')
+  await js('queueNext().click()')
+  await wait('resumed.length > 1')
+  assert.deepEqual(await js('resumed'), [files[0], files[2]])
+  console.log('PASS 预载后延迟通知、大/小歌单批量删除续播与队列点击复核')
 }
 
 // P1 只替换音源应答和媒体传输。列表、URL 缓存、选曲、重试和媒体元素均走生产路径。

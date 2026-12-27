@@ -558,15 +558,69 @@ for (const kind of ['found', 'all_blocked', 'end']) {
   })
 }
 
-test('分页播放同时删除当前曲和前序曲，按存活的前驱数量续播，跳过屏蔽曲', async t => {
-  const Database = require('better-sqlite3')
-  const db = new Database(':memory:')
+let playlistDB
+const usePlaylistDB = t => {
+  const db = playlistDB = new (require('better-sqlite3'))(':memory:')
   t.after(() => db.close())
   for (const sql of require('@main/worker/dbService/tables').default.values()) db.exec(sql)
-  stub('@main/worker/dbService/db', { getDB: () => db })
+  stub('@main/worker/dbService/db', { getDB: () => playlistDB })
   const lists = require('@main/worker/dbService/modules/list')
-  const { queryPlaylist } = require('@main/worker/dbService/modules/playlistQueries')
-  intercept = queryPlaylist
+  intercept = require('@main/worker/dbService/modules/playlistQueries').queryPlaylist
+  return lists
+}
+
+test('小歌单直接点播后未展开队列，删除当前曲与前序曲仍播放第一个存活后继', async t => {
+  const lists = usePlaylistDB(t)
+  lists.musicOverwrite('default', ids.map(song))
+  await player.playListById('default', 'b')
+  await flush()
+  assert.equal(sequence.value.ready, false)
+  lists.musicsRemove('default', ['a', 'b'])
+  update(['c', 'd'])
+  await flush()
+  assert.equal(current(), 'c')
+  assert.deepEqual(loads, ['normal-b', 'normal-c'])
+})
+
+test('已展开的队列点击预览命中的热歌曲，删除通知迟到也不得播放', async() => {
+  ids = orderedIds(501)
+  await player.playListById('default', 'a')
+  assert.equal(await preview(), 'b')
+  await ensureSequence()
+  assert.ok(sequence.value.hot.has('b'))
+  ids = ids.filter(id => id !== 'b')
+  revision = 'r2'
+  await player.jumpQueue('list:b')
+  await flush()
+  assert.equal(current(), 'a')
+  assert.deepEqual(loads, ['normal-a'])
+  await ensureSequence()
+  await player.jumpQueue('list:c')
+  await flush()
+  assert.equal(current(), 'c')
+})
+
+test('插播期间原曲被删除，预览全屏蔽后追加歌曲，通知迟到仍能续播', async() => {
+  await player.playListById('default', 'b')
+  await flush()
+  addTempPlayList([{ listId: null, musicInfo: song('x') }])
+  await player.playNext(true)
+  await flush()
+  assert.equal(current(), 'x')
+  update(['a', 'c', 'd'])
+  await flush()
+  blockAll()
+  assert.equal(await preview(), undefined)
+  ids.push('e')
+  revision = 'r3'
+  await player.playNext(true, { naturalEnd: true })
+  await flush()
+  assert.equal(current(), 'e')
+  assert.deepEqual(loads, ['normal-b', 'normal-x', 'normal-e'])
+})
+
+test('分页播放同时删除当前曲和前序曲，按存活的前驱数量续播，跳过屏蔽曲', async t => {
+  const lists = usePlaylistDB(t)
   for (const direct of [false, true]) {
     ids = orderedIds(503)
     lists.musicOverwrite('default', ids.map(song))

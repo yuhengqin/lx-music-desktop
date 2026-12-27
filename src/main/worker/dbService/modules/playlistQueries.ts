@@ -579,9 +579,11 @@ export const queryPlaylist = async(request: PlaylistQuery): Promise<LX.Playlist.
     case 'index': return { type, revision, index: order.indexOf(request.id) }
     case 'track': {
       const row = readTrack(db, listId, request.id)
-      const index = order.indexOf(request.id)
+      // 直接点播小歌单时也可能尚未展开队列。复用定位坐标，不再查一次排序表。
+      const position = row && order.candidateAnchor(request.id)
+      const index = position?.index ?? order.indexOf(request.id)
       if (!!row !== (index !== -1)) throw new Error('PLAYLIST_INCONSISTENT')
-      const anchor = row && order.playbackAnchor(request.id)
+      const anchor = position && order.playbackAnchor(request.id, position)
       return { type, revision, track: row ? parseTrack(row) : null, index, total: order.total, ...(anchor && { anchor }) }
     }
     case 'page': {
@@ -604,7 +606,7 @@ export const queryPlaylist = async(request: PlaylistQuery): Promise<LX.Playlist.
       if (typeof candidate === 'string') return { type, revision, status: candidate, track: null, index: -1, total }
       const row = readTrack(db, listId, candidate.id)
       if (!row) throw new Error('PLAYLIST_INCONSISTENT')
-      const anchor = order.playbackAnchor(candidate.id)
+      const anchor = total > 500 && order.playbackAnchor(candidate.id)
       return { type, revision, status: 'found', track: parseTrack(row), index: candidate.index, total, ...(anchor && { anchor }) }
     }
     case 'search': {

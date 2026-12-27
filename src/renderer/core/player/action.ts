@@ -19,7 +19,7 @@ import { getCurrentUrlProvider } from '../music/urlCache'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
 import { acceptCandidate, adjacentQuery, heartNext, insertionAfter, jumpOrdinary, listItem, ordinaryCandidate, originalMusicId, queueView, queueRevision, recordOrdinary, resetQueue, syncQueuePosition } from './playQueue'
 import { cachedTrack, ensureSequence, locateTrack, playlistRemoved, readCandidate, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
-import { isStalePlaylistError } from '@renderer/store/list/playlistQuery'
+import { isStalePlaylistError, queryPlaylist } from '@renderer/store/list/playlistQuery'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { requestMsg } from '@renderer/utils/message'
 import { getRandom } from '@renderer/utils/index'
@@ -379,9 +379,13 @@ const findAdjacent = async(next: boolean, automatic: boolean, valid: () => boole
   // 判定到尾或停播前也要核对版本，变更通知可能晚于追加歌曲。已删除的锚点无法再按 ID 读取。
   const checkVersion = verify && !source.local
   const id = result.id ?? (checkVersion && !result.item ? originalMusicId() : null)
-  if (!id || (!result.id && !source.positions.has(id))) return { source, result }
-  if (checkVersion) source.hot.delete(id)
-  const music = cachedTrack(id) ?? await readTrack(id)
+  if (!id || (!result.id && !source.positions.has(id))) {
+    if (checkVersion && !result.item && source.listId && source.revision) {
+      await queryPlaylist({ type: 'summary', listId: source.listId, revision: source.revision })
+    }
+    return { source, result }
+  }
+  const music = checkVersion ? await readTrack(id, true) : cachedTrack(id) ?? await readTrack(id)
   if (!valid() || source !== sequence.value || ordinaryCandidate(next, automatic).id !== result.id) return
   if (!music) throw new Error('PLAYLIST_STALE')
   return { source, result, music: result.id ? music : undefined }
@@ -456,7 +460,7 @@ export const jumpQueue = async(key: string) => {
   const version = queueRevision.value
   const id = key.slice(5)
   try {
-    const music = cachedTrack(id) ?? await readTrack(id)
+    const music = sequence.value.local ? cachedTrack(id) : await readTrack(id, true)
     if (!pending.isCurrent() || version !== queueRevision.value || !music || !candidateIsValid(music)) return
     cancelPreparation()
     exiting.value = null

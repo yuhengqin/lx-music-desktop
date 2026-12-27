@@ -655,6 +655,53 @@ test('P2 跨平台手选既定发行和音质，缓存命中不请求默认平�
   confirmPlayback('B')
 })
 
+test('连续返回过期地址时有限刷新，不得装载或记为起播', async t => {
+  const getUrl = t.mock.method(wy, 'getMusicUrl', () => ({
+    promise: Promise.resolve({ url: 'expired', type: '128k', expiresAt: Date.now() - 1 }),
+  }))
+  player.playList('list', 0)
+  await flush()
+  assert.equal(getUrl.mock.callCount(), 1 + state.MAX_FAULT_REFRESHES)
+  assert.deepEqual(loaded, [])
+  assert.deepEqual(records, [])
+})
+
+for (const mode of ['普通播放', '无分组换源', '指定发行换源']) {
+  test('保存应答到达时地址已过期，只装载重新取得的地址 ' + mode, async t => {
+    traceSelection(t, 98)
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    const other = { ...songs[1], source: 'kg' }
+    t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async() => [other])
+    const gate = Promise.withResolvers()
+    const save = t.mock.method(ipc, 'saveMusicUrlCache', () => gate.promise, { times: 1 })
+    let requests = 0
+    const resolve = () => ({ promise: Promise.resolve(++requests === 1
+      ? { url: 'expired', type: '128k', expiresAt: now + 100 }
+      : { url: 'fresh', type: '128k', expiresAt: now + 1000 }) })
+    t.mock.method(wy, 'getMusicUrl', () => {
+      if (mode !== '普通播放') throw Error('missing')
+      return resolve()
+    })
+    t.mock.method(kg, 'getMusicUrl', resolve)
+    if (mode === '普通播放') player.playList('list', 0)
+    else {
+      const playback = [{ song: songs[0], quality: '128k' }, { song: other, quality: '128k' }]
+      const sourceGroups = mode === '指定发行换源' ? new Map([[songs[0].id, { playback }]]) : undefined
+      useOnlinePlay({ list: songs, sourceGroups }, assert.fail).actions.play(0)
+    }
+    await flush()
+    assert.equal(save.mock.calls[0].arguments[0].expiresAt, now + 100)
+    assert.deepEqual(loaded, [])
+    now += 100
+    gate.resolve(true)
+    await flush()
+    assert.deepEqual(loaded, ['fresh'])
+    assert.equal(requests, 2)
+    confirmPlayback('A')
+  })
+}
+
 for (const mode of ['成功', '拒绝', '异常', '切源', '暂停']) {
   test('P2 首源已准备，缓存保存应答前不装载，' + mode, async t => {
     const events = traceSelection(t, 16)

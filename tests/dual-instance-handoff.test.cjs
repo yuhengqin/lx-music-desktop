@@ -354,7 +354,10 @@ for (const [reason, change] of [
         expiresAt = 1100
       }
       const b = await prepare(a)
-      if (change === '过期') t.mock.timers.tick(100)
+      if (change === '过期') {
+        t.mock.timers.tick(100)
+        expiresAt = Date.now() + 60000 // 重新取址返回新的有效期
+      }
       if (change === '设备') bus.playerDeviceChanged()
       if (change === '队列') removeQueueRow('list:b')
       if (change === '模式') appSetting['player.togglePlayMethod'] = 'listLoop'
@@ -553,7 +556,10 @@ for (const [name, invalidate] of Object.entries(invalidations)) {
       expiresAt = Date.now() + 10
     }
     const b = await prepare(a)
-    if (expiresAt) t.mock.timers.tick(10)
+    if (expiresAt) {
+      t.mock.timers.tick(10)
+      expiresAt = Date.now() + 60000
+    }
     await invalidate(b)
     if (playMusicInfo.musicInfo.id === 'a') a.fire('ended')
     await flush()

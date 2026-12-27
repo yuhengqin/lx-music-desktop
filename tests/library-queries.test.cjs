@@ -116,7 +116,10 @@ test('同 ID 的完整歌曲按歌单隔离，批量返回保持顺序、重复�
   })
   assert.equal(result.rows[3].albumName, '')
   assert.ok(!('filePath' in result.rows[3]))
-  assert.deepEqual(await query('track', { id: 'a' }), { type: 'track', revision: result.revision, track: kw, index: 2, total: 4 })
+  assert.deepEqual(await query('track', { id: 'a' }), {
+    type: 'track', revision: result.revision, track: kw, index: 2, total: 4,
+    anchor: { id: 'a', listId: 'list', order: 1, rowid: 1, orderRevision: result.revision },
+  })
   assert.equal((await query('track', { listId: 'love', id: 'a' })).track.name, '另一首')
   assert.deepEqual((await query('tracks', { ids: ['local', 'none', 'kg', 'local'] })).tracks, [local, null, kg, local])
   assert.deepEqual(await query('track', { id: 'none' }), { type: 'track', revision: result.revision, track: null, index: -1, total: 4 })

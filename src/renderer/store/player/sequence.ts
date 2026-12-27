@@ -148,13 +148,14 @@ export const cachedTrack = (id: string) => {
   return local ? local[positions.get(id) ?? -1] : hot.get(id)
 }
 
-export const readTrack = async(id: string): Promise<Music | undefined> => {
+export const readTrack = async(id: string, verify = false): Promise<Music | undefined> => {
   const source = sequence.value
-  const cached = cachedTrack(id)
+  // 正式选曲一律按版本读库，不能把预览缓存当作当前成员证明。
+  const cached = verify && !source.local ? undefined : cachedTrack(id)
   if (cached || !source.listId || !source.revision || !source.positions.has(id)) return cached
   const { track } = await queryPlaylist({ type: 'track', listId: source.listId, revision: source.revision, id })
   if (sequence.value !== source || !track || track.id !== id) return
-  if (source.hot.size >= 4) source.hot.delete(source.hot.keys().next().value!)
+  if (!source.hot.has(id) && source.hot.size >= 4) source.hot.delete(source.hot.keys().next().value!)
   source.hot.set(id, track)
   return track
 }

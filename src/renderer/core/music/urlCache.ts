@@ -210,7 +210,14 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal, specu
       }
     },
     finish: async({ musicInfo, quality, url, expiresAt, isFromCache }: UrlResult) => {
-      checkProvider()
+      // 预载和点播准备由接管方复核时效。正式取址（含换源）过期则使用已有的有限刷新预算。
+      const validUrl = () => {
+        checkProvider()
+        const deadline = isFromCache ? lookup?.hit?.expiresAt : expiresAt
+        if (!speculative && deadline != null && deadline <= Date.now()) throw new Error(requestMsg.timeout)
+        return url
+      }
+      validUrl()
       if (isFromCache || snapshot !== getCurrentUrlProvider() || signal?.aborted) return url
       const target = key(musicInfo, quality)
       if (hasNewerWrite(since, cacheKey(target), seq)) return url
@@ -231,8 +238,7 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal, specu
           console.error('Failed to cache music URL', error)
         })
       }
-      checkProvider()
-      return url
+      return validUrl()
     },
   }
 }
