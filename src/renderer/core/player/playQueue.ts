@@ -4,7 +4,7 @@ import { dislikeInfo } from '@renderer/store/dislikeList'
 import { exiting, session } from '@renderer/store/heartMode/state'
 import { addPlayedList, clearPlayedList, clearTempPlayeList } from '@renderer/store/player/action'
 import { playedList, playInfo, playMusicInfo, tempPlayList } from '@renderer/store/player/state'
-import { cachedTrack, invalidateSequence, resetSequence, sequence, type Located } from '@renderer/store/player/sequence'
+import { cachedTrack, invalidateSequence, resetSequence, sequence, specialList, type Located } from '@renderer/store/player/sequence'
 import { appSetting } from '@renderer/store/setting'
 import { getRandom } from '@renderer/utils/index'
 import { moveHeart, upcoming, type Original, type Track } from './heartQueue'
@@ -159,8 +159,13 @@ const buildOrder = () => {
     // 同时删除当前曲和相邻曲时，按旧位置左侧仍存在的条目数找后继。
     const previous = ordered.includes(anchor) ? ordered : path.includes(anchor) ? path : ordinary.sourceOrder
     const index = previous.indexOf(anchor)
-    if (index < 0) split = Math.max(0, ordinary.originalIndex)
-    else split = new Set(previous.slice(0, index).filter(id => positions.has(id))).size
+    if (index >= 0) split = new Set(previous.slice(0, index).filter(id => positions.has(id))).size
+    else if (!random && !path.length && source.blocked.size) {
+      // 分页播放时还没有旧顺序。原下标包含屏蔽项，需换算成可播队列的位置。
+      for (let i = 0; i < ordinary.originalIndex && i < ordered.length; i++) {
+        if (positions.has(ordered[i])) split++
+      }
+    } else split = Math.max(0, ordinary.originalIndex)
   }
   if (anchor && source.positions.has(anchor)) {
     ordinary.sourceOrder = source.ids
@@ -188,18 +193,18 @@ const insertion = (pending: (key: string) => boolean) => tempPlayList.find(item 
 const ordinaryInsertion = (order: ReturnType<typeof buildOrder>, start: number) =>
   insertion(key => key.startsWith('list:') && (order.positions.get(key.slice(5)) ?? -1) >= start)
 
-// 小歌单沿用一次读取全部 ID 的路径。只有未编辑的普通大歌单可以直接按位置切歌。
-export const adjacentPosition = (next: boolean, automatic: boolean) => {
+// 只有未展开、未编辑的顺序歌单才可以直接按原歌单定位。
+export const adjacentQuery = (next: boolean, automatic: boolean): LX.Playlist.CandidateQuery | undefined => {
+  if (sequence.value.rules !== dislikeInfo.rules) invalidateSequence()
   const source = sequence.value
   const mode = appSetting['player.togglePlayMethod']
-  const anchor = ordinary.anchor
-  if (!anchor || source.ready || source.loading || !source.revision || source.total <= 500 ||
-    source.rules || dislikeInfo.rules || exiting.value || session.value || playMusicInfo.isTempPlay ||
+  const anchorId = ordinary.anchor
+  const { listId, revision, rules } = source
+  if (!listId || specialList(listId) || !anchorId || source.ready || source.loading || !revision || !source.positions.has(anchorId) ||
+    exiting.value || session.value || playMusicInfo.isTempPlay ||
     tempPlayList.length || ordinary.order.length || ordinary.removed.size || (mode !== 'list' && mode !== 'listLoop')) return
-  const current = source.positions.get(anchor)
-  if (current == null || current < 0) return
-  const end = next && current + 1 === source.total
-  return { anchor, index: end && automatic && mode === 'list' ? -1 : (current + (next ? 1 : -1) + source.total) % source.total }
+  const wrap = !next || !automatic || mode === 'listLoop'
+  return { type: 'candidate', listId, revision, anchorId, rules, direction: next ? 'next' : 'prev', wrap }
 }
 
 export const ordinaryCandidate = (next: boolean, automatic: boolean) => {
@@ -251,11 +256,15 @@ export const syncQueuePosition = () => {
     ordinary.originalIndex = position
     if (ids.length) ordinary.sourceOrder = ids
   }
-  invalidateSequence()
+  invalidateSequence('playlist')
   queueRevision.value++
 }
 
 export const acceptCandidate = ({ round, rewind }: ReturnType<typeof ordinaryCandidate>, music: Music) => {
+  if (!sequence.value.ready) {
+    jumpOrdinary(music)
+    return
+  }
   const order = getOrder()
   const { random, history, positions, ordered } = order
   const id = music.id
@@ -295,6 +304,8 @@ export const acceptCandidate = ({ round, rewind }: ReturnType<typeof ordinaryCan
 }
 export const jumpOrdinary = (music: Music) => {
   ordinary.anchor = music.id
+  // 展开队列可能先于变更通知读到新版，届时当前 ID 已经不存在。
+  ordinary.originalIndex = sequence.value.positions.get(music.id)!
   orderCache = undefined
 }
 

@@ -6,6 +6,10 @@ const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 const { statistics, b0Metadata, b0Statistics } = require('./library-perf.cjs')
 
+// npm run test:perf:runtime -- --q2-blocked [--full] [--long]
+const q2 = process.argv.includes('--q2-blocked')
+const localFiles = dir => (q2 ? ['a.wav', 'b.wav', 'c.wav', 'd.wav', 'e.wav'] : ['a.wav', 'b.wav']).map(name => path.join(dir, name))
+
 function signal(seconds = 120) {
   const wav = Buffer.alloc(44 + 16000 * seconds)
   wav.write('RIFF')
@@ -26,7 +30,7 @@ function signal(seconds = 120) {
 
 async function seed(js, dir, size = 50000) {
   const wav = signal(process.argv.includes('--playing') ? 180 : 120)
-  const files = ['a.wav', 'b.wav'].map(name => path.join(dir, name))
+  const files = localFiles(dir)
   for (const file of files) fs.writeFileSync(file, wav)
   await js(`
     const files = ${JSON.stringify(files)}
@@ -36,7 +40,7 @@ async function seed(js, dir, size = 50000) {
       musicInfos: Array.from({ length: ${size} }, (_, i) => ({
         name: '曲目 ' + i + (long ? ' (Acoustic Session 2025 · 海边的夏夜与清晨)' : ''),
         singer: '歌手 ' + i % 100, interval: '02:00',
-        ...(i < 2 ? {
+        ...(i < files.length ? {
           source: 'local', id: files[i], meta: { filePath: files[i], songId: files[i], ext: 'wav', albumName: '测试' },
         } : {
           source: 'wy', id: 'wy_' + i,
@@ -88,6 +92,7 @@ function setup() {
 }
 
 module.exports = async({ wc, js, wait, key, mod, dir, probe, size, p1 }) => {
+  if (q2) assert.ok(!p1 && !process.argv.includes('--handoff') && !process.argv.includes('--b0-stages'), '--q2-blocked 需单独运行')
   if (process.argv.at(-1) === 'seed') return seed(js, dir, size)
   const win = wc.getOwnerBrowserWindow()
   const memory = async label => {
@@ -102,6 +107,7 @@ module.exports = async({ wc, js, wait, key, mod, dir, probe, size, p1 }) => {
   win.showInactive()
   await js('(' + setup.toString() + ')()')
   await delay(500)
+  if (q2) return q2Blocked({ js, wait, dir, size })
   if (p1) return p1Stages({ wc, js, wait, p1 })
   if (process.argv.at(-1) === 'stages') return b0Stages({ js, wait, key, mod, dir, size })
   await memory('idle')
@@ -429,7 +435,7 @@ function setupStages(files) {
 
 async function b0Stages({ js, wait, key, mod, dir, size }) {
   const samples = process.argv.includes('--full') ? 20 : 3
-  const files = ['a.wav', 'b.wav'].map(name => path.join(dir, name))
+  const files = localFiles(dir)
   const report = {
     ...b0Metadata('electron-prod', { playback: 'local-wav', input: 'trim-before-open', paste: 'index-hit', empty: 'trim-before-open' }),
     electron: process.versions.electron, size, long: process.argv.includes('--long'), samples,
@@ -510,6 +516,60 @@ async function b0Stages({ js, wait, key, mod, dir, size }) {
       process.stdout.write(JSON.stringify(report) + '\n', error => error ? reject(error) : resolve())
     })
   }
+}
+
+// 同一构建内交替测量。none 只禁用自动推进，手动下一首沿用完整顺序。
+// 核对实际 IPC、目标歌曲和媒体时钟，避免把热缓存、选错歌曲或只触发点击算成加速。
+async function q2Blocked({ js, wait, dir, size }) {
+  const samples = process.argv.includes('--full') ? 20 : 3
+  const files = localFiles(dir)
+  const report = {
+    ...b0Metadata('electron-prod', 'trim-before-anchor'), electron: process.versions.electron,
+    size, long: process.argv.includes('--long'), samples, targetMs: 25, q2: {},
+  }
+  await js('(' + setupStages.toString() + ')(' + JSON.stringify(files) + ')')
+  await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
+  await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
+  const { rows, total } = await js("require('electron').ipcRenderer.invoke('player_list_query', { type: 'page', listId: 'default', offset: 0, limit: 5 })")
+  assert.equal(total, 50000)
+  assert.deepEqual(rows.map(row => row.id), files)
+  let operation = 0
+  const measure = async(group, mode, target) => {
+    await js(`window.lxData.appSetting['player.togglePlayMethod'] = '${mode}'
+      require('electron').ipcRenderer.invoke('player_list_trim', { playing: null, display: 'default', search: null })`)
+    const anchor = await js(`stagePlay(${++operation}, 0)`)
+    assert.ok(!anchor.failure && anchor.currentTime > 0, anchor.failure)
+    assert.deepEqual(anchor.requests.map(q => q.type), ['track'])
+    await delay(180)
+    const row = await js(`stagePlay(${++operation}, ${target})`)
+    group.requestCount += row.requests.length
+    const route = row.requests.map(q => q.type).join(',')
+    if (route !== (mode === 'none' ? 'ids,track' : 'candidate')) row.failure ??= 'unexpected-path'
+    if (!(row.currentTime > 0 && row.mediaAdvancedAt >= row.playbackStartedAt && row.playbackStartedAt >= row.clickAt)) {
+      row.failure ??= 'media-clock'
+    }
+    if (row.failure) group.failures.push({ operation, reason: row.failure, route })
+    else group.raw.push(row.playbackStartedAt - row.clickAt)
+    await delay(180)
+  }
+  for (const blocked of [1, 2, 3]) {
+    const rules = rows.slice(1, blocked + 1).map(row => row.name).join('\n')
+    await js(`require('electron').ipcRenderer.invoke('dislike_overwrite_dislike_music_infos', ${JSON.stringify(rules)})`)
+    const full = { raw: [], failures: [], requestCount: 0 }
+    const candidate = { raw: [], failures: [], requestCount: 0 }
+    const pair = [[full, 'none'], [candidate, 'list']]
+    for (let i = 0; i < samples; i++) {
+      for (const [group, mode] of pair) await measure(group, mode, blocked + 1)
+      pair.reverse()
+    }
+    for (const group of [full, candidate]) Object.assign(group, b0Statistics(group.raw, group.failures, group.requestCount))
+    const reductionMs = full.failureCount || candidate.failureCount ? null : +(full.p50Ms - candidate.p50Ms).toFixed(4)
+    report.q2[blocked] = { full, candidate, reductionMs, metTarget: samples < 20 || reductionMs == null ? null : reductionMs >= report.targetMs }
+  }
+  await new Promise((resolve, reject) => {
+    process.stdout.write(JSON.stringify(report) + '\n', error => error ? reject(error) : resolve())
+  })
+  for (const group of Object.values(report.q2)) assert.notEqual(group.reductionMs, null, 'Q2 样本异常')
 }
 
 // P1 只替换音源应答和媒体传输。列表、URL 缓存、选曲、重试和媒体元素均走生产路径。

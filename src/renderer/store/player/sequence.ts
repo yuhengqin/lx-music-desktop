@@ -8,6 +8,11 @@ import { getList } from './action'
 
 type Music = LX.Player.PlayMusicInfo['musicInfo']
 export type Located = Pick<LX.Playlist.Success<'track'>, 'index' | 'revision' | 'track' | 'total'>
+interface CachedCandidate {
+  request: LX.Playlist.CandidateQuery
+  queueRevision: number
+  result: LX.Playlist.Success<'candidate'>
+}
 
 export const playlistRemoved = (error: unknown) => error instanceof Error && error.message.includes('PLAYLIST_NOT_FOUND')
 
@@ -52,6 +57,7 @@ const createSource = (listId: string | null) => ({
   blocked: new Set<string>(),
   local: undefined as Music[] | undefined,
   hot: new Map<string, Music>(),
+  candidates: [] as CachedCandidate[],
   ready: !listId,
   loading: undefined as Promise<void> | undefined,
 })
@@ -60,6 +66,7 @@ export const sequence = shallowRef(createSource(null))
 
 const indexIds = (source: Source, ids: string[]) => {
   source.ids = ids
+  source.total = ids.length
   for (let i = 0; i < ids.length; i++) source.positions.set(ids[i], i)
   source.ready = true
   return source
@@ -93,10 +100,14 @@ export const resetSequence = (listId: string | null, located?: Located) => {
   sequence.value = source
 }
 
-export const invalidateSequence = () => {
-  const { listId, local } = sequence.value
+export const invalidateSequence = (reason: 'rules' | 'playlist' = 'rules') => {
+  const source = sequence.value
+  const { listId, local } = source
   if (!listId) return
-  if (local && (specialList(listId) || !allMusicList || allMusicList.has(listId))) resetSequence(listId)
+  if (reason === 'rules' && !source.ready && source.rules !== dislikeInfo.rules) {
+    // 屏蔽只改变候选。保留定位结果，隔离仍在按旧规则展开的队列读取。
+    sequence.value = { ...source, rules: dislikeInfo.rules, candidates: [], loading: undefined }
+  } else if (local && (specialList(listId) || !allMusicList || allMusicList.has(listId))) resetSequence(listId)
   else sequence.value = createSource(listId)
 }
 
@@ -118,7 +129,7 @@ const loadIds = async(source: Source, listId: string) => {
   }
 }
 
-// 复杂队列、屏蔽和随机模式共享整轮 ID，普通大歌单按需读取相邻歌曲。
+// 复杂队列和随机模式共享整轮 ID，未展开的顺序歌单按需读取候选。
 export const ensureSequence = () => {
   const { listId, local, rules } = sequence.value
   if (!listId) return
@@ -143,27 +154,30 @@ export const readTrack = async(id: string): Promise<Music | undefined> => {
   return track
 }
 
-// 以已定位曲目的版本为准。预览与切歌共用小窗口，换版后由调用方重新选曲。
-export const readAdjacent = async(anchor: string, index: number) => {
+// 同一锚点只可能有两个方向、两种回绕条件。换锚点或队列版本后不再保留旧结果。
+export const readCandidate = async(request: LX.Playlist.CandidateQuery, queueRevision: number, valid: () => boolean) => {
   const source = sequence.value
-  const { listId, revision, positions, hot } = source
-  if (!listId || !revision) return
-  for (const [id, position] of positions) {
-    if (position === index && hot.has(id)) return hot.get(id)
+  const { anchorId, direction, wrap, rules, revision } = request
+  const matches = (entry: CachedCandidate) => entry.queueRevision === queueRevision &&
+    entry.request.revision === revision && entry.request.anchorId === anchorId && entry.request.rules === rules
+  const cached = source.candidates.find(entry => matches(entry) && entry.request.direction === direction && entry.request.wrap === wrap)
+  if (cached) return cached.result
+  const result = await queryPlaylist(request)
+  if (source !== sequence.value || !valid()) return
+  if (result.status === 'anchor_missing') throw new Error('PLAYLIST_STALE')
+  if (result.status === 'found') {
+    const { track, index } = result
+    const { hot, positions } = source
+    if (!hot.has(track.id) && hot.size >= 4) {
+      const oldest = [...hot.keys()].find(key => key !== anchorId)!
+      hot.delete(oldest)
+      positions.delete(oldest)
+    }
+    positions.set(track.id, index)
+    hot.set(track.id, track)
   }
-  const page = await queryPlaylist({ type: 'page', listId, revision, offset: index, limit: 1 })
-  if (source !== sequence.value) return
-  const id = page.rows[0]?.id
-  if (!id) throw new Error('PLAYLIST_STALE')
-  const { track } = await queryPlaylist({ type: 'track', listId, revision, id })
-  if (source !== sequence.value) return
-  if (!track) throw new Error('PLAYLIST_STALE')
-  if (hot.size >= 4) {
-    const oldest = [...hot.keys()].find(key => key !== anchor)!
-    hot.delete(oldest)
-    positions.delete(oldest)
-  }
-  positions.set(id, index)
-  hot.set(id, track)
-  return track
+  // 并发预览可能共享同一个 IPC 应答。
+  source.candidates = source.candidates.filter(entry => matches(entry) && (entry.request.direction !== direction || entry.request.wrap !== wrap))
+  source.candidates.push({ request, queueRevision, result })
+  return result
 }

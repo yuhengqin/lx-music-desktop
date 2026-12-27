@@ -227,7 +227,9 @@ const preloadNextMusicUrl = async(curTime: number) => {
 
 export default (currentAccount: AccountRef) => {
   account = currentAccount
-  registerPreloadConsumer?.(consumeReadyPreload)
+  registerPreloadConsumer?.(consumeReadyPreload, () => {
+    if (preload ?? activeController) resetPreloadInfo()
+  })
   const setProgress = (time: number) => {
     if (!musicInfo.id) return
     preloadMusicInfo.preProgress = time

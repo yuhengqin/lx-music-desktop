@@ -447,3 +447,14 @@ node tests/search-navigation.electron.cjs cold-search
   - 复用分项：`queryMusicIds`、`stateRead`、`parse`、`validate`、`accountSourceListEdits` 均降至 `0 ms`；剩余主要为 `stringify` `2.61–2.66 ms` 与 `commit` `1.41–1.44 ms`（v7 单列 JSON 下限）。
   - 批量对照：`top.unique10x1` `399.96 → 45.61`（-88.6%），`unique1x10` `41.75 → 4.52`（-89.2%）；`bottom.unique10x1` `408.86 → 49.72`（-87.8%），`unique1x10` `40.09 → 4.56`（-88.6%）。
   - 远超 ≥40% 目标。
+
+### 10.9 Q2　共享候选，分开预览与实际切歌
+
+- **状态**：已采用并提交。
+- **变更**：改造 `src/renderer/core/player/action.ts`、`playQueue.ts`、`src/renderer/store/player/sequence.ts`、`usePreloadNextMusic.ts`，更新 `tests/library-playback.test.cjs` 与 `tests/runtime-perf.cjs`（新增 `--q2-blocked`）。预览与实际切歌共用 Q1 候选查询与有限热缓存（绑定 `revision/anchorId/direction/wrap/rules/queueRevision`）；修复 `invalidateSequence()` 在 `!source.ready` 仅 `dislikeInfo.rules` 变更时不清空 `revision/total/positions`；严格分离预览 `all_blocked`（只返回空候选、取消未接管备用任务，绝不停播）与实际切歌（复核有效后才执行 `handleToggleStop()`）；保留 P1 匿名诊断钩子。
+- **验证**：`library-playback.test.cjs`、`player-list-intent.test.cjs`、`heart-mode/playback.test.cjs`、`dual-instance-handoff.test.cjs` 共 278/278 通过；预载误停专测全部通过（整单屏蔽后主动预览与曲尾预载均未取址/暂停/停止/换曲/改变历史，播放时钟从 89s 继续走到 96s；真实曲尾与手动下一首各停一次）；`vue-tsc`、`eslint`、`npm run build` 通过。
+- **Electron 正式对比（`--q2-blocked --full`，50k 本地夹具，`samples=20`，点击下一首至 `playbackStarted` P50）**：
+  - 相邻屏蔽 1 首：`90.4 ms`（P95 `96.1`，40 IPC）→ **`15.2 ms`（P95 `19.1`，20 IPC）**，缩短 **`75.2 ms`**。
+  - 相邻屏蔽 2 首：`90.8 ms`（P95 `98.4`，40 IPC）→ **`16.1 ms`（P95 `17.4`，20 IPC）**，缩短 **`74.7 ms`**。
+  - 相邻屏蔽 3 首：`87.7 ms`（P95 `107.3`，40 IPC）→ **`16.0 ms`（P95 `19.1`，20 IPC）**，缩短 **`71.7 ms`**。
+  - 全部成功率 100%，远超 ≥25 ms 目标。

@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
+const { EventEmitter } = require('node:events')
 const { setImmediate: flush } = require('node:timers/promises')
 const vue = require('vue')
 const { AppEvent } = require('@renderer/event/appEvent')
@@ -7,7 +8,7 @@ const { PLAYER_EVENT_NAME } = require('@common/ipcNames')
 
 const stub = (id, exports) => { require.cache[require.resolve(id)] = { exports, loaded: true } }
 const bus = new AppEvent()
-global.window = { app_event: bus, i18n: { t: key => key }, lxData: {}, lx: { apiInitPromise: [Promise.resolve(true), true] } }
+global.window = { app_event: bus, key_event: new EventEmitter(), i18n: { t: key => key }, lxData: {}, lx: { apiInitPromise: [Promise.resolve(true), true] } }
 const appSetting = vue.reactive({ 'player.togglePlayMethod': 'list', 'player.playQuality': '128k', 'player.isSavePlayTime': true })
 const dislikeInfo = vue.shallowReactive({ rules: '' })
 const account = vue.shallowRef({ revision: 1 })
@@ -19,18 +20,36 @@ const song = id => ({
   interval: '01:40',
   meta: { songId: id, albumName: 'Album', _qualitys: { '128k': {} }, picUrl: 'cover' },
 })
-let ids, blocked, revision, intercept, write, resolveUrl, saved, tick
+let ids, blocked, revision, intercept, write, resolveUrl, saved
 const queries = []
 const loads = []
 const alerts = []
 const cacheWrites = []
 const preparations = []
+const records = []
+const stoppedAttempts = []
+const candidate = ({ anchorId, direction, wrap, rules }) => {
+  const anchor = ids.indexOf(anchorId)
+  const empty = status => ({ status, index: -1, track: null })
+  if (!ids.length) return empty('all_blocked')
+  if (anchor < 0) return empty('anchor_missing')
+  const allowed = id => !rules || !blocked.has(id)
+  const step = direction === 'next' ? 1 : -1
+  for (let distance = 1; distance <= ids.length; distance++) {
+    let index = anchor + step * distance
+    if (!wrap && (index < 0 || index >= ids.length)) break
+    index = (index + ids.length) % ids.length
+    if (allowed(ids[index])) return { status: 'found', index, track: song(ids[index]) }
+  }
+  return empty(ids.some(allowed) ? 'end' : 'all_blocked')
+}
 const query = async request => {
   const { type, id, offset, limit } = request
   const index = ids.indexOf(id)
   const response = { type, revision }
   if (request.revision && request.revision !== revision) throw new Error('PLAYLIST_STALE')
   switch (type) {
+    case 'candidate': return { ...response, total: ids.length, ...candidate(request) }
     case 'ids': return { ...response, ids: ids.slice(), blockedIds: request.rules ? [...blocked] : [] }
     case 'index': return { ...response, index }
     case 'track': return { ...response, total: ids.length, index, track: index < 0 ? null : song(id) }
@@ -58,6 +77,10 @@ stub('@renderer/store/heartMode/account', { account })
 stub('@renderer/store/dislikeList', { dislikeInfo })
 stub('@renderer/core/dislikeList', {
   hasDislike: music => blocked.has(music.id),
+  async addDislikeInfo(infos) {
+    for (const { name } of infos) blocked.add(name)
+    dislikeInfo.rules = [...blocked].join('\n')
+  },
   initDislikeInfo() {},
   registerRemoteDislikeAction() {},
 })
@@ -71,31 +94,61 @@ stub('@renderer/store/list/action', {
   getUserLists: async() => [],
   registerAction() {},
 })
-stub('@renderer/utils', { getRandom: () => 0 })
+stub('@renderer/utils', { getRandom: () => 0, setTitle() {} })
 stub('@renderer/utils/musicSdk', { init() {} })
 stub('@renderer/utils/musicSdk/wy/heartMode', { unwrapMusicInfo: item => item })
 stub('@renderer/core/useApp/useInitUserApi', () => async() => {})
-stub('@renderer/core/player/heartMode', { exitHeart() {}, cancelPreparation() {} })
-stub('@renderer/core/player/heartResume', {})
+stub('@renderer/core/player/heartMode', { exitHeart() {}, cancelPreparation() {}, onHeartPlaying() {}, watchHeartAccount() {} })
+stub('@renderer/core/player/heartResume', { watchHeartResume() {} })
+stub('@renderer/core/player/utils', { setPowerSaveBlocker() {} })
+stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
+const hooks = '@renderer/core/useApp/usePlayer/'
+for (const name of ['useMediaSessionInfo', 'useLyric', 'useVolume', 'useMaxOutputChannelCount', 'useSoundEffect', 'usePlaybackRate']) {
+  stub(hooks + name, () => {})
+}
 stub('@renderer/plugins/Dialog', { dialog: msg => alerts.push(msg) })
 stub('@renderer/utils/ipc', {
   getPlayInfo: async() => saved,
   getHeartQueue: async() => null,
   savePlayInfo() {},
+  async recordRecentPlay({ musicInfo }) { records.push(musicInfo.id) },
   async getMusicUrlCache() { return null },
   async saveMusicUrlCache(entry) { cacheWrites.push(entry); return true },
 })
-stub('@renderer/plugins/player', {
-  async setResource(url) { loads.push(url) },
-  setStop() {},
-  setPause() {},
-  isEmpty: () => true,
-  getCurrentTime: () => 98,
+// 只替代媒体设备。起播、进度、预载、曲尾及最近播放都走播放器的事件订阅。
+const events = new EventEmitter()
+let clock = 0
+let running = false
+const media = {
+  activeResourceAttemptId: -1,
+  async setResource(url, attempt) {
+    loads.push(url)
+    media.activeResourceAttemptId = attempt
+    clock = 0
+    running = true
+  },
+  setStop() {
+    if (media.activeResourceAttemptId !== -1) stoppedAttempts.push(media.activeResourceAttemptId)
+    running = false
+    media.activeResourceAttemptId = -1
+  },
+  setPause() { running = false },
+  isEmpty: () => media.activeResourceAttemptId === -1,
+  getDuration: () => 100,
+  getCurrentTime: () => clock,
+  setCurrentTime: time => { clock = time },
   getOutputDeviceId: () => 'default',
   releaseStandbyResource() {},
   prepareStandbyResource: async() => ({ status: 'ready', deviceId: 'default' }),
-  onTimeupdate(fn) { tick = fn },
-})
+}
+for (const name of ['Playing', 'Pause', 'Ended', 'Error', 'Loadeddata', 'Loadstart', 'Canplay', 'Emptied', 'Waiting', 'Timeupdate', 'VisibilityChange']) {
+  media['on' + name] = fn => events.on(name, fn)
+}
+stub('@renderer/plugins/player', media)
+const tick = seconds => {
+  if (running) clock += seconds
+  events.emit('Timeupdate', media.activeResourceAttemptId)
+}
 stub('@renderer/core/music', {
   getMusicUrl: async({ musicInfo }) => 'normal-' + musicInfo.id,
   getPicPath: async() => '',
@@ -110,16 +163,19 @@ stub('@renderer/core/music/utils', {
 })
 const state = require('@renderer/store/player/state')
 const { playMusicInfo, playInfo, attempts } = state
+const { playProgress } = require('@renderer/store/player/playProgress')
 const { addTempPlayList } = require('@renderer/store/player/action')
 const { sequence, ensureSequence } = require('@renderer/store/player/sequence')
 const { invalidatePlaylistReads } = require('@renderer/store/list/playlistQuery')
 const { clearUrlCache, bumpProviderRevision } = require('@renderer/core/music/urlCache')
 const player = require('@renderer/core/player')
-const { queueOpen, ordinaryCandidate, queueView, moveQueueRow, removeQueueRow } = require('@renderer/core/player/playQueue')
+const { queueOpen, queueRevision, originalMusicId, ordinaryCandidate, queueView, moveQueueRow, removeQueueRow } = require('@renderer/core/player/playQueue')
 const { useQueueWindow } = require('@renderer/core/player/queueWindow')
 const usePlay = require('@renderer/components/material/OnlineList/usePlay').default
 const init = require('@renderer/core/useApp/useDataInit').default()
-require('@renderer/core/useApp/usePlayer/useWatchList').default()
+require(hooks + 'usePlayerEvent').default()
+require('@renderer/store/player/recentPlays').useRecentPlays()
+require(hooks + 'usePlayer').default()
 const current = () => playMusicInfo.musicInfo?.id
 const preview = async() => (await player.getNextPlayMusicInfo())?.musicInfo.id
 const update = next => {
@@ -131,6 +187,8 @@ const update = next => {
 
 test.beforeEach(async() => {
   player.clearPlayQueue()
+  // 等清空队列发完异步 stop，再复用尝试编号，避免上个用例的事件命中新播放。
+  await new Promise(resolve => setTimeout(resolve, 0))
   queueOpen.value = false
   attempts.current = 0
   state.recovery.paused = false
@@ -146,8 +204,8 @@ test.beforeEach(async() => {
   intercept = write = resolveUrl = saved = undefined
   clearUrlCache()
   invalidatePlaylistReads()
-  await flush()
-  queries.length = loads.length = alerts.length = preparations.length = cacheWrites.length = 0
+  stoppedAttempts.length = 0
+  queries.length = loads.length = alerts.length = preparations.length = cacheWrites.length = records.length = 0
 })
 
 test('冷启动按 ID 单曲恢复，自动续播让位给后到的主动选曲', async() => {
@@ -280,6 +338,8 @@ for (const action of ['点播', '暂停', '停止', '清空', '下一首']) {
 for (const action of ['点播目标已删除', '跳播目标被移除', '在线点播写入失败']) {
   test(action + '，先发的自动切歌不能抢播', async t => {
     await player.playListById('default', 'a')
+    // 跳播入口来自已展开的队列，保留完整顺序下按 ID 异步读取的竞态。
+    await ensureSequence()
     const gate = Promise.withResolvers()
     intercept = req => req.type === 'track' && req.id === 'b' ? gate.promise : null
     const next = player.playNext(true)
@@ -331,11 +391,13 @@ for (const found of [true, false]) {
 test('普通候选延迟时插播优先，预览、跳播迟到和队列编辑不抢播', async() => {
   await player.playListById('default', 'a')
   const gate = Promise.withResolvers()
-  intercept = req => req.type === 'track' && req.id === 'b' ? gate.promise : null
+  intercept = req => req.type === 'candidate' ? gate.promise : null
   const next = player.playNext(true)
   await flush()
+  assert.equal(queries.at(-1).type, 'candidate')
+  const result = await query(queries.at(-1))
   addTempPlayList([{ listId: null, musicInfo: song('insert') }])
-  gate.resolve(await query({ type: 'track', id: 'b' }))
+  gate.resolve(result)
   await next
   assert.equal(current(), 'insert')
   assert.equal(await preview(), 'b')
@@ -370,11 +432,13 @@ test('同步重排只修正位置，移除锚点后沿旧位置继续，整单�
 test('换版时丢弃旧候选并重新定位，修改屏蔽规则后淘汰预览', async() => {
   await player.playListById('default', 'a')
   const gate = Promise.withResolvers()
-  intercept = req => req.id === 'b' && req.revision === 'r1' ? gate.promise : null
+  intercept = req => req.type === 'candidate' && req.revision === 'r1' ? gate.promise : null
   const next = player.playNext()
   await flush()
+  assert.equal(queries.at(-1).type, 'candidate')
+  const result = await query(queries.at(-1))
   update(['a', 'c', 'b', 'd'])
-  gate.resolve({ type: 'track', revision: 'r1', track: song('b'), index: 1 })
+  gate.resolve(result)
   await next
   assert.equal(current(), 'c')
   assert.equal(await preview(), 'b')
@@ -386,12 +450,167 @@ test('换版时丢弃旧候选并重新定位，修改屏蔽规则后淘汰预�
   assert.equal(queries.at(-2).rules, 'b')
 })
 
-test('五万首有屏蔽歌单只读一次 ID 和相邻单曲，重复候选与预载不再跨进程', async t => {
+test('五万首分页歌单点击不喜欢保留版本、总数和锚点，只淘汰旧规则的候选', async() => {
+  ids = Array.from({ length: 50000 }, (_, i) => String(i))
+  await player.playListById('default', '20000')
+  assert.equal(await preview(), '20001')
+  blocked.add('20001')
+  await player.dislikeMusic()
+  assert.equal(current(), '20002')
+  const source = sequence.value
+  assert.equal(source.ready, false)
+  assert.equal(source.revision, 'r1')
+  assert.equal(source.total, 50000)
+  assert.equal(source.rules, '20001\n20000')
+  assert.equal(source.positions.get('20000'), 20000)
+  assert.equal(source.positions.get('20002'), 20002)
+  assert.equal(playInfo.playIndex, 20002)
+  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'candidate'])
+  assert.equal(queries[2].rules, source.rules)
+  assert.equal(queries[2].anchorId, '20000')
+  assert.equal(queries[2].revision, 'r1')
+  await player.playPrev()
+  assert.equal(current(), '19999')
+  assert.equal(queries.at(-1).direction, 'prev')
+  assert.equal(queries.at(-1).wrap, true)
+})
+
+test('不喜欢写入期间重新点歌，旧曲的写入完成不能跳过新歌', async t => {
+  const gate = Promise.withResolvers()
+  const dislike = require('@renderer/core/dislikeList')
+  const add = dislike.addDislikeInfo
+  t.mock.method(dislike, 'addDislikeInfo', async infos => {
+    await gate.promise
+    await add(infos)
+  })
+  await player.playListById('default', 'a')
+  const pending = player.dislikeMusic()
+  await player.playListById('default', 'c')
+  gate.resolve()
+  await pending
+  assert.equal(dislikeInfo.rules, 'a')
+  assert.equal(current(), 'c')
+  assert.deepEqual(queries.map(q => q.type), ['track', 'track'])
+})
+
+test('同一锚点按队列版本复用候选，顺序模式末尾仅后半段被屏蔽不能清空队列', async() => {
+  await player.playListById('default', 'b')
+  assert.deepEqual(await Promise.all([preview(), preview()]), ['c', 'c'])
+  assert.equal(queries.length, 2)
+  queueRevision.value++
+  assert.equal(await preview(), 'c')
+  assert.equal(queries.length, 3)
+  blocked = new Set(['b', 'c', 'd'])
+  dislikeInfo.rules = 'b\nc\nd'
+  state.playedList.push({ ...playMusicInfo })
+  assert.equal(await preview(), undefined)
+  await player.playNext(true)
+  assert.equal(current(), 'b')
+  assert.equal(originalMusicId(), 'b')
+  assert.equal(state.playedList.length, 1)
+  assert.equal(queries.length, 4)
+  await player.playNext()
+  assert.equal(current(), 'a')
+  appSetting['player.togglePlayMethod'] = 'listLoop'
+  assert.equal(await preview(), 'a')
+  await player.playNext(true)
+  assert.equal(current(), 'a')
+  assert.deepEqual(queries.slice(1).map(q => q.wrap), [false, false, false, true, true])
+})
+
+test('按候选切歌后展开队列先读到新版，锚点已删除仍按最后一次实际播放位置续播', async() => {
+  await player.playListById('default', 'a')
+  await player.playNext(true)
+  assert.equal(current(), 'b')
+  ids = ['a', 'c', 'd']
+  revision = 'r2'
+  await ensureSequence()
+  assert.equal(await preview(), 'c')
+  await player.playNext(true)
+  assert.equal(current(), 'c')
+  assert.equal(playInfo.playerPlayIndex, 1)
+})
+
+for (const first of ['预览', '直接切歌']) {
+  test('分页锚点已删，' + first + '遇到 anchor_missing 后按原下标跳过屏蔽项续播', async() => {
+    blocked.add('a')
+    dislikeInfo.rules = 'a'
+    await player.playListById('default', 'b')
+    ids = ['a', 'c', 'd']
+    if (first === '预览') {
+      assert.equal(await preview(), undefined)
+      assert.equal(current(), 'b')
+      assert.equal(originalMusicId(), 'b')
+      assert.deepEqual(queries.map(q => q.type), ['track', 'candidate'])
+    }
+    await player.playNext(true)
+    assert.equal(current(), 'c')
+    assert.equal(playInfo.playIndex, 1)
+    assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'ids', 'track'])
+  })
+}
+
+for (const fault of ['换版', '连续过期', '读取失败']) {
+  test('实际候选' + fault + '，只允许一次重新定位，读取失败不清队列', async t => {
+    const errors = t.mock.method(console, 'error', () => {})
+    const warnings = t.mock.method(console, 'warn', () => {})
+    await player.playListById('default', 'a')
+    ids = ['a', 'd', 'b', 'c']
+    revision = 'r2'
+    if (fault === '连续过期') intercept = () => Promise.reject(new Error('PLAYLIST_STALE'))
+    if (fault === '读取失败') {
+      intercept = () => Promise.reject(new Error('PLAYLIST_INCONSISTENT'))
+      assert.equal(await preview(), undefined)
+      assert.equal(warnings.mock.callCount(), 1)
+      assert.equal(current(), 'a')
+      assert.equal(errors.mock.callCount(), 0)
+    }
+    await player.playNext()
+    if (fault === '换版') {
+      assert.equal(current(), 'd')
+      assert.equal(errors.mock.callCount(), 0)
+      assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'ids', 'track'])
+    } else {
+      assert.equal(current(), 'a')
+      assert.equal(playInfo.playerListId, 'default')
+      assert.equal(state.statusText.value, 'list__load_failed')
+      assert.equal(errors.mock.callCount(), 1)
+      assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', fault === '连续过期' ? 'ids' : 'candidate'])
+    }
+  })
+}
+
+test('五万首连续屏蔽 9999 首，重复预览和自动切歌共享一个候选，不移动预览游标', async() => {
+  ids = Array.from({ length: 50000 }, (_, i) => String(i))
+  blocked = new Set(ids.slice(20001, 30000))
+  dislikeInfo.rules = 'blocked'
+  await player.playListById('default', '20000')
+  for (let i = 0; i < 100; i++) assert.equal(await preview(), '30000')
+  assert.equal(originalMusicId(), '20000')
+  assert.equal(playInfo.playIndex, 20000)
+  assert.equal(sequence.value.ready, false)
+  await player.playNext(true)
+  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate'])
+  assert.deepEqual(queries[1], {
+    type: 'candidate', listId: 'default', revision: 'r1', rules: 'blocked', anchorId: '20000', direction: 'next', wrap: false,
+  })
+  assert.equal(playInfo.playIndex, 30000)
+  assert.equal(playInfo.playerPlayIndex, 30000)
+  assert.equal(current(), '30000')
+})
+
+test('密集屏蔽展开队列后沿完整顺序切歌，原位置、当前项和总数一致', async t => {
   ids = Array.from({ length: 50000 }, (_, i) => String(i))
   blocked = new Set(ids.slice(20001, 30000))
   dislikeInfo.rules = 'blocked'
   await player.playListById('default', '20000')
   assert.equal(await preview(), '30000')
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const model = scope.run(useQueueWindow)
+  queueOpen.value = true
+  await flush()
+  assert.equal(model.ready.value, true)
   const samples = []
   for (let i = 0; i < 100; i++) {
     const start = performance.now()
@@ -408,9 +627,21 @@ test('五万首有屏蔽歌单只读一次 ID 和相邻单曲，重复候选与�
   assert.equal(view.keyAt(20001), 'list:30000')
   assert.equal(view.indexOf('list:30000'), 20001)
   await player.playNext(true)
-  assert.deepEqual(queries.map(q => q.type), ['track', 'ids', 'track'])
+  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'ids'])
   assert.equal(playInfo.playIndex, 30000)
   assert.equal(sequence.value.local, undefined)
+  assert.equal(model.pages.value.total, 40001)
+  assert.equal(model.view.value.currentIndex, 20001)
+  assert.equal(model.pages.value.get(20001).song.id, '30000')
+  await player.playPrev()
+  assert.equal(current(), '20000')
+  assert.equal(playInfo.playerPlayIndex, 20000)
+  assert.equal(model.view.value.currentIndex, 20000)
+  moveQueueRow('list:49999', 'list:30000')
+  assert.equal(await preview(), '49999')
+  await player.playNext()
+  assert.equal(playInfo.playIndex, 49999)
+  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'ids', 'track'])
 })
 
 test('队列只为可见范围取摘要，快速滚动后丢弃迟到页面，菜单再取完整歌曲', async t => {
@@ -503,24 +734,230 @@ for (const action of ['成功', '换源', '过期', '暂停', '写失败', '新�
 test('手动上一首读取期间的原曲结束通知不能覆盖手动选择', async() => {
   await player.playListById('default', 'c')
   const gate = Promise.withResolvers()
-  intercept = req => req.id === 'b' ? gate.promise : null
+  intercept = req => req.type === 'candidate' ? gate.promise : null
   const previous = player.playPrev()
   await flush()
+  assert.equal(queries.at(-1).direction, 'prev')
   await player.playNext(true, { naturalEnd: true })
-  gate.resolve(await query({ type: 'track', id: 'b' }))
+  gate.resolve(await query(queries.at(-1)))
   await previous
   assert.equal(current(), 'b')
 })
 
+const startBeforePreload = async() => {
+  await player.playListById('default', 'a')
+  await flush()
+  events.emit('Loadeddata', media.activeResourceAttemptId)
+  events.emit('Playing', media.activeResourceAttemptId)
+  tick(89)
+  assert.equal(playProgress.maxPlayTime, 100)
+  assert.equal(playProgress.nowPlayTime, 89)
+  assert.equal(state.isPlay.value, true)
+  assert.deepEqual(records, ['a'])
+  // 非空历史可以区分预览保持不变和误调用清空。
+  state.playedList.push({ ...playMusicInfo })
+}
+const blockAll = () => {
+  blocked = new Set(ids)
+  dislikeInfo.rules = ids.join('\n')
+}
+
+for (const action of ['主动预览', '曲尾预载']) {
+  test('整单屏蔽时' + action + '不取址、不暂停或停止、不切歌、不动历史，当前时钟继续前进', async t => {
+    await startBeforePreload()
+    const attempt = attempts.current
+    const version = queueRevision.value
+    const history = state.playedList.slice()
+    const calls = [
+      t.mock.method(require('@renderer/core/music'), 'getMusicUrl'),
+      ...['setPause', 'setStop', 'prepareStandbyResource'].map(key => t.mock.method(media, key)),
+      ...['pause', 'stop', 'musicToggled', 'playbackStarted'].map(key => t.mock.method(bus, key)),
+    ]
+    blockAll()
+    if (action === '主动预览') assert.equal(await preview(), undefined)
+    tick(2)
+    await flush()
+    assert.equal(playProgress.nowPlayTime, 91)
+    tick(5)
+    await flush()
+    assert.equal(playProgress.nowPlayTime, 96)
+    assert.equal(state.isPlay.value, true)
+    assert.equal(state.recovery.paused, false)
+    assert.equal(attempts.current, attempt)
+    assert.equal(queueRevision.value, version)
+    assert.equal(current(), 'a')
+    assert.equal(originalMusicId(), 'a')
+    assert.equal(playInfo.playIndex, 0)
+    assert.deepEqual(state.playedList, history)
+    assert.deepEqual(records, ['a'])
+    assert.deepEqual(loads, ['normal-a'])
+    for (const call of calls) assert.equal(call.mock.callCount(), 0)
+    assert.deepEqual(queries.map(q => q.type), ['track', 'candidate'])
+    assert.equal(queries[1].rules, dislikeInfo.rules)
+  })
+}
+
+for (const action of ['真实曲尾', '手动下一首']) {
+  test('整单屏蔽时预载不停止，' + action + '只停止一次', async t => {
+    await startBeforePreload()
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    blockAll()
+    const stopped = t.mock.method(bus, 'stop')
+    tick(3)
+    await flush()
+    assert.equal(current(), 'a')
+    assert.equal(stopped.mock.callCount(), 0)
+    const attempt = media.activeResourceAttemptId
+    if (action === '真实曲尾') {
+      tick(8)
+      assert.equal(playProgress.nowPlayTime, 100)
+      events.emit('Ended', attempt)
+      events.emit('Ended', attempt)
+    } else await player.playNext()
+    await flush()
+    t.mock.timers.tick(0)
+    assert.equal(stopped.mock.callCount(), 1)
+    assert.deepEqual(stoppedAttempts, [attempt])
+    assert.equal(current(), undefined)
+    assert.equal(playInfo.playerListId, null)
+    assert.equal(state.playedList.length, 0)
+    assert.equal(state.isPlay.value, false)
+    assert.deepEqual(records, ['a'])
+    assert.deepEqual(loads, ['normal-a'])
+    assert.deepEqual(queries.slice(1).map(q => q.wrap), action === '真实曲尾' ? [false] : [false, true])
+  })
+}
+
+for (const action of ['解除屏蔽', '重新点歌']) {
+  test('整单不可播结果返回前' + action + '，过期预览不能停止或覆盖新歌曲', async t => {
+    await startBeforePreload()
+    blockAll()
+    const gate = Promise.withResolvers()
+    intercept = req => req.type === 'candidate' && req.rules ? gate.promise : null
+    const stopped = t.mock.method(bus, 'stop')
+    const pending = preview()
+    tick(3)
+    await flush()
+    assert.equal(queries.at(-1).type, 'candidate')
+    const old = await query(queries.at(-1))
+    assert.equal(old.status, 'all_blocked')
+    if (action === '解除屏蔽') {
+      blocked.clear()
+      dislikeInfo.rules = ''
+      assert.equal(await preview(), 'b')
+      await player.playNext(true)
+    } else await player.playListById('default', 'd')
+    await flush()
+    const expected = action === '解除屏蔽' ? 'b' : 'd'
+    events.emit('Playing', media.activeResourceAttemptId)
+    gate.resolve(old)
+    assert.equal(await pending, undefined)
+    await flush()
+    assert.equal(current(), expected)
+    assert.equal(stopped.mock.callCount(), 0)
+    assert.equal(state.isPlay.value, true)
+    assert.deepEqual(records, ['a', expected])
+    assert.deepEqual(loads, ['normal-a', 'normal-' + expected])
+  })
+}
+
+test('整单被屏蔽立即取消未接管的取址，迟到地址不能创建备用媒体', async t => {
+  await startBeforePreload()
+  const gate = Promise.withResolvers()
+  const lookup = t.mock.method(require('@renderer/core/music'), 'getMusicUrl', () => gate.promise)
+  const standby = t.mock.method(media, 'prepareStandbyResource')
+  tick(3)
+  await flush()
+  const { signal, musicInfo } = lookup.mock.calls[0].arguments[0]
+  assert.equal(musicInfo.id, 'b')
+  blockAll()
+  assert.equal(await preview(), undefined)
+  assert.equal(signal.aborted, true)
+  gate.resolve('old')
+  await flush()
+  assert.equal(standby.mock.callCount(), 0)
+  assert.equal(current(), 'a')
+  assert.equal(state.isPlay.value, true)
+})
+
+for (const action of ['屏蔽目标', '切换音源', '插播', '删歌', '切换模式', '连按前后曲', '刷新播放尝试']) {
+  test('候选预览和预载等待期间' + action + '，迟到目标不得取址或起播', async t => {
+    await startBeforePreload()
+    const lookup = t.mock.method(require('@renderer/core/music'), 'getMusicUrl')
+    const gate = Promise.withResolvers()
+    intercept = req => req.type === 'candidate' ? gate.promise : null
+    const pending = preview()
+    tick(3)
+    await flush()
+    assert.deepEqual(queries.map(q => q.type), ['track', 'candidate'])
+    const old = await query(queries.at(-1))
+    assert.equal(old.track.id, 'b')
+    let next
+    if (action === '屏蔽目标') {
+      blocked.add('b')
+      dislikeInfo.rules = 'b'
+    } else if (action === '切换音源') bumpProviderRevision(appSetting['common.apiSource'])
+    else if (action === '插播') addTempPlayList([{ listId: null, musicInfo: song('insert') }])
+    else if (action === '删歌') update(['a', 'c', 'd'])
+    else if (action === '切换模式') appSetting['player.togglePlayMethod'] = 'singleLoop'
+    else if (action === '刷新播放尝试') player.setMusicUrl(playMusicInfo.musicInfo, true)
+    else {
+      next = player.playNext()
+      await flush()
+      assert.equal(queries.at(-1).direction, 'next')
+      intercept = undefined
+      await player.playPrev()
+      assert.equal(current(), 'd')
+    }
+    intercept = undefined
+    gate.resolve(old)
+    assert.equal(await pending, undefined)
+    await next
+    await flush()
+    assert.equal(lookup.mock.calls.some(call => call.arguments[0].musicInfo.id === 'b'), false)
+    assert.ok(!loads.includes('normal-b'))
+    assert.equal(current(), action === '连按前后曲' ? 'd' : 'a')
+    if (action === '屏蔽目标' || action === '插播' || action === '删歌' || action === '切换模式') {
+      await player.playNext(true)
+      assert.equal(current(), { 屏蔽目标: 'c', 插播: 'insert', 删歌: 'c', 切换模式: 'a' }[action])
+    }
+  })
+}
+
+for (const action of ['解除屏蔽', '屏蔽目标', '切换模式']) {
+  test('实际自动切歌在途' + action + '，提交前重新复核候选及停止条件', async() => {
+    await player.playListById('default', 'a')
+    if (action === '解除屏蔽') blockAll()
+    const gate = Promise.withResolvers()
+    intercept = req => req.type === 'candidate' ? gate.promise : null
+    const next = player.playNext(true)
+    await flush()
+    assert.equal(queries.at(-1).type, 'candidate')
+    const old = await query(queries.at(-1))
+    if (action === '解除屏蔽') {
+      blocked.clear()
+      dislikeInfo.rules = ''
+    } else if (action === '屏蔽目标') {
+      blocked.add('b')
+      dislikeInfo.rules = 'b'
+    } else appSetting['player.togglePlayMethod'] = 'singleLoop'
+    intercept = undefined
+    gate.resolve(old)
+    await next
+    await flush()
+    const expected = { 解除屏蔽: 'b', 屏蔽目标: 'c', 切换模式: 'a' }[action]
+    assert.equal(current(), expected)
+    assert.deepEqual(loads, ['normal-a', 'normal-' + expected])
+  })
+}
+
 test('预加载后同源同 ID 更换发行，交接时淘汰旧地址', async t => {
-  const scope = vue.effectScope()
-  t.after(() => scope.stop())
   const standby = t.mock.method(require('@renderer/plugins/player'), 'prepareStandbyResource')
   const hook = require('@renderer/core/useApp/usePlayer/usePreloadNextMusic')
-  scope.run(() => hook.default(account))
   await player.playListById('default', 'a')
-  require('@renderer/store/player/playProgress').playProgress.maxPlayTime = 100
-  tick()
+  await flush()
+  playProgress.maxPlayTime = 100
+  tick(98)
   await flush()
   assert.equal(standby.mock.callCount(), 1)
   const candidate = sequence.value.hot.get('b')
@@ -529,16 +966,19 @@ test('预加载后同源同 ID 更换发行，交接时淘汰旧地址', async t
   assert.equal(hook.consumeReadyPreload(candidate), null)
 })
 
-test('大歌单顺序播放共享预览，不读取整轮 ID，自动到尾停止、手动和列表循环回绕', async() => {
+test('大歌单顺序播放不读取整轮 ID，自动到尾保留当前曲、手动和列表循环回绕', async() => {
   ids = Array.from({ length: 50000 }, (_, i) => String(i))
   await player.playListById('default', '49998')
   assert.equal(await preview(), '49999')
   await player.playNext()
   assert.equal(playInfo.playIndex, 49999)
-  assert.deepEqual(queries.map(q => q.type), ['track', 'page', 'track'])
+  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'candidate'])
+  assert.deepEqual(queries.slice(1).map(q => q.wrap), [false, true])
   assert.equal(await preview(), undefined)
   await player.playNext(true)
   assert.equal(current(), '49999')
+  assert.equal(playInfo.playerListId, 'default')
+  assert.equal(queries.length, 4)
   await player.playNext()
   assert.equal(current(), '0')
   await player.playPrev()
@@ -553,6 +993,7 @@ test('大歌单顺序播放共享预览，不读取整轮 ID，自动到尾停�
   assert.ok(!queries.some(q => q.type === 'ids'))
   assert.ok(sequence.value.positions.size <= 4)
   assert.ok(sequence.value.hot.size <= 4)
+  assert.ok(sequence.value.candidates.length <= 4)
 })
 
 for (const fail of [false, true]) {

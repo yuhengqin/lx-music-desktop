@@ -15,9 +15,10 @@ import {
 } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
 import { withPlaybackSources, type PlaybackSource } from '../music/playbackSources'
+import { getCurrentUrlProvider } from '../music/urlCache'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
-import { acceptCandidate, adjacentPosition, heartNext, insertionAfter, jumpOrdinary, listItem, ordinaryCandidate, queueView, queueRevision, recordOrdinary, resetQueue, syncQueuePosition } from './playQueue'
-import { cachedTrack, ensureSequence, locateTrack, playlistRemoved, readAdjacent, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
+import { acceptCandidate, adjacentQuery, heartNext, insertionAfter, jumpOrdinary, listItem, ordinaryCandidate, originalMusicId, queueView, queueRevision, recordOrdinary, resetQueue, syncQueuePosition } from './playQueue'
+import { cachedTrack, ensureSequence, locateTrack, playlistRemoved, readCandidate, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
 import { isStalePlaylistError } from '@renderer/store/list/playlistQuery'
 import { dislikeInfo } from '@renderer/store/dislikeList'
 import { requestMsg } from '@renderer/utils/message'
@@ -71,7 +72,11 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
 
 type PreloadConsumer = (music: LX.Player.PlayMusicInfo['musicInfo'], manual: boolean) => { url: string } | { prepared: PreparedClick } | null
 let consumeReadyPreload: PreloadConsumer | undefined
-export const registerPreloadConsumer = (consume?: PreloadConsumer) => { consumeReadyPreload = consume }
+let cancelPreload: (() => void) | undefined
+export const registerPreloadConsumer = (consume?: PreloadConsumer, cancel?: () => void) => {
+  consumeReadyPreload = consume
+  cancelPreload = cancel
+}
 
 // 仅同步提交已选曲目的过程允许保留预载，异步选曲期间仍按原规则失效。
 export let selectingPreload = false
@@ -326,30 +331,64 @@ export const clearPlayQueue = () => {
 const candidateIsValid = (music: LX.Player.PlayMusicInfo['musicInfo']) =>
   'progress' in music ? music.isComplate : !dislikeInfo.rules || !hasDislike(music)
 
-export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | null> => {
-  tracePlay?.('preloadStart')
+// 插播入队和解析源重新加载不一定推进队列版本，需单独复核。
+const captureSelection = () => {
+  const current = captureListPlayback()
   const version = queueRevision.value
   const attempt = attempts.current
-  const current = captureListPlayback()
-  const valid = () => current() && version === queueRevision.value && attempt === attempts.current
+  const anchor = originalMusicId()
+  const listId = playInfo.playerListId
+  const mode = appSetting['player.togglePlayMethod']
+  const rules = dislikeInfo.rules
+  const provider = getCurrentUrlProvider()
+  const first = tempPlayList[0]
+  const count = tempPlayList.length
+  return () => current() && version === queueRevision.value && attempt === attempts.current &&
+    anchor === originalMusicId() && listId === playInfo.playerListId && mode === appSetting['player.togglePlayMethod'] &&
+    rules === dislikeInfo.rules && provider === getCurrentUrlProvider() && first === tempPlayList[0] && count === tempPlayList.length
+}
+
+interface Adjacent {
+  source: typeof sequence.value
+  result: ReturnType<typeof ordinaryCandidate>
+  music?: LX.Player.PlayMusicInfo['musicInfo']
+}
+
+// 只查询和缓存，不接管媒体、不改变锚点。完整顺序仍负责插播、随机轮次及队列编辑。
+const findAdjacent = async(next: boolean, automatic: boolean, valid: () => boolean): Promise<Adjacent | undefined> => {
+  const request = adjacentQuery(next, automatic)
+  if (request) {
+    const source = sequence.value
+    const candidate = await readCandidate(request, queueRevision.value, valid)
+    if (!candidate || !valid() || source !== sequence.value || source.loading) return
+    if (candidate.status === 'found') return { source, result: { id: candidate.track.id }, music: candidate.track }
+    return { source, result: candidate.status === 'all_blocked' ? { stop: true } : { id: undefined, end: true } }
+  }
+  const loading = ensureSequence()
+  if (loading) await loading
+  const source = sequence.value
+  if (!valid() || !source.ready) return
+  const result = ordinaryCandidate(next, automatic)
+  if (!result.id) return { source, result }
+  const music = cachedTrack(result.id) ?? await readTrack(result.id)
+  if (!valid() || source !== sequence.value || ordinaryCandidate(next, automatic).id !== result.id) return
+  if (!music) throw new Error('PLAYLIST_STALE')
+  return { source, result, music }
+}
+
+export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | null> => {
+  tracePlay?.('preloadStart')
+  const valid = captureSelection()
   await Promise.resolve()
   if (!valid()) return null
   if (session.value) return heartNext()
   if (tempPlayList[0] && !insertionAfter(tempPlayList[0])) return tempPlayList[0]
   try {
-    const adjacent = adjacentPosition(true, true)
-    if (adjacent) {
-      if (adjacent.index < 0) return null
-      const song = await readAdjacent(adjacent.anchor, adjacent.index)
-      return valid() && song && adjacentPosition(true, true)?.index === adjacent.index ? listItem(song) : null
-    }
-    await ensureSequence()
-    if (!valid() || !sequence.value.ready || session.value) return null
-    const { item, id } = ordinaryCandidate(true, true)
-    if (item || !id) return item ?? null
-    const song = await readTrack(id)
-    if (!valid() || !song || !candidateIsValid(song) || ordinaryCandidate(true, true).id !== id) return null
-    return listItem(song)
+    const adjacent = await findAdjacent(true, true, valid)
+    if (!valid() || !adjacent || adjacent.source !== sequence.value || session.value) return null
+    const { result, music } = adjacent
+    if (result.stop) cancelPreload?.()
+    return result.item ?? (music && candidateIsValid(music) ? listItem(music) : null)
   } catch (error) {
     if (valid() && isStalePlaylistError(error)) syncQueuePosition()
     else if (valid()) console.warn('预览下一首失败', error)
@@ -521,27 +560,12 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
       insert(tempPlayList[0])
       return
     }
-    const version = queueRevision.value
+    const current = captureSelection()
+    const valid = () => current() && !cancelled() && !pendingList()
     try {
-      const adjacent = adjacentPosition(next, automatic)
-      if (adjacent) {
-        if (adjacent.index < 0) return
-        const music = await readAdjacent(adjacent.anchor, adjacent.index)
-        if (cancelled() || pendingList() || version !== queueRevision.value || !music ||
-          adjacentPosition(next, automatic)?.index !== adjacent.index) continue
-        selectTrack(!!handoff, () => {
-          jumpOrdinary(music)
-          setPlayMusicInfo(playInfo.playerListId, music)
-          handlePlay(undefined, handoff)
-        })
-        return
-      }
-      const loading = ensureSequence()
-      if (loading) {
-        await loading
-        if (cancelled() || pendingList() || version !== queueRevision.value || !sequence.value.ready) continue
-      }
-      const result = ordinaryCandidate(next, automatic)
+      const adjacent = await findAdjacent(next, automatic, valid)
+      if (!valid() || !adjacent || adjacent.source !== sequence.value) continue
+      const { result, music } = adjacent
       if (result.item) {
         insert(result.item)
         return
@@ -553,16 +577,12 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
         await pendingTempPages.promise
         continue
       }
-      if (!result.id) {
+      if (!music) {
         exiting.value = null
         if (original || result.stop) handleToggleStop()
         return
       }
-      const music = cachedTrack(result.id) ?? await readTrack(result.id)
-      if (cancelled() || pendingList() || version !== queueRevision.value || mode !== appSetting['player.togglePlayMethod']) continue
-      // 插播可以在 IPC 期间插入或撤销，不能让旧候选覆盖它。
-      if (ordinaryCandidate(next, automatic).id !== result.id) continue
-      if (!music || !candidateIsValid(music)) {
+      if (!candidateIsValid(music)) {
         if (refreshed) return
         refreshed = true
         syncQueuePosition()
@@ -576,8 +596,7 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
       })
       return
     } catch (error) {
-      if (cancelled()) return
-      if (version !== queueRevision.value) continue
+      if (!valid()) continue
       if (!refreshed && isStalePlaylistError(error)) {
         refreshed = true
         syncQueuePosition()
@@ -707,8 +726,12 @@ export const uncollectMusic = () => {
  * 不喜欢当前播放的歌曲
  */
 export const dislikeMusic = async() => {
-  if (!playMusicInfo.musicInfo) return
-  const minfo = 'progress' in playMusicInfo.musicInfo ? playMusicInfo.musicInfo.metadata.musicInfo : playMusicInfo.musicInfo
+  const music = playMusicInfo.musicInfo
+  if (!music) return
+  const current = captureListPlayback()
+  const attempt = attempts.current
+  const minfo = 'progress' in music ? music.metadata.musicInfo : music
   await addDislikeInfo([{ name: minfo.name, singer: minfo.singer }])
+  if (!current() || attempt !== attempts.current || music !== playMusicInfo.musicInfo) return
   await playNext(true)
 }
