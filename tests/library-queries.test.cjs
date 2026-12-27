@@ -11,6 +11,7 @@ let trace
 require.cache[require.resolve('@main/worker/dbService/db')] = { loaded: true, exports: { getDB: () => db } }
 const { queryPlaylist } = require('@main/worker/dbService/modules/playlistQueries')
 const { createMusicInfoQueryStatement } = require('@main/worker/dbService/modules/list/statements')
+const { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, getTrackChanges } = require('@main/worker/dbService/libraryRevision')
 
 const open = () => {
   db = new Database(':memory:', { verbose: sql => trace?.push(sql) })
@@ -207,6 +208,7 @@ test('无效位置和超出安全整数的排序、rowid 不生成有损游标',
 test('换版后拒绝旧游标和旧请求，回滚和其他歌单的写入不影响此版本，重开后不复用旧索引', async() => {
   insert('list', [song('old'), song('b')])
   const first = await page(0, 1)
+  const oldLibrary = getLibraryRevision()
   await query('ids')
   await search('old')
   db.exec("BEGIN; DELETE FROM my_list_music_info WHERE listId='list'; ROLLBACK")
@@ -221,7 +223,16 @@ test('换版后拒绝旧游标和旧请求，回滚和其他歌单的写入不�
   db.close()
   open()
   insert('list', [song('new')])
+  await assert.rejects(page(1, 1, first.next), /PLAYLIST_STALE/)
   await assert.rejects(query('summary', { revision: revised.revision }), /PLAYLIST_STALE/)
+  const reopened = getPlaylistRevision('list')
+  db.exec("UPDATE my_list_music_info SET name='new title' WHERE id='new'")
+  const after = getPlaylistRevision('list')
+  assert.deepEqual(getTrackChanges('list', reopened, after), { updated: 'new' })
+  assert.equal(getLibraryChanges(oldLibrary, getLibraryRevision()), undefined)
+  assert.equal(getPlaylistChanges('list', first.revision, after), undefined)
+  assert.equal(getTrackChanges('list', first.revision, after), undefined)
+  assert.equal(getTrackChanges('list', reopened, revised.revision), undefined)
   assert.deepEqual((await query('ids')).ids, ['new'])
   assert.equal((await search('old')).total, 0)
 })
@@ -284,6 +295,122 @@ test('搜索保留四级匹配顺序、原位置和范围，拼接文本相同�
   assert.deepEqual((await search('new')).indices, [1])
 })
 
+const verifySearchAndBlocked = async() => {
+  const tracks = full().map(row => ({ ...row, meta: JSON.parse(row.meta) }))
+  const matches = searchListMusic(tracks, 'skip')
+  const result = await search('skip')
+  assert.deepEqual(ids(result.rows), ids(matches))
+  assert.deepEqual(result.indices, matches.map(row => tracks.indexOf(row)))
+  const sequence = await query('ids', { rules: 'skip' })
+  assert.deepEqual(sequence.ids, ids(tracks))
+  assert.deepEqual(sequence.blockedIds, ids(tracks.filter(row => row.name === 'skip')))
+}
+
+test('最终歌曲数相同时区分单曲改写、同 ID 删后重加、重排加改写、来源状态加目录改名', async() => {
+  insert('list', [song('a'), song('b')])
+  db.exec("UPDATE my_list SET source='kw', sourceListId='42' WHERE id='list'")
+  await verifySearchAndBlocked()
+  const check = async(sql, expected, singleTrackId = null) => {
+    const library = getLibraryRevision()
+    const first = await page(0, 1)
+    db.transaction(() => db.exec(sql))()
+    const after = getPlaylistRevision('list')
+    const current = getLibraryRevision()
+    assert.notEqual(current, library)
+    assert.notEqual(after, first.revision)
+    const changes = getPlaylistChanges('list', first.revision, after)
+    assert.deepEqual(getLibraryChanges(library, current).get('list'), changes)
+    for (const key of ['directory', 'sourceState', 'membershipOrOrder', 'trackFields']) {
+      assert.equal(changes[key], expected.includes(key), key)
+    }
+    assert.equal(changes.singleTrackId, singleTrackId)
+    assert.deepEqual(getTrackChanges('list', first.revision, after), singleTrackId ? { updated: singleTrackId } : undefined)
+    assert.equal((await query('summary')).total, 2)
+    await assert.rejects(page(1, 1, first.next), /PLAYLIST_STALE/)
+    await verifySearchAndBlocked()
+  }
+  await check("UPDATE my_list_music_info SET name='skip' WHERE id='a'", ['trackFields'], 'a')
+  await check(`
+    DELETE FROM my_list_music_info WHERE id='a';
+    INSERT INTO my_list_music_info VALUES ('a','list','new','s','kw',NULL,'{"songId":"a"}');
+  `, ['membershipOrOrder'])
+  await check(`
+    UPDATE my_list_music_info SET name='skip' WHERE id='b';
+    UPDATE my_list_music_info_order SET "order"=-1 WHERE musicInfoId='b';
+  `, ['membershipOrOrder', 'trackFields'])
+  await check(`
+    INSERT INTO my_list_source_sync VALUES ('list','kw','42','{}');
+    UPDATE my_list SET name='新歌单' WHERE id='list';
+  `, ['sourceState', 'directory'])
+  await check(`
+    UPDATE my_list SET sourceListId='43' WHERE id='list';
+    UPDATE my_list_music_info SET name='skip' WHERE id='a';
+  `, ['sourceState', 'trackFields'])
+  await check(`
+    UPDATE my_list SET name='再改名', source='wy' WHERE id='list';
+    UPDATE my_list_music_info_order SET "order"=1 WHERE musicInfoId='b';
+    UPDATE my_list_music_info SET name='changed' WHERE id='b';
+  `, ['directory', 'sourceState', 'membershipOrOrder', 'trackFields'])
+})
+
+test('连续提交即使同 ID 也不能推断单曲改写，多曲、跳版与换 ID 均重新核对', async() => {
+  insert('list', [song('a'), song('b')])
+  await verifySearchAndBlocked()
+  const before = getPlaylistRevision('list')
+  const rename = db.prepare("UPDATE my_list_music_info SET name=? WHERE id='a'")
+  db.transaction(() => rename.run('first'))()
+  db.transaction(() => rename.run('skip'))()
+  const merged = getPlaylistRevision('list')
+  assert.equal(getTrackChanges('list', before, merged), undefined)
+  assert.equal(getPlaylistChanges('list', before, merged).singleTrackId, null)
+  assert.equal(getPlaylistChanges('list', before, merged).trackFields, true)
+  await verifySearchAndBlocked()
+
+  db.exec("UPDATE my_list_music_info SET name='other'")
+  const multiple = getPlaylistRevision('list')
+  assert.equal(getTrackChanges('list', merged, multiple), undefined)
+  assert.equal(getPlaylistChanges('list', merged, multiple).singleTrackId, null)
+  await verifySearchAndBlocked()
+  rename.run('skip')
+  const single = getPlaylistRevision('list')
+  assert.deepEqual(getTrackChanges('list', multiple, single), { updated: 'a' })
+  assert.equal(getTrackChanges('list', merged, single), undefined)
+  assert.equal(getPlaylistChanges('list', merged, single), undefined)
+  assert.equal(getTrackChanges('list', multiple, merged), undefined)
+  await verifySearchAndBlocked()
+
+  db.exec("UPDATE my_list_music_info SET id='new', name='renamed' WHERE id='a'")
+  const replaced = getPlaylistRevision('list')
+  const changes = getPlaylistChanges('list', single, replaced)
+  assert.equal(changes.membershipOrOrder, true)
+  assert.equal(changes.trackFields, false)
+  assert.equal(getTrackChanges('list', single, replaced), undefined)
+  db.exec("UPDATE my_list_music_info_order SET musicInfoId='new' WHERE musicInfoId='a'")
+  await verifySearchAndBlocked()
+})
+
+test('新增歌曲只标记成员，单独插入、删除和排序均不提供单曲改写提示', async() => {
+  insert('list', [song('a')])
+  await verifySearchAndBlocked()
+  for (const sql of [
+    `INSERT INTO my_list_music_info VALUES ('new','list','skip','s','kw',NULL,'{"songId":"new"}')`,
+    "INSERT INTO my_list_music_info_order VALUES ('list','new',1)",
+    `UPDATE my_list_music_info_order SET "order"=-1 WHERE musicInfoId='new'`,
+    "DELETE FROM my_list_music_info_order WHERE musicInfoId='new'",
+    "DELETE FROM my_list_music_info WHERE id='new'",
+  ]) {
+    const before = getPlaylistRevision('list')
+    db.exec(sql)
+    const after = getPlaylistRevision('list')
+    const changes = getPlaylistChanges('list', before, after)
+    assert.equal(changes.membershipOrOrder, true)
+    assert.equal(changes.trackFields, false)
+    assert.equal(changes.singleTrackId, null)
+    assert.equal(getTrackChanges('list', before, after), undefined)
+  }
+  await verifySearchAndBlocked()
+})
+
 test('单曲增改只读一条搜索记录，重排和删除只读 ID，批量写入或跳版后完整核对', async() => {
   insert('list', [song('a', 'skip'), song('b'), song('c')])
   const check = async(expected, kind) => {
@@ -317,6 +444,19 @@ test('单曲增改只读一条搜索记录，重排和删除只读 ID，批量�
   await check(['b', 'c'], 'full')
   db.exec("BEGIN; UPDATE my_list_music_info SET name='other'; ROLLBACK")
   await check(['b', 'c'], 'none')
+  db.exec(`BEGIN;
+    UPDATE my_list SET source='kw', sourceListId='42' WHERE id='list';
+    INSERT INTO my_list_source_sync VALUES ('list','kw','42','{}');
+    COMMIT`)
+  await check(['b', 'c'], 'none')
+  // 虽然总数只增加一首，旧 ID 对应的歌曲也被替换，不能只读取新增 ID。
+  db.exec(`BEGIN;
+    DELETE FROM my_list_music_info WHERE id='b';
+    INSERT INTO my_list_music_info VALUES ('b','list','other','s','kw',NULL,'{"songId":"b"}'),
+      ('e','list','skip','s','kw',NULL,'{"songId":"e"}');
+    INSERT INTO my_list_music_info_order VALUES ('list','e',4);
+    COMMIT`)
+  await check(['c', 'e'], 'full')
 })
 
 test('冷搜并发共享建索引，重复范围不重扫，写入可在分片间提交并中止旧查询', async() => {

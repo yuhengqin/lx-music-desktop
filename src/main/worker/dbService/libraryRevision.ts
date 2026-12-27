@@ -3,77 +3,148 @@ import type Database from 'better-sqlite3'
 import { LIST_IDS } from '@common/constants'
 import { getDB } from './db'
 
-// 每个连接只跟踪写过的歌单，和业务事务一起提交或回滚。临时表不会改变旧版磁盘结构。
+const Change = {
+  Directory: 1,
+  SourceState: 2,
+  MembershipOrOrder: 4,
+  TrackFields: 8,
+  // 新建、删除或更换歌单 ID 时，旧歌单游标也必须失效。
+  PlaylistIdentity: 16,
+} as const
+
+export interface PlaylistChanges {
+  readonly directory: boolean
+  readonly sourceState: boolean
+  readonly membershipOrOrder: boolean
+  readonly trackFields: boolean
+  readonly singleTrackId: string | null
+  // 新增行或换入新键。只区分零、一、多行，供查询核对旧 ID 是否仍代表原曲。
+  readonly insertions: 0 | 1 | 'many'
+}
+
+interface PendingChange {
+  id: string
+  flags: number
+  trackId: string | null
+  insertions: number
+}
+
+// 每个歌单只保留一行。第二次触发即无法排除多个提交，哪怕两次改写的歌曲 ID 相同。
+const mark = (id: string, flags: number | string, { when = '1', trackId = 'NULL', insertions = 0 } = {}) => `
+  INSERT INTO changed_playlists (id, flags, trackId, insertions)
+  SELECT ${id}, ${flags}, ${trackId}, ${insertions} WHERE ${when}
+  ON CONFLICT(id) DO UPDATE SET flags = flags | excluded.flags, trackId = NULL,
+    insertions = min(2, insertions + excluded.insertions)
+  WHERE (flags | excluded.flags) != flags OR trackId IS NOT NULL OR (excluded.insertions AND insertions < 2);`
+
+// 临时表和业务写入一起提交或回滚，不改动磁盘结构。
+const watchPlaylists = (db: Database.Database) => {
+  db.exec(`CREATE TEMP TABLE changed_playlists (
+    id TEXT PRIMARY KEY, flags INTEGER NOT NULL, trackId TEXT, insertions INTEGER NOT NULL
+  ) WITHOUT ROWID`)
+  const watch = (table: string, operation: 'INSERT' | 'DELETE' | 'UPDATE', body: string) => {
+    db.exec(`CREATE TEMP TRIGGER watch_${table}_${operation} AFTER ${operation} ON main."${table}"
+      BEGIN ${body} END`)
+  }
+  const { Directory, SourceState, MembershipOrOrder, TrackFields, PlaylistIdentity } = Change
+  const markIdentity = (row: 'OLD' | 'NEW', when = '1') => mark(`${row}.id`, `${Directory | PlaylistIdentity} |
+    CASE WHEN ${row}.source IS NOT NULL OR ${row}.sourceListId IS NOT NULL THEN ${SourceState} ELSE 0 END`, { when })
+  watch('my_list', 'INSERT', markIdentity('NEW'))
+  watch('my_list', 'DELETE', markIdentity('OLD'))
+  watch('my_list', 'UPDATE',
+    markIdentity('OLD', 'OLD.id IS NOT NEW.id') + markIdentity('NEW', 'OLD.id IS NOT NEW.id') +
+    mark('NEW.id', Directory, {
+      when: `OLD.id IS NEW.id AND (OLD.name IS NOT NEW.name OR
+        OLD.position IS NOT NEW.position OR OLD.locationUpdateTime IS NOT NEW.locationUpdateTime)`,
+    }) +
+    mark('NEW.id', SourceState, { when: 'OLD.id IS NEW.id AND (OLD.source IS NOT NEW.source OR OLD.sourceListId IS NOT NEW.sourceListId)' }))
+
+  for (const [table, flag] of [['my_list_source_sync', SourceState], ['my_list_music_info_order', MembershipOrOrder]] as const) {
+    watch(table, 'INSERT', mark('NEW.listId', flag))
+    watch(table, 'DELETE', mark('OLD.listId', flag))
+    watch(table, 'UPDATE', mark('NEW.listId', flag) + mark('OLD.listId', flag, { when: 'OLD.listId IS NOT NEW.listId' }))
+  }
+
+  const sameTrack = 'OLD.listId IS NEW.listId AND OLD.id IS NEW.id'
+  watch('my_list_music_info', 'INSERT', mark('NEW.listId', MembershipOrOrder, { insertions: 1 }))
+  watch('my_list_music_info', 'DELETE', mark('OLD.listId', MembershipOrOrder))
+  watch('my_list_music_info', 'UPDATE',
+    mark('OLD.listId', MembershipOrOrder, { when: 'OLD.listId IS NOT NEW.listId' }) +
+    mark('NEW.listId', MembershipOrOrder, { when: `NOT (${sameTrack})`, insertions: 1 }) +
+    mark('NEW.listId', TrackFields, { when: sameTrack, trackId: 'NEW.id' }))
+}
+
 const observe = (db: Database.Database) => {
-  db.transaction(() => {
-    // 一张歌单每类最多一行，批量写入不会积累整单 ID。0 为目录，1 为顺序或删除，2 为新增或改写歌曲。
-    db.exec('CREATE TEMP TABLE changed_playlists (id TEXT, kind INTEGER, trackId TEXT, PRIMARY KEY(id, kind)) WITHOUT ROWID')
-    for (const name of ['my_list', 'my_list_music_info', 'my_list_music_info_order', 'my_list_source_sync']) {
-      const column = name === 'my_list' ? 'id' : 'listId'
-      for (const op of ['INSERT', 'DELETE', 'UPDATE']) {
-        const key = op === 'DELETE' ? 'OLD' : 'NEW'
-        // 目录内的移动、重命名和时间对齐只改变同步快照。来源切换同时影响编辑语义。
-        const fields = name === 'my_list_music_info' && op !== 'DELETE'
-        const kind = name === 'my_list' && op === 'UPDATE'
-          ? '(OLD.id IS NOT NEW.id OR OLD.source IS NOT NEW.source OR OLD.sourceListId IS NOT NEW.sourceListId)'
-          : fields ? '2' : '1'
-        const conflict = fields
-          ? 'DO UPDATE SET trackId=NULL WHERE trackId IS NOT NULL AND trackId IS NOT excluded.trackId'
-          : 'DO NOTHING'
-        db.exec(`CREATE TEMP TRIGGER watch_${name}_${op} AFTER ${op} ON main."${name}"
-          BEGIN
-            INSERT INTO changed_playlists VALUES (${key}.${column}, ${kind}, ${fields ? 'NEW.id' : 'NULL'}) ON CONFLICT ${conflict};
-            ${op === 'UPDATE' ? `INSERT INTO changed_playlists SELECT OLD.${column}, 1, NULL WHERE OLD.${column} IS NOT NEW.${column} ON CONFLICT DO NOTHING;` : ''}
-          END`)
-      }
-    }
-  })()
-  const session = randomUUID()
-  const dirty = db.prepare<[], { id: string, kind: number, trackId: string | null }>(
-    'SELECT id, max(kind) AS kind, max(trackId) AS trackId FROM temp.changed_playlists GROUP BY id')
+  db.transaction(watchPlaylists)(db)
+  const session = randomUUID() + '/'
+  const dirty = db.prepare<[], PendingChange>('SELECT id, flags, trackId, insertions FROM temp.changed_playlists')
   const clear = db.prepare('DELETE FROM temp.changed_playlists')
-  const versions = new Map<string, { version: number, previous: number, delta?: { updated: string | null } }>()
+  const versions = new Map<string, { version: string, previous: string, changes: PlaylistChanges }>()
   let sequence = 0
-  let library = 0
+  const initial = session + sequence
+  let library = initial
+  let previousLibrary: string | undefined
+  let libraryChanges = new Map<string, PlaylistChanges>()
   const read = (listId?: string) => {
-    if (db.inTransaction) throw new Error('Cannot publish an uncommitted playlist revision')
-    const ids = dirty.all()
-    if (ids.length) {
+    const pending = dirty.all()
+    if (pending.length) {
       clear.run()
-      sequence++
-      for (const { id, kind, trackId } of ids) {
-        if (kind) {
-          const previous = versions.get(id)?.version ?? 0
-          const delta = kind === 2 && trackId == null ? undefined : { updated: trackId }
-          versions.set(id, { version: sequence, previous, delta })
+      const version = session + ++sequence
+      const changed = new Map<string, PlaylistChanges>()
+      for (const { id, flags, trackId, insertions } of pending) {
+        const changes: PlaylistChanges = {
+          directory: !!(flags & Change.Directory),
+          sourceState: !!(flags & Change.SourceState),
+          membershipOrOrder: !!(flags & Change.MembershipOrOrder),
+          trackFields: !!(flags & Change.TrackFields),
+          singleTrackId: pending.length === 1 && flags === Change.TrackFields ? trackId : null,
+          insertions: insertions === 0 || insertions === 1 ? insertions : 'many',
         }
-        if (id !== LIST_IDS.TEMP) library = sequence
+        if (flags !== Change.Directory) {
+          const previous = versions.get(id)?.version ?? initial
+          versions.set(id, { version, previous, changes })
+        }
+        if (id !== LIST_IDS.TEMP) changed.set(id, changes)
+      }
+      if (changed.size) {
+        previousLibrary = library
+        library = version
+        libraryChanges = changed
       }
     }
-    return session + '/' + (listId == null ? library : versions.get(listId)?.version ?? 0)
+    return listId == null ? library : versions.get(listId)?.version ?? initial
   }
   const changes = (id: string, before: string, after: string) => {
+    if (read(id) !== after) return
     const version = versions.get(id)
-    if (version && before === session + '/' + version.previous && after === session + '/' + version.version) return version.delta
+    if (version && version.previous === before) return version.changes
   }
-  return { read, changes }
+  const snapshotChanges = (before: string, after: string): ReadonlyMap<string, PlaylistChanges> | undefined => {
+    if (read() === after && previousLibrary != null && before === previousLibrary) return libraryChanges
+  }
+  return { read, changes, snapshotChanges }
 }
 
 const connections = new WeakMap<Database.Database, ReturnType<typeof observe>>()
-const revision = (listId?: string) => {
+const observer = () => {
   const db = getDB()
-  let observer = connections.get(db)
-  if (!observer) {
-    observer = observe(db)
-    connections.set(db, observer)
-  }
-  return observer.read(listId)
+  // 首次调用也不能在事务内安装观察器，否则外层回滚会一并撤销临时表和触发器。
+  if (db.inTransaction) throw new Error('Cannot publish an uncommitted playlist revision')
+  let current = connections.get(db)
+  if (!current) connections.set(db, current = observe(db))
+  return current
 }
 
-// 仅供已读到最新版本的查询复用索引。跨版本、跨连接或多首改写都需重新核对字段。
-export const getTrackChanges = (id: string, before: string, after: string) => connections.get(getDB())?.changes(id, before, after)
-export const getLibraryRevision = () => revision()
-export const getPlaylistRevision = (listId: string) => revision(listId)
+export const getLibraryRevision = () => observer().read()
+export const getPlaylistRevision = (listId: string) => observer().read(listId)
+// 仅保留各自最近一次发布的相邻版本。纯目录改动通过库版本查询，临时歌单只查自身。
+export const getLibraryChanges = (before: string, after: string) => observer().snapshotChanges(before, after)
+export const getPlaylistChanges = (id: string, before: string, after: string) => observer().changes(id, before, after)
+export const getTrackChanges = (id: string, before: string, after: string) => {
+  const updated = getPlaylistChanges(id, before, after)?.singleTrackId
+  if (updated != null) return { updated }
+}
+
 // 只复用本连接已提交的受控排序写入。其他写入产生新版本，下次读取仍做完整校验。
 const ordered = new WeakMap<Database.Database, Map<string, string>>()
 export const rememberOrderedPlaylists = (ids: Iterable<string>) => {

@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3'
 import { LIST_IDS, SPLIT_CHAR } from '@common/constants'
 import { createPlaylistSearch, type SearchListMusicMatch } from '@common/utils/playlistSearch'
 import { getDB } from '../db'
-import { getPlaylistRevision, getTrackChanges } from '../libraryRevision'
+import { getPlaylistChanges, getPlaylistRevision } from '../libraryRevision'
 import { createListExistsStatement } from './list/statements'
 import { SearchBlock, blockSize } from './query/searchBlock'
 import { PlaylistOrder, readSearchField, readTrack, type TrackRow } from './query/playlistOrder'
@@ -97,13 +97,18 @@ class IndexCache<T> {
 
 interface SearchIndex {
   revision: string
+  total: number
   last?: { text: string, matches: SearchListMusicMatch[] }
   bytes: number
   blocks: SearchBlock[]
 }
 
+interface QueryOrder extends PlaylistOrder {
+  previousBlocked?: NonNullable<PlaylistOrder['previousBlocked']> & { positions?: ReadonlyMap<string, number> }
+}
+
 const connections = new WeakMap<Database.Database, {
-  orders: IndexCache<PlaylistOrder>
+  orders: IndexCache<QueryOrder>
   searches: IndexCache<SearchIndex>
 }>()
 const caches = (db: Database.Database) => {
@@ -122,13 +127,14 @@ export const trimPlaylistIndexes = (playing: string | null, search: string | nul
 const building = new WeakMap<PlaylistOrder, Promise<SearchIndex>>()
 const matching = new WeakMap<PlaylistOrder, Map<string, Promise<SearchListMusicMatch[]>>>()
 
-const cacheOrder = (order: PlaylistOrder) => {
+const cacheOrder = (order: QueryOrder) => {
   // 预留 64 个分页锚点、按 ID 定位用的 Map 和屏蔽结果的引用。
   let bytes = 8192 + order.listId.length * 2 + (order.blocked?.rules.length ?? 0) * 2
   if (order.ids) for (const id of order.ids) bytes += 96 + id.length * 2
   if (order.previousBlocked) {
     bytes += order.previousBlocked.rules.length * 2
     for (const id of order.previousBlocked.ids) bytes += 32 + id.length * 2
+    if (order.previousBlocked.positions) for (const id of order.previousBlocked.positions.keys()) bytes += 96 + id.length * 2
   }
   caches(order.db).orders.set(order.listId, order, bytes)
 }
@@ -169,7 +175,19 @@ const blockedBy = (rules: string) => {
   }
 }
 
-const readIds = async(order: PlaylistOrder, rules = '') => {
+// 改写只接受明确的单曲提示。纯重排、删除可按当前 ID 核对，单行插入还须证明没有替换旧行。
+const reusableFields = (order: PlaylistOrder, previous: { revision: string, total: number }) => {
+  const changes = getPlaylistChanges(order.listId, previous.revision, order.revision)
+  if (!changes) return
+  if (changes.trackFields) {
+    if (!changes.membershipOrOrder && changes.singleTrackId != null) return { updated: changes.singleTrackId }
+    return
+  }
+  if (changes.insertions === 0) return { updated: null }
+  if (changes.insertions === 1 && order.total === previous.total + 1) return { updated: null, added: true }
+}
+
+const readIds = async(order: QueryOrder, rules = '') => {
   if (order.ids && (!rules || rules === order.blocked?.rules)) {
     return { ids: order.ids.slice(), blockedIds: rules ? order.blocked!.ids.slice() : [] }
   }
@@ -179,11 +197,6 @@ const readIds = async(order: PlaylistOrder, rules = '') => {
   const blocked = rules && blockedBy(rules)
   const previous = order.previousBlocked
   const reuse = blocked && previous?.rules === rules ? new Set(previous.ids) : undefined
-  if (reuse && blocked && previous?.updated != null) {
-    const row = readTrack(order.db, order.listId, previous.updated)
-    if (row && blocked(row.name, row.singer)) reuse.add(row.id)
-    else reuse.delete(previous.updated)
-  }
   await inBatches(order, (offset, size) => {
     if (blocked && !reuse) {
       for (const { id, name, singer } of order.read('dislike', offset, size)) {
@@ -193,7 +206,11 @@ const readIds = async(order: PlaylistOrder, rules = '') => {
     } else {
       for (const { id } of order.read('id', offset, size)) {
         ids.push(id)
-        if (reuse?.has(id)) blockedIds.push(id)
+        if (blocked && (id === previous?.updated || (previous?.positions && !previous.positions.has(id)))) {
+          const row = readTrack(order.db, order.listId, id)
+          if (!row) throw new Error('PLAYLIST_INCONSISTENT')
+          if (blocked(row.name, row.singer)) blockedIds.push(id)
+        } else if (reuse?.has(id)) blockedIds.push(id)
       }
     }
     if (!order.positions) for (let i = offset; i < ids.length; i++) positions.set(ids[i], i)
@@ -218,13 +235,13 @@ const readSearchBlock = (order: PlaylistOrder, offset: number, size: number) => 
 }
 
 const buildSearch = async(order: PlaylistOrder, previous?: SearchIndex): Promise<SearchIndex> => {
-  const delta = previous && getTrackChanges(order.listId, previous.revision, order.revision)
+  const delta = previous && reusableFields(order, previous)
   const updated = delta?.updated == null ? undefined : readSearchField(order.db, order.listId, delta.updated)
   const old = new Map<string, number>()
   if (delta && previous) {
     for (const block of previous.blocks) for (const id of block.ids) old.set(id, old.size)
   }
-  const index: SearchIndex = { revision: order.revision, blocks: [], bytes: 512 + order.listId.length * 2 }
+  const index: SearchIndex = { revision: order.revision, total: order.total, blocks: [], bytes: 512 + order.listId.length * 2 }
   await inBatches(order, (offset, size) => {
     if (offset !== index.blocks.length * blockSize) return
     let block: SearchBlock
@@ -317,10 +334,14 @@ export const queryPlaylist = async(request: LX.Playlist.Query): Promise<LX.Playl
 
   let order = caches(db).orders.get(listId)
   if (order?.revision !== revision || order.db !== db) {
-    const previous = order?.blocked
-    const delta = previous && order && getTrackChanges(listId, order.revision, revision)
+    const previous = order
     order = new PlaylistOrder(db, listId, revision)
-    if (previous && delta) order.previousBlocked = { ...previous, updated: delta.updated }
+    if (previous?.blocked) {
+      const delta = reusableFields(order, previous)
+      if (delta && (!delta.added || previous.positions)) {
+        order.previousBlocked = { ...previous.blocked, updated: delta.updated, positions: delta.added ? previous.positions : undefined }
+      }
+    }
     cacheOrder(order)
   }
   switch (type) {
