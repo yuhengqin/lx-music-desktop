@@ -7,8 +7,11 @@ const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 
 // npm run test:perf:runtime -- --b0-stages --size=5000 [--full] [--long]
+// npm run test:perf:runtime -- --p1-stages [--full]
 const stages = process.argv.includes('--b0-stages')
-const runtime = stages || process.argv.includes('--runtime')
+const playback = process.argv.includes('--p1-stages')
+const runtime = stages || playback || process.argv.includes('--runtime')
+if (playback) assert.ok(!stages && !process.argv.includes('--handoff'), '--p1-stages 与 --handoff、--b0-stages 需分开运行')
 const size = stages ? Number(process.argv.find(arg => arg.startsWith('--size='))?.slice(7) ?? 5000) : 50000
 if (stages) {
   assert.ok([1000, 5000, 50000].includes(size), '--size 只支持 1000、5000 或 50000')
@@ -25,7 +28,7 @@ if (!process.versions.electron) {
       stdio: 'inherit',
       env: { ...process.env, HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, LX_LIBRARY_DIR: dir },
     })
-    const passes = process.argv.includes('--handoff') ? ['handoff'] : ['seed', stages ? 'stages' : 'measure']
+    const passes = playback ? ['p1'] : process.argv.includes('--handoff') ? ['handoff'] : ['seed', stages ? 'stages' : 'measure']
     for (const pass of runtime ? passes : ['view']) {
       const run = launch(pass)
       assert.equal(run.status, 0, run.error?.message ?? run.signal ?? 'library view')
@@ -37,19 +40,19 @@ if (!process.versions.electron) {
   const dir = process.env.LX_LIBRARY_DIR
   assert.ok(dir && dir === process.env.HOME && path.basename(dir).startsWith('lx-library-view-'))
   const { app, ipcMain, globalShortcut, safeStorage } = require('electron')
-  if (stages) {
+  if (stages || playback) {
     // 单独的分阶段入口只向 stdout 写一份报告，启动日志和 PASS 提示走 stderr。
     console.log = console.error
     const threads = require('node:worker_threads')
     threads.Worker = class extends threads.Worker {
       constructor(url, options) {
         const database = String(url).includes('dbService.worker')
-        if (database) {
+        if (database && stages) {
           options = {
             ...options, stdout: true, workerData: { ...options?.workerData, b0Trace: true },
             execArgv: [...(options?.execArgv ?? []), '--require', require.resolve('./library-perf-worker.cjs')],
           }
-        }
+        } else if (database) options = { ...options, stdout: true }
         super(url, options)
         if (database) this.stdout.pipe(process.stderr)
       }
@@ -76,6 +79,7 @@ if (!process.versions.electron) {
   const mock = new MockAgent()
   mock.disableNetConnect()
   setGlobalDispatcher(mock)
+  const p1 = playback ? require('./runtime-perf.cjs').createP1Fixture() : null
 
   const instrument = () => {
     const { Writable } = require('node:stream')
@@ -95,6 +99,8 @@ if (!process.versions.electron) {
   const handle = ipcMain.handle.bind(ipcMain)
   ipcMain.handle = (name, fn) => handle(name, async(event, data) => {
     probe?.record(name, data)
+    const fixture = p1?.handle(name, data, event.sender)
+    if (fixture !== undefined) return fixture
     if (name === 'winMain_get_data' && data === 'viewPrevState') return { url: '/list', query: { id: 'love' } }
     if (recording) {
       if (name === 'player_list_music_get' && data === 'default') fullReads++
@@ -119,6 +125,7 @@ if (!process.versions.electron) {
         'list.isSaveScrollLocation': true,
         'download.enable': false,
         'search.isShowHotSearch': false,
+        ...p1?.settings,
       })
     }
     return result
@@ -132,13 +139,18 @@ if (!process.versions.electron) {
       wc.setBackgroundThrottling(false)
       const errors = []
       wc.on('console-message', ({ message }) => {
-        if (message.includes('Uncaught')) errors.push(message)
+        if (message.includes('Uncaught')) errors.push(playback ? 'renderer-error' : message)
       })
       run(wc).then(() => {
         assert.deepEqual(errors, [])
         console.log(runtime ? 'PASS 运行性能采样 ' + process.argv.at(-1) : 'PASS 50000 首歌单分页、菜单、跨页批量、定位和失败恢复')
         app.exit(0)
       }).catch(async error => {
+        if (playback) {
+          // 错误对象、页面内容和截图都可能含曲目信息。
+          console.error('P1', p1.phase, errors.length ? 'renderer-error' : 'failed')
+          return app.exit(1)
+        }
         console.error(error, errors, calls.slice(-6), await wc.executeJavaScript('[location.hash, document.body.innerText.slice(0, 350)]'))
         await capture(wc, 'library-failure')
         app.exit(1)
@@ -173,7 +185,7 @@ if (!process.versions.electron) {
     await wait('document.querySelector("#toolbar input") && location.hash.length > 3')
     await js("location.hash = '#/list?id=love'")
     await wait('document.querySelector("#my-list [aria-label=我的收藏][aria-selected=true]")')
-    if (runtime) return require('./runtime-perf.cjs')({ wc, js, wait, key, mod, dir, probe, size })
+    if (runtime) return require('./runtime-perf.cjs')({ wc, js, wait, key, mod, dir, probe, size, p1 })
     const profile = process.argv.includes('--full')
     if (profile) {
       await delay(700)

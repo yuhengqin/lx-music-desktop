@@ -87,7 +87,7 @@ function setup() {
   window.playerButton = key => document.querySelector('#player [aria-label="' + i18n.t('player__' + key) + '"]')
 }
 
-module.exports = async({ wc, js, wait, key, mod, dir, probe, size }) => {
+module.exports = async({ wc, js, wait, key, mod, dir, probe, size, p1 }) => {
   if (process.argv.at(-1) === 'seed') return seed(js, dir, size)
   const win = wc.getOwnerBrowserWindow()
   const memory = async label => {
@@ -102,6 +102,7 @@ module.exports = async({ wc, js, wait, key, mod, dir, probe, size }) => {
   win.showInactive()
   await js('(' + setup.toString() + ')()')
   await delay(500)
+  if (p1) return p1Stages({ wc, js, wait, p1 })
   if (process.argv.at(-1) === 'stages') return b0Stages({ js, wait, key, mod, dir, size })
   await memory('idle')
   const timed = async code => {
@@ -508,5 +509,485 @@ async function b0Stages({ js, wait, key, mod, dir, size }) {
     await new Promise((resolve, reject) => {
       process.stdout.write(JSON.stringify(report) + '\n', error => error ? reject(error) : resolve())
     })
+  }
+}
+
+// P1 只替换音源应答和媒体传输。列表、URL 缓存、选曲、重试和媒体元素均走生产路径。
+const p1Origin = 'https://p1.example.invalid/'
+const baseline = { sourceMs: 180, mediaMs: 120 }
+const p1Cases = {
+  online: { entry: 'online' },
+  single: { entry: 'single' },
+  fallback: { entry: 'online', toggle: true },
+  playlist: { entry: 'playlist' },
+  manual: { entry: 'manual', preload: 'fetching' },
+  buffering: { entry: 'manual', preload: 'buffering' },
+  natural: { entry: 'natural', preload: 'ready' },
+  expired: { entry: 'manual', preload: 'expired' },
+  cache: { entry: 'playlist', cache: 'memory' },
+  sqlite: { entry: 'playlist', cache: 'sqlite' },
+  fast: { entry: 'playlist', sourceMs: 20, mediaMs: 20 },
+  slow: { entry: 'playlist', sourceMs: 400, mediaMs: 300 },
+  interrupted: { entry: 'playlist', interrupt: true },
+}
+
+function createP1Fixture() {
+  const wav = signal(20)
+  const api = { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
+  let active
+  const resolve = async({ source, info }) => {
+    const job = active
+    const request = ++job.requests
+    if (Number(info.musicInfo.songmid) !== job.target || info.type !== '128k') job.mismatch = true
+    await delay(job.sourceMs)
+    if (job.toggle && request === 1) {
+      job.firstSource = source
+      throw new Error('P1_SOURCE_UNAVAILABLE')
+    }
+    if (job.toggle && job.firstSource === source) job.mismatch = true
+    const data = { url: p1Origin + job.target + '/' + request + '.wav' }
+    if (job.preload === 'expired' && request === 1) data.expiresAt = Date.now() + 500
+    return { data }
+  }
+  return {
+    phase: 'init',
+    settings: {
+      'common.apiSource': 'user_api_p1', 'player.playQuality': '128k', 'player.autoSkipOnError': false,
+      'player.togglePlayMethod': 'list', 'list.addMusicLocationType': 'bottom',
+    },
+    handle(name, data, sender) {
+      if (name === 'winMain_set_user_api' && data === 'user_api_p1') {
+        sender.send('winMain_user_api_status', { status: true, apiInfo: { id: data, scriptRevision: 'p1', sources: { kw: api, kg: api } } })
+        return null
+      }
+      if (name === 'winMain_request_user_api' && data.data.action === 'musicUrl') return resolve(data.data)
+      if (name === 'winMain_get_palyer_lyric') return { lyric: '[00:00.00]P1', tlyric: '', rlyric: '', lxlyric: '' }
+    },
+    begin(config, target) {
+      active = { ...config, target, requests: 0, mediaRequests: 0, responseBytes: 0, breaks: 0 }
+      return active
+    },
+    async respond(req) {
+      const job = active
+      if (!job || !req.url.startsWith(p1Origin)) return new Response(null, { status: 404 })
+      const parts = req.url.slice(p1Origin.length).match(/^(\d+)\/(\d+)\.wav$/)
+      if (!parts || Number(parts[1]) !== job.target) {
+        job.mismatch = true
+        return new Response(null, { status: 404 })
+      }
+      job.mediaRequests++
+      await delay(job.mediaMs)
+      const range = req.headers.get('range')?.match(/^bytes=(\d+)-(\d*)$/)
+      const start = Number(range?.[1] ?? 0)
+      const end = Math.min(Number(range?.[2] || wav.length - 1), wav.length - 1)
+      if (start > end) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + wav.length } })
+      // 首个地址只送出 WAV 头的前缀便断流，后续 Range 也无法补全。刷新地址才恢复。
+      const broken = job.interrupt && parts[2] === '1'
+      if (broken) job.breaks++
+      if (broken && start) return new Response(null, { status: 503 })
+      const body = wav.subarray(start, broken ? Math.min(16, end + 1) : end + 1)
+      job.responseBytes += body.length
+      return new Response(body, {
+        status: 206,
+        headers: {
+          'Content-Type': 'audio/wav', 'Content-Length': String(end + 1 - start),
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + wav.length,
+          'Access-Control-Allow-Origin': '*', 'Timing-Allow-Origin': '*', 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes',
+        },
+      })
+    },
+  }
+}
+module.exports.createP1Fixture = createP1Fixture
+
+// 在线列表通过平台解析器和真实搜索分组生成。每轮三首，只有中间一首没有第二平台。
+function setupP1Search() {
+  const { Writable, Readable } = require('node:stream')
+  let first
+  window.p1Search = id => {
+    first = id
+    location.hash = '#/search?text=P1' + id + '&type=music&source=all&page=1'
+  }
+  const response = host => {
+    const ids = [first, first + 1, first + 2]
+    if (host === 'search.kuwo.cn') return {
+      TOTAL: '3', abslist: ids.map(id => ({
+        MUSICRID: 'MUSIC_' + id, SONGNAME: 'P1 ' + id, ARTIST: 'S' + id, ALBUM: 'P1', DURATION: 20,
+        N_MINFO: 'level:normal,bitrate:128,format:mp3,size:1M',
+      })),
+    }
+    if (host === 'songsearch.kugou.com') return {
+      error_code: 0, data: { total: 2, lists: [first, first + 2].map(id => ({
+        Audioid: id, OriSongName: 'P1 ' + id, Singers: [{ name: 'S' + id }], AlbumName: 'P1', Grp: [], Duration: 20,
+        FileHash: String(id).padStart(32, '0'), FileSize: 320044, HQFileSize: 0, SQFileSize: 0, ResFileSize: 0,
+      })) },
+    }
+    if (host === 'jadeite.migu.cn') return { code: '000000' }
+    if (host === 'u.y.qq.com') return { code: 0, req: { code: 0, data: { body: { song: { list: [] } }, meta: { sum: 0 } } } }
+    if (host?.endsWith('163.com')) return { code: 200, result: { songs: [] }, data: { totalCount: 0, resources: [] } }
+    if (host === 'artistpicserver.kuwo.cn') return ''
+  }
+  require('node:http').request = require('node:https').request = (opts, callback) => {
+    const req = new Writable({ autoDestroy: false, write: (_, __, done) => done() })
+    req.abort = () => req.destroy()
+    req.on('finish', () => {
+      const data = response(opts.hostname || opts.host)
+      if (data === undefined) return req.destroy(new Error('offline'))
+      callback(Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), {
+        statusCode: 200, headers: { 'content-type': 'application/json' },
+      }))
+    })
+    return req
+  }
+}
+
+// 与 usePlay、播放器及事件钩子共用渲染进程的 performance.now()。IPC 只观察白名单调用，
+// 绝不保存参数、返回值、异常文本或媒体地址。预载的第二次 SQLite 查询是有效期复核。
+async function setupP1(origin, samples) {
+  const ipc = require('electron').ipcRenderer
+  const invoke = ipc.invoke.bind(ipc)
+  let active
+  let playing
+  const proto = HTMLMediaElement.prototype
+  const src = Object.getOwnPropertyDescriptor(proto, 'src')
+  Object.defineProperty(proto, 'src', { ...src, set(value) {
+    if (value.startsWith(origin)) {
+      const target = Number(value.slice(origin.length).split('/')[0])
+      this.addEventListener('playing', () => { playing = { audio: this, target } }, { capture: true })
+    }
+    src.set.call(this, value)
+  } })
+
+  ipc.invoke = (name, ...args) => {
+    const op = active
+    const source = name === 'winMain_request_user_api' && args[0].data.action === 'musicUrl'
+    const save = name === 'winMain_save_music_url_cache'
+    const read = name === 'winMain_get_music_url_cache'
+    if (!op || !(source || save || read)) return invoke(name, ...args)
+    const attempt = op.attempt
+    const verify = read && op.preloading && op.saved
+    const id = ++op.requestId
+    const start = source ? 'urlSourceStart' : save ? 'urlCacheSaveStart' : verify ? 'preloadVerifyStart' : 'urlCacheRead'
+    const done = source ? 'urlSourceDone' : save ? 'urlCacheSaveDone' : 'preloadVerifyDone'
+    if (op.preloading && !op.fetching) {
+      op.fetching = true
+      op.mark('preloadState', 'fetching')
+      op.mark('urlStart', 'standby')
+    }
+    if (source && !op.cacheRead && !op.refresh) op.mark('urlCacheMiss', 'memory')
+    if (read && !verify) op.cacheRead = true
+    if (source) op.primary ??= args[0].data.source
+    op.mark(start, source ? (args[0].data.source === op.primary ? 'primary' : 'alternate') : 'sqlite', attempt, id)
+    const promise = invoke(name, ...args)
+    void promise.then(result => {
+      if (save && result) op.saved = true
+      if (verify && result?.expiresAt != null) op.expiresAt = result.expiresAt
+      if (read && !verify) op.mark(result ? 'urlCacheHit' : 'urlCacheMiss', 'sqlite', attempt, id)
+      else op.mark(done, result ? 'success' : 'rejected', attempt, id)
+    }, () => op.mark(read && !verify ? 'urlCacheError' : done, 'failed', attempt, id))
+    return promise
+  }
+
+  window.p1Button = id => document.querySelector('#view .num button[aria-description="P1 ' + id + '"]')
+  window.p1Scroll = index => {
+    const row = document.querySelector('#my-list .list-item')
+    document.querySelector('#my-list .list').parentElement.scrollTop = index * row.getBoundingClientRect().height
+  }
+  window.p1Play = (opId, target, config) => new Promise(resolve => {
+    active?.finish('cancelled', 'superseded')
+    const row = { opId, events: [] }
+    const { entry, preload } = config
+    let trigger
+    let confirmed = false
+    const timeout = setTimeout(() => finish('timeout', 'deadline'), 8000)
+    const finish = (outcome, reason) => {
+      if (active !== op) return
+      clearTimeout(timeout)
+      clearTimeout(trigger)
+      window.app_event.off('playbackStarted', started)
+      delete window.__lxPlayTrace
+      active = null
+      if (outcome === 'success') {
+        if (!confirmed || playing?.target !== target) reason = 'wrong-track'
+        else if (playing.audio.paused || !(playing.audio.currentTime > 0)) reason = 'media-clock'
+        else {
+          // 仅在资源计时确实提供响应时间时采用。loadstart 不是首字节时间。
+          const resource = performance.getEntriesByName(playing.audio.currentSrc).at(-1)
+          if (resource?.responseStart > 0 && resource.startTime >= row.events[0].at) row.firstByteMs = resource.responseStart - resource.startTime
+        }
+      }
+      row.outcome = reason && outcome === 'success' ? 'failed' : outcome
+      if (!reason && outcome === 'failed') {
+        const last = row.events.at(-1)
+        if (last?.name === 'mediaError') reason = 'media-error'
+        else if (last?.name === 'urlDone') reason = last.state === 'success' ? 'device-error' : 'url-error'
+        else reason = 'selection-error'
+      }
+      if (reason) row.reason = reason
+      row.events.push({ opId, attempt: op.attempt, at: performance.now(), name: 'outcome', state: row.outcome })
+      resolve(row)
+    }
+    const started = ({ musicInfo }) => {
+      if (confirmed || Number(musicInfo.meta.songId) !== target) return finish('failed', 'wrong-track')
+      confirmed = true
+    }
+    const click = () => {
+      if (op !== active || row.clickAt != null) return
+      const button = entry === 'manual' ? playerButton('next') : p1Button(target)
+      if (!button) return finish('failed', 'missing-button')
+      if (preload === 'expired' && !(op.expiresAt <= Date.now())) return finish('failed', 'not-expired')
+      row.clickAt = performance.now()
+      button.click()
+    }
+    const record = mark => {
+      if (op !== active || mark.opId !== opId) return
+      const { name, state, attempt, at } = mark
+      // 推进前一首的进度也会产生 waiting、canplay。仅保留曲尾基准和本操作已发出的 IPC 应答。
+      if (attempt && attempt !== op.attempt && name !== 'selectionDone' && name !== 'ended' &&
+          !mark.requestId && !(name === 'outcome' && state === 'cancelled')) return
+      if (name === 'outcome') return finish(state)
+      if (name === 'ended' && entry === 'natural') row.clickAt = at
+      if (name === 'selectionDone') {
+        op.attempt = attempt
+        op.refresh = state === 'refresh'
+      }
+      if (name.startsWith('prepare')) mark.attempt = op.attempt
+      if (name === 'urlStart') op.cacheRead = false
+      if (name === 'urlDone' && state === 'success' && !op.cacheRead && !op.refresh &&
+          !row.events.some(e => e.name === 'urlSourceStart')) row.events.push({ ...mark, name: 'urlCacheHit', state: 'memory' })
+      if (name === 'preloadStart') op.preloading = true
+      if (name === 'preloadInvalidated' && state === 'released' && op.expiresAt <= Date.now()) mark.state = 'expired'
+      if (name === 'preloadState' && state === 'buffering') {
+        row.events.push({ ...mark, name: 'urlDone', state: 'standby' })
+        op.preloading = false
+      }
+      if (name === 'urlDone') op.preloading = false
+      row.events.push(mark)
+      // 在渲染进程中安排触发，不把主进程的轮询间隔算入交接。
+      if (!preload || trigger != null) return
+      if (preload === 'fetching' && name === 'urlSourceStart') trigger = setTimeout(click, 100)
+      if (preload === 'buffering' && name === 'setResource') trigger = setTimeout(click, 30)
+      if (name === 'preloadState' && state === 'ready') {
+        if (preload === 'expired') trigger = setTimeout(click, 550)
+        if (entry === 'natural') trigger = setTimeout(() => {
+          // 只缩短等待尾音的时间，交接由原生 ended 和正式自动选曲触发。
+          playing.audio.currentTime = playing.audio.duration - 0.2
+        }, 0)
+      }
+    }
+    const op = active = {
+      opId, record, finish, attempt: 0, requestId: 0,
+      mark(name, state, attempt = op.attempt, requestId) {
+        record({ opId, attempt, at: performance.now(), name, state, requestId })
+      },
+    }
+    window.__lxPlayTrace = op
+    window.app_event.on('playbackStarted', started)
+    if (!preload) click()
+    else if (!playing || playing.audio.paused || !(playing.audio.duration > 10)) finish('failed', 'missing-lead')
+    else playing.audio.currentTime = playing.audio.duration - 5
+  })
+  await invoke('player_list_music_add', {
+    id: 'default', addMusicLocationType: 'bottom',
+    musicInfos: Array.from({ length: samples * 9 }, (_, i) => ({
+      id: 'kw_' + (1000 + i), source: 'kw', name: 'P1 ' + (1000 + i), singer: 'S', interval: '00:20',
+      meta: { albumName: 'P1', songId: 1000 + i, qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } },
+    })),
+  })
+  // 只填磁盘，不经渲染端内存缓存。每轮使用独立目标，防止上轮命中污染。
+  for (let i = 0; i < samples; i++) {
+    const id = 1000 + 9 * i + 8
+    const now = Date.now()
+    const saved = await invoke('winMain_save_music_url_cache', {
+      providerId: 'user_api_p1', providerRevision: 'p1', source: 'kw', quality: '128k', musicId: 'kw_' + id,
+      url: origin + id + '/1.wav', requestSeq: 1, expiresAt: null, resolvedAt: now, lastUsedAt: now,
+    })
+    if (!saved) throw new Error('P1_CACHE_SEED')
+  }
+}
+
+// 按相邻事件切分区间。每毫秒只分给一个阶段，点击前的预载不计入起播时间。
+// 取址中的接管继续计取址，缓冲中的接管继续计媒体，已就绪的接管计到首次起播。
+function p1Timing({ clickAt, events }) {
+  const stages = { selection: 0, url: 0, media: 0, handoff: 0 }
+  let phase = 'selection'
+  let previous = Math.min(clickAt, events[0].at)
+  let saving = 0, fetching = 0, writing = 0, locating = 0
+  let resolving = false
+  let saveMs = 0, saveWaitMs = 0, writeSourceOverlapMs = 0, writeUrlOverlapMs = 0, writeMs = 0, locateMs = 0
+  for (const { name, at, state } of events) {
+    const elapsed = at - previous
+    const visible = Math.max(0, at - Math.max(clickAt, previous))
+    stages[phase] += visible
+    if (writing) writeMs += elapsed
+    if (locating) locateMs += elapsed
+    if (writing && fetching) writeSourceOverlapMs += elapsed
+    if (writing && resolving) writeUrlOverlapMs += elapsed
+    if (saving) {
+      saveMs += elapsed
+      if (phase === 'url' && !writing && !locating && !fetching) saveWaitMs += visible
+    }
+    previous = at
+    if (name === 'playbackStarted') break
+    switch (name) {
+      case 'addListStart': writing++; break
+      case 'addListDone': writing--; break
+      case 'locateStart': locating++; break
+      case 'locateDone': locating--; break
+      case 'urlSourceStart': fetching++; break
+      case 'urlSourceDone': fetching--; break
+      case 'urlCacheSaveStart': saving++; break
+      case 'urlCacheSaveDone': saving--; break
+      case 'selectionDone': phase = state === 'standby' ? 'handoff' : 'url'; break
+      case 'preloadActivate': phase = state === 'ready' ? 'handoff' : state === 'buffering' ? 'media' : 'url'; break
+      case 'preloadState': if (state === 'none') phase = 'url'; break
+      case 'urlStart': resolving = true; break
+      case 'urlDone':
+        resolving = false
+        if (state === 'success') phase = 'media'
+        break
+    }
+  }
+  return { stages, totalMs: previous - clickAt, saveMs, saveWaitMs, writeMs, locateMs, writeUrlOverlapMs, writeSourceOverlapMs }
+}
+
+function p1Mismatch(row, config) {
+  const { events, opId, clickAt } = row
+  const has = (name, state) => events.some(e => e.name === name && (!state || e.state === state))
+  const start = events.find(e => e.name === 'playbackStarted')
+  const clock = events.find(e => e.name === 'clockAdvance')
+  if (!Number.isFinite(clickAt) || !start || !clock || start.at < clickAt || clock.at < start.at ||
+    events.some((e, i) => e.opId !== opId || !Number.isFinite(e.at) || (i && e.at < events[i - 1].at))) return 'invalid-clock'
+  const selected = name => events.some(e => e.name === name && e.attempt === start.attempt)
+  const standby = name => events.some(e => e.name === name && e.state === 'standby' && !e.attempt)
+  const activated = has('preloadActivate', 'ready') || has('preloadActivate', 'buffering')
+  if (!start.attempt || start.attempt !== clock.attempt || !selected('selectionDone') ||
+      !['setResource', 'loadstart', 'canplay'].every(name => selected(name) || (activated && standby(name)))) return 'media-attempt'
+  if (!has('playStart', config.entry)) return 'entry'
+  const online = config.entry === 'online' || config.entry === 'single'
+  if (has('addListStart') !== online || has('addListDone') !== online || has('locateDone', 'success') !== !config.preload) return 'selection'
+  if (has('prepareStart') !== (config.entry === 'online')) return 'prepare'
+  if (config.toggle && (!has('prepareError') || row.toggleCount !== 1 || row.requestCount !== 2)) return 'fallback'
+  if (config.cache && (!has('urlCacheHit', config.cache) || row.requestCount)) return 'cache'
+  if (config.entry === 'natural' && !has('ended')) return 'ended'
+  if (config.preload === 'expired') {
+    if (!has('preloadInvalidated', 'expired') || !has('preloadState', 'none') || row.requestCount !== 2) return 'expiry'
+  } else if (config.preload && !has('preloadActivate', config.preload)) return 'handoff'
+  if (config.interrupt && (!row.breaks || !has('mediaError') || !row.retryCount)) return 'interruption'
+  if (!config.cache && (!row.requestCount || !has('urlCacheSaveDone'))) return 'missing-request'
+}
+
+function p1Summary(raw, config) {
+  const sum = key => raw.reduce((n, row) => n + row[key], 0)
+  const successes = raw.filter(row => row.outcome === 'success')
+  const failures = raw.filter(row => row.outcome !== 'success').map(({ opId, outcome, reason }) => ({ opId, outcome, reason }))
+  const timing = successes.map(p1Timing)
+  const median = values => values.length ? statistics(values).p50Ms : null
+  const stageP50Ms = Object.fromEntries(['selection', 'url', 'media', 'handoff'].map(key => [key, median(timing.map(t => t.stages[key]))]))
+  const bottlenecks = Object.keys(stageP50Ms).filter(key => stageP50Ms[key] != null).sort((a, b) => stageP50Ms[b] - stageP50Ms[a])
+  const stats = b0Statistics(timing.map(t => t.totalMs), failures, sum('requestCount'))
+  return {
+    ...config, ...stats, failureRate: stats.samples ? failures.length / stats.samples : null,
+    cancelledCount: failures.filter(row => row.outcome === 'cancelled').length,
+    timeoutCount: failures.filter(row => row.outcome === 'timeout').length,
+    retryCount: sum('retryCount'), toggleCount: sum('toggleCount'), mediaRequestCount: sum('mediaRequests'),
+    responseBytes: sum('responseBytes'), waitingCount: sum('waitingCount'),
+    cacheSaveFailureCount: raw.reduce((n, row) => n + row.events.filter(e => e.name === 'urlCacheSaveDone' && e.state !== 'success').length, 0),
+    stageP50Ms, bottlenecks,
+    writeP50Ms: median(timing.map(t => t.writeMs)), locateP50Ms: median(timing.map(t => t.locateMs)),
+    writeUrlOverlapP50Ms: median(timing.map(t => t.writeUrlOverlapMs)),
+    writeSourceOverlapP50Ms: median(timing.map(t => t.writeSourceOverlapMs)),
+    urlCacheSaveP50Ms: median(timing.map(t => t.saveMs)), urlCacheSaveWaitP50Ms: median(timing.map(t => t.saveWaitMs)),
+    clickToClockP50Ms: median(successes.map(row => row.events.find(e => e.name === 'clockAdvance').at - row.clickAt)),
+    firstByteP50Ms: median(successes.map(row => row.firstByteMs).filter(Number.isFinite)),
+    raw,
+  }
+}
+module.exports.p1Timing = p1Timing
+module.exports.p1Summary = p1Summary
+
+async function p1Stages({ wc, js, wait, p1 }) {
+  const samples = process.argv.includes('--full') ? 20 : 3
+  const groups = Object.fromEntries(Object.keys(p1Cases).map(key => [key, []]))
+  const report = {
+    ...b0Metadata('electron-prod', 'synthetic-only'), electron: process.versions.electron,
+    samples, p1: {}, realSource: 'unmeasured', physicalAudio: 'unmeasured',
+  }
+  let operation = 0
+  const measure = async(name, target) => {
+    p1.phase = name
+    const config = { ...baseline, ...p1Cases[name] }
+    const opId = ++operation
+    const job = p1.begin(config, target)
+    let row
+    try {
+      if (config.entry === 'playlist') {
+        await js('p1Scroll(' + (target - 1000) + ')')
+        await wait('p1Button(' + target + ')')
+      }
+      row = await js('p1Play(' + opId + ',' + target + ',' + JSON.stringify(config) + ')')
+    } catch {
+      row = { opId, outcome: 'failed', reason: 'invoke', events: [] }
+    }
+    const count = (name, state) => row.events.filter(e => e.name === name && (!state || e.state === state)).length
+    Object.assign(row, {
+      requestCount: count('urlSourceStart'), retryCount: count('selectionDone', 'refresh'),
+      toggleCount: count('urlSourceToggle'), waitingCount: count('waiting'),
+      mediaRequests: job.mediaRequests, responseBytes: job.responseBytes, breaks: job.breaks,
+    })
+    if (job.mismatch || job.requests !== row.requestCount || row.opId !== opId) row.reason = 'request-mismatch'
+    if (row.outcome === 'success') row.reason ??= p1Mismatch(row, config)
+    if (row.reason && row.outcome === 'success') {
+      row.outcome = 'failed'
+      row.events.at(-1).state = 'failed'
+    }
+    groups[name].push(row)
+    if (row.reason === 'invoke' || row.outcome === 'timeout') throw new Error('P1_INCOMPLETE')
+  }
+  try {
+    wc.session.protocol.handle('https', p1.respond)
+    wc.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, ({ url }, done) => done({ cancel: !url.startsWith(p1Origin) }))
+    await wait('lx.apiInitPromise[1]')
+    assert.ok(await js('lx.apiInitPromise[0]'))
+    await js('(' + setupP1Search.toString() + ')()')
+    await js('(' + setupP1.toString() + ')(' + JSON.stringify(p1Origin) + ',' + samples + ')')
+    for (let i = 0; i < samples; i++) {
+      p1.phase = 'search'
+      const first = 1 + i * 3
+      await js('p1Search(' + first + ')')
+      await wait('p1Button(' + first + ') && p1Button(' + (first + 1) + ') && p1Button(' + (first + 2) + ') && document.querySelectorAll("#view [data-source-index]").length === 2')
+      await measure('online', first)
+      await measure('single', first + 1)
+      await measure('fallback', first + 2)
+    }
+    p1.phase = 'list'
+    await js("location.hash = '#/list?id=default'")
+    await wait('document.querySelector("#my-list .list-item")')
+    for (let i = 0; i < samples; i++) {
+      const first = 1000 + 9 * i
+      await measure('playlist', first)
+      await measure('manual', first + 1)
+      await measure('buffering', first + 2)
+      await measure('natural', first + 3)
+      await measure('expired', first + 4)
+      await measure('cache', first)
+      await measure('fast', first + 5)
+      await measure('slow', first + 6)
+      await measure('interrupted', first + 7)
+      await measure('sqlite', first + 8)
+    }
+  } finally {
+    for (const [name, rows] of Object.entries(groups)) report.p1[name] = p1Summary(rows, { ...baseline, ...p1Cases[name] })
+    await new Promise((resolve, reject) => {
+      process.stdout.write(JSON.stringify(report) + '\n', error => error ? reject(error) : resolve())
+    })
+  }
+  for (const [name, group] of Object.entries(report.p1)) {
+    p1.phase = name
+    assert.equal(group.samples, samples)
+    // 保存异常与播放失败分开统计。正常负载的测量要求隔离库确实可写。
+    assert.equal(group.cacheSaveFailureCount, 0)
+    assert.ok(group.raw.every(row => row.outcome === 'success' ||
+      (group.interrupt && row.outcome === 'failed' && row.reason === 'media-error' && row.breaks && row.retryCount)))
   }
 }

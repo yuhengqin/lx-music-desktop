@@ -33,6 +33,7 @@ stub('@common/utils/electron', {})
 stub('@renderer/plugins/Dialog', {})
 stub('@renderer/plugins/i18n', { useI18n: () => window.i18n.t })
 stub('@renderer/plugins/player', {
+  tracePlay: require('@renderer/plugins/player').tracePlay,
   async setResource(url) { loaded.push(url) },
   isEmpty: () => true,
   getCurrentTime: () => 0,
@@ -45,8 +46,8 @@ stub('@renderer/store', { userApi: {}, qualityList: vue.ref({}), apiSource: vue.
 stub('@renderer/store/setting', { appSetting })
 stub('@renderer/store/download/state', { downloadList: [] })
 stub('@renderer/store/download/utils', { buildSavePath: () => '' })
-stub('@renderer/store/list/action', { getListMusicsFromCache: () => songs, async updateListMusics() {} })
-stub('@renderer/store/list/state', {})
+stub('@renderer/store/list/action', { getListMusicsFromCache: () => songs, async updateListMusics() {}, async addListMusics() {} })
+stub('@renderer/store/list/state', { defaultList: { id: 'default' } })
 stub('@renderer/store/dislikeList', {})
 stub('@renderer/core/dislikeList', {})
 stub('@renderer/core/player/heartMode', { exitHeart() {} })
@@ -89,6 +90,7 @@ test.beforeEach(async t => {
   await changeSource('user_api_old')
 })
 test.afterEach(async() => {
+  delete window.__lxPlayTrace
   player.pause()
   if (!window.lx.apiInitPromise[1]) window.lx.apiInitPromise[2](false)
   await flush()
@@ -314,4 +316,123 @@ test('同一首歌刷新取址再暂停，仍能接收选曲时请求的歌词�
   await flush()
   assert.equal(state.musicInfo.lrc, '[00:01.00]current')
   assert.equal(state.musicInfo.pic, 'cover-current')
+})
+
+const { p1Timing, p1Summary, createP1Fixture } = require('./runtime-perf.cjs')
+const useOnlinePlay = require('@renderer/components/material/OnlineList/usePlay').default
+function traceSelection(t, opId) {
+  const events = []
+  window.__lxPlayTrace = { opId, record: event => events.push(event) }
+  t.mock.method(require('@renderer/store/list/playlistQuery'), 'queryPlaylist', async({ id }) => {
+    const index = songs.findIndex(song => song.id === id)
+    return { index, total: songs.length, track: songs[index], revision: '1' }
+  })
+  return events
+}
+
+for (const single of [false, true]) {
+  test('P1 在线列表' + (single ? '单平台等待写入后取址' : '首源与写入重叠，提交前不装载'), async t => {
+    const events = traceSelection(t, 7)
+    const write = Promise.withResolvers()
+    t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+    const request = t.mock.method(ipc, 'sendUserApiRequest')
+    const song = songs[0]
+    song.name = 'private-title'
+    const playback = [{ song, quality: '128k', allowSearchFallback: single }]
+    const sourceGroups = new Map([[song.id, { playback }]])
+    useOnlinePlay({ list: songs, sourceGroups }, assert.fail).actions.play(0)
+    await flush()
+    assert.deepEqual(loaded, [])
+    assert.equal(request.mock.callCount(), single ? 0 : 1)
+    assert.deepEqual(events.map(e => e.name), single
+      ? ['playStart', 'addListStart']
+      : ['playStart', 'prepareStart', 'urlStart', 'addListStart'])
+    write.resolve()
+    await flush()
+    assert.deepEqual(loaded, ['user_api_old'])
+    assert.equal(request.mock.callCount(), 1)
+    assert.equal(events[0].state, single ? 'single' : 'online')
+    assert.deepEqual(events.slice(-6).map(e => e.name), [
+      'addListDone', 'locateStart', 'locateDone', 'selectionDone', single ? 'urlStart' : 'prepareHit', 'urlDone',
+    ])
+    assert.equal(events.at(-1).attempt, state.attempts.current)
+    assert.ok(events.every((e, i) => e.opId === 7 && Number.isFinite(e.at) && (!i || e.at >= events[i - 1].at)))
+    assert.doesNotMatch(JSON.stringify(events), /private-title|user_api_old|songId|musicInfo|providerId|requestKey/)
+  })
+}
+
+test('P1 歌单点播不写列表，重试保留操作号，采集器异常不阻断播放', async t => {
+  const events = traceSelection(t, 8)
+  const writes = t.mock.method(require('@renderer/store/list/action'), 'addListMusics')
+  await player.playListById('list', 'A')
+  await flush()
+  const first = state.attempts.current
+  bus.playerError(undefined, first)
+  await flush()
+  assert.equal(writes.mock.callCount(), 0)
+  assert.deepEqual(events.map(e => e.name), [
+    'playStart', 'locateStart', 'locateDone', 'selectionDone', 'urlStart', 'urlDone',
+    'selectionDone', 'urlStart', 'urlDone',
+  ])
+  assert.deepEqual(events.filter(e => e.name === 'urlStart').map(e => [e.opId, e.attempt, e.state]),
+    [[8, first, 'direct'], [8, first + 1, 'refresh']])
+  window.__lxPlayTrace.record = () => { throw new Error('diagnostic') }
+  await player.playListById('list', 'B')
+  await flush()
+  assert.deepEqual(loaded, ['user_api_old', 'user_api_old', 'user_api_old'])
+})
+
+test('P1 暂停后旧准备应答不能记到下一操作', async t => {
+  const events = traceSelection(t, 9)
+  const write = Promise.withResolvers()
+  t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+  useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+  await flush()
+  player.pause()
+  assert.equal(events.at(-1).state, 'cancelled')
+  const next = []
+  window.__lxPlayTrace = { opId: 10, record: e => next.push(e) }
+  write.resolve()
+  await flush()
+  assert.deepEqual(next, [])
+  assert.deepEqual(loaded, [])
+})
+
+test('P1 缓存保存按时间区间扣除并行写入、取址与点击前预载，重试分段不重复累计', () => {
+  const events = [
+    [0, 'urlCacheSaveStart'], [4, 'urlCacheSaveDone'],
+    [10, 'playStart'], [11, 'selectionDone'], [11, 'urlStart'], [12, 'urlCacheSaveStart'],
+    [14, 'addListStart'], [16, 'urlSourceStart'], [19, 'addListDone'], [21, 'urlSourceDone'],
+    [25, 'urlCacheSaveDone'], [26, 'urlDone', 'success'], [30, 'mediaError'],
+    [31, 'selectionDone', 'refresh'], [35, 'urlDone', 'success'], [40, 'playbackStarted'], [45, 'clockAdvance'],
+  ].map(([at, name, state]) => ({ at, name, state }))
+  const success = { clickAt: 9, events, opId: 1, outcome: 'success', requestCount: 2, retryCount: 1, toggleCount: 0, mediaRequests: 2, responseBytes: 44, waitingCount: 0 }
+  assert.deepEqual(p1Timing(success), {
+    totalMs: 31, stages: { selection: 2, url: 19, media: 10, handoff: 0 },
+    saveMs: 17, saveWaitMs: 6, writeMs: 5, locateMs: 0, writeUrlOverlapMs: 5, writeSourceOverlapMs: 3,
+  })
+  const failures = ['cancelled', 'failed', 'timeout'].map((outcome, i) => ({ ...success, opId: i + 2, outcome, events: [] }))
+  const result = p1Summary([success, ...failures])
+  assert.deepEqual([result.samples, result.successCount, result.failureCount, result.successRate, result.cancelledCount, result.timeoutCount], [4, 1, 3, 0.25, 1, 1])
+  assert.deepEqual([result.p50Ms, result.p95Ms, result.maxMs, result.requestCount, result.retryCount], [31, 31, 31, 8, 4])
+  assert.deepEqual(result.bottlenecks, ['url', 'media', 'selection', 'handoff'])
+  assert.equal(p1Summary(failures).p50Ms, null)
+})
+
+test('P1 协议仅应答合成媒体，首地址断流，刷新后返回有效 Range', async() => {
+  const fixture = createP1Fixture()
+  const job = fixture.begin({ sourceMs: 0, mediaMs: 0, interrupt: true }, 1)
+  const resolve = () => fixture.handle('winMain_request_user_api', {
+    data: { source: 'kw', action: 'musicUrl', info: { musicInfo: { songmid: 1 }, type: '128k' } },
+  })
+  const first = await resolve()
+  const broken = await fixture.respond(new Request(first.data.url))
+  assert.ok((await broken.arrayBuffer()).byteLength < Number(broken.headers.get('content-length')))
+  const refresh = await resolve()
+  const valid = await fixture.respond(new Request(refresh.data.url, { headers: { range: 'bytes=44-' } }))
+  assert.equal(valid.status, 206)
+  assert.equal(valid.headers.get('content-range'), 'bytes 44-320043/320044')
+  assert.equal((await valid.arrayBuffer()).byteLength, 320000)
+  assert.deepEqual([job.requests, job.mediaRequests, job.breaks], [2, 2, 1])
+  assert.equal((await fixture.respond(new Request('https://other.invalid/'))).status, 404)
 })

@@ -6,6 +6,7 @@ import { playbackForRelease, type SourceGroup } from '@renderer/store/search/mus
 import { withPlaybackSources } from '@renderer/core/music/playbackSources'
 import { playListById, prepareOnlineClick } from '@renderer/core/player'
 import { beginTrackPlayback } from '@renderer/core/player/listPlayback'
+import { tracePlay } from '@renderer/plugins/player'
 import { dialog } from '@renderer/plugins/Dialog'
 import { LIST_IDS } from '@common/constants'
 import type { Song, SongActions } from '../SongTable/types'
@@ -15,6 +16,7 @@ export default function usePlay(props: { list: Song[], sourceGroups?: Map<string
     const group = props.sourceGroups?.get(start.id)
     const playback = group && release ? playbackForRelease(group, release) : group?.playback
     if (group && !playback?.[0].quality) return
+    const trace = tracePlay?.('playStart', 0, playback?.[0].allowSearchFallback ? 'single' : 'online')
     const pending = beginTrackPlayback()
     try {
       // 重复添加由写入端原子去重。拿到提交和缓存应答后只解析最终选中的 ID。
@@ -22,9 +24,13 @@ export default function usePlay(props: { list: Song[], sourceGroups?: Map<string
       const prepared = !playback?.[0].allowSearchFallback && start.source !== 'local' && start.meta._qualitys && !start.meta.toggleMusicInfo && window.lx.apiInitPromise?.[1]
         ? prepareOnlineClick(start, pending.done, playback?.[0])
         : undefined
+      if (trace) tracePlay('addListStart', 0, undefined, trace)
       await addListMusics(defaultList.id, songs)
+      if (trace) tracePlay('addListDone', 0, 'success', trace)
       if (pending.isCurrent()) await playListById(defaultList.id, start.id, playback, { pending, prepared })
+      else if (trace) tracePlay('outcome', 0, 'cancelled', trace)
     } catch (error) {
+      if (trace) tracePlay('outcome', 0, pending.isCurrent() ? 'failed' : 'cancelled', trace)
       if (pending.isCurrent()) {
         console.error('试听列表点播失败', error)
         void dialog(window.i18n.t('list__load_failed'))

@@ -408,3 +408,18 @@ node tests/search-navigation.electron.cjs cold-search
 - **批量对照（50k 有效快照、连接复用，P50 ms）**：`10×1` vs `1×10` 头插 `399.96` vs `41.75`，尾插 `408.86` vs `40.09`，头插含重复 `347.26` vs `37.12`，尾插含重复 `298.75` vs `37.07`。
 - **关键基线发现**：单歌单备份恢复（`importListBackup`）会重写歌单目录，导致旁边未修改歌单的版本也会推进。
 - **验证**：4 组单测 83/83 通过；完整模式 2,880 样本（144 组）全部通过。
+
+### 10.6 P1　在线起播分段实测（受控组）
+
+- **状态**：已采用并提交（仅轻量匿名诊断钩子与受控基准，无播放/缓存行为改动）。
+- **变更**：在 `usePlay.ts`、`prepareClick.ts`、`action.ts`、`plugins/player/index.ts`、`usePlayerEvent.ts` 挂载可选 `window.__lxPlayTrace`（未挂载零分配，严禁记录 URL/凭据/脚本/歌名）；在 `tests/runtime-perf.cjs`、`tests/library-view.electron.cjs` 新增 `--p1-stages`（13 组受控场景，合成 HTTP/WAV 协议）。
+- **验证**：`player-music-requests.test.cjs`、`music-url-cache.test.cjs`、`dual-instance-handoff.test.cjs`、`player-list-intent.test.cjs` 133/133 通过，`vue-tsc`、`eslint`、`npm run build` 通过；宿主机真实 Electron `npm run test:perf:runtime -- --p1-stages --full`（13 组 × 20 样本，成功率均为 100%）通过。
+- **关键数据（Electron 生产构建，`samples=20`，P50 ms）**：
+  - `online`（180/120 ms，含 `addListMusics` + `prepareOnlineClick`）：总 `306.0` / P95 `309.1`（选曲 `1.3` + 取址 `180.6` + 媒体 `123.9`，`writeUrlOverlap` `0.6`，`urlCacheSaveWait` `0.3`）。
+  - `single`（`allowSearchFallback: true`）：总 `309.4` / P95 `312.3`（选曲 `1.1` + 取址 `183.9` + 媒体 `124.3`，`write` `0.5`、`locate` `0.2`、`urlCacheSaveWait` `0.3`）。
+  - `playlist`（歌单内点播）：总 `315.3` / P95 `320.6`（选曲 `1.1` + 取址 `186.4` + 媒体 `127.2`，`urlCacheSaveWait` `0.7`）。
+  - `fallback`（首源失败换源）：总 `488.8` / 40 请求（取址 `363.0` + 媒体 `124.7`）。
+  - `manual`（取址中接管）：`207.6`；`buffering`（缓冲中接管）：`93.7`；`natural`（就绪交接）：`3.5`。
+  - `expired`：`315.3`（40 请求）；`cache`（内存命中）：`13.0`（0 请求）；`sqlite`（磁盘缓存命中）：`136.1`（取址 `5.4` + 媒体 `128.3`，0 请求）；`fast`（20/20）：`50.1`；`slow`（400/300）：`714.6`；`interrupted`：`773.1`（20 次重试，40 请求，媒体 `400.0`，`urlCacheSaveWait` `1.6`）。
+- **结论与瓶颈排名**：常规在线点播瓶颈依次为 `url → media → selection → handoff`；正常负载下 `urlCacheSave` 净等待仅 `0.3–0.7 ms`（最高 `1.6 ms`），为 P2/P2b 提供直接定量依据。
+- **未验证范围**：真实在线音源与凭据网络测量、真实首字节 `firstByteP50Ms`（协议层模拟未提供，保持 `null`）、物理音频回环。

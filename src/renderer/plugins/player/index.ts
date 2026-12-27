@@ -1,5 +1,34 @@
 import { ref } from 'vue'
 
+// 采集器按操作挂载。正式选曲前（含预载）还没有播放器尝试号，以 0 表示。
+type PlayMark =
+  | 'playStart' | 'addListStart' | 'addListDone' | 'prepareStart' | 'prepareHit' | 'prepareMiss' | 'prepareError'
+  | 'locateStart' | 'locateDone' | 'selectionDone' | 'urlStart' | 'urlSourceToggle' | 'urlDone' | 'setResource'
+  | 'loadstart' | 'canplay' | 'waiting' | 'playbackStarted' | 'clockAdvance' | 'ended' | 'mediaError'
+  | 'preloadStart' | 'preloadState' | 'preloadActivate' | 'preloadInvalidated' | 'outcome'
+type PlayState =
+  | 'online' | 'single' | 'playlist' | 'manual' | 'natural' | 'prepared' | 'direct' | 'refresh'
+  | 'fetching' | 'buffering' | 'ready' | 'none' | 'standby' | 'device' | 'media' | 'released' | 'play-rejected'
+  | 'success' | 'cancelled' | 'failed' | 'timeout'
+declare global {
+  interface Window {
+    __lxPlayTrace?: {
+      opId: number
+      record: (mark: { opId: number, attempt: number, at: number, name: PlayMark, state?: PlayState }) => void
+    }
+  }
+}
+
+export const tracePlay = (name: PlayMark, attempt = 0, state?: PlayState, trace = window.__lxPlayTrace) => {
+  if (!trace || trace !== window.__lxPlayTrace) return
+  try {
+    trace.record({ opId: trace.opId, attempt, at: performance.now(), name, state })
+  } catch {
+    // 诊断失败不能影响选曲、缓存或媒体事件。
+  }
+  return trace
+}
+
 interface HTMLAudioElementChrome extends HTMLAudioElement {
   setSinkId: (id: string) => Promise<void>
 }
@@ -500,8 +529,9 @@ const clearStandby = () => {
   standbyCleanup = null
 }
 
-export const releaseStandbyResource = () => {
+export const releaseStandbyResource = (reason: 'released' | 'device' | 'media' = 'released') => {
   const element = standbyAudio
+  if (element) tracePlay('preloadInvalidated', 0, reason)
   clearStandby()
   if (!element) return
   disconnectMediaInput(element)
@@ -513,6 +543,7 @@ export const prepareStandbyResource = async(src: string, signal: AbortSignal): P
   releaseStandbyResource()
   if (signal.aborted) return { status: 'cancelled', deviceId: '' }
   const element = standbyAudio = newAudio()
+  const trace = tracePlay('preloadState', 0, 'buffering')
   element.autoplay = false
   element.muted = true
   element.volume = 0
@@ -521,12 +552,16 @@ export const prepareStandbyResource = async(src: string, signal: AbortSignal): P
 
   return new Promise(resolve => {
     const finish = (status: StandbyStatus) => {
+      if (trace && status === 'ready') {
+        tracePlay('canplay', 0, 'standby', trace)
+        tracePlay('preloadState', 0, 'ready', trace)
+      }
       element.removeEventListener('canplay', ready)
       element.removeEventListener('error', fail)
       signal.removeEventListener('abort', cancel)
       standbyCleanup = null
       standbyReady = status === 'ready'
-      if (!standbyReady && element === standbyAudio) releaseStandbyResource()
+      if (!standbyReady && element === standbyAudio) releaseStandbyResource(status === 'failed' ? 'media' : 'released')
       resolve({ status, deviceId })
     }
     const ready = () => { finish('ready') }
@@ -541,7 +576,13 @@ export const prepareStandbyResource = async(src: string, signal: AbortSignal): P
     const load = async() => {
       if (audioContext) getOrCreateMediaInput(element)
       else if (deviceId) await element.setSinkId(deviceId)
-      if (element === standbyAudio && !signal.aborted) element.src = src
+      if (element === standbyAudio && !signal.aborted) {
+        if (trace) {
+          tracePlay('setResource', 0, 'standby', trace)
+          element.addEventListener('loadstart', () => { tracePlay('loadstart', 0, 'standby', trace) }, { once: true })
+        }
+        element.src = src
+      }
     }
     void load().catch(fail)
   })
@@ -577,10 +618,11 @@ export const activateStandbyResource = async(src: string, attempt: number, isCur
   const element = standbyAudio
   if (outputNeedsRepair || standbyDeviceId !== getOutputDeviceId() || element.error != null ||
     (audioContext && normalizeContextSinkId((audioContext as SinkContext).sinkId ?? '') !== standbyDeviceId)) {
-    releaseStandbyResource()
+    releaseStandbyResource(element.error != null ? 'media' : 'device')
     return false
   }
   const loaded = standbyReady || element.readyState >= 2
+  const trace = tracePlay('preloadActivate', attempt, loaded ? 'ready' : 'buffering')
   clearStandby()
   replaceAudio(audio, element, attempt)
   if (element.currentTime !== 0) element.currentTime = 0
@@ -591,6 +633,7 @@ export const activateStandbyResource = async(src: string, attempt: number, isCur
     await element.play()
     return true
   } catch {
+    if (trace) tracePlay('preloadInvalidated', attempt, 'play-rejected', trace)
     return false
   }
 }
@@ -610,7 +653,10 @@ export const setResource = async(src: string, attempt: number, isCurrent: () => 
       throw err
     }
   }
-  if (valid()) element.src = src
+  if (valid()) {
+    tracePlay('setResource', attempt, 'direct')
+    element.src = src
+  }
 }
 
 const ANTI_POP_RAMP_SECONDS = 0.02
@@ -726,7 +772,7 @@ export const setMediaDeviceId = async(mediaDeviceId: string): Promise<void> => {
     throw new Error('AudioContext.setSinkId is not supported')
   }
   // 切歌会创建新元素，必须在异步切换完成前就能继承目标设备。
-  if (standbyAudio && standbyDeviceId !== normalizeContextSinkId(mediaDeviceId)) releaseStandbyResource()
+  if (standbyAudio && standbyDeviceId !== normalizeContextSinkId(mediaDeviceId)) releaseStandbyResource('device')
   selectOutput(mediaDeviceId)
   await applyOutputDevice(audio)
 }

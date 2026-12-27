@@ -1,7 +1,7 @@
 import { watch } from '@common/utils/vueTools'
 import { LIST_IDS } from '@common/constants'
 import { playProgress, savePlayProgress } from '@renderer/store/player/playProgress'
-import { activateStandbyResource, releaseStandbyResource, getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop } from '@renderer/plugins/player'
+import { activateStandbyResource, releaseStandbyResource, getCurrentTime, isEmpty, setPause, setPlay, setResource, setStop, tracePlay } from '@renderer/plugins/player'
 import { attempts, clearRecoveryTimer, MAX_FAULT_REFRESHES, recovery, scheduleRecovery, isVirtualPlay, canPause, playInfo, playMusicInfo, tempPlayList, musicInfo as _musicInfo } from '@renderer/store/player/state'
 import {
   getList,
@@ -54,13 +54,17 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
     } catch {
       // 指定来源不可用时，沿用原曲的换源规则。
       if (!isCurrent()) return null
+      tracePlay?.('urlSourceToggle', attempts.current, 'direct')
     }
   }
   return getMusicUrl({
     musicInfo,
     isRefresh,
     onToggleSource() {
-      if (isCurrent()) setAllStatus(window.i18n.t('toggle_source_try'))
+      if (isCurrent()) {
+        tracePlay?.('urlSourceToggle', attempts.current, 'direct')
+        setAllStatus(window.i18n.t('toggle_source_try'))
+      }
     },
   })
 }
@@ -87,6 +91,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   preparingUrl = options?.prepared
   const previous = attempts.current
   const attempt = ++attempts.current
+  const trace = tracePlay?.('selectionDone', attempt, isRefresh ? 'refresh' : options?.usePreload ? 'standby' : 'direct')
   if (isRefresh) {
     retainListPlaybackOnRetry(previous)
     recovery.restorePlayTime ??= recovery.stalledAt ?? (isEmpty() ? playProgress.nowPlayTime : getCurrentTime())
@@ -102,6 +107,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     gettingUrlId = ''
     window.app_event.error()
     window.app_event.playerError(undefined, attempt)
+    if (trace && attempt === attempts.current) tracePlay('outcome', attempt, 'failed', trace)
   }
   setAllStatus(window.i18n.t('player__getting_url'))
   if (appSetting['player.autoSkipOnError']) scheduleRecovery(URL_TIMEOUT, handleFailure)
@@ -111,8 +117,11 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
       try {
         const manual = options.usePreload === 'manual'
         const matched = consumeReadyPreload?.(musicInfo, manual)
-        if (matched && 'prepared' in matched) click = preparingUrl = matched.prepared
-        else if (matched && await activateStandbyResource(matched.url, attempt, isCurrent, manual)) return null
+        if (matched && 'prepared' in matched) {
+          if (trace) tracePlay('preloadActivate', attempt, 'fetching', trace)
+          click = preparingUrl = matched.prepared
+        } else if (matched && await activateStandbyResource(matched.url, attempt, isCurrent, manual)) return null
+        else if (trace) tracePlay('preloadState', attempt, 'none', trace)
       } catch (err) {
         if (isFetching()) console.warn('Standby playback failed', err)
       }
@@ -123,6 +132,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     if (click) {
       try {
         const url = await click.consume(musicInfo, isFetching, () => {
+          if (trace) tracePlay('urlSourceToggle', attempt, 'prepared', trace)
           if (isFetching()) setAllStatus(window.i18n.t('toggle_source_try'))
         })
         if (!isFetching() || url) return url
@@ -131,6 +141,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
         if (preparingUrl === click) preparingUrl = undefined
       }
     }
+    if (trace) tracePlay('urlStart', attempt, isRefresh ? 'refresh' : 'direct', trace)
     return getMusicPlayUrl(musicInfo, isRefresh, isFetching)
   }
   void load().then((url) => {
@@ -138,14 +149,17 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     gettingUrlId = ''
     clearRecoveryTimer()
     if (!url) return
+    if (trace) tracePlay('urlDone', attempt, 'success', trace)
     void setResource(url, attempt, isCurrent).catch(() => {
       if (!isCurrent()) return
+      if (trace) tracePlay('outcome', attempt, 'failed', trace)
       // 输出设备不可用时保留选择，避免从默认设备播放或触发音源跳过。
       setAllStatus(window.i18n.t('media_device__output_failed'))
       window.app_event.error()
     })
   }).catch((err: any) => {
     if (!isFetching()) return
+    if (trace) tracePlay('urlDone', attempt, err.message === requestMsg.cancelRequest ? 'cancelled' : 'failed', trace)
     clearRecoveryTimer()
     gettingUrlId = ''
     // 暂停、换曲等过期请求已被 isFetching 排除。当前取址因切源被取消时沿用有限的刷新预算。
@@ -253,12 +267,19 @@ export const playStoredTrack = async(listId: string, target: string | number, op
   const { resume, sources, clamp, online } = options
   const pending = resume ? null : online?.pending ?? beginTrackPlayback()
   const valid = pending?.isCurrent ?? captureListPlayback()
+  const trace = !resume && (online ? window.__lxPlayTrace : tracePlay?.('playStart', 0, 'playlist'))
   try {
+    if (trace) tracePlay('locateStart', 0, undefined, trace)
     const located = await locateTrack(listId, target, valid, clamp)
-    if (!valid() || !located?.track || located.index < 0) return false
+    if (trace) tracePlay('locateDone', 0, located?.track && located.index >= 0 ? 'success' : 'failed', trace)
+    if (!valid() || !located?.track || located.index < 0) {
+      if (trace) tracePlay('outcome', 0, valid() ? 'failed' : 'cancelled', trace)
+      return false
+    }
     selectListMusic(listId, located.track, resume, sources, located, online?.prepared)
     return true
   } catch (error) {
+    if (trace) tracePlay('outcome', 0, valid() ? 'failed' : 'cancelled', trace)
     if (valid() && (!resume || !playlistRemoved(error))) listReadFailed(error)
     return false
   } finally {
@@ -306,6 +327,7 @@ const candidateIsValid = (music: LX.Player.PlayMusicInfo['musicInfo']) =>
   'progress' in music ? music.isComplate : !dislikeInfo.rules || !hasDislike(music)
 
 export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | null> => {
+  tracePlay?.('preloadStart')
   const version = queueRevision.value
   const attempt = attempts.current
   const current = captureListPlayback()
@@ -569,6 +591,7 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
 
 export const playNext = async(isAutoToggle = false, options: { errorAttempt?: number, naturalEnd?: boolean } = {}): Promise<void> => {
   const attempt = options.errorAttempt
+  if (!isAutoToggle || options.naturalEnd) tracePlay?.('playStart', 0, isAutoToggle ? 'natural' : 'manual')
   if (attempt != null) {
     // 错误计数也要等点播结果。自然结束由 toggleTrack 统一等待最新请求。
     const pending = pendingPlayback
@@ -612,6 +635,7 @@ export const play = () => {
 }
 
 const cancelRecovery = () => {
+  tracePlay?.('outcome', attempts.current, 'cancelled')
   preparingUrl?.cancel()
   preparingUrl = undefined
   recovery.paused = true
