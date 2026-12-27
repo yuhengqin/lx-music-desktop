@@ -1,0 +1,155 @@
+{
+  "baseline": "262f1c353ce1953c74d5bd5550178dcfce9cba6c",
+  "script": "/**\r\n * @name 合成音源\r\n * @description 离线协议样本\r\n * @version 1.2.3\r\n * @author A01\r\n * @homepage https://demo.invalid/\r\n */\r\nvoid 0;\r\n",
+  "lx": {
+    "version": "2.0.0",
+    "env": "desktop",
+    "currentScriptInfo": {
+      "name": "合成音源", "description": "离线协议样本", "version": "1.2.3",
+      "author": "A01", "homepage": "https://demo.invalid/",
+      "rawScript": "/**\r\n * @name 合成音源\r\n * @description 离线协议样本\r\n * @version 1.2.3\r\n * @author A01\r\n * @homepage https://demo.invalid/\r\n */\r\nvoid 0;\r\n"
+    },
+    "EVENT_NAMES": { "request": "request", "inited": "inited", "updateAlert": "updateAlert" },
+    "methods": { "on": ["eventName","handler"], "send": ["eventName","data"], "request": ["url","options","callback"] },
+    "utils": {
+      "crypto": { "aesEncrypt": ["buffer","mode","key","iv"], "rsaEncrypt": ["buffer","key"], "randomBytes": ["size"], "md5": ["str"] },
+      "buffer": { "from": ["...args"], "bufToString": ["buf","format"] },
+      "zlib": { "inflate": ["buf"], "deflate": ["data"] }
+    }
+  },
+  "vectors": {
+    "text": "abc", "hex": "616263", "base64": "YWJj", "md5": "900150983cd24fb0d6963f7d28e17f72",
+    "compressedHex": "789c4b4c4a0600024d0127", "randomLength": 17,
+    "aes": { "mode": "aes-128-cbc", "keyZeroBytes": 16, "ivZeroBytes": 16, "inputHex": "", "outputHex": "0143db63ee66b0cdff9f69917680151e" },
+    "rsaCall": { "inputHex": "616263", "leadingZeroBytes": 125, "padding": "RSA_NO_PADDING" }
+  },
+  "ipc": {
+    "initEnv": "userApi_initEnv", "init": "userApi_init", "request": "userApi_request",
+    "cancelRequest": "userApi_cancelRequest", "response": "userApi_response",
+    "openDevTools": "userApi_openDevTools", "showUpdateAlert": "userApi_showUpdateAlert",
+    "getProxy": "userApi_getProxy", "proxyUpdate": "userApi_proxyUpdate"
+  },
+  "mainWindow": {
+    "request_user_api": "winMain_request_user_api", "request_user_api_cancel": "winMain_request_user_api_cancel",
+    "user_api_status": "winMain_user_api_status", "user_api_show_update_alert": "winMain_user_api_show_update_alert"
+  },
+  "errors": {
+    "onInited": "The event is not supported: inited",
+    "onAlert": "The event is not supported: updateAlert",
+    "unknown": "The event is not supported: unknown",
+    "sendRequest": "Unknown event name: request",
+    "repeatInit": "Script is inited", "missingInit": "Missing required parameter init info",
+    "repeatAlert": "The update alert can only be called once.",
+    "missingHandler": "Request event is not defined", "badResult": "Invalid response URL",
+    "cancel": "Cancel request", "size": "Response body size exceeded limit",
+    "invalid": "Invalid request URL", "scheme": "Unsupported URL protocol",
+    "blocked": "Local or reserved address is not allowed"
+  },
+  "init": {
+    "input": {
+      "status": false, "message": "忽略", "openDevTools": true,
+      "sources": {
+        "kw": { "type": "music", "name": "忽略", "actions": ["pic","musicUrl","lyric","search","musicUrl"], "qualitys": ["flac24bit","flac","320k","128k","128k","192k","ape","wav"] },
+        "kg": { "type": "music", "actions": ["musicUrl","pic","lyric"], "qualitys": ["128k","320k","flac","flac24bit","wav"] },
+        "tx": { "type": "music", "actions": ["musicUrl","pic","lyric"], "qualitys": ["128k","320k","flac","flac24bit","ape"] },
+        "wy": { "type": "music", "actions": ["musicUrl","pic","lyric"], "qualitys": ["128k","320k","flac","flac24bit","192k"] },
+        "mg": { "type": "music", "actions": ["musicUrl","pic","lyric"], "qualitys": ["128k","320k","flac","flac24bit","bad"] },
+        "local": { "type": "music", "actions": ["pic","lyric","search","musicUrl"], "qualitys": ["128k"] },
+        "xm": { "type": "music", "actions": ["musicUrl"], "qualitys": ["128k"] }
+      }
+    },
+    "output": {
+      "kw": { "type": "music", "actions": ["musicUrl"], "qualitys": ["128k","320k","flac","flac24bit"] },
+      "kg": { "type": "music", "actions": ["musicUrl"], "qualitys": ["128k","320k","flac","flac24bit"] },
+      "tx": { "type": "music", "actions": ["musicUrl"], "qualitys": ["128k","320k","flac","flac24bit"] },
+      "wy": { "type": "music", "actions": ["musicUrl"], "qualitys": ["128k","320k","flac","flac24bit"] },
+      "mg": { "type": "music", "actions": ["musicUrl"], "qualitys": ["128k","320k","flac","flac24bit"] },
+      "local": { "type": "music", "actions": ["musicUrl","lyric","pic"], "qualitys": [] }
+    },
+    "partial": {
+      "input": {
+        "kw": { "type": "music", "actions": ["search"], "qualitys": ["ape"] },
+        "kg": { "type": "video", "actions": ["musicUrl"], "qualitys": ["128k"] },
+        "wy": { "type": "music", "actions": ["musicUrl"], "qualitys": ["320k"] },
+        "local": { "type": "music", "actions": ["pic"] }
+      },
+      "output": {
+        "kw": { "type": "music", "actions": [], "qualitys": [] },
+        "wy": { "type": "music", "actions": ["musicUrl"], "qualitys": ["320k"] },
+        "local": { "type": "music", "actions": ["pic"], "qualitys": [] }
+      }
+    }
+  },
+  "musicInfo": {
+    "kw": { "name": "K", "singer": "甲", "source": "kw", "songmid": 10, "interval": null, "albumName": "A", "img": "", "typeUrl": {}, "albumId": "", "types": [{"type":"320k"}], "_types": {"320k":{}} },
+    "kg": { "name": "Track 2 (Acoustic · 海边的夏夜)", "singer": "歌手 Artist 104", "source": "kg", "songmid": "2", "interval": "03:30", "albumName": "Album 464 · 北方的风与夏日旅行", "img": "", "typeUrl": {}, "types": [{"type":"128k","size":null,"hash":"hash-2"}], "_types": {"128k":{"size":null,"hash":"hash-2"}}, "hash": "hash-2", "albumAudioId": "2" },
+    "tx": { "name": "T", "singer": "乙", "source": "tx", "songmid": "m3", "interval": "03:00", "img": "", "typeUrl": {}, "albumId": "3", "types": [{"type":"flac"}], "_types": {"flac":{}}, "strMediaMid": "s3", "albumMid": "a3", "songId": 33 },
+    "wy": { "name": "W", "singer": "丙", "source": "wy", "songmid": "4", "interval": "03:10", "img": "https://img.invalid/4", "typeUrl": {}, "types": [{"type":"flac24bit"}], "_types": {"flac24bit":{}} },
+    "mg": { "name": "M", "singer": "丁", "source": "mg", "songmid": "5", "interval": "02:30", "img": "", "typeUrl": {}, "types": [{"type":"128k"}], "_types": {"128k":{}}, "copyrightId": "c5", "lrcUrl": "https://l.invalid/5", "mrcUrl": "", "trcUrl": null },
+    "local": { "name": "L", "singer": "戊", "source": "local", "songmid": "/synthetic/a.flac", "interval": "01:00", "img": "", "typeUrl": {}, "filePath": "/synthetic/a.flac", "ext": "flac", "albumId": "", "types": [], "_types": {} }
+  },
+  "requests": [
+    { "key": "r1", "source": "kg", "action": "musicUrl", "type": "128k", "return": "https://media.invalid/a", "data": {"type":"128k","url":"https://media.invalid/a"} },
+    { "key": "r2", "source": "kw", "action": "musicUrl", "type": "320k", "return": "http://media.invalid/b", "data": {"type":"320k","url":"http://media.invalid/b"} },
+    { "key": "r3", "source": "tx", "action": "musicUrl", "type": "flac", "return": "https://media.invalid/c", "data": {"type":"flac","url":"https://media.invalid/c"} },
+    { "key": "r4", "source": "wy", "action": "musicUrl", "type": "flac24bit", "return": "https://media.invalid/d", "data": {"type":"flac24bit","url":"https://media.invalid/d"} },
+    { "key": "r5", "source": "mg", "action": "musicUrl", "type": "128k", "return": "https://media.invalid/e", "data": {"type":"128k","url":"https://media.invalid/e"} },
+    { "key": "r6", "source": "local", "action": "musicUrl", "type": null, "return": "https://media.invalid/f", "data": {"type":null,"url":"https://media.invalid/f"} },
+    { "key": "r7", "source": "local", "action": "lyric", "type": "music", "return": {"lyric":"[00:01.00]合成","tlyric":"译","extra":1}, "data": {"lyric":"[00:01.00]合成","tlyric":"译","rlyric":null,"lxlyric":null} },
+    { "key": "r8", "source": "local", "action": "pic", "type": "music", "return": "https://img.invalid/f", "data": "https://img.invalid/f" }
+  ],
+  "outsidePartial": [
+    { "source":"wy", "action":"search", "type":"320k", "legacy":"noResult", "reject":"unsupportedAction" },
+    { "source":"kg", "action":"musicUrl", "type":"128k", "legacy":"echo", "reject":"unsupportedAction" },
+    { "source":"kw", "action":"musicUrl", "type":"128k", "legacy":"echo", "reject":"unsupportedAction" },
+    { "source":"wy", "action":"musicUrl", "type":"wav", "legacy":"echo", "reject":"unsupportedQuality" },
+    { "source":"wy", "action":"musicUrl", "type":"128k", "legacy":"echo", "reject":"unsupportedQuality" }
+  ],
+  "lyrics": {
+    "pair": "\uD83D\uDE00",
+    "base": { "lyric":"正文", "tlyric":"译", "rlyric":"音", "lxlyric":"逐字" },
+    "lengths": [
+      ["lyric",51200,"keep"], ["lyric",51201,"failed"],
+      ["tlyric",5119,"keep"], ["tlyric",5120,"null"], ["tlyric",5121,"null"],
+      ["rlyric",5119,"keep"], ["rlyric",5120,"null"], ["rlyric",5121,"null"],
+      ["lxlyric",5119,"keep"], ["lxlyric",5120,"keep"], ["lxlyric",8191,"keep"], ["lxlyric",8192,"null"], ["lxlyric",8193,"null"]
+    ],
+    "normalize": [
+      [{"lyric":"","rlyric":"","tlyric":5,"lxlyric":{}},{"lyric":"","tlyric":null,"rlyric":"","lxlyric":null}],
+      [{"lyric":"正文","tlyric":false,"rlyric":[],"lxlyric":null},{"lyric":"正文","tlyric":null,"rlyric":null,"lxlyric":null}]
+    ],
+    "reject": [[null,"TypeError"],[{},"failed"],[{"lyric":1},"failed"],["正文","failed"],[[],"failed"]]
+  },
+  "urls": {
+    "base":"https://media.invalid/path",
+    "lengths":[[2048,true],[2049,false]],
+    "invalid":[123,{"url":"https://media.invalid/"},null,"","bad url","file:///synthetic","javascript:void(0)","http://localhost.","http://[::ffff:10.0.0.1]"]
+  },
+  "alerts": [
+    { "input": {"log":"更新","updateUrl":"https://demo.invalid/new"}, "output":{"log":"更新","updateUrl":"https://demo.invalid/new"} },
+    { "input": {"log":"更新","updateUrl":"file:///synthetic"}, "output":{"log":"更新"} },
+    { "input": {"log":"更新","updateUrl":"http://127.1.."}, "output":{"log":"更新"} },
+    { "input": {"log":"更新","updateUrl":42}, "output":{"log":"更新"} },
+    { "input": {"log":"更新","updateUrl":""}, "output":{"log":"更新","updateUrl":""} },
+    { "input": null, "error":"parameter format error." },
+    { "input": {}, "error":"log is required." },
+    { "input": {"log":""}, "error":"log is required." }
+  ],
+  "alertLengths": [[1024,true],[1025,false]],
+  "guard": {
+    "timeoutMs":60000, "sourceMs":20000, "maxBytes":5242880, "follow_max":0,
+    "timeouts":[["missing",60000],[-1,60000],["NaN",60000],["Infinity",60000],[0,60000],[null,60000],["500",60000],[0.5,0],[123.9,123],[60000,60000],[60001,60000]],
+    "allowed":["https://demo.invalid/","http://demo.invalid./","http://192.0.2.1","http://[2001:db8::1]","http://[::ffff:192.0.2.1]","http://[::192.0.2.1]"],
+    "lengths":[[4096,true],[4097,false]],
+    "invalid":[null,123,"","bad url","https://","http://[::"],
+    "scheme":["javascript:void(0)","file:///synthetic","ftp://demo.invalid/","data:text/plain,x"],
+    "blockedHosts":["localhost","sub.localhost","LoCaLhOsT.","sub.localhost..","printer.local","Printer.LOCAL..","127.0.0.1","127.0.0.1.","127.1..","2130706433","0177.0.0.1","0x7f000001","0.0.0.0","0.1.2.3","10.0.0.1","100.64.0.1","100.127.255.255","169.254.1.1","172.16.0.1","172.31.255.255","192.168.1.1","224.0.0.1","240.0.0.1","[::]","[::1]","[fc00::1]","[fd12::1]","[fe80::1]","[febf::1]","[ff02::1]","[::ffff:127.0.0.1]","[::ffff:7f00:1]","[::ffff:192.168.1.1]","[::ffff:169.254.1.1]","[::127.0.0.1]","[::a00:1]","[0:0:0:0:0:ffff:6440:1]"],
+    "sizes":[["Content-Length",5242880,true],["content-length",5242881,false],["chunks",[5242877,"乐"],true],["chunks",[5242880,1],false],["raw",5242880,true],["raw",5242881,false]]
+  },
+  "http": [
+    { "options":null, "method":"get", "raw":"文本", "body":"文本" },
+    { "options":{"method":"post","headers":{"X-Test":"1"},"body":"body","form":{"id":2},"formData":{"id":3}}, "method":"post", "data":"body", "raw":"{\"ok\":true}", "body":{"ok":true} },
+    { "options":{"method":"post","form":{"id":2},"formData":{"id":3}}, "method":"post", "data":{"id":2}, "json":false, "raw":"null", "body":null },
+    { "options":{"formData":{"id":3}}, "method":"get", "data":{"id":3}, "json":false, "raw":"[1]", "body":[1] }
+  ]
+}
