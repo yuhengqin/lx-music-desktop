@@ -67,6 +67,34 @@ test('没有实际变更时本机写入立即确认，不发缓存、同步或�
   assert.equal(changed, 0)
 })
 
+test('L2 热来源歌单重复增删零写入、零通知，普通单曲新增只插入歌曲和排序', async() => {
+  lists.updateSourceList({ ...key, musicInfos: [song('a')], mode: 'merge' }, 'bottom')
+  lists.musicsAdd(source.id, [song('b')], 'top')
+  const version = getPlaylistRevision(source.id)
+  const library = getLibraryRevision()
+  const written = []
+  db.function('record_change', (table, op) => { written.push([table, op]) })
+  for (const table of ['my_list', 'my_list_music_info', 'my_list_music_info_order', 'my_list_source_sync']) {
+    for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+      db.exec(`CREATE TEMP TRIGGER count_${table}_${op} AFTER ${op} ON ${table}
+        BEGIN SELECT record_change('${table}', '${op}'); END`)
+    }
+  }
+  const duplicate = { id: source.id, musicInfos: [song('b'), song('a')], addMusicLocationType: 'top' }
+  const missing = { listId: source.id, ids: ['missing'], expectedRevision: version }
+  for (const [name, data] of [[names.list_music_add, duplicate], [names.list_music_remove, missing]]) {
+    assert.deepEqual(await rendererInvoke(name, { ...data, requestId: 'noop' }), { changed: false, value: undefined })
+  }
+  assert.equal(getPlaylistRevision(source.id), version)
+  assert.equal(getLibraryRevision(), library)
+  assert.deepEqual(broadcasts, [])
+  assert.deepEqual(actions, [])
+  assert.equal(changed, 0)
+  assert.deepEqual(written, [])
+  lists.musicsAdd('love', [song('one'), song('one')], 'bottom')
+  assert.deepEqual(written, [['my_list_music_info', 'INSERT'], ['my_list_music_info_order', 'INSERT']])
+})
+
 test('移动两端均未变化、更新未命中时不通知，仅单端变化和部分命中仍要通知', async() => {
   const musicInfo = song('x')
   const move = { fromId: 'default', toId: 'love', musicInfos: [musicInfo], addMusicLocationType: 'top' }

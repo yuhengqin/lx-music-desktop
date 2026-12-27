@@ -120,6 +120,17 @@ export const accountSourceListEdits = <T extends LX.List.SourceListSnapshot>(sna
   }
 }
 
+/** 已核实编辑前顺序，且只在首尾加入或删除。实际增删的 ID 已去重，必不在同向意图中。 */
+export const accountSourceListDelta = (state: LX.List.SourceListSyncState, appliedIds: string[], action: 'add' | 'remove', ids: string[]): LX.List.SourceListSyncState => {
+  const changed = new Set(ids)
+  return {
+    ...state,
+    appliedIds,
+    localAddedIds: action === 'add' ? state.localAddedIds.concat(ids).sort() : state.localAddedIds.filter(id => !changed.has(id)),
+    localRemovedIds: action === 'remove' ? state.localRemovedIds.concat(ids).sort() : state.localRemovedIds.filter(id => !changed.has(id)),
+  }
+}
+
 // 旧歌单在首次更新前也可能已有手动编辑记录，但还没有在线歌单的快照。
 export const hasSourceListSnapshot = (state?: LX.List.SourceListSnapshot) => !!state && state.hasRemoteSnapshot !== false
 

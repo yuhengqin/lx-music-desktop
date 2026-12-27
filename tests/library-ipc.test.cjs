@@ -258,6 +258,32 @@ async function missBroadcast(t, task, ids) {
   return late
 }
 
+test('L2 来源删除已提交但通知迟到，重新加入和后续编辑沿用最新提交', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const id = 'late-source'
+  const info = { id, name: id, source: 'wy', sourceListId: '42', locationUpdateTime: null }
+  lists.createUserLists(0, [info])
+  lists.updateSourceList({ ...info, listId: id, musicInfos: [track('a'), track('b')], mode: 'merge' }, 'bottom')
+  lists.musicsAdd(id, [track('first')], 'top')
+  await store.getUserLists()
+  await store.getListMusics(id)
+  const previous = getPlaylistRevision(id)
+  const late = await missBroadcast(t, store.removeListMusics({ listId: id, ids: ['a'], expectedRevision: previous }), [id])
+  assert.notEqual(getPlaylistRevision(id), previous)
+  assert.deepEqual(lists.getSourceListSyncState(id).localRemovedIds, ['a'])
+  await store.getListMusics(id)
+  await confirmed(store.addListMusics({ id, musicInfos: [track('a')], addMusicLocationType: 'bottom' }))
+  const latest = getPlaylistRevision(id)
+  late()
+  assert.equal(getPlaylistRevision(id), latest)
+  await confirmed(store.removeListMusics({ listId: id, ids: ['b'], expectedRevision: latest }))
+  const state = lists.getSourceListSyncState(id)
+  assert.deepEqual(state.appliedIds, ['first', 'a'])
+  assert.deepEqual(state.localAddedIds, ['a', 'first'])
+  assert.deepEqual(state.localRemovedIds, ['b'])
+  assert.deepEqual((await store.getListMusics(id)).map(item => item.id), state.appliedIds)
+})
+
 test('移动超时使两侧和整表在途读取失效，批量更新与清空按请求时的歌单去重通知', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const ids = ['default', 'love']

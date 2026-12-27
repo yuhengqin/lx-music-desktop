@@ -435,3 +435,15 @@ node tests/search-navigation.electron.cjs cold-search
   - 50k：B0 首次 `ids` `50.27–53.82 ms` → Q1 `0.082–0.102 ms`（降幅 ≥99.81%）。
   - 全部稀疏屏蔽样本仅扫 1 批（64 条），零整单 ID 返回（达到 ≥70% 目标）。
 - **未验证范围**：播放器预览/切歌接入与真实 Electron IPC 首切耗时留给 Q2。
+
+### 10.8 L2　来源歌单按编辑增量更新
+
+- **状态**：已采用并提交。
+- **变更**：改造 `src/main/worker/dbService/modules/list/index.ts`、`dbHelper.ts`、`src/common/utils/listSync.ts`、`src/main/worker/dbService/index.ts`。仅对已验证的本地置顶、追加和删除走增量状态更新；事务前核对 R0 提交版本，事务内只构造新状态（回滚不污染内存），提交后发布缓存；复杂编辑保留完整核对。覆盖全部 12 条非增量写入路径失效，缓存按数据库连接隔离（限 12 张 / 估算 8 MiB），接入 `trimPlaylistCaches`（隐藏 30 秒释放）。保留原生 `JSON.stringify(state)`（复用已验证 `remoteIds` 数组）。
+- **验证**：`library-order.test.cjs`、`library-noop.test.cjs`、`library-ipc.test.cjs`、`source-list-merge.test.cjs`、`source-list-sync-db.test.cjs`、`backup-source.test.cjs`、`background-idle.test.cjs` 共 123/123 通过（含状态写入/提交回滚、外层事务回滚、通知迟到、重开库、同 ID 重建、后台释放验证），另通过 1,000 次随机种子重放；主进程 `tsc` 与局部 `eslint` 通过。
+- **宿主机 50k 有效远端快照对比（`--b0-only --l1 --full`，`samples=20`，P50 ms）**：
+  - `top.firstEdit`：`43.65 → 38.62`；`top.reuse`：**`35.94 → 4.53`（-87.4%，P95 `6.24`）**。
+  - `bottom.firstEdit`：`46.05 → 38.93`；`bottom.reuse`：**`35.80 → 4.33`（-87.9%，P95 `5.71`）**。
+  - 复用分项：`queryMusicIds`、`stateRead`、`parse`、`validate`、`accountSourceListEdits` 均降至 `0 ms`；剩余主要为 `stringify` `2.61–2.66 ms` 与 `commit` `1.41–1.44 ms`（v7 单列 JSON 下限）。
+  - 批量对照：`top.unique10x1` `399.96 → 45.61`（-88.6%），`unique1x10` `41.75 → 4.52`（-89.2%）；`bottom.unique10x1` `408.86 → 49.72`（-87.8%），`unique1x10` `40.09 → 4.56`（-88.6%）。
+  - 远超 ≥40% 目标。

@@ -322,6 +322,216 @@ function installReplayFaults() {
   return value => { mode = value }
 }
 
+const observeSourceReads = t => {
+  const helper = require('@main/worker/dbService/modules/list/dbHelper')
+  const ids = t.mock.method(helper, 'queryMusicIds')
+  const state = t.mock.method(helper, 'querySourceListSyncState')
+  const account = t.mock.method(require('@common/utils/listSync'), 'accountSourceListEdits')
+  return () => [ids, state, account].map(fn => fn.mock.callCount())
+}
+
+test('L2 首次完整核对，命中时仅按实际增删记账，状态字节与原算法相同', t => {
+  const { accountSourceListEdits } = require('@common/utils/listSync')
+  const { id } = info
+  const quoted = '引号"\\\nremoteIds'
+  const remoteIds = ['c', quoted, 'a']
+  let expected = {
+    resetId: 'reset"\\', remoteIds, hasRemoteSnapshot: true,
+    source: info.source, sourceListId: info.sourceListId, updatedAt: 100, preserveLocalOrder: true,
+    appliedIds: ['a', 'c'], localAddedIds: [], localRemovedIds: ['zz', quoted, 'bb'],
+  }
+  lists.createUserLists(0, [info])
+  lists.musicOverwrite(id, tracks('a', 'c'), expected)
+  const raw = db.prepare('SELECT state FROM my_list_source_sync WHERE listId=?').pluck()
+  const reads = observeSourceReads(t)
+  const check = (after, location = 'bottom') => {
+    expected = accountSourceListEdits(accountSourceListEdits(expected, expected.appliedIds, location), after, location)
+    assert.equal(raw.get(id), JSON.stringify(expected))
+    assert.deepEqual(reads(), [1, 1, 2])
+  }
+  lists.musicsAdd(id, tracks('first'), 'bottom')
+  check(['a', 'c', 'first'])
+  const added = lists.musicsAdd(id, tracks(quoted, 'a', 'z', quoted), 'top')
+  assert.deepEqual(added.addedIds, [quoted, 'z'])
+  check([quoted, 'z', 'a', 'c', 'first'], 'top')
+  const removed = lists.musicsRemove(id, ['first', 'missing', 'z', 'a', 'a'])
+  assert.deepEqual(removed.removedIds, ['z', 'a', 'first'])
+  check([quoted, 'c'])
+  lists.musicsAdd(id, tracks('a', 'z', 'bb'), 'bottom')
+  check([quoted, 'c', 'a', 'z', 'bb'])
+})
+
+test('L2 状态写入和 COMMIT 失败后，下一笔不同的增删仍命中回滚前的缓存', t => {
+  const { getLibraryRevision, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+  const { id } = info
+  lists.createUserLists(0, [info])
+  lists.musicOverwrite(id, tracks('a', 'b'), replayState('a b', '', '', false, 'a b'))
+  lists.musicsAdd(id, tracks('pin'), 'top')
+  const fault = installReplayFaults()
+  const reads = observeSourceReads(t)
+  const revisions = () => [getLibraryRevision(), getPlaylistRevision(id)]
+  const before = revisions()
+  for (const [mode, error] of [['state', /L1 state write/], ['commit', /FOREIGN KEY/]]) {
+    fault(mode)
+    assert.throws(() => lists.musicsAdd(id, tracks('lost'), 'top'), error)
+    assert.throws(() => lists.musicsRemove(id, ['a', 'pin']), error)
+    assert.equal(db.inTransaction, false)
+    assert.deepEqual(revisions(), before)
+    assert.deepEqual(trackIds(lists.getListMusics(id)), ['pin', 'a', 'b'])
+  }
+  fault(null)
+  lists.musicsRemove(id, ['b'])
+  lists.musicsAdd(id, tracks('ok'), 'bottom')
+  assert.deepEqual(reads(), [0, 0, 0])
+  assert.deepEqual(lists.getSourceListSyncState(id), replayState('pin a ok', 'ok pin', 'b', false, 'a b'))
+})
+
+test('L2 外层事务回滚不发布增删，也不改写已返回的歌曲数组', t => {
+  const { id } = info
+  lists.createUserLists(0, [info])
+  lists.musicOverwrite(id, tracks('a'), replayState('a', '', '', false, 'a'))
+  lists.musicsAdd(id, tracks('first'), 'bottom')
+  const loaded = lists.getListMusics(id)
+  assert.throws(db.transaction(() => {
+    lists.musicsAdd(id, tracks('lost'), 'top')
+    lists.musicsRemove(id, ['a'])
+    throw new Error('outer rollback')
+  }), /outer rollback/)
+  assert.deepEqual(trackIds(loaded), ['a', 'first'])
+  const reads = observeSourceReads(t)
+  lists.musicsAdd(id, tracks('ok'), 'top')
+  assert.deepEqual(reads(), [0, 0, 0])
+  assert.deepEqual(trackIds(lists.getListMusics(id)), ['ok', 'a', 'first'])
+  assert.deepEqual(lists.getSourceListSyncState(id), replayState('ok a first', 'first ok', '', false, 'a'))
+})
+
+test('L2 不重载模块重开数据库、同 ID 同来源重建时均重新核对', t => {
+  const { id } = info
+  lists.createUserLists(0, [info])
+  lists.musicOverwrite(id, tracks('a', 'b'), replayState('a b', '', '', false, 'a b'))
+  lists.musicsAdd(id, tracks('old'), 'top')
+  const reads = observeSourceReads(t)
+  const image = db.serialize()
+  db.close()
+  db = new Database(image)
+  lists.musicsRemove(id, ['a'])
+  lists.musicsAdd(id, tracks('next'), 'bottom')
+  assert.deepEqual(reads(), [1, 1, 2])
+  lists.removeUserLists([id])
+  lists.createUserLists(0, [info])
+  lists.musicsAdd(id, tracks('fresh'), 'top')
+  assert.deepEqual(reads(), [2, 2, 4])
+  assert.deepEqual(lists.getSourceListSyncState(id), replayState('fresh', 'fresh', '', false, null, 1, null))
+})
+
+test('L2 目录、覆盖、备份、来源更新、跨单及复杂编辑后，下次本地增删重新核对', t => {
+  const { id } = info
+  const target = legacyInfo.id
+  const key = { listId: id, source: info.source, sourceListId: info.sourceListId }
+  const initial = { ...info, list: tracks('a', 'b'), sourceSyncState: replayState('a b', '', '', false, 'a b') }
+  const other = { ...legacyInfo, list: tracks('x'), sourceSyncState: replayState('x', '', '', false, 'x') }
+  const restore = () => lists.listDataOverwrite({ defaultList: [], loveList: [], userList: structuredClone([initial, other]) })
+  const reads = t.mock.method(require('@main/worker/dbService/modules/list/dbHelper'), 'queryMusicIds')
+  for (const [name, change, affected = [id]] of [
+    ['updateUserLists', () => lists.updateUserLists([{ ...info, name: '改名' }])],
+    ['musicOverwrite', () => lists.musicOverwrite(id, tracks('a', 'c'))],
+    ['listDataOverwrite', restore, [id, target]],
+    ['importListBackup', () => lists.importListBackup({ lists: [structuredClone(initial)], part: { expectedName: info.name, position: 0 } }), [id, target]],
+    ['updateSourceList', () => update(tracks('a', 'c'))],
+    ['applyRemoteSourceListUpdate', () => lists.applyRemoteSourceListUpdate({
+      listId: id, musicInfos: tracks('b', 'c'), sourceSyncState: replayState('b c', '', '', false, 'b c', 200),
+      sourceMerge: { ids: ['a', 'b'], state: initial.sourceSyncState, mode: 'merge' },
+    }, 'bottom', false)],
+    ['applySourceListOrder', () => lists.applySourceListOrder({ ...key, ids: ['b', 'a'], preserveLocalOrder: true }, 'bottom')],
+    ['musicsMove', () => lists.musicsMove(id, target, tracks('a'), 'top'), [id, target]],
+    ['musicReplace', () => lists.musicReplace({ listId: id, oldId: 'b', musicInfo: track('c'), replaceDuplicate: false })],
+    ['musicsPositionUpdate', () => lists.musicsPositionUpdate(id, 0, ['b'])],
+    ['musicsClear', () => lists.musicsClear([id, target]), [id, target]],
+    ['remoteEdit', () => lists.musicsAdd(id, tracks('a'), 'bottom', { ...key, addedIds: ['a'], removedIds: ['z'] })],
+  ]) {
+    restore()
+    for (const listId of [id, target]) lists.musicsAdd(listId, tracks('pin'), 'top')
+    change()
+    const start = reads.mock.callCount()
+    for (const listId of [id, target]) {
+      lists.musicsAdd(listId, tracks('next'), 'bottom')
+      lists.musicsRemove(listId, ['next'])
+      assert.deepEqual(lists.getSourceListSyncState(listId).appliedIds, trackIds(lists.getListMusics(listId)), name)
+    }
+    assert.deepEqual(reads.mock.calls.slice(start).map(call => call.arguments[0]), affected, name)
+  }
+})
+
+test('L2 缓存按最近提交淘汰，超出内存预算的单张快照不驻留', t => {
+  const items = Array.from({ length: lists.DEFAULT_DB_LIST_CACHE_LIMIT + 1 }, (_, i) => ({ ...info, id: 'list-' + i }))
+  lists.createUserLists(0, items)
+  for (const { id } of items) {
+    lists.musicOverwrite(id, tracks('a'), replayState('a', '', '', false, 'a'))
+    lists.musicsAdd(id, tracks('first'), 'top')
+  }
+  const reads = observeSourceReads(t)
+  lists.musicsAdd(items.at(-1).id, tracks('hit'), 'bottom')
+  assert.deepEqual(reads(), [0, 0, 0])
+  lists.musicsAdd(items[0].id, tracks('miss'), 'bottom')
+  assert.deepEqual(reads(), [1, 1, 2])
+  const big = { ...replayState('a', '', '', false), remoteIds: ['x'.repeat(4 * 1024 * 1024)] }
+  lists.musicOverwrite(items[0].id, tracks('a'), big)
+  lists.musicsAdd(items[0].id, tracks('b'), 'bottom')
+  lists.musicsRemove(items[0].id, ['b'])
+  assert.deepEqual(reads(), [3, 3, 6])
+  lists.musicsRemove(items.at(-1).id, ['hit'])
+  assert.deepEqual(reads(), [3, 3, 6])
+})
+
+test('L2 同一连接等长重排、仅来源变化和未知基线都回到完整核对', t => {
+  const { id } = info
+  lists.createUserLists(0, [info])
+  lists.musicOverwrite(id, tracks('a', 'b'), replayState('a b', '', '', false, 'a b'))
+  lists.musicsAdd(id, tracks('pin'), 'bottom')
+  const reads = observeSourceReads(t)
+  db.prepare('UPDATE my_list_music_info_order SET "order"=-1 WHERE listId=? AND musicInfoId=?').run(id, 'b')
+  lists.musicsAdd(id, tracks('new'), 'bottom')
+  assert.deepEqual(reads(), [1, 1, 2])
+  const raw = db.prepare('SELECT state FROM my_list_source_sync WHERE listId=?').pluck()
+  const reordered = replayState('b a pin new', 'new pin', '', true, 'a b')
+  assert.deepEqual(JSON.parse(raw.get(id)), reordered)
+  assert.deepEqual(trackIds(lists.getListMusics(id)), reordered.appliedIds)
+  const changeState = db.prepare('UPDATE my_list_source_sync SET state=? WHERE listId=?')
+  changeState.run(JSON.stringify({ ...reordered, localRemovedIds: ['x'] }), id)
+  lists.musicsRemove(id, ['a'])
+  assert.deepEqual(reads(), [2, 2, 4])
+  assert.deepEqual(JSON.parse(raw.get(id)), replayState('b pin new', 'new pin', 'a x', true, 'a b'))
+  changeState.run(JSON.stringify(replayState('b pin new', 'new pin', 'a x', true, null)), id)
+  lists.musicsAdd(id, tracks('legacy'), 'top')
+  lists.musicsRemove(id, ['b'])
+  assert.deepEqual(reads(), [4, 4, 8])
+  assert.deepEqual(JSON.parse(raw.get(id)), replayState('legacy pin new', 'legacy new pin', 'a b x', true, null))
+})
+
+for (const trim of [false, true]) {
+  test('L2 重新校验缺失的排序行与变更的来源身份 ' + (trim ? '已释放缓存' : '版本失配'), t => {
+    const { id } = info
+    lists.createUserLists(0, [info])
+    lists.musicOverwrite(id, tracks('a', 'b'), replayState('a b', '', '', false, 'a b'))
+    lists.musicsAdd(id, tracks('first'), 'bottom')
+    t.mock.method(console, 'warn', () => {})
+    if (trim) lists.trimSourceListEdits()
+    db.prepare('DELETE FROM my_list_music_info_order WHERE listId=? AND musicInfoId=?').run(id, 'b')
+    lists.musicsAdd(id, tracks('next'), 'bottom')
+    const repaired = ['b', 'a', 'first', 'next']
+    assert.deepEqual(lists.getSourceListSyncState(id).appliedIds, repaired)
+    assert.deepEqual(trackIds(lists.getListMusics(id)), repaired)
+    if (trim) lists.trimSourceListEdits()
+    db.prepare('UPDATE my_list SET sourceListId=? WHERE id=?').run('99', id)
+    assert.equal(lists.musicsRemove(id, ['a']).sourceListId, '99')
+    const current = lists.getSourceListSyncState(id)
+    assert.equal(current.sourceListId, '99')
+    assert.equal(current.hasRemoteSnapshot, false)
+    assert.deepEqual(current.localAddedIds, [])
+    assert.deepEqual(current.localRemovedIds, ['a'])
+  })
+}
+
 for (const restart of [false, true]) {
   test('L1 来源编辑、远端重放、备份恢复与下一轮合并逐步对照 ' + (restart ? '逐步重开' : '连续编辑与回滚'), t => {
     const { parseBackup } = require('@common/utils/backup')

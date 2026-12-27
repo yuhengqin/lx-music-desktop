@@ -51,7 +51,9 @@ const sourceSyncUpsert = () => getDB().prepare<[{
 export const saveSourceListSyncState = (update?: { listId: string, state: LX.List.SourceListSyncState }) => {
   if (!update) return
   const { listId, state } = update
-  sourceSyncUpsert().run({ listId, source: state.source, sourceListId: state.sourceListId, state: JSON.stringify(state) })
+  const json = JSON.stringify(state)
+  sourceSyncUpsert().run({ listId, source: state.source, sourceListId: state.sourceListId, state: json })
+  return { state, jsonLength: json.length }
 }
 
 export const queryListHasMusic = (listId: string): boolean => {
