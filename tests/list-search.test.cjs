@@ -379,6 +379,69 @@ test('切换歌单、换版、清空、关闭、重输和卸载均丢弃旧请�
   }
 })
 
+test('S3 分页搜索在切页、写入换版和关框后丢弃迟到的同词结果', async t => {
+  const { nextTick } = require('vue')
+  const { createPlaylistPages } = require('@renderer/views/List/MusicList/playlistPages')
+  const { invalidatePlaylistReads } = require('@renderer/store/list/playlistQuery')
+  let revision = '1'
+  const replies = []
+  t.mock.method(require('@common/rendererIpc'), 'rendererInvoke', async(_, request) => {
+    const { type, listId, offset } = request
+    const row = { id: listId + revision, name: 'abc', singer: '', albumName: '' }
+    const result = { type, revision, offset, rows: [row], total: 1 }
+    if (type === 'search') {
+      assert.equal(request.revision, revision)
+      const gate = Promise.withResolvers()
+      replies.push(gate.resolve)
+      await gate.promise
+    }
+    return result
+  })
+  let run
+  const { props, root, vm } = await mountSearch(t, fn => id => { run = () => fn(id) })
+  t.after(() => root.unmount())
+  const open = async id => {
+    props.pages?.dispose()
+    const pages = createPlaylistPages(id, assert.fail, assert.fail)
+    t.after(pages.dispose)
+    await pages.load()
+    props.listId = id
+    props.pages = pages
+    props.listVersion++
+    await nextTick()
+  }
+  await open('a')
+  vm.text = 'abc'
+  const first = run()
+  const oldPage = vm.results
+  await open('b')
+  const second = run()
+  const oldVersion = vm.results
+  invalidatePlaylistReads(['b'])
+  revision = '2'
+  await open('b')
+  const fresh = run()
+  replies[2]()
+  await fresh
+  replies[1]()
+  replies[0]()
+  await Promise.all([first, second])
+  assert.equal(vm.results.get(0).id, 'b2')
+  assert.equal(oldPage.get(0), undefined)
+  assert.equal(oldVersion.get(0), undefined)
+
+  vm.queueSearch()
+  const pending = run()
+  const closed = vm.results
+  props.visible = false
+  await nextTick()
+  replies[3]()
+  await pending
+  assert.equal(closed.active, false)
+  assert.equal(closed.get(0), undefined)
+  assert.equal(vm.results, null)
+})
+
 test('定位和延迟播放分别核对当前歌曲 ID，移除后取消播放', t => {
   const { reactive, effectScope } = require('vue')
   const scope = effectScope()

@@ -2,7 +2,7 @@ import { setImmediate } from 'node:timers/promises'
 import type Database from 'better-sqlite3'
 import { LIST_IDS, SPLIT_CHAR } from '@common/constants'
 import type { PlaylistPrewarm, PlaylistQuery } from '@common/ipcNames'
-import { createPlaylistSearch, type SearchListMusicMatch } from '@common/utils/playlistSearch'
+import { createPlaylistSearch, indexSearchItem, type SearchListMusicMatch } from '@common/utils/playlistSearch'
 import { getDB } from '../db'
 import { getPlaylistChanges, getPlaylistRevision } from '../libraryRevision'
 import { createListExistsStatement } from './list/statements'
@@ -103,6 +103,7 @@ class IndexCache<T> {
 interface SearchIndex {
   revision: string
   total: number
+  indexed: number
   last?: { text: string, matches: SearchListMusicMatch[] }
   bytes: number
   blocks: SearchBlock[]
@@ -163,15 +164,17 @@ const assertCurrent = ({ db, listId, revision }: PlaylistOrder) => {
   if (db !== getDB() || !db.open || revision !== getPlaylistRevision(listId)) throw new Error('PLAYLIST_STALE')
 }
 
-const inBatches = async(order: PlaylistOrder, run: (offset: number, size: number) => void) => {
-  const size = blockSize
-  for (let offset = 0; offset < order.total; offset += size) {
+// 每批返回实际处理的行数，首尾块可能不满。达到缓存预算时可返回 0 提前结束。
+const inBatches = async(order: PlaylistOrder, run: (offset: number, size: number, batch: number) => number, offset = 0) => {
+  for (let batch = 0; offset < order.total; batch++) {
     if (offset) {
       // 不跨事件循环持有游标或读事务，允许插队的写入提交。换版后整次作废。
       await setImmediate()
       assertCurrent(order)
     }
-    run(offset, Math.min(order.total - offset, size))
+    const count = run(offset, Math.min(order.total - offset, blockSize), batch)
+    if (!count) break
+    offset += count
   }
 }
 
@@ -203,7 +206,7 @@ const reusableFields = (order: PlaylistOrder, previous: { revision: string, tota
     if (!changes.membershipOrOrder && changes.singleTrackId != null) return { updated: changes.singleTrackId }
     return
   }
-  if (changes.insertions === 0) return { updated: null }
+  if (changes.insertions === 0) return { updated: null, unchanged: !changes.membershipOrOrder && previous.total === order.total }
   if (changes.insertions === 1 && order.total === previous.total + 1) return { updated: null, added: true }
 }
 
@@ -234,6 +237,7 @@ const readIds = async(order: QueryOrder, rules = '') => {
       }
     }
     if (!order.positions) for (let i = offset; i < ids.length; i++) positions.set(ids[i], i)
+    return size
   })
   assertCurrent(order)
   order.ids ??= ids
@@ -338,43 +342,133 @@ const readSearchBlock = (order: PlaylistOrder, offset: number, size: number) => 
   return new SearchBlock(rows)
 }
 
+const searchField = (order: PlaylistOrder, id: string) => {
+  const row = readSearchField(order.db, order.listId, id)
+  if (!row || typeof row.albumName !== 'string') throw new Error('PLAYLIST_INVALID_META: ' + id)
+  return row
+}
+
+const updateSearchBlock = (order: PlaylistOrder, blocks: SearchBlock[], id: string) => {
+  const fields = searchField(order, id)
+  const position = order.indexOf(id)
+  let offset = 0
+  for (const [b, block] of blocks.entries()) {
+    const local = position - offset
+    if (local < block.ids.length) {
+      if (block.ids[local] !== id) throw new Error('PLAYLIST_INCONSISTENT')
+      const old = block.at(position, local)
+      const item = indexSearchItem(fields, position)
+      // 拼接原文相同也可能是字段边界移动。小写后的边界和分字段文本须一并核对。
+      if (old.combined === item.combined && old.nameEnd === item.nameEnd &&
+        old.singerEnd === item.singerEnd && old.fieldsLower === item.fieldsLower) return blocks
+      const next = blocks.slice()
+      next[b] = new SearchBlock(block.ids.map((_, i) => i === local ? item : block.at(offset + i, i)))
+      return next
+    }
+    offset += block.ids.length
+  }
+  throw new Error('PLAYLIST_INCONSISTENT')
+}
+
+// R0 只能证明旧 ID 的文本未改。首尾增删还要逐块核对保留下来的全部 ID 和顺序。
+const editSearchEdge = async(order: PlaylistOrder, previous: SearchIndex, checkCallers: () => void) => {
+  const { blocks } = previous
+  const adding = order.total > previous.total
+  const first = order.read('id', 0, 1)[0].id
+  const head = first !== blocks[0].ids[0]
+  const edge = head ? 0 : blocks.length - 1
+  let offset = head && adding ? 1 : 0
+  for (const [b, block] of blocks.entries()) {
+    if (b) {
+      await setImmediate()
+      checkCallers()
+      assertCurrent(order)
+    }
+    const remove = b === edge && !adding
+    const start = remove && head ? 1 : 0
+    const size = block.ids.length - Number(remove)
+    if (!size) continue
+    const rows = order.read('id', offset, size)
+    for (let i = 0; i < size; i++) {
+      // 中间增删只需重查首个不匹配块及后缀。若首曲也换过，不能假定前缀仍然对齐。
+      if (rows[i].id !== block.ids[start + i]) return head ? [] : blocks.slice(0, b)
+    }
+    offset += size
+  }
+
+  const next = blocks.slice()
+  const block = blocks[edge]
+  const start = head ? 0 : previous.total - block.ids.length
+  // 连续置顶时先填满首块，避免每次都留下一个单曲块。
+  const added = adding ? searchField(order, head ? first : order.read('id', offset, 1)[0].id) : undefined
+  if (added && block.ids.length === blockSize) next.splice(head ? 0 : blocks.length, 0, new SearchBlock([added]))
+  else if (!added && block.ids.length === 1) next.splice(edge, 1)
+  else {
+    const rows = block.ids.map((_, i) => block.at(start + i, i))
+    if (added) rows.splice(head ? 0 : rows.length, 0, indexSearchItem(added, head ? 0 : offset))
+    else rows.splice(head ? 0 : rows.length - 1, 1)
+    next[edge] = new SearchBlock(rows)
+  }
+  return next
+}
+
 const buildSearch = async(order: PlaylistOrder, callers: SearchCallers, previous?: SearchIndex): Promise<SearchIndex> => {
   const checkCallers = () => {
     if (!callers.required && !callers.tokens.size) throw new Error('PLAYLIST_PREPARE_CANCELLED')
   }
   const delta = previous && reusableFields(order, previous)
-  const updated = delta?.updated == null ? undefined : readSearchField(order.db, order.listId, delta.updated)
-  const old = new Map<string, number>()
+  let reused: SearchBlock[] = []
   if (delta && previous) {
-    for (const block of previous.blocks) {
-      for (const id of block.ids) old.set(id, old.size)
-      // 换版时整理旧块也可能遍历整单，推测任务仍逐块让出 Worker。
-      if (!callers.required) {
-        await setImmediate()
-        checkCallers()
-        assertCurrent(order)
+    if (!callers.required) {
+      await setImmediate()
+      checkCallers()
+      assertCurrent(order)
+    }
+    if (delta.unchanged) reused = previous.blocks
+    else if (previous.indexed === previous.total) {
+      if (delta.updated != null) reused = updateSearchBlock(order, previous.blocks, delta.updated)
+      else if (previous.total && order.total && Math.abs(previous.total - order.total) === 1) {
+        reused = await editSearchEdge(order, previous, checkCallers)
       }
     }
   }
-  const index: SearchIndex = { revision: order.revision, total: order.total, blocks: [], bytes: 512 + order.listId.length * 2 }
-  await inBatches(order, (offset, size) => {
-    checkCallers()
-    if (offset !== index.blocks.length * blockSize) return
-    let block: SearchBlock
-    if (delta && previous) {
-      const rows = order.read('id', offset, size).map(({ id }) => {
-        const position = old.get(id)
-        if (position != null && id !== delta.updated) return previous.blocks[Math.floor(position / blockSize)].at(position)
-        const fields = id === delta.updated ? updated : readSearchField(order.db, order.listId, id)
-        if (!fields || typeof fields.albumName !== 'string') throw new Error('PLAYLIST_INVALID_META: ' + id)
-        return fields
-      })
-      block = new SearchBlock(rows)
-    } else block = readSearchBlock(order, offset, size)
-    if (index.bytes + block.bytes > INDEX_BUDGET) return
+  const index: SearchIndex = { revision: order.revision, total: order.total, indexed: 0, blocks: [], bytes: 512 + order.listId.length * 2 }
+  const append = (block: SearchBlock) => {
+    if (index.bytes + block.bytes > INDEX_BUDGET) return false
     index.bytes += block.bytes
+    index.indexed += block.ids.length
     index.blocks.push(block)
-  })
+    return true
+  }
+  const fits = reused.every(append)
+  if (fits && !delta?.unchanged && index.indexed < order.total) {
+    const old = new Map<string, number>()
+    if (delta && previous) {
+      for (let b = reused.length; b < previous.blocks.length; b++) {
+        // 编码块号和块内位置，不再假定首块已满。
+        const ids = previous.blocks[b].ids
+        for (let i = 0; i < ids.length; i++) old.set(ids[i], b * blockSize + i)
+        if (!callers.required) {
+          await setImmediate()
+          checkCallers()
+          assertCurrent(order)
+        }
+      }
+    }
+    await inBatches(order, (offset, size) => {
+      checkCallers()
+      let block: SearchBlock
+      if (delta && previous) {
+        const rows = order.read('id', offset, size).map(({ id }, i) => {
+          const key = old.get(id)
+          if (key == null || id === delta.updated) return searchField(order, id)
+          return previous.blocks[Math.floor(key / blockSize)].at(offset + i, key % blockSize)
+        })
+        block = new SearchBlock(rows)
+      } else block = readSearchBlock(order, offset, size)
+      return append(block) ? size : 0
+    }, index.indexed)
+  }
   checkCallers()
   assertCurrent(order)
   caches(order.db).searches.set(order.listId, index, index.bytes)
@@ -406,10 +500,11 @@ const findMatches = async(order: PlaylistOrder, text: string) => {
   const index = await searchIndex(order)
   assertCurrent(order)
   const search = createPlaylistSearch(text)
-  await inBatches(order, (offset, size) => {
+  await inBatches(order, (offset, size, batch) => {
     // 超预算时只重新读取未缓存的尾部，不让长文本把整张歌单挤出缓存。
-    const block = index.blocks[offset / blockSize] ?? readSearchBlock(order, offset, size)
+    const block = index.blocks[batch] ?? readSearchBlock(order, offset, size)
     block.search(offset, search)
+    return block.ids.length
   })
   assertCurrent(order)
   const matches = search.results()
@@ -472,7 +567,8 @@ export const queryPlaylist = async(request: PlaylistQuery): Promise<LX.Playlist.
   switch (type) {
     case 'prepareSearch': {
       const index = await searchIndex(order, 'speculativeToken' in request ? request.speculativeToken : undefined)
-      return { type, revision, indexed: Math.min(order.total, index.blocks.length * blockSize) }
+      assertCurrent(order)
+      return { type, revision, indexed: index.indexed }
     }
     case 'summary': return { type, revision, total: order.total }
     case 'index': return { type, revision, index: order.indexOf(request.id) }

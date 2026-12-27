@@ -4,6 +4,7 @@ const { setImmediate: nextTurn } = require('node:timers/promises')
 const Database = require('better-sqlite3')
 const tables = require('@main/worker/dbService/tables').default
 const { searchListMusic } = require('@renderer/worker/main/list')
+const { indexSearchItem, searchItems } = require('@common/utils/playlistSearch')
 const dislike = require('@renderer/store/dislikeList/action')
 
 let db
@@ -945,4 +946,192 @@ test('跨块换词只展开候选行，保留原始下标、Unicode 字段和模
   assert.deepEqual((await search('ος')).indices, [1029])
   assert.deepEqual((await search('οσa')).indices, [1029])
   assert.deepEqual((await search('普通', 510, 3)).indices, [513, 514, 515])
+})
+
+// 每次从数据库完整顺序重新生成对照，逐页检查同分项、四级排序及歌曲原下标。
+async function checkSearchPages(...texts) {
+  const items = full().map(({ id, name, singer, meta }, i) =>
+    indexSearchItem({ id, name, singer, albumName: JSON.parse(meta).albumName ?? '' }, i))
+  for (const text of texts) {
+    const expected = searchItems(items, text)
+    const revision = getPlaylistRevision('list')
+    const matches = []
+    for (let offset = 0; offset < Math.max(1, expected.length); offset += 137) {
+      const result = await search(text, offset, 137)
+      assert.equal(result.revision, revision)
+      assert.equal(result.total, expected.length)
+      matches.push(...result.rows.map(({ id }, i) => ({ id, index: result.indices[i] })))
+    }
+    assert.deepEqual(matches, expected, text)
+  }
+}
+
+const observeSearchBlocks = t => {
+  const blocks = require('@main/worker/dbService/modules/query/searchBlock')
+  const scan = t.mock.method(blocks.SearchBlock.prototype, 'search')
+  const build = t.mock.method(blocks, 'SearchBlock')
+  return async count => {
+    build.mock.resetCalls()
+    scan.mock.resetCalls()
+    await checkSearchPages('abc')
+    assert.equal(build.mock.callCount(), count)
+    return scan.mock.calls.map(call => call.this)
+  }
+}
+
+const mixedTracks = () => Array.from({ length: 1030 }, (_, i) => {
+  const fields = ['歌曲', '歌手', '专辑']
+  if (i % 5 < 3) fields[i % 5] += 'AbC'
+  else if (i % 5 === 3) fields[0] = 'a-b-c'
+  return song('track-' + i, ...fields)
+})
+
+test('S3 来源和封面不重建，511–513 首的单曲修改只替换所属块，字段边界和 Unicode 与完整匹配一致', async t => {
+  const tracks = mixedTracks()
+  tracks[511] = song('track-511', 'ΟΣ', 'A', 'bc')
+  tracks[512] = song('track-512', 'İ', 'abc', '专辑')
+  insert('list', tracks)
+  const inspect = observeSearchBlocks(t)
+  let blocks = await inspect(3)
+  const change = async(sql, replaced, reads = 1) => {
+    const before = getPlaylistRevision('list')
+    db.exec(sql)
+    trace = []
+    const next = await inspect(replaced == null ? 0 : 1)
+    assert.notEqual(getPlaylistRevision('list'), before)
+    assert.equal(fieldReads(), reads)
+    assert.ok(!trace.some(sql => sql.includes('o.musicInfoId AS id')))
+    trace = undefined
+    assert.equal(next.length, blocks.length)
+    for (const [i, block] of blocks.entries()) assert.equal(next[i] === block, i !== replaced)
+    blocks = next
+  }
+  await change("INSERT INTO my_list_source_sync VALUES ('list','kw','42','{}')", null, 0)
+  await change("UPDATE my_list_music_info SET meta=json_set(meta,'$.picUrl','new') WHERE id='track-511'", null)
+  await checkSearchPages('ος', 'οσa', 'i\u0307', '歌', '')
+  await change("UPDATE my_list_music_info SET name='a-b-c' WHERE id='track-510'", 0)
+  await change("UPDATE my_list_music_info SET singer='abc' WHERE id='track-511'", 0)
+  await change("UPDATE my_list_music_info SET meta=json_set(meta,'$.albumName','abc') WHERE id='track-512'", 1)
+  // 拼接原文没变，但歌名末尾的 Σ 小写形式和匹配级别都变了。
+  await change("UPDATE my_list_music_info SET name='ΟΣabc', singer='' WHERE id='track-511'", 0)
+  await checkSearchPages('ος', 'οσa', 'i\u0307', '歌', '')
+})
+
+test('S3 尾加、连续置顶和首部删除复用已核对的块，短首块之后的定位、跨块换序和中间删除仍正确', async t => {
+  insert('list', mixedTracks())
+  const inspect = observeSearchBlocks(t)
+  const base = await inspect(3)
+  insert('list', [song('tail', 'abc')], [1030])
+  const appended = await inspect(1)
+  assert.equal(appended[0], base[0])
+  assert.equal(appended[1], base[1])
+  assert.notEqual(appended[2], base[2])
+  for (const i of [1, 2]) {
+    insert('list', [song('head-' + i, 'a-b-c')], [-i])
+    const next = await inspect(1)
+    assert.equal(next[0].ids.length, i)
+    for (const [b, block] of appended.entries()) assert.equal(next[b + 1], block)
+    assert.equal((await query('prepareSearch')).indexed, 1031 + i)
+  }
+  db.exec("UPDATE my_list_music_info SET name='ΟΣ' WHERE id='track-512'")
+  const changed = await inspect(1)
+  assert.equal(changed[1], appended[0])
+  assert.notEqual(changed[2], appended[1])
+  assert.equal(changed[3], appended[2])
+  const remove = id => db.transaction(() => {
+    db.prepare('DELETE FROM my_list_music_info WHERE id=?').run(id)
+    db.prepare('DELETE FROM my_list_music_info_order WHERE musicInfoId=?').run(id)
+  })()
+  remove('head-2')
+  const removed = await inspect(1)
+  for (const b of [1, 2, 3]) assert.equal(removed[b], changed[b])
+  await checkSearchPages('ος', '歌', '')
+  db.exec('UPDATE my_list_music_info_order SET "order"=-5 WHERE musicInfoId=\'track-1027\'')
+  await checkSearchPages('abc', 'ος', '')
+  remove('track-511')
+  await checkSearchPages('abc', 'ος', '')
+})
+
+test('S3 同事务封面加重排或删除、未发布的多次改写和跳版不能套用单曲提示', async t => {
+  insert('list', mixedTracks())
+  const inspect = observeSearchBlocks(t)
+  await inspect(3)
+  for (const sql of [
+    'UPDATE my_list_music_info_order SET "order"=-1 WHERE musicInfoId=\'track-1025\'',
+    "DELETE FROM my_list_music_info WHERE id='track-0'; DELETE FROM my_list_music_info_order WHERE musicInfoId='track-0'",
+  ]) {
+    db.transaction(() => {
+      db.exec("UPDATE my_list_music_info SET meta=json_set(meta,'$.picUrl','other') WHERE id='track-512'")
+      db.exec(sql)
+    })()
+    await inspect(3)
+    await checkSearchPages('')
+  }
+  db.exec("UPDATE my_list_music_info SET name='abc' WHERE id='track-513'")
+  db.exec("UPDATE my_list_music_info SET name='新歌' WHERE id='track-1025'")
+  await inspect(3)
+  db.exec("UPDATE my_list_music_info SET name='abc' WHERE id='track-514'")
+  await query('summary')
+  db.exec("UPDATE my_list_music_info SET name='abc' WHERE id='track-519'")
+  await inspect(3)
+  await checkSearchPages('新歌', '')
+})
+
+test('S3 中间增删只重建未通过核对的后缀，短首块后的完整前缀不重复读取', async t => {
+  insert('list', mixedTracks())
+  const inspect = observeSearchBlocks(t)
+  await inspect(3)
+  insert('list', [song('head', 'abc')], [-1])
+  const before = await inspect(1)
+  const read = t.mock.method(PlaylistOrder.prototype, 'read')
+  db.exec("DELETE FROM my_list_music_info WHERE id='track-1028'; DELETE FROM my_list_music_info_order WHERE musicInfoId='track-1028'")
+  const removed = await inspect(1)
+  assert.equal(read.mock.calls.filter(({ arguments: [kind, offset] }) => kind === 'id' && offset === 513).length, 1)
+  for (const b of [0, 1, 2]) assert.equal(removed[b], before[b])
+  insert('list', [song('middle', 'abc')], [700])
+  const inserted = await inspect(2)
+  for (const b of [0, 1]) assert.equal(inserted[b], before[b])
+  await checkSearchPages('歌', '')
+})
+
+test('S3 首部核对中发生写入，旧搜索和旧分页不能覆盖新版本', async() => {
+  insert('list', mixedTracks())
+  const first = await search('abc')
+  insert('list', [song('head', 'abc')], [-1])
+  const revision = getPlaylistRevision('list')
+  const pending = search('abc', 137)
+  await nextTurn()
+  db.exec("UPDATE my_list_music_info SET name='最新' WHERE id='track-511'")
+  const current = search('最新')
+  await assert.rejects(pending, /PLAYLIST_STALE/)
+  assert.deepEqual((await current).indices, [512])
+  for (const version of [first.revision, revision]) {
+    await assert.rejects(query('search', { revision: version, text: 'abc', offset: 137, limit: 137 }), /PLAYLIST_STALE/)
+  }
+  await checkSearchPages('abc', '')
+})
+
+test('S3 单曲快速换版后返回前再次写入，旧预热不能声称就绪', async() => {
+  insert('list', sample(513))
+  await query('prepareSearch')
+  db.exec("UPDATE my_list_music_info SET name='第一次' WHERE id='track-512'")
+  const pending = query('prepareSearch')
+  db.exec("UPDATE my_list_music_info SET name='第二次' WHERE id='track-512'")
+  await assert.rejects(pending, /PLAYLIST_STALE/)
+  await checkSearchPages('第一次', '第二次')
+})
+
+test('S3 短首块后单曲变长超出预算，缺块继续读尾部，字段缩短后恢复完整索引', async() => {
+  const name = '长'.repeat(8120)
+  insert('list', Array.from({ length: 1024 }, (_, i) => song('track-' + i, name)))
+  assert.equal((await query('prepareSearch')).indexed, 1024)
+  insert('list', [song('head')], [-1])
+  assert.equal((await query('prepareSearch')).indexed, 1025)
+  db.exec("UPDATE my_list_music_info SET name='X' WHERE id='track-512'")
+  assert.equal((await query('prepareSearch')).indexed, 513)
+  assert.deepEqual((await search('X')).indices, [513])
+  assert.deepEqual((await search('长', 1022)).indices, [1024])
+  db.exec("UPDATE my_list_music_info SET name='新' WHERE id='track-512'")
+  assert.equal((await query('prepareSearch')).indexed, 1025)
+  assert.deepEqual((await search('新')).indices, [513])
 })

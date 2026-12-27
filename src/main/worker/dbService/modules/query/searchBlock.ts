@@ -48,13 +48,13 @@ export class SearchBlock {
     let start = 0
     for (let i = 0; i < this.ids.length; i++) {
       const end = this.ends[i * 4 + 3]
-      if (this.exceptions.has(i) || isSubsequence(query.textLower, this.lower, start, end)) query.add(this.at(offset + i))
+      if (this.exceptions.has(i) || isSubsequence(query.textLower, this.lower, start, end)) query.add(this.at(offset + i, i))
       start = end
     }
   }
 
-  at(index: number): CachedSearchItem {
-    const i = index % blockSize
+  // 置顶或删除后首块可以不满，原歌单下标与块内位置必须分开传递。
+  at(index: number, i: number): CachedSearchItem {
     const pos = i * 4
     const combinedLower = this.lower.slice(pos ? this.ends[pos - 1] : 0, this.ends[pos + 3])
     return {

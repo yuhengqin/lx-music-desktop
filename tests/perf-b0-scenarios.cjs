@@ -1,7 +1,7 @@
 // 独立数据库 Worker。仅传回统计，夹具、正确性对照和复位均在计时区间外。
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const { parentPort, workerData: { tmpDir, full, l1, q1 } } = require('node:worker_threads')
+const { parentPort, workerData: { tmpDir, full, l1, q1, s3 } } = require('node:worker_threads')
 const { serialize } = require('node:v8')
 const { init, getDB, close } = require('@main/worker/dbService/db')
 const { DB_VERSION } = require('@main/worker/dbService/tables')
@@ -106,6 +106,135 @@ async function search(size, long) {
     lists.musicsRemove(listId, [extra.id])
   }
   return { coldBuild: cold.stats(), changeWord: hit.stats(), afterPrepend: edit.stats() }
+}
+
+// 仅在独立 S3 Worker 里计时。匹配从创建查询到排序完成，包含批次间让出的时间。
+async function profileSearch(run) {
+  const order = require('@main/worker/dbService/modules/query/playlistOrder')
+  const blocks = require('@main/worker/dbService/modules/query/searchBlock')
+  const search = require('@common/utils/playlistSearch')
+  const { SearchBlock } = blocks
+  const { read, indexOf } = PlaylistOrder.prototype
+  const { readSearchField } = order
+  const { createPlaylistSearch } = search
+  let trace
+  let previous = new WeakSet()
+  const timed = (stage, fn) => {
+    const start = performance.now()
+    const result = fn()
+    trace[stage] += performance.now() - start
+    return result
+  }
+  try {
+    PlaylistOrder.prototype.read = function(kind, ...args) {
+      if (kind !== 'search' && kind !== 'id') return read.call(this, kind, ...args)
+      return timed(kind === 'id' ? 'idRead' : 'fieldRead', () => read.call(this, kind, ...args))
+    }
+    PlaylistOrder.prototype.indexOf = function(id) {
+      return timed('idRead', () => indexOf.call(this, id))
+    }
+    order.readSearchField = (...args) => timed('fieldRead', () => readSearchField(...args))
+    blocks.SearchBlock = class extends SearchBlock {
+      constructor(rows) {
+        const start = performance.now()
+        super(rows)
+        trace.construct += performance.now() - start
+        trace.rebuiltBlocks++
+      }
+
+      search(...args) {
+        if (previous.has(this)) trace.reusedBlocks++
+        trace.blocks.add(this)
+        return super.search(...args)
+      }
+    }
+    search.createPlaylistSearch = text => {
+      if (!trace) return createPlaylistSearch(text)
+      const start = performance.now()
+      const query = createPlaylistSearch(text)
+      const { results } = query
+      query.results = () => {
+        const matches = results()
+        trace.match = performance.now() - start
+        return matches
+      }
+      return query
+    }
+    return await run(async request => {
+      trace = { fieldRead: 0, idRead: 0, construct: 0, match: 0, rebuiltBlocks: 0, reusedBlocks: 0, blocks: new WeakSet() }
+      const start = performance.now()
+      const result = await queryPlaylist(request)
+      const elapsed = performance.now() - start
+      previous = trace.blocks
+      const sample = { result, elapsed, trace }
+      trace = undefined
+      return sample
+    })
+  } finally {
+    PlaylistOrder.prototype.read = read
+    PlaylistOrder.prototype.indexOf = indexOf
+    order.readSearchField = readSearchField
+    blocks.SearchBlock = SearchBlock
+    search.createPlaylistSearch = createPlaylistSearch
+  }
+}
+
+async function searchEdits(size, long, measure) {
+  const info = b0List(size, 'ordinary', long)
+  load(info)
+  const { id: listId, list } = info
+  const request = { type: 'search', listId, text: '星辰大海', offset: 0, limit: 100 }
+  // musicsUpdate 会同步原地改动列表缓存，保留独立的复位值。
+  const original = { ...list[Math.floor(size / 2)] }
+  const renamed = { ...original, name: original.name.includes(request.text) ? '改名' : request.text + ' 改名' }
+  const cover = { ...renamed, meta: { ...renamed.meta, picUrl: 'cover' } }
+  const extra = { ...b0Track(800001, long), name: '星辰大海 新增' }
+  const expected = songs => searchItems(songs.map(({ id, name, singer, meta }, i) =>
+    indexSearchItem({ id, name, singer, albumName: meta.albumName ?? '' }, i)), request.text)
+  const base = expected(list)
+  const edited = expected(list.map(song => song.id === original.id ? renamed : song))
+  const prepended = expected([extra, ...list])
+  const first = list[0]
+  const deleted = expected(list.slice(1))
+  const appended = expected([...list, extra])
+  const update = musicInfo => lists.musicsUpdate([{ id: listId, musicInfo }])
+  const cases = [
+    ['afterRename', () => update(renamed), edited],
+    ['afterPicUrl', () => update(cover), edited],
+    [null, () => update(original), base],
+    ['afterPrepend', () => lists.musicsAdd(listId, [extra], 'top'), prepended],
+    ['undoPrepend', () => lists.musicsRemove(listId, [extra.id]), base],
+    ['afterDelete', () => lists.musicsRemove(listId, [first.id]), deleted],
+    [null, () => lists.musicsAdd(listId, [first], 'top'), base],
+    ['afterAppend', () => lists.musicsAdd(listId, [extra], 'bottom'), appended],
+    [null, () => lists.musicsRemove(listId, [extra.id]), base],
+  ]
+  const results = {}
+  // 每次写入前已有同词索引，复位写入也先消化其版本。首轮只预热，不计样本。
+  let { result: last } = await measure(request)
+  for (let i = 0; i <= samples; i++) {
+    for (const [name, write, matches] of cases) {
+      write()
+      const { result, elapsed, trace } = await measure(request)
+      assert.notEqual(result.revision, last.revision)
+      last = result
+      assert.equal(result.total, matches.length, name ?? 'restore')
+      assert.deepEqual(result.rows.map(({ id }, j) => ({ id, index: result.indices[j] })), matches.slice(0, request.limit))
+      if (!name || !i) continue
+      const { rebuiltBlocks, reusedBlocks } = trace
+      const values = results[name] ??= { rebuiltBlocks, reusedBlocks, total: [], fieldRead: [], idRead: [], construct: [], match: [] }
+      assert.equal(rebuiltBlocks, values.rebuiltBlocks)
+      assert.equal(reusedBlocks, values.reusedBlocks)
+      values.total.push(elapsed)
+      for (const key of ['fieldRead', 'idRead', 'construct', 'match']) values[key].push(trace[key])
+    }
+  }
+  return Object.fromEntries(Object.entries(results).map(([name, { total, rebuiltBlocks, reusedBlocks, ...stages }]) => [name, {
+    ...b0Statistics(total),
+    rebuiltBlocks,
+    reusedBlocks,
+    stages: Object.fromEntries(Object.entries(stages).map(([key, values]) => [key, statistics(values)])),
+  }]))
 }
 
 // 每个样本观察实际批次和返回负载，不给生产查询增加计数器。
@@ -682,6 +811,15 @@ async function run() {
     }
   }
   if (q1) return firstQueries(report)
+  if (s3) {
+    return profileSearch(async measure => {
+      report.s3 = { cacheState: 'same-text-after-write', targetReductionPercent: 30 }
+      for (const size of sizes) {
+        report.s3[size] = { short: await searchEdits(size, false, measure), long: await searchEdits(size, true, measure) }
+      }
+      return report
+    })
+  }
   report.coldStart = await coldStart(sizes.at(-1))
   for (const size of sizes) {
     report.search[size] = { short: await search(size, false), long: await search(size, true) }

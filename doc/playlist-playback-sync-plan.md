@@ -476,3 +476,16 @@ node tests/search-navigation.electron.cjs cold-search
 - **验证**：`player-music-requests.test.cjs`（保留 74 条原断言）、`music-url-cache.test.cjs`（保留 98 条原断言）、`dual-instance-handoff.test.cjs`、`player-list-intent.test.cjs` 共 184/184 通过，补充回归 121/121 通过，`vue-tsc`、`eslint`、`npm run build` 通过。
 - **受控对照收益（每组 20 次，模拟音源/媒体）**：普通预载缓存读取 `40 → 20`，换源音源请求 `60 → 40`，降档音源请求 `40 → 20`，换源/降档预载接管 `0/20 → 20/20`。
 - **Electron 13 组 × 20 样本验证（`--p1-stages --full`，成功率均 100%，`preloadVerifyStart` 全部归零）**：`online` `314.6`（`saveWaitP50` `0.9`）、`single` `319.4`（`0.8`）、`fallback` `498.4`（`0.9`）、`playlist` `317.3`（`0.5`）、`manual` `208.5`（`0.5`）、`buffering` `93.4`（`0`）、`natural` `3.7`（`0`）、`expired` `319.5`（`0.6`）、`cache` `15.7`（`0`）、`sqlite` `138.1`（`0`）、`fast` `50.1`（`0.3`）、`slow` `715.7`（`0.8`）、`interrupted` `778.4`（`1.5`）。注：常规 `online/single/fallback` 绝对毫秒数因后台 S3 任务与会话抖动较 P1 高约 8–10 ms，受控夹具收益体现在消除冗余读取与请求。
+
+### 10.12 S3　修改后复用搜索索引块实验
+
+- **状态**：**采用**（含块内相对偏移以支持置顶/删除/尾加前缀复用）。
+- **变更**：改造 `src/main/worker/dbService/modules/playlistQueries.ts`、`src/main/worker/dbService/modules/query/searchBlock.ts`，扩展 `library-perf.cjs`、`perf-b0-scenarios.cjs`（新增 `--b0-only --s3 --full`）与 `library-queries.test.cjs`、`list-search.test.cjs`。接入 R0 `getPlaylistChanges()`：仅来源状态变更或仅封面回写（`name/singer/albumName` 未变）0 块重建；单曲改名仅重建所属单块；置顶/删除/尾加保留已核对的块并传递块内相对位置；混合修改、跳版和缺块保守核对。
+- **验证**：`library-queries.test.cjs`、`list-search.test.cjs` 共 58/58 通过，主进程 `tsc`、局部 `eslint` 通过；固定种子 360 次查询逐项比对 337,259 条匹配记录 100% 一致；四档基准 1,920 次请求全成功、零 P95 回归。
+- **50k 同机交替对比（基线 `192bd6c8` → S3，`samples=20`，P50 ms）**：
+  - 单曲改名：短 `27.64 → 10.70` / 长 `30.22 → 12.27`（**-59.4%**，重建 1 / 复用 97）。
+  - 仅封面回写：短 `26.70 → 10.72` / 长 `29.69 → 12.33`（**-58.5%**，重建 0 / 复用 98）。
+  - 置顶新增：短 `22.65 → 13.21` / 长 `24.88 → 14.74`（**-40.7%**，重建 1 / 复用 98；较历史 B0 `47.59 ms` 降 **69.0%**）。
+  - 删除首曲：短 `26.73 → 17.75` / 长 `29.92 → 19.59`（**-34.5%**，重建 1 / 复用 97）。
+  - 尾部追加：短 `21.84 → 12.87` / 长 `24.74 → 14.35`（**-42.0%**，重建 1 / 复用 97）。
+  - 全部超过 ≥30% 采用目标。
