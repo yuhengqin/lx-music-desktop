@@ -374,17 +374,13 @@ node tests/search-navigation.electron.cjs cold-search
 - **变更**：改造 `src/main/worker/dbService/libraryRevision.ts` 与 `src/main/worker/dbService/modules/playlistQueries.ts`，按歌单分别记录目录、来源状态、成员顺序和歌曲字段四类变化，消除 `max(kind)` + 单 `trackId` 混叠。新增 `getPlaylistChanges()`、`getLibraryChanges()`，保留 `getTrackChanges()`（仅在同连接、相邻单提交且成员顺序未变并确认单一 `trackId` 改写时返回提示；连续提交/多曲/跳版/换 ID 均保守放弃）。
 - **验证**：`library-queries.test.cjs`、`library-order.test.cjs`、`library-snapshot.test.cjs` 共 61/61 通过，主进程 `tsc` 与局部 `eslint` 通过。
 
-### 10.3 Y0　快照序列化与兼容契约（高风险暂停，待用户裁定）
+### 10.3 Y0　快照序列化与兼容契约（方案 C 已采用，提交 `34f906c7`）
 
-- **状态**：**暂停**（Y0 生产代码修改及 Y1/Y2/Y3 均暂不推进；复现测试暂存于独立工作树 `/tmp/lx-wt-y0`）。
+- **状态**：**已按用户裁定（方案 C）采用并提交**。
 - **冲突证据（SQLite v7）**：以 `musicOverwrite` 写入非规范字段顺序歌曲（`name, singer, interval, source, id, meta`）后：
-  - 含来源状态视图：热读 MD5 `55576893fcdb4a211f74ad82ea4aa6fa` vs 冷读及重启 MD5 `43844e0c940753470970cb25b19c577b`（547 B）。
-  - 不含来源状态视图：热读 MD5 `6cfbd542f3e7ab4131d4b113eb222c55` vs 冷读及重启 MD5 `5b6739973f0120c944ee3992924937e5`（367 B）。
-- **旧端对照复现**：使用本地 Git 标签 `v0.0.11` 与 `v0.0.12` 真实服务端同步代码模拟双向合并：
-  - 保留原版热读行为：一次合并成功，基线推进，连接保持 `ready: true`。
-  - 强制按冷读规范字节回复：旧服务端仍要求热读摘要 `55576893…`，客户端始终回复 `43844e0c…`，连续 3 次抛出 `LIST_SYNC_CHANGED` 后以 close code `4101` 断开，基线停留在旧值。
-- **根因**：`v0.0.11` 与 `v0.0.12` 服务端同样声明 `sourceListSync` 并要求完整视图 MD5 精确匹配，当前协议缺少序列化规范版本协商位，无法在不改协议的前提下同时满足“旧端兼容”与“强制冷读字节唯一”。
-- **处理**：保留原版生产实现，待其余独立批次完成后汇总证据提交用户裁定。
+  - 原版热读 vs 冷读/重启差异：含来源状态 `55576893fcdb4a211f74ad82ea4aa6fa` vs `43844e0c940753470970cb25b19c577b`（547 B）；不含来源状态 `6cfbd542f3e7ab4131d4b113eb222c55` vs `5b6739973f0120c944ee3992924937e5`（367 B）。
+  - 旧端对照（`v0.0.11`/`v0.0.12`）：同样声明 `sourceListSync` 且无序列化规范版本位，强切冷读规范字节时旧端对非规范热缓存会连续 3 次抛出 `LIST_SYNC_CHANGED` 并以 close code `4101` 断开。
+- **实施与验证（方案 C）**：在 `src/main/worker/dbService/modules/list/index.ts` 新增纯函数 `canonicalizeMusicInfo()`（仅规范顶层键序为 `id, name, singer, source, interval, meta`，不原地改写内存缓存对象），`getListDataForSync()` 目录可空字段统一补为 `null`；历史快照仍按原始字节和原文件名 MD5 校验，真实改动后旧 `expectedMD5` 触发 `LIST_SYNC_CHANGED`。已清理临时工作树 `/tmp/lx-wt-y0`。6 组单测 152/152、`typecheck`、`lint`、`build`、`source-list-device-sync.electron.cjs`（25/25）全部通过；非规范热/冷/重开输出 MD5 均稳定为 `43844e0c…` / `5b673997…`。
 
 ### 10.4 S1　粘贴跳过防抖
 
@@ -527,5 +523,43 @@ node tests/search-navigation.electron.cjs cold-search
   - 真实在线音源与真实弱网、客户端实际接收总字节与物理音频输出。
   - 旧版生产构建 `dist` 的跨版本 Electron 联测（已用本地 `v0.0.11`/`v0.0.12` Git 标签同步源码模块对照验证）。
   - Windows 与 Linux 平台（含粘贴快捷键与系统输入法）。
-  - 高风险暂停的 **Y0–Y3**（复现工作树 `/tmp/lx-wt-y0` 完好保留，待用户裁定）。
+  - 高风险暂停的 **Y0–Y3**（已在下方 10.3、10.16–10.19 按方案 C 推进完成并全量复测）。
   - 最后一轮渲染/DB 收口修复（`c091174c` 中最后 6 项修复）按用户指令不再开启额外只读 Codex 复审循环，已由全部 1,538 项单测及 Electron 全套件验证通过。
+
+### 10.16 Y1　数据库 Worker 歌单快照片段复用（提交 `1bc7a484`）
+
+- **状态**：已采用并提交。
+- **变更**：新建 `src/main/worker/dbService/modules/list/snapshotCache.ts`，按数据库连接隔离（`WeakMap`），缓存经 Y0 规范化与合法 ID 校验后的歌曲数组 JSON 片段（数字 ID / 缺省时长用 `WeakRef` 匹配原 `hotList` 数组）；接入 `trimPlaylistCaches` 在窗口隐藏 30 s 后全量释放。导出 `getVersionedListSnapshot()` 直接输出完整/旧版 JSON 与 MD5。
+- **基准对比（`--b0-only --y1`，`samples=20`，`byteIdentical: true`）**：
+  - `10x5000`（`16 MiB` 预算，占用 `12.31 MB`）：只改 1 张未变 9 张 0 行重读（`hitLists=9, missLists=1, readSongRows=5000`），P50 **`46.18 ms`** / P95 `50.80 ms`（vs B0 `168.52 ms` **-72.6%**）；纯目录改名 0 行重读（`hitLists=10`），P50 **`37.94 ms`** / P95 `42.36 ms`（**-77.5%**）。
+  - `1x50000`（单张 `12.11 MB`）：`8 MiB` 预算超上限不驻留（改名 `106.08 ms` / 改 1 首 `107.57 ms`）；`16 MiB` 预算改名 P50 **`17.04 ms`**（0 行重读，vs B0 `167.51 ms` **-89.8%**）、改 1 首 `108.54 ms`。
+  - 淘汰与重开：`8 MiB` 淘汰保留 6/10 张（`7.42 MB`）；重开库 `hitLists=0`。
+- **验证**：123/123 定向单测、`typecheck`、`lint`、`--b0-only --y1` 全部通过。
+
+### 10.17 Y2　按需快照、UTF-8 传输与来源顺序查询（提交 `3cdd5b46`）
+
+- **状态**：已采用并提交。
+- **变更**：Worker 新增 `getListDataMD5()`、`getVersionedSourceListOrders(revision, listIds)` 及独立 UTF-8 `fullBytes: Uint8Array` 输出；默认片段预算设为 `16 MiB`（依据 Y1 实测使 `10x5000` `12.31 MB` 避免 LRU 颠簸，仍由 30 s 隐藏释放）。`ListManage` 改为单次取快照并共享元数据，各调用方按需补查同版来源顺序（换版重试最多 2 次，失败保留旧基线）；`snapshotIndex.ts` 扩展支持 `Uint8Array` 零二次编码落盘与比较；`localEvent.ts` 无就绪设备跳过生成；`client/modules/list/handler.ts` `list_sync_get_md5` 优先走 `getListDataMD5()`。
+- **基准对比（`--b0-only --y2`，`10x5000` 只改 1 张，`samples=20`）**：
+  - 旧 `getVersionedListData`：P50 `201.96 ms`，返回 `50,000` 个完整歌曲对象，`v8Bytes` `12.03 MB`。
+  - 修正前 Y2（双重调用 + `8 MiB` 颠簸 + UTF-16）：P50 `253.25 ms`，命中 `0/10`，`v8Bytes` `24.21 MB`。
+  - 修正后 Y2（单次调用 + `16 MiB` + UTF-8 `fullBytes`）：P50 **`53.01 ms`** / P95 `56.75 ms`（保存 `3.70 ms`），较旧降 **73.8%**（达 ≥30% 目标），命中 **`9/10`**，重读 **`5,000`** 行，返回 **`0`** 个完整歌曲对象，`v8Bytes` `12.44 MB`。
+  - `clientMD5`：含状态 P50 **`36.81 ms`**、不含状态 P50 **`37.29 ms`**（`v8Bytes` 仅 **`36 B`**）。
+  - 1 / 2 / 8 混合设备：均只生成 **`1` 次**快照，就绪 `42.6 / 42.8 / 43.5 ms`，总确认 `43.1 / 43.6 / 47.4 ms`。
+- **验证**：137/137 定向单测（含方案 §8 Y2 并发验收表全部 4 组交错）、`typecheck`、`lint`、`build`、`source-list-device-sync.electron.cjs`（25/25）、`--b0-only --y2` 全部通过。
+
+### 10.18 Y3　连续编辑合并窗口实验（放弃，保留 Y2）
+
+- **状态**：**放弃 100 ms 合并窗口，保留 Y2（`3cdd5b46`）**。
+- **实测依据（`10x5000` 每隔 50 ms 加 1 首 × 10 vs 单批加 10 首）**：
+  - Y2 基线：连续 10 次生成 **`10` 次**、`confirmed=10`、`inOrder=true`、`t1ToT2P50Ms=17.68 ms`、`t1ToT3P50Ms=185.08 ms`；单批 10 首生成 `1` 次、`t1ToT2P50Ms=17.17 ms`、`t1ToT3P50Ms=30.71 ms`。
+  - Y3 试验（100 ms 固定窗口 + T2 屏障）：连续 10 次虽然确认批数降至 `5`，但确认阶段 `confirmDeviceSnapshot` 再次对最新库状态调用 `createSnapshot()`，导致实际快照生成仅从 **`10 → 9`（-10%，未达 ≥30% 门禁）**，且 `t1ToT2P50Ms` 升至 **`121.62 ms`**（+103.94 ms）、`t1ToT3P50Ms` 升至 **`232.32 ms`**（+47.24 ms）。
+- **处理**：按方案 §8 Y3 退出条件直接回退 5 个试验文件至 `3cdd5b46`，保留 Y2。
+
+### 10.19 Z（最终收官）　Y0–Y2 合入后全量验收
+
+- **静态与全套回归（基于 `3cdd5b46`）**：`npm run typecheck` 通过、`npm run lint` 0 错误 0 警告、`npm test` **1,565/1,565** 通过、`npm run build` 通过、`npm run test:electron` **7/7** 通过（含 `source-list-device-sync.electron.cjs` 25/25）。
+- **150 s 后台隐匿内存核验（`--memory --full --long`）**：
+  - `stay`：`hidden-5` 主 `135.44` / 渲染 `92.69` / GPU `58.16` / 整组 `314.52` / DB 堆 `21.17 MiB` → `hidden-150` 主 **`66.97`** / 渲染 **`66.86`** / GPU **`49.77`** / 整组 **`211.04`** / DB 堆 **`4.936 MiB`**（`trims=2, released=1`，较合入前 `261.10 MiB` 再降 `50.06 MiB`）。
+  - `search-open`：`hidden-5` 主 `137.47` / 渲染 `96.34` / GPU `83.77` / 整组 `345.84` / DB 堆 `21.38 MiB` → `hidden-150` 主 **`80.63`** / 渲染 **`68.94`** / GPU **`73.16`** / 整组 **`250.10`** / DB 堆 **`18.275 MiB`**（`trims=2, released=1`，较合入前 `282.10 MiB` 再降 `32.00 MiB`）。
+- **未验证范围**：真实在线音源、真实弱网、客户端实际接收总字节与物理音频输出；旧版生产构建 `dist` 跨版本 Electron 联测（已用 `v0.0.11`/`v0.0.12` Git 标签同步源码模块对照验证）；Windows 与 Linux 平台。
