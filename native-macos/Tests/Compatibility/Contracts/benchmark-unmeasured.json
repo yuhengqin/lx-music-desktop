@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "scenario": "backgroundSource",
+  "build": "native-macos Release",
+  "commit": "abcdef12",
+  "round": 1,
+  "point": "window",
+  "monotonicNs": 150000000000,
+  "cache": "warm",
+  "audioOutput": "device",
+  "outputPath": "run-01/native",
+  "processGroup": "run-01-native",
+  "processes": [
+    {
+      "pid": 105,
+      "type": "main"
+    },
+    {
+      "pid": 106,
+      "type": "xpc"
+    }
+  ],
+  "metric": "energy",
+  "unit": "joules",
+  "status": "unmeasured",
+  "reason": "noPowerReading"
+}

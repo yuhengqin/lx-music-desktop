@@ -1,0 +1,45 @@
+{
+  "listId": {
+    "token": "\"p\""
+  },
+  "version": "v4",
+  "offset": 0,
+  "totalCount": 2,
+  "rows": [
+    {
+      "release": {
+        "track": {
+          "source": "kg",
+          "id": {
+            "token": "\"kg_2\""
+          }
+        },
+        "songId": {
+          "token": "\"2\""
+        },
+        "albumName": "Album 464 · 北方的风与夏日旅行",
+        "albumAudioId": {
+          "token": "\"2\""
+        }
+      },
+      "name": "Track 2 (Acoustic · 海边的夏夜)",
+      "singer": "歌手 Artist 104",
+      "interval": "03:30",
+      "coordinate": {
+        "order": -1024,
+        "rowid": 9
+      }
+    }
+  ],
+  "cursor": {
+    "listId": {
+      "token": "\"p\""
+    },
+    "version": "v4",
+    "offset": 1,
+    "coordinate": {
+      "order": -1024,
+      "rowid": 9
+    }
+  }
+}
