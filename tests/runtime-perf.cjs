@@ -823,7 +823,7 @@ function setupP1Search() {
 
 // 与 usePlay、播放器及事件钩子共用渲染进程的 performance.now()。IPC 只观察白名单调用，
 // 绝不保存参数、返回值、异常文本或媒体地址。过期样本从预载保存参数取得截止时间，无需再次查询。
-async function setupP1(origin, samples, tracksPerRound) {
+async function setupP1(origin, samples, tracksPerRound, sanitizeError) {
   const ipc = require('electron').ipcRenderer
   const invoke = ipc.invoke.bind(ipc)
   let active
@@ -872,9 +872,38 @@ async function setupP1(origin, samples, tracksPerRound) {
   }
 
   window.p1Button = id => document.querySelector('#view .num button[aria-description="P1 ' + id + '"]')
+  let scrollError
   window.p1Scroll = index => {
-    const row = document.querySelector('#my-list .list-item')
-    document.querySelector('#my-list .list').parentElement.scrollTop = index * row.getBoundingClientRect().height
+    scrollError = null
+    let row, list, parent, rowHeight
+    try {
+      row = document.querySelector('#my-list .list-item')
+      list = document.querySelector('#my-list .list')
+      parent = list?.parentElement
+      if (!row || !parent || !Number.isFinite(index)) return false
+      rowHeight = row.getBoundingClientRect().height
+      if (!Number.isFinite(rowHeight) || rowHeight <= 0) return false
+      const top = index * rowHeight
+      if (!Number.isFinite(top)) return false
+      parent.scrollTop = top
+      return true
+    } catch (error) {
+      // wait 只传回布尔值，Electron 还可能丢失异常详情。抛出前就地保存脱敏现场。
+      const { name, message } = sanitizeError(error)
+      scrollError = {
+        name, message, hasRow: !!row, hasList: !!list, hasParent: !!parent,
+        rowHeight: Number.isFinite(rowHeight) ? rowHeight : null,
+      }
+      throw new Error(message)
+    }
+  }
+  window.p1ScrollState = () => {
+    if (scrollError) return scrollError
+    const list = document.querySelector('#my-list .list')
+    return {
+      hasRow: !!document.querySelector('#my-list .list-item'), hasList: !!list, hasParent: !!list?.parentElement,
+      hash: location.hash.match(/^#\/(?:list|search)(?=[/?#]|$)/)?.[0] ?? null,
+    }
   }
   window.p1Play = (opId, target, config) => new Promise(resolve => {
     active?.finish('cancelled', 'superseded')
@@ -1117,6 +1146,29 @@ function p1Summary(raw, config) {
 module.exports.p1Timing = p1Timing
 module.exports.p1Summary = p1Summary
 
+// 异常可能回显执行脚本、曲目和地址。只保留已知错误片段和栈位置，不输出原始文本。
+function p1InvokeError(error) {
+  const { name, message, stack } = error ?? {}
+  const types = [
+    'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError',
+    'DOMException', 'InvalidStateError', 'DataCloneError', 'AbortError', 'NotAllowedError', 'NotSupportedError', 'SecurityError', 'TimeoutError',
+  ]
+  const detail = typeof message === 'string' ? message : typeof error === 'string' ? error : ''
+  const patterns = [
+    /Cannot (?:read|set) properties of (?:null|undefined)(?: \((?:reading|setting) '(?:parentElement|scrollTop|getBoundingClientRect|audio|duration|currentTime|paused)'\))?/,
+    /Failed to set the 'currentTime' property on 'HTMLMediaElement'(?:: The provided double value is non-finite\.)?/,
+    /(?:p1Scroll|p1Button|p1Play|playerButton) is not (?:defined|a function)/,
+    /Failed to execute 'querySelector' on 'Document'|Timeout|Script failed to execute|Object has been destroyed/,
+    /(?:An object )?could not be cloned|Failed to serialize arguments/,
+  ]
+  const frame = /(?:runtime-perf\.cjs|library-view\.electron\.cjs|<anonymous>|node:electron\/js2c\/(?:browser_init|renderer_init)):\d{1,6}:\d{1,9}(?=\)?$)/gm
+  return {
+    name: types.includes(name) ? name : 'Unknown',
+    message: patterns.map(pattern => detail.match(pattern)?.[0]).find(Boolean) ?? '[redacted]',
+    stack: typeof stack === 'string' ? stack.match(frame)?.slice(0, 5) ?? [] : [],
+  }
+}
+
 async function p1Stages({ wc, js, wait, p1 }) {
   const samples = process.argv.includes('--full') ? 20 : 3
   const groups = Object.fromEntries(Object.keys(p1Cases).map(key => [key, []]))
@@ -1131,15 +1183,28 @@ async function p1Stages({ wc, js, wait, p1 }) {
     const config = { ...baseline, ...p1Cases[name] }
     const opId = ++operation
     const job = p1.begin(config, target)
+    const targetOffset = target - (config.entry === 'online' || config.entry === 'single' ? 1 : 1000)
+    let step
     let row
     try {
       if (config.entry === 'playlist') {
-        await wait('document.querySelector("#my-list .list-item")')
-        await js('p1Scroll(' + (target - 1000) + ')')
+        step = 'p1Scroll'
+        await wait('p1Scroll(' + targetOffset + ')')
+        step = 'p1Button'
         await wait('p1Button(' + target + ')')
       }
+      step = 'p1Play'
       row = await js('p1Play(' + opId + ',' + target + ',' + JSON.stringify(config) + ')')
-    } catch {
+    } catch (error) {
+      const detail = { phase: name, step, opId, targetOffset, error: p1InvokeError(error) }
+      if (step === 'p1Scroll') {
+        try {
+          detail.scroll = await js('p1ScrollState()')
+        } catch (diagnosticError) {
+          detail.diagnosticError = p1InvokeError(diagnosticError)
+        }
+      }
+      console.error('P1 invoke', JSON.stringify(detail))
       row = { opId, outcome: 'failed', reason: 'invoke', events: [] }
     }
     const count = (name, state) => row.events.filter(e => e.name === name && (!state || e.state === state)).length
@@ -1165,7 +1230,7 @@ async function p1Stages({ wc, js, wait, p1 }) {
     await wait('lx.apiInitPromise[1]')
     assert.ok(await js('lx.apiInitPromise[0]'))
     await js('(' + setupP1Search.toString() + ')()')
-    await js('(' + setupP1.toString() + ')(' + JSON.stringify(p1Origin) + ',' + samples + ',' + tracksPerRound + ')')
+    await js(`(${setupP1})(${JSON.stringify(p1Origin)}, ${samples}, ${tracksPerRound}, ${p1InvokeError})`)
     for (let i = 0; i < samples; i++) {
       p1.phase = 'search'
       const first = 1 + i * 3

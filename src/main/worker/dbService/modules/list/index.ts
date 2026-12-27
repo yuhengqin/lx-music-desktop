@@ -1,5 +1,5 @@
 import { getDB } from '../../db'
-import { assertPlaylistRevision, getPlaylistChanges, getPlaylistRevision, hasVerifiedOrder, rememberOrderedPlaylists } from '../../libraryRevision'
+import { bumpLibraryRevision, createRevisionReader, getDirectoryRevision, hasVerifiedOrder, rememberOrderedPlaylists } from '../../libraryRevision'
 import { LIST_IDS } from '@common/constants'
 import { LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { arrPush, arrPushByPosition, arrUnshift } from '@common/utils/common'
@@ -19,7 +19,7 @@ import {
   moveMusicOrder,
   overwriteListData,
   overwriteMusicInfo,
-  queryAllUserList,
+  queryAllUserList as queryUserListsFromDB,
   queryListHasMusic,
   querySourceListSyncState,
   queryMusicInfoByListId,
@@ -34,38 +34,119 @@ import {
   saveSourceListSyncState,
 } from './dbHelper'
 
-let userLists: LX.DBService.UserListInfo[]
-const musicLists = new Map<string, LX.Music.MusicInfo[]>()
+const { assertPlaylistRevision, getLibraryRevision, getPlaylistChanges, getPlaylistRevision } = createRevisionReader(getDB)
+let userLists: LX.DBService.UserListInfo[] | undefined
+let userListsRevision: string | undefined
 let rawPoss = new Map<string, number>()
+let appendedSource: { id: string, revision: string } | undefined
 
-// 仅记录当前连接中已验证的歌单。旧端重开数据库后须重新核对关联完整性。
-const checkedOrders = new WeakMap<ReturnType<typeof getDB>, Set<string>>()
-const getCheckedOrders = () => {
+const listPositions = (lists: LX.DBService.UserListInfo[]) => new Map(lists.map(list => [list.id, list.position]))
+const cacheUserLists = (lists: LX.DBService.UserListInfo[], revision?: string) => {
   const db = getDB()
-  let checked = checkedOrders.get(db)
-  if (!checked) {
-    checked = new Set()
-    checkedOrders.set(db, checked)
+  if (!db.inTransaction) {
+    userListsRevision = revision ?? getDirectoryRevision(db)
+    userLists = lists
+    rawPoss = listPositions(lists)
+  }
+  return lists
+}
+
+// 只跟踪 my_list 自身的变更，歌曲和来源快照可以跨多个版本独立写入。
+const getUserLists = () => {
+  const db = getDB()
+  if (db.inTransaction) return queryUserListsFromDB()
+  const revision = getDirectoryRevision(db)
+  if (userLists && userListsRevision === revision) return userLists
+  return cacheUserLists(queryUserListsFromDB(), revision)
+}
+
+const sameDirectoryRows = (a: LX.DBService.UserListInfo[], b: LX.DBService.UserListInfo[]) => a.length === b.length &&
+  a.every((list, index) => {
+    const other = b[index]
+    return list.id === other.id && list.name === other.name && list.locationUpdateTime === other.locationUpdateTime &&
+      list.source === other.source && list.sourceListId === other.sourceListId
+  })
+
+const hasOmittedSource = (list: LX.List.UserListInfo) => list.source === undefined || list.sourceListId === undefined
+const hasNullSource = (list: LX.Sync.List.UpdatedList) => list.source === null && list.sourceListId === null
+
+// 与旧端的 list_update 一样回读整个目录。等值写入也可能把同步 JSON 中省略的来源字段补成 null。
+const reloadUserLists = (before: string) => {
+  const db = getDB()
+  const rows = queryUserListsFromDB()
+  if (getLibraryRevision() === before && userLists && !sameDirectoryRows(userLists, rows)) bumpLibraryRevision(db)
+  const revision = getDirectoryRevision(db)
+  const directoryChanged = revision !== userListsRevision
+  cacheUserLists(rows, revision)
+  return { rows, directoryChanged }
+}
+
+const musicLists = new Map<string, LX.Music.MusicInfo[]>()
+const musicListRevisions = new Map<string, string>()
+const dropMusicList = (id: string) => {
+  musicLists.delete(id)
+  musicListRevisions.delete(id)
+}
+
+// 完整歌曲的版本跟随缓存本身，与是否关联来源、是否已校验排序无关。
+const getCachedMusics = (id: string, revision?: string) => {
+  const list = musicLists.get(id)
+  if (!list || getDB().inTransaction) return
+  revision ??= getPlaylistRevision(id)
+  const previous = musicListRevisions.get(id)
+  if (previous !== revision) {
+    const changes = previous != null ? getPlaylistChanges(id, previous, revision) : undefined
+    if (!changes || changes.membershipOrOrder || changes.trackFields) {
+      dropMusicList(id)
+      return
+    }
+    musicListRevisions.set(id, revision)
+  }
+  return list
+}
+
+interface MusicEdit {
+  checked: ReadonlySet<string>
+  checkOrder: (listId: string, prependCount?: number) => ReturnType<typeof ensureMusicOrder>
+  sourceEdit: (listId: string, addedIds?: string[], removedIds?: string[]) => LX.List.SourceListManualEdit | undefined
+}
+
+// 删除时同时移除歌曲和排序行，字段更新不改变关联。两者都只能延续写前已验证的顺序。
+const prepareMusicWrite = (db: ReturnType<typeof getDB>, ids: string[]) => {
+  const checked = new Set<string>()
+  if (db.inTransaction) return checked
+  for (const id of ids) {
+    const revision = getPlaylistRevision(id)
+    getCachedMusics(id, revision)
+    if (hasVerifiedOrder(db, id, revision)) checked.add(id)
   }
   return checked
 }
 
-type CheckOrder = (listId: string, prependCount?: number) => ReturnType<typeof ensureMusicOrder>
-
-const editMusics = <T>(write: (checkOrder: CheckOrder) => T) => {
-  const checked = getCheckedOrders()
-  const verified = new Map<string, ReturnType<typeof ensureMusicOrder>>()
-  const result = getDB().transaction(() => write((listId, prependCount) => {
-    const order = ensureMusicOrder(listId, checked.has(listId), prependCount)
-    verified.set(listId, order)
-    return order
+const editMusics = <T>(ids: string[], write: (edit: MusicEdit) => T) => {
+  const db = getDB()
+  // 只在事务外核对已提交版本。事务内首次加载的目录仅供本次编辑使用。
+  let directory = !db.inTransaction && userLists ? getUserLists() : undefined
+  const checked = prepareMusicWrite(db, ids)
+  const repaired = new Set<string>()
+  const result = db.transaction(() => write({
+    checked,
+    checkOrder(listId, prependCount) {
+      const order = ensureMusicOrder(listId, checked.has(listId), prependCount)
+      checked.add(listId)
+      if (order.repaired) repaired.add(listId)
+      return order
+    },
+    sourceEdit(listId, addedIds = [], removedIds = []) {
+      directory ??= queryUserListsFromDB()
+      const list = directory.find(item => item.id === listId)
+      if (!list?.source || !list.sourceListId) return
+      return { listId, source: list.source, sourceListId: list.sourceListId, addedIds, removedIds }
+    },
   }))()
-  if (getDB().inTransaction) return result
-  if (verified.size) rememberOrderedPlaylists(verified.keys())
-  for (const [id, order] of verified) {
-    checked.add(id)
-    if (order.repaired) musicLists.delete(id)
-  }
+  if (db.inTransaction) return result
+  if (checked.size) rememberOrderedPlaylists(checked, db)
+  for (const id of repaired) dropMusicList(id)
   return result
 }
 
@@ -79,30 +160,32 @@ interface SourceEditEntry {
   bytes: number
 }
 const sourceEdits = new WeakMap<ReturnType<typeof getDB>, Map<string, SourceEditEntry>>()
+
 export const trimSourceListEdits = () => {
   sourceEdits.delete(getDB())
 }
-const invalidateSourceEdit = (id: string) => {
-  sourceEdits.get(getDB())?.delete(id)
+
+// 仅在写前已核对、提交后会同步更新歌曲数组的路径推进缓存版本。
+const recordListWrites = (ids: Iterable<string>) => {
+  const db = getDB()
+  const edits = sourceEdits.get(db)
+  for (const id of ids) {
+    if (db.inTransaction) {
+      dropMusicList(id)
+      continue
+    }
+    edits?.delete(id)
+    if (musicLists.has(id)) musicListRevisions.set(id, getPlaylistRevision(id))
+  }
 }
 
 const readSourceEdit = (list: LX.List.UserListInfo) => {
-  const { id } = list
-  const db = getDB()
-  const revision = getPlaylistRevision(id)
-  const entry = sourceEdits.get(db)?.get(id)
-  if (entry?.revision === revision) {
-    if (entry.state.source === list.source && entry.state.sourceListId === list.sourceListId) return entry.state
-    return
-  }
-  // 淘汰后只可沿用同版的排序校验，仍要读取整单 ID 和来源状态。
-  if (!entry && hasVerifiedOrder(db, id, revision)) return
-  // 未经本模块发布的提交也可能改变目录、完整歌曲或排序校验的前提。
-  const changes = entry && getPlaylistChanges(id, entry.revision, revision)
-  if (!changes || changes.sourceState) userLists = queryAllUserList()
-  if (!changes || changes.membershipOrOrder) getCheckedOrders().delete(id)
-  if (!changes || changes.membershipOrOrder || changes.trackFields) musicLists.delete(id)
-  invalidateSourceEdit(id)
+  const edits = sourceEdits.get(getDB())
+  const entry = edits?.get(list.id)
+  if (!entry) return
+  const { state, revision } = entry
+  if (revision === getPlaylistRevision(list.id) && state.source === list.source && state.sourceListId === list.sourceListId) return state
+  edits?.delete(list.id)
 }
 
 const rememberSourceEdit = (id: string, { state, jsonLength }: SavedSourceState) => {
@@ -131,7 +214,7 @@ export const getMusicListCacheSize = () => musicLists.size
 
 export const trimMusicLists = (playing: string | null, display: string | null) => {
   for (const id of musicLists.keys()) {
-    if (id !== playing && id !== display && id !== LIST_IDS.TEMP) musicLists.delete(id)
+    if (id !== playing && id !== display && id !== LIST_IDS.TEMP) dropMusicList(id)
   }
 }
 
@@ -154,14 +237,14 @@ const evictDBMusicLists = (activeId?: string) => {
     if (musicLists.size <= dbListCacheLimit && count <= DB_TRACK_CACHE_LIMIT) return
     if (id === activeId || id === LIST_IDS.DEFAULT || id === LIST_IDS.LOVE) continue
     count -= list.length
-    musicLists.delete(id)
+    dropMusicList(id)
   }
   // 小型默认和收藏歌单仍优先保留，但二者也不能突破完整歌曲总预算。
   for (const [id, list] of musicLists) {
     if (count <= DB_TRACK_CACHE_LIMIT) break
     if (id === activeId) continue
     count -= list.length
-    musicLists.delete(id)
+    dropMusicList(id)
   }
 }
 
@@ -171,8 +254,10 @@ export const setMusicListCacheLimit = (limit: number) => {
 }
 
 const setDBMusicList = (listId: string, list: LX.Music.MusicInfo[]) => {
-  musicLists.delete(listId)
+  if (getDB().inTransaction) return
+  dropMusicList(listId)
   if (list.length > DB_TRACK_CACHE_LIMIT) return
+  musicListRevisions.set(listId, getPlaylistRevision(listId))
   musicLists.set(listId, list)
   evictDBMusicLists(listId)
 }
@@ -193,14 +278,7 @@ const toDBMusicInfo = (musicInfos: LX.Music.MusicInfo[], listId: string): LX.DBS
  * @returns
  */
 export const getAllUserList = (): LX.List.UserListInfo[] => {
-  userLists ??= queryAllUserList()
-
-  rawPoss.clear()
-  return userLists.map(list => {
-    const { position, ...newList } = list
-    rawPoss.set(list.id, position)
-    return newList
-  })
+  return getUserLists().map(({ position, ...list }) => list)
 }
 
 /**
@@ -209,32 +287,29 @@ export const getAllUserList = (): LX.List.UserListInfo[] => {
  * @param lists 列表信息
  */
 export const createUserLists = (position: number, lists: LX.List.UserListInfo[]) => {
-  userLists ??= queryAllUserList()
-  if (position < 0 || position >= userLists.length) {
-    // 如果是最末尾，那么取最后一个列表的原始位置 + 1 作为新列表的原始位置，否则新列表的原始位置为 position
-    // 因为原始 pos 可能比 userLists.length 大，所以不能直接用 userLists.length 作为新列表的原始位置
-    const order = userLists.length ? (rawPoss.get(userLists.at(-1)!.id) ?? userLists.length) + 1 : 0
-    const newLists: LX.DBService.UserListInfo[] = lists.map((list, index) => {
-      const pos = order + index
-      rawPoss.set(list.id, pos)
-      return {
-        ...list,
-        position: pos,
-      }
-    })
+  const current = getUserLists()
+  if (position < 0 || position >= current.length) {
+    // 删除后位置可能有空档，从最后一张歌单的实际位置继续追加。
+    const order = (current.at(-1)?.position ?? -1) + 1
+    const newLists = lists.map((list, index) => ({ ...list, position: order + index }))
     insertUserLists(newLists)
-    userLists = [...userLists, ...newLists]
+    // 普通备份带显式 null。来源备份要等紧随其后的重置快照，不能让常规收藏提前补齐缺省字段。
+    const added = position >= 0 && newLists.length === 1 ? newLists[0] : undefined
+    const needsReadback = added && !hasOmittedSource(added) && current.some(hasOmittedSource)
+    if (needsReadback && hasNullSource(added)) cacheUserLists(queryUserListsFromDB())
+    else {
+      cacheUserLists([...current, ...newLists])
+      if (needsReadback && added.source && !getDB().inTransaction) appendedSource = { id: added.id, revision: getLibraryRevision() }
+    }
   } else {
     const inserted = lists.map((list, index) => ({ ...list, position: position + index }))
-    const newUserLists = [...userLists.slice(0, position), ...inserted, ...userLists.slice(position)]
+    const newUserLists = [...current.slice(0, position), ...inserted, ...current.slice(position)]
     const moved = newUserLists.flatMap((list, index) => list.position === index ? [] : [{ ...list, position: index }])
     getDB().transaction(() => {
       updateUserListsFromDB([], moved)
       insertUserLists(inserted)
     })()
-    userLists = queryAllUserList()
-    rawPoss.clear()
-    for (const list of userLists) rawPoss.set(list.id, list.position)
+    cacheUserLists(queryUserListsFromDB())
   }
 }
 
@@ -259,12 +334,10 @@ export const createUserLists = (position: number, lists: LX.List.UserListInfo[])
  */
 export const removeUserLists = (ids: string[]) => {
   deleteUserLists(ids)
-  userLists &&= queryAllUserList()
+  if (userLists && !getDB().inTransaction) getUserLists()
   for (const id of ids) {
-    rawPoss.delete(id)
-    musicLists.delete(id)
-    invalidateSourceEdit(id)
-    getCheckedOrders().delete(id)
+    dropMusicList(id)
+    sourceEdits.get(getDB())?.delete(id)
   }
 }
 
@@ -273,21 +346,20 @@ export const removeUserLists = (ids: string[]) => {
  * @param lists 列表信息
  */
 export const updateUserLists = (lists: LX.List.UserListInfo[]) => {
-  const positionMap = new Map<string, number>()
-  for (const list of userLists) {
-    positionMap.set(list.id, list.position)
-  }
-  const dbList: LX.DBService.UserListInfo[] = lists.map(list => {
+  const current = getUserLists()
+  const positionMap = current === userLists ? rawPoss : listPositions(current)
+  const dbList: LX.DBService.UserListInfo[] = []
+  for (const list of lists) {
     const position = positionMap.get(list.id)
-    if (position == null) return null
-    return {
-      ...list,
-      position,
-    }
-  }).filter(Boolean) as LX.DBService.UserListInfo[]
+    if (position == null) continue
+    getCachedMusics(list.id)
+    dbList.push({ ...list, position })
+  }
+  const before = getDB().inTransaction ? undefined : getLibraryRevision()
   updateUserListsFromDB(dbList)
-  for (const { id } of dbList) invalidateSourceEdit(id)
-  userLists &&= queryAllUserList()
+  if (before == null) return
+  const { directoryChanged } = reloadUserLists(before)
+  if (directoryChanged) recordListWrites(dbList.map(list => list.id))
 }
 
 // 与其他歌单编辑在同一数据库线程内串行执行。回执过期时不改变顺序或时间。
@@ -309,18 +381,16 @@ export const alignListPositionTimes = (expected: number, times: Array<{ id: stri
  */
 export const updateUserListsPosition = (position: number, ids: string[], locationUpdateTime = Date.now()) => {
   if (!Number.isSafeInteger(locationUpdateTime) || locationUpdateTime < 0) throw new Error('invalid list locationUpdateTime')
-  userLists ??= queryAllUserList()
+  const current = getUserLists()
   const moved = new Set(ids)
-  const newUserLists = moveListItems(userLists, position, ids).map((list, index) => ({
+  const newUserLists = moveListItems(current, position, ids).map((list, index) => ({
     ...list,
     position: index,
     locationUpdateTime: moved.has(list.id) ? locationUpdateTime : list.locationUpdateTime,
   }))
   updateUserListsFromDB(newUserLists.filter(list => moved.has(list.id)), newUserLists)
   // 补齐新建本地歌单的可空来源字段。旧端更新语句需要显式的 NULL，JSON 会省略 undefined。
-  userLists = queryAllUserList()
-  rawPoss.clear()
-  for (const list of userLists) rawPoss.set(list.id, list.position)
+  if (!getDB().inTransaction) getUserLists()
 }
 
 const readListMusics = (listId: string): LX.Music.MusicInfo[] => queryMusicInfoByListId(listId).map(info => ({
@@ -334,7 +404,7 @@ const readListMusics = (listId: string): LX.Music.MusicInfo[] => queryMusicInfoB
 
 /** 按需读取时维护 LRU。 */
 export const getListMusics = (listId: string): LX.Music.MusicInfo[] => {
-  let targetList = musicLists.get(listId)
+  let targetList = getCachedMusics(listId)
   if (!targetList) {
     targetList = readListMusics(listId)
     setDBMusicList(listId, targetList)
@@ -344,7 +414,7 @@ export const getListMusics = (listId: string): LX.Music.MusicInfo[] => {
 
 /** 全量扫描不算访问热度。缓存已满时直接读取缺失歌单，避免顺序扫描逐个挤掉下一项。 */
 const getSnapshotMusics = (listId: string) => {
-  const cached = musicLists.get(listId)
+  const cached = getCachedMusics(listId)
   if (cached) return cached
   const list = readListMusics(listId)
   if (musicLists.size < dbListCacheLimit && list.length + cachedTrackCount() <= DB_TRACK_CACHE_LIMIT) setDBMusicList(listId, list)
@@ -358,22 +428,24 @@ const getSnapshotMusics = (listId: string) => {
  */
 export const musicOverwrite = (listId: string, musicInfos: LX.Music.MusicInfo[], sourceSyncState?: LX.List.SourceListSyncState | null, expectedRevision?: string) => {
   assertPlaylistRevision(listId, expectedRevision)
+  getCachedMusics(listId)
   if (sourceSyncState) {
-    userLists ??= queryAllUserList()
-    const list = userLists.find(item => item.id === listId)
+    const list = getUserLists().find(item => item.id === listId)
     if (!isSourceListSyncState(sourceSyncState, list?.source, list?.sourceListId)) throw new Error('source list changed: ' + listId)
   }
+  const restoreDirectory = sourceSyncState?.resetId && appendedSource?.id === listId && !getDB().inTransaction &&
+    appendedSource.revision === getLibraryRevision()
   overwriteMusicInfo(listId, toDBMusicInfo(musicInfos, listId), sourceSyncState)
+  if (restoreDirectory) cacheUserLists(queryUserListsFromDB())
   // 来源更新和对端合并也通过这里覆盖。
-  invalidateSourceEdit(listId)
-  getCheckedOrders().add(listId)
-  if (musicInfos.length > DB_TRACK_CACHE_LIMIT) musicLists.delete(listId)
+  sourceEdits.get(getDB())?.delete(listId)
+  rememberOrderedPlaylists([listId], getDB())
+  if (musicInfos.length > DB_TRACK_CACHE_LIMIT) dropMusicList(listId)
   else setDBMusicList(listId, [...musicInfos])
 }
 
 const getSourceList = (listId: string) => {
-  userLists ??= queryAllUserList()
-  const list = userLists.find(item => item.id === listId)
+  const list = getUserLists().find(item => item.id === listId)
   if (list?.source && list.sourceListId) return list
 }
 
@@ -393,7 +465,7 @@ export const uncollectSourceList = (data: LX.List.SourceListUncollect) => {
   return getAllUserList().find(item => item.id === list.id)!
 }
 
-const readSourceListSyncState = (list: LX.List.UserListInfo) => {
+const readSourceListSyncState = (list: Pick<LX.List.UserListInfo, 'id' | 'source' | 'sourceListId'>) => {
   const state = querySourceListSyncState(list.id)
   if (isSourceListSyncState(state, list.source, list.sourceListId)) return state
 }
@@ -423,15 +495,8 @@ export const getListDataForSync = (includeSourceSyncState: boolean): LX.Sync.Lis
   })),
 })
 
-const getSourceListEditInfo = (listId: string, addedIds: string[], removedIds: string[]): LX.List.SourceListManualEdit | undefined => {
-  userLists ??= queryAllUserList()
-  const list = userLists.find(item => item.id === listId)
-  if (!list?.source || !list.sourceListId) return
-  return { listId, source: list.source, sourceListId: list.sourceListId, addedIds, removedIds }
-}
-
-const matchesSourceEdit = (edit: LX.List.SourceListManualEdit) => {
-  const info = getSourceListEditInfo(edit.listId, [], [])
+const matchesSourceEdit = (edit: LX.List.SourceListManualEdit, transaction?: MusicEdit) => {
+  const info = transaction ? transaction.sourceEdit(edit.listId) : getSourceList(edit.listId)
   return info?.source === edit.source && info.sourceListId === edit.sourceListId
 }
 
@@ -439,7 +504,7 @@ const getSourceListEditState = (list: LX.List.SourceListManualEdit, beforeIds: s
   const { listId } = list
   if (beforeIds.length === afterIds.length && beforeIds.every((id, index) => id === afterIds[index]) &&
     !remoteEdit?.addedIds.length && !remoteEdit?.removedIds.length) return
-  const previous: LX.List.SourceListSyncState = getSourceListSyncState(listId) ?? {
+  const previous: LX.List.SourceListSyncState = readSourceListSyncState({ id: listId, ...list }) ?? {
     source: list.source,
     sourceListId: list.sourceListId,
     updatedAt: 1,
@@ -475,8 +540,7 @@ const getSourceListEditState = (list: LX.List.SourceListManualEdit, beforeIds: s
 
 /** 在数据库进程读取最新本地内容并完成合并，歌曲与来源快照一起提交。 */
 export const updateSourceList = ({ listId, source, sourceListId, musicInfos, mode }: LX.List.SourceListUpdate, location: LX.AddMusicLocationType) => {
-  userLists ??= queryAllUserList()
-  const list = userLists.find(item => item.id === listId)
+  const list = getSourceList(listId)
   if (!list || list.source !== source || list.sourceListId !== sourceListId) throw new Error('source list changed: ' + listId)
   if (mode !== 'merge' && mode !== 'overwrite') throw new Error('invalid source list update mode')
 
@@ -490,8 +554,7 @@ export const updateSourceList = ({ listId, source, sourceListId, musicInfos, mod
 
 export const applyRemoteSourceListUpdate = (data: LX.List.ListActionMusicOverwrite, location: LX.AddMusicLocationType, preferIncoming: boolean) => {
   const { listId, sourceSyncState, sourceMerge } = data
-  userLists ??= queryAllUserList()
-  const list = userLists.find(item => item.id === listId)
+  const list = getSourceList(listId)
   if (!sourceMerge || !isSourceListSyncState(sourceSyncState, list?.source, list?.sourceListId)) return
   const current = getSourceListData(listId)
   const base = { ids: sourceMerge.ids, state: isSourceListSyncState(sourceMerge.state, list?.source, list?.sourceListId) ? sourceMerge.state : undefined }
@@ -508,26 +571,20 @@ export const applyRemoteSourceListUpdate = (data: LX.List.ListActionMusicOverwri
 /** 只有本地单歌单增删可复用已核对的顺序。两个版本读取都必须在 editMusics 事务外。 */
 const editSingleList = <T extends { changed: boolean, saved?: SavedSourceState }>(
   listId: string, remoteEdit: LX.List.SourceListManualEdit | undefined,
-  write: (check: CheckOrder, cached?: LX.List.SourceListSyncState) => T,
+  write: (transaction: MusicEdit, cached?: LX.List.SourceListSyncState) => T,
 ): T => {
   const db = getDB()
   const list = !remoteEdit && !db.inTransaction ? getSourceList(listId) : undefined
   const cached = list && readSourceEdit(list)
-  const result = editMusics(check => write(check, cached))
+  const result = editMusics([listId], transaction => write(transaction, cached))
   if (!result.changed) return result
-  if (db.inTransaction) {
-    // 保存点释放后外层仍可回滚，不能把增删应用到已返回的歌曲数组。
-    musicLists.delete(listId)
-    return result
-  }
-  invalidateSourceEdit(listId)
-  // 未命中时完整核对编辑前的真实顺序。写回的 appliedIds 即本次提交后的顺序。
+  recordListWrites([listId])
   if (list && result.saved && hasSourceListSnapshot(result.saved.state)) rememberSourceEdit(listId, result.saved)
   return result
 }
 
 /** 新增与跨单移动共用同一条写入路径。只跟踪本次请求内的重复项。 */
-const addMusics = (checkOrder: CheckOrder, listId: string, musics: LX.Music.MusicInfo[], location: LX.AddMusicLocationType, remoteEdit?: LX.List.SourceListManualEdit, cached?: LX.List.SourceListSyncState) => {
+const addMusics = ({ checked, checkOrder, sourceEdit }: MusicEdit, listId: string, musics: LX.Music.MusicInfo[], location: LX.AddMusicLocationType, remoteEdit?: LX.List.SourceListManualEdit, cached?: LX.List.SourceListSyncState) => {
   assertListExists(listId)
   const allowed = remoteEdit && new Set(remoteEdit.addedIds)
   const seen = new Set<string>()
@@ -536,7 +593,7 @@ const addMusics = (checkOrder: CheckOrder, listId: string, musics: LX.Music.Musi
     seen.add(id)
     return !hasMusic(listId, id)
   })
-  const edit = getSourceListEditInfo(listId, added.map(music => music.id), [])
+  const edit = sourceEdit(listId, added.map(music => music.id))
   if (!added.length && !remoteEdit?.addedIds.length && !remoteEdit?.removedIds.length) return { added, edit, changed: false }
 
   const bounds = added.length ? checkOrder(listId, location === 'top' ? added.length : 0) : undefined
@@ -544,7 +601,7 @@ const addMusics = (checkOrder: CheckOrder, listId: string, musics: LX.Music.Musi
   if (edit) {
     // 仅重放来源意图时，不为一次可能完全无变化的请求重写旧排序。
     if (bounds?.repaired) cached = undefined
-    const before = cached?.appliedIds ?? (bounds != null || getCheckedOrders().has(listId) ? queryMusicIds(listId) : legacyMusicIds(listId))
+    const before = cached?.appliedIds ?? (bounds != null || checked.has(listId) ? queryMusicIds(listId) : legacyMusicIds(listId))
     const after = location === 'top' ? edit.addedIds.concat(before) : before.concat(edit.addedIds)
     const update = cached
       ? { listId, state: accountSourceListDelta(cached, after, 'add', edit.addedIds) }
@@ -560,17 +617,19 @@ const addCachedMusics = (listId: string, added: LX.Music.MusicInfo[], location: 
   const list = musicLists.get(listId)
   if (!list || !added.length) return
   if (list.length + added.length > DB_TRACK_CACHE_LIMIT) {
-    musicLists.delete(listId)
+    dropMusicList(listId)
     return
   }
+  // 旧端按广播对象的字段顺序计算摘要。热缓存与 SQLite 回读的键序统一留给 Y0。
   if (location === 'top') arrUnshift(list, added)
   else arrPush(list, added)
-  setDBMusicList(listId, list)
+  touchDBMusicList(listId)
+  evictDBMusicLists(listId)
 }
 
 export const musicsAddWithResult = (listId: string, musicInfos: LX.Music.MusicInfo[], addMusicLocationType: LX.AddMusicLocationType, remoteEdit?: LX.List.SourceListManualEdit): { changed: boolean, edit?: LX.List.SourceListManualEdit } => {
   if (remoteEdit && (remoteEdit.listId !== listId || !matchesSourceEdit(remoteEdit))) return { changed: false }
-  const { added, edit, changed } = editSingleList(listId, remoteEdit, (check, cached) => addMusics(check, listId, musicInfos, addMusicLocationType, remoteEdit, cached))
+  const { added, edit, changed } = editSingleList(listId, remoteEdit, (transaction, cached) => addMusics(transaction, listId, musicInfos, addMusicLocationType, remoteEdit, cached))
   addCachedMusics(listId, added, addMusicLocationType)
   return edit ? { changed, edit } : { changed }
 }
@@ -582,8 +641,8 @@ const hasAnyMusic = (listId: string, ids: Iterable<string>) => {
   return false
 }
 
-const removeMusics = (checkOrder: CheckOrder, listId: string, ids: Set<string> | undefined, remoteEdit?: LX.List.SourceListManualEdit, cached?: LX.List.SourceListSyncState) => {
-  const edit = getSourceListEditInfo(listId, [], [])
+const removeMusics = ({ checkOrder, sourceEdit }: MusicEdit, listId: string, ids: Set<string> | undefined, remoteEdit?: LX.List.SourceListManualEdit, cached?: LX.List.SourceListSyncState) => {
+  const edit = sourceEdit(listId)
   let changed = false
   let saved
   if (edit) {
@@ -630,7 +689,7 @@ export const musicsRemoveWithResult = (listId: string, ids: string[], remoteEdit
   assertPlaylistRevision(listId, expectedRevision)
   if (remoteEdit && (remoteEdit.listId !== listId || !matchesSourceEdit(remoteEdit))) return { changed: false }
   const removed = new Set(remoteEdit?.removedIds ?? ids)
-  const { changed, edit } = editSingleList(listId, remoteEdit, (check, cached) => removeMusics(check, listId, removed, remoteEdit, cached))
+  const { changed, edit } = editSingleList(listId, remoteEdit, (transaction, cached) => removeMusics(transaction, listId, removed, remoteEdit, cached))
   if (changed) removeCachedMusics(listId, removed)
   return edit ? { changed, edit } : { changed }
 }
@@ -645,13 +704,13 @@ export const musicsMoveWithResult = (fromId: string, toId: string, musicInfos: L
   const validFromEdit = fromEdit && matchesSourceEdit(fromEdit) ? fromEdit : undefined
   if (toEdit && !matchesSourceEdit(toEdit)) throw new Error('source list changed: ' + toId)
   const removed = new Set(fromEdit ? validFromEdit?.removedIds ?? [] : musicInfos.map(music => music.id))
-  const { from, to } = editMusics(check => {
-    const to = addMusics(check, toId, musicInfos, addMusicLocationType, toEdit)
-    const from = removeMusics(check, fromId, removed, validFromEdit)
+  const { from, to } = editMusics([fromId, toId], transaction => {
+    const to = addMusics(transaction, toId, musicInfos, addMusicLocationType, toEdit)
+    const from = removeMusics(transaction, fromId, removed, validFromEdit)
     return { from, to }
   })
-  if (from.changed) invalidateSourceEdit(fromId)
-  if (to.changed) invalidateSourceEdit(toId)
+  if (from.changed) recordListWrites([fromId])
+  if (to.changed) recordListWrites([toId])
   if (from.changed) removeCachedMusics(fromId, removed)
   addCachedMusics(toId, to.added, addMusicLocationType)
   const edits = [from.edit, to.edit].filter(edit => edit !== undefined)
@@ -663,10 +722,10 @@ export const musicsMove = (...args: Parameters<typeof musicsMoveWithResult>) => 
 /** 换源以提交时的原曲位置为准，不能删除等待确认时新出现的重复项。 */
 export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.List.ListActionMusicReplace, expectedRevision?: string) => {
   assertPlaylistRevision(listId, expectedRevision)
-  const result = editMusics(check => {
+  const result = editMusics([listId], ({ checkOrder, sourceEdit }) => {
     assertListExists(listId)
-    check(listId)
-    const removeEdit = getSourceListEditInfo(listId, [], [oldId])
+    checkOrder(listId)
+    const removeEdit = sourceEdit(listId, [], [oldId])
     const before = removeEdit && queryMusicIds(listId)
     const { position, existing } = replaceMusicInfo(toDBMusicInfo([musicInfo], listId)[0], oldId, replaceDuplicate)
     // 已有目标曲仍是手动选中的歌曲。随原曲移除同步这项意图，无需在对端删除再添加。
@@ -676,16 +735,16 @@ export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.
       after.splice(position, 0, musicInfo.id)
       saveSourceListSyncState(getSourceListEditState(removeEdit, before, after, 'bottom', false, removeEdit))
     }
-    const addEdit = existing ? undefined : getSourceListEditInfo(listId, [musicInfo.id], [])
+    const addEdit = existing ? undefined : sourceEdit(listId, [musicInfo.id])
     return { position, existing, removeEdit, addEdit }
   })
-  invalidateSourceEdit(listId)
+  recordListWrites([listId])
   const list = musicLists.get(listId)
   if (list) {
     if (result.existing) {
       const duplicate = list.findIndex(music => music.id === musicInfo.id)
       if (duplicate < 0) {
-        musicLists.delete(listId)
+        dropMusicList(listId)
         return result
       }
       list.splice(duplicate, 1)
@@ -693,7 +752,7 @@ export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.
     if (list[result.position]?.id === oldId) {
       list[result.position] = musicInfo
       touchDBMusicList(listId)
-    } else musicLists.delete(listId)
+    } else dropMusicList(listId)
   }
   return result
 }
@@ -703,6 +762,9 @@ export const musicReplace = ({ listId, oldId, musicInfo, replaceDuplicate }: LX.
  * @param musicInfos 歌曲&列表信息
  */
 export const musicsUpdateWithResult = (musicInfos: LX.List.ListActionMusicUpdate) => {
+  const ids = [...new Set(musicInfos.map(item => item.id))]
+  const db = getDB()
+  const checked = prepareMusicWrite(db, ids)
   const changed = updateMusicInfos(musicInfos.map(({ id, musicInfo }) => {
     return {
       ...musicInfo,
@@ -712,6 +774,8 @@ export const musicsUpdateWithResult = (musicInfos: LX.List.ListActionMusicUpdate
     }
   }))
   if (!changed) return { changed }
+  if (!db.inTransaction && checked.size) rememberOrderedPlaylists(checked, db)
+  recordListWrites(ids)
   for (const { id, musicInfo } of musicInfos) {
     const targetList = musicLists.get(id)
     if (targetList == null) continue
@@ -733,23 +797,21 @@ export const musicsUpdate = (musicInfos: LX.List.ListActionMusicUpdate) => {
 
 export const musicsClearWithResult = (ids: string[], remoteEdits?: LX.List.SourceListManualEdit[]) => {
   const removals = new Map<string, Set<string> | undefined>()
-  const edits = editMusics(check => {
+  const edits = editMusics(ids, transaction => {
     const edits = []
     for (const id of new Set(ids)) {
       const remote = remoteEdits?.find(edit => edit.listId === id)
-      if (remote && !matchesSourceEdit(remote)) continue
+      if (remote && !matchesSourceEdit(remote, transaction)) continue
       const removed = remote && new Set(remote.removedIds)
-      const { changed, edit } = removeMusics(check, id, removed, remote)
+      const { changed, edit } = removeMusics(transaction, id, removed, remote)
       if (changed) removals.set(id, removed)
       // 混合清空中，空的来源编辑仍限定对端可删除的范围。
       if (edit) edits.push(edit)
     }
     return edits
   })
-  for (const [id, removed] of removals) {
-    invalidateSourceEdit(id)
-    removeCachedMusics(id, removed)
-  }
+  recordListWrites(removals.keys())
+  for (const [id, removed] of removals) removeCachedMusics(id, removed)
   return { changed: removals.size > 0, edits }
 }
 
@@ -758,10 +820,10 @@ export const musicsClear = (...args: Parameters<typeof musicsClearWithResult>) =
 export const musicsPositionUpdateWithResult = (listId: string, position: number, ids: string[], expectedRevision?: string) => {
   assertPlaylistRevision(listId, expectedRevision)
   if (!ids.length) return { changed: false }
-  const { changed, move } = editMusics(check => {
+  const { changed, move } = editMusics([listId], ({ checkOrder, sourceEdit }) => {
     if (!hasAnyMusic(listId, ids)) return { changed: false }
-    const { repaired } = check(listId)
-    const source = getSourceListEditInfo(listId, [], [])
+    const { repaired } = checkOrder(listId)
+    const source = sourceEdit(listId)
     const move = moveMusicOrder(listId, position, ids, !!source)
     if (!move) return { changed: repaired }
     if (source && move.before) {
@@ -769,7 +831,7 @@ export const musicsPositionUpdateWithResult = (listId: string, position: number,
     }
     return { changed: true, move }
   })
-  if (changed) invalidateSourceEdit(listId)
+  if (changed) recordListWrites([listId])
   const list = musicLists.get(listId)
   if (!list || !move) return { changed }
   const selected = new Set(move.movedIds)
@@ -778,7 +840,7 @@ export const musicsPositionUpdateWithResult = (listId: string, position: number,
     if (selected.has(item.id)) moved.set(item.id, item)
   }
   if (moved.size !== selected.size) {
-    musicLists.delete(listId)
+    dropMusicList(listId)
     return { changed }
   }
   removeCachedMusics(listId, selected)
@@ -793,7 +855,7 @@ export const musicsPositionUpdate = (...args: Parameters<typeof musicsPositionUp
 /** 服务端确认的顺序只调整已存在歌曲，保留尚未同步的本地操作。 */
 export const applySourceListOrder = (order: LX.List.SourceListOrder, location: LX.AddMusicLocationType) => {
   const { listId } = order
-  const info = getSourceListEditInfo(listId, [], [])
+  const info = getSourceList(listId)
   if (!info || info.source !== order.source || info.sourceListId !== order.sourceListId) return
   const current = getSourceListData(listId)
   const remaining = new Map(current.musicInfos.map(music => [music.id, music]))
@@ -814,13 +876,15 @@ export const applySourceListOrder = (order: LX.List.SourceListOrder, location: L
     state.appliedIds = musics.map(music => music.id)
     state.preserveLocalOrder ||= order.preserveLocalOrder
   }
-  getDB().transaction(() => {
+  const db = getDB()
+  const wasVerified = unchanged && !db.inTransaction && hasVerifiedOrder(db, listId, getPlaylistRevision(listId))
+  db.transaction(() => {
     assertListExists(listId)
     if (!unchanged) resetMusicOrder(listId, musics.map(music => music.id))
     if (state) saveSourceListSyncState({ listId, state })
   })()
-  invalidateSourceEdit(listId)
-  if (!unchanged) getCheckedOrders().add(listId)
+  sourceEdits.get(db)?.delete(listId)
+  if (!unchanged || wasVerified) rememberOrderedPlaylists([listId], db)
   setDBMusicList(listId, musics)
   return { musicInfos: musics, sourceSyncState: state }
 }
@@ -850,17 +914,12 @@ export const listDataOverwrite = (myListData: MakeOptional<LX.List.ListDataFull,
     else if (sourceSyncState !== undefined) sourceSyncStates.set(listInfo.id, null)
   })
   overwriteListData(dbLists, dbMusicInfos, sourceSyncStates)
+  if (getDB().inTransaction) return
   trimSourceListEdits()
-
-  if (userLists) userLists.splice(0, userLists.length, ...dbLists)
-  else userLists = dbLists
-
-  rawPoss.clear()
-  for (const list of userLists) rawPoss.set(list.id, list.position)
+  cacheUserLists(dbLists)
   musicLists.clear()
-  const checked = getCheckedOrders()
-  checked.clear()
-  for (const id of [LIST_IDS.DEFAULT, LIST_IDS.LOVE, LIST_IDS.TEMP, ...dbLists.map(list => list.id)]) checked.add(id)
+  musicListRevisions.clear()
+  rememberOrderedPlaylists([LIST_IDS.DEFAULT, LIST_IDS.LOVE, LIST_IDS.TEMP, ...dbLists.map(list => list.id)], getDB())
   setDBMusicList(LIST_IDS.DEFAULT, listData.defaultList)
   setDBMusicList(LIST_IDS.LOVE, listData.loveList)
   setDBMusicList(LIST_IDS.TEMP, listData.tempList)
@@ -908,20 +967,32 @@ export const importListBackup = ({ lists, part }: LX.List.BackupImport) => {
     return { id, info: part != null || position != null ? info : undefined, position, list, sourceSyncState: state, backupList }
   })
   const rows = writes.some(write => write.info) ? users.map((info, position) => ({ ...info, position })) : null
-  getDB().transaction(() => {
-    if (rows) insertUserLists(rows, true)
+  const db = getDB()
+  const replaced = part && writes[0].position == null ? existing.get(writes[0].id) : undefined
+  const before = rows && !db.inTransaction ? getLibraryRevision() : undefined
+  const written = new Set(writes.map(write => write.id))
+  // 整目录重写也会推进其他歌单的版本。写前和提交后分别核对，避免连续导入跨过相邻版本。
+  const untouched = before == null ? [] : [...musicLists.keys()].filter(id => !written.has(id) && getCachedMusics(id) != null)
+  db.transaction(() => {
+    // 普通歌单覆盖沿用 list_update 的更新语句。恢复来源快照时保留原有的整目录失效行为。
+    if (rows && replaced && !writes[0].sourceSyncState) updateUserListsFromDB([rows[replaced.position]])
+    else if (rows) insertUserLists(rows, true)
     for (const { id, list, sourceSyncState } of writes) overwriteMusicInfo(id, toDBMusicInfo(list, id), sourceSyncState)
   })()
-  if (rows) {
-    // 重写目录也会使未导入歌单的版本失效。
-    trimSourceListEdits()
-    // 覆盖已有单歌单和对端 list_update 一样，回读 SQLite 规范化的可空字段。
-    userLists = part && writes[0].position == null ? queryAllUserList() : rows
-    rawPoss = new Map(rows.map(row => [row.id, row.position]))
+  if (before != null) {
+    const { rows: saved, directoryChanged } = reloadUserLists(before)
+    if (directoryChanged) trimSourceListEdits()
+    // list_create 和批量补建共用 info，发送与本地快照相同的可空字段。
+    for (const { info, position } of writes) {
+      if (!info || position == null) continue
+      info.source = saved[position].source
+      info.sourceListId = saved[position].sourceListId
+    }
+    for (const id of untouched) getCachedMusics(id)
   }
+  rememberOrderedPlaylists(written, db)
   for (const { id, list } of writes) {
-    invalidateSourceEdit(id)
-    getCheckedOrders().add(id)
+    sourceEdits.get(db)?.delete(id)
     setDBMusicList(id, list)
   }
   // 先补前面的歌单，避免按备份文件的顺序插入时挤错原来的位置。
@@ -940,21 +1011,26 @@ const checkBackupList = (listId: string, { info, position, created }: LX.Sync.Li
 /** 只补缺失的普通歌单。已有目标可能已改名、移动或关联来源，恢复时仅替换歌曲。 */
 export const applyRemoteListBackup = (listId: string, musicInfos: LX.Music.MusicInfo[], backup: LX.Sync.List.BackupList): LX.Sync.List.BackupList => {
   checkBackupList(listId, backup)
-  userLists ??= queryAllUserList()
-  const index = userLists.findIndex(list => list.id === listId)
+  const current = getUserLists()
+  const index = current.findIndex(list => list.id === listId)
+  const reload = backup.created && hasNullSource(backup.info) && current.some(hasOmittedSource)
   if (index >= 0) {
-    const { position, ...info } = userLists[index]
+    const before = reload && !getDB().inTransaction ? getLibraryRevision() : undefined
     musicOverwrite(listId, musicInfos)
+    const { position, ...info } = (before == null ? current : reloadUserLists(before).rows)[index]
     return { info, position: index, created: false }
   }
-  const position = Math.min(backup.position, userLists.length)
-  const order = userLists[position]?.position ?? (userLists.at(-1)?.position ?? -1) + 1
+  const position = Math.min(backup.position, current.length)
+  const order = current[position]?.position ?? (current.at(-1)?.position ?? -1) + 1
   const row = { ...backup.info, position: order }
   overwriteMusicInfo(listId, toDBMusicInfo(musicInfos, listId), null, row)
-  for (let i = position; i < userLists.length; i++) userLists[i].position++
-  userLists.splice(position, 0, row)
-  rawPoss = new Map(userLists.map(list => [list.id, list.position]))
-  getCheckedOrders().add(listId)
+  if (reload) cacheUserLists(queryUserListsFromDB())
+  else {
+    for (let i = position; i < current.length; i++) current[i].position++
+    current.splice(position, 0, row)
+    cacheUserLists(current)
+  }
+  rememberOrderedPlaylists([listId], getDB())
   setDBMusicList(listId, musicInfos)
   return { info: backup.info, position, created: true }
 }
@@ -965,21 +1041,20 @@ export const applyBackupListReply = (sent: LX.Sync.List.BackupList, reply: LX.Sy
   checkBackupList(id, sent)
   checkBackupList(id, reply)
   if (!sent.created || reply.created) return
-  userLists ??= queryAllUserList()
-  const index = userLists.findIndex(list => list.id === id)
-  const current = userLists[index]
+  const lists = getUserLists()
+  const index = lists.findIndex(list => list.id === id)
+  const current = lists[index]
   if (!current || current.source != null || current.sourceListId != null || current.name !== sent.info.name ||
     current.locationUpdateTime !== sent.info.locationUpdateTime) return
   const { info } = reply
-  const position = Math.min(reply.position, userLists.length - 1)
+  const position = Math.min(reply.position, lists.length - 1)
   if (current.name === info.name && current.locationUpdateTime === info.locationUpdateTime && index === position) return
-  const rows = moveListItems(userLists, position, [id])
+  const rows = moveListItems(lists, position, [id])
   // 复用原位置值（删除歌单后可能有空档），仅移动受影响的区间，不重写其他歌单的元数据。
   const start = Math.min(index, position)
   const end = Math.max(index, position)
-  for (let i = start; i <= end; i++) rows[i] = { ...(i === position ? info : rows[i]), position: userLists[i].position }
+  for (let i = start; i <= end; i++) rows[i] = { ...(i === position ? info : rows[i]), position: lists[i].position }
   updateUserListsFromDB([rows[position]], start === end ? undefined : rows.slice(start, end + 1))
-  userLists = rows
-  rawPoss = new Map(rows.map(list => [list.id, list.position]))
+  cacheUserLists(rows)
   return { info, position, moved: index !== position }
 }

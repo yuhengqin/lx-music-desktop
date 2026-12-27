@@ -298,7 +298,7 @@ export default (currentAccount: AccountRef) => {
 
   const updatePreloadWindow = (time: number, duration = playProgress.maxPlayTime) => {
     const remaining = duration - time
-    if (duration <= PRELOAD_WINDOW || remaining > PRELOAD_WINDOW) {
+    if (duration <= PRELOAD_WINDOW || remaining >= PRELOAD_WINDOW) {
       // 只重武装被取消的任务。失败后保留 info，避免每次 timeupdate 都重新取址。
       if (preload ?? activeController ?? audio?.src) resetPreloadInfo()
       return false

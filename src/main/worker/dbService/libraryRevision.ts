@@ -10,6 +10,8 @@ const Change = {
   TrackFields: 8,
   // 新建、删除或更换歌单 ID 时，旧歌单游标也必须失效。
   PlaylistIdentity: 16,
+  // 更换 my_list 上的来源也会改变目录，单独保存来源快照则不会。
+  SourceIdentity: 32,
 } as const
 
 export interface PlaylistChanges {
@@ -46,7 +48,7 @@ const watchPlaylists = (db: Database.Database) => {
     db.exec(`CREATE TEMP TRIGGER watch_${table}_${operation} AFTER ${operation} ON main."${table}"
       BEGIN ${body} END`)
   }
-  const { Directory, SourceState, MembershipOrOrder, TrackFields, PlaylistIdentity } = Change
+  const { Directory, SourceState, MembershipOrOrder, TrackFields, PlaylistIdentity, SourceIdentity } = Change
   const markIdentity = (row: 'OLD' | 'NEW', when = '1') => mark(`${row}.id`, `${Directory | PlaylistIdentity} |
     CASE WHEN ${row}.source IS NOT NULL OR ${row}.sourceListId IS NOT NULL THEN ${SourceState} ELSE 0 END`, { when })
   watch('my_list', 'INSERT', markIdentity('NEW'))
@@ -57,7 +59,7 @@ const watchPlaylists = (db: Database.Database) => {
       when: `OLD.id IS NEW.id AND (OLD.name IS NOT NEW.name OR
         OLD.position IS NOT NEW.position OR OLD.locationUpdateTime IS NOT NEW.locationUpdateTime)`,
     }) +
-    mark('NEW.id', SourceState, { when: 'OLD.id IS NEW.id AND (OLD.source IS NOT NEW.source OR OLD.sourceListId IS NOT NEW.sourceListId)' }))
+    mark('NEW.id', SourceState | SourceIdentity, { when: 'OLD.id IS NEW.id AND (OLD.source IS NOT NEW.source OR OLD.sourceListId IS NOT NEW.sourceListId)' }))
 
   for (const [table, flag] of [['my_list_source_sync', SourceState], ['my_list_music_info_order', MembershipOrOrder]] as const) {
     watch(table, 'INSERT', mark('NEW.listId', flag))
@@ -83,8 +85,10 @@ const observe = (db: Database.Database) => {
   let sequence = 0
   const initial = session + sequence
   let library = initial
+  let directory = initial
   let previousLibrary: string | undefined
   let libraryChanges = new Map<string, PlaylistChanges>()
+  const playlistRevision = (id: string) => versions.get(id)?.version ?? initial
   const read = (listId?: string) => {
     const pending = dirty.all()
     if (pending.length) {
@@ -92,6 +96,7 @@ const observe = (db: Database.Database) => {
       const version = session + ++sequence
       const changed = new Map<string, PlaylistChanges>()
       for (const { id, flags, trackId, insertions } of pending) {
+        if (flags & (Change.Directory | Change.SourceIdentity)) directory = version
         const changes: PlaylistChanges = {
           directory: !!(flags & Change.Directory),
           sourceState: !!(flags & Change.SourceState),
@@ -101,7 +106,7 @@ const observe = (db: Database.Database) => {
           insertions: insertions === 0 || insertions === 1 ? insertions : 'many',
         }
         if (flags !== Change.Directory) {
-          const previous = versions.get(id)?.version ?? initial
+          const previous = playlistRevision(id)
           versions.set(id, { version, previous, changes })
         }
         if (id !== LIST_IDS.TEMP) changed.set(id, changes)
@@ -112,7 +117,7 @@ const observe = (db: Database.Database) => {
         libraryChanges = changed
       }
     }
-    return listId == null ? library : versions.get(listId)?.version ?? initial
+    return listId == null ? library : playlistRevision(listId)
   }
   const changes = (id: string, before: string, after: string) => {
     if (read(id) !== after) return
@@ -122,12 +127,21 @@ const observe = (db: Database.Database) => {
   const snapshotChanges = (before: string, after: string): ReadonlyMap<string, PlaylistChanges> | undefined => {
     if (read() === after && previousLibrary != null && before === previousLibrary) return libraryChanges
   }
-  return { read, changes, snapshotChanges }
+  const directoryRevision = () => {
+    read()
+    return directory
+  }
+  // 仅同步数据的序列化发生变化，没有可供增量查询的数据库变更。
+  const bumpLibrary = () => {
+    if (db.inTransaction) return
+    library = session + ++sequence
+    previousLibrary = undefined
+  }
+  return { read, playlistRevision, directoryRevision, changes, snapshotChanges, bumpLibrary }
 }
 
 const connections = new WeakMap<Database.Database, ReturnType<typeof observe>>()
-const observer = () => {
-  const db = getDB()
+const observer = (db: Database.Database) => {
   // 首次调用也不能在事务内安装观察器，否则外层回滚会一并撤销临时表和触发器。
   if (db.inTransaction) throw new Error('Cannot publish an uncommitted playlist revision')
   let current = connections.get(db)
@@ -135,11 +149,23 @@ const observer = () => {
   return current
 }
 
-export const getLibraryRevision = () => observer().read()
-export const getPlaylistRevision = (listId: string) => observer().read(listId)
-// 仅保留各自最近一次发布的相邻版本。纯目录改动通过库版本查询，临时歌单只查自身。
-export const getLibraryChanges = (before: string, after: string) => observer().snapshotChanges(before, after)
-export const getPlaylistChanges = (id: string, before: string, after: string) => observer().changes(id, before, after)
+// 读版本和读写歌单必须使用同一连接。重开数据库后按调用方的当前连接重新取观察器。
+export const createRevisionReader = (database: typeof getDB) => {
+  const getLibraryRevision = () => observer(database()).read()
+  const getPlaylistRevision = (listId: string) => observer(database()).read(listId)
+  // 仅保留各自最近一次发布的相邻版本。纯目录改动通过库版本查询，临时歌单只查自身。
+  const getLibraryChanges = (before: string, after: string) => observer(database()).snapshotChanges(before, after)
+  const getPlaylistChanges = (id: string, before: string, after: string) => observer(database()).changes(id, before, after)
+  const assertPlaylistRevision = (listId: string, expected?: string) => {
+    if (expected != null && expected !== getPlaylistRevision(listId)) throw new Error('PLAYLIST_STALE')
+  }
+  return { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, assertPlaylistRevision }
+}
+export const { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, assertPlaylistRevision } = createRevisionReader(getDB)
+export const getDirectoryRevision = (db = getDB()) => observer(db).directoryRevision()
+export const bumpLibraryRevision = (db = getDB()) => {
+  if (!db.inTransaction) observer(db).bumpLibrary()
+}
 export const getTrackChanges = (id: string, before: string, after: string) => {
   const updated = getPlaylistChanges(id, before, after)?.singleTrackId
   if (updated != null) return { updated }
@@ -147,15 +173,12 @@ export const getTrackChanges = (id: string, before: string, after: string) => {
 
 // 只复用本连接已提交的受控排序写入。其他写入产生新版本，下次读取仍做完整校验。
 const ordered = new WeakMap<Database.Database, Map<string, string>>()
-export const rememberOrderedPlaylists = (ids: Iterable<string>) => {
-  const db = getDB()
-  if (db.inTransaction || !connections.has(db)) return
+export const rememberOrderedPlaylists = (ids: Iterable<string>, db = getDB()) => {
+  if (db.inTransaction) return
+  const current = observer(db)
+  current.read()
   let verified = ordered.get(db)
   if (!verified) ordered.set(db, verified = new Map())
-  for (const id of ids) verified.set(id, getPlaylistRevision(id))
+  for (const id of ids) verified.set(id, current.playlistRevision(id))
 }
 export const hasVerifiedOrder = (db: Database.Database, id: string, revision: string) => ordered.get(db)?.get(id) === revision
-
-export const assertPlaylistRevision = (listId: string, expected?: string) => {
-  if (expected != null && expected !== getPlaylistRevision(listId)) throw new Error('PLAYLIST_STALE')
-}

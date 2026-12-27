@@ -351,6 +351,7 @@ test('L2 首次完整核对，命中时仅按实际增删记账，状态字节�
   }
   lists.musicsAdd(id, tracks('first'), 'bottom')
   check(['a', 'c', 'first'])
+  const cached = lists.getListMusics(id)
   const added = lists.musicsAdd(id, tracks(quoted, 'a', 'z', quoted), 'top')
   assert.deepEqual(added.addedIds, [quoted, 'z'])
   check([quoted, 'z', 'a', 'c', 'first'], 'top')
@@ -359,6 +360,8 @@ test('L2 首次完整核对，命中时仅按实际增删记账，状态字节�
   check([quoted, 'c'])
   lists.musicsAdd(id, tracks('a', 'z', 'bb'), 'bottom')
   check([quoted, 'c', 'a', 'z', 'bb'])
+  assert.equal(lists.getListMusics(id), cached)
+  assert.deepEqual(trackIds(cached), expected.appliedIds)
 })
 
 test('L2 状态写入和 COMMIT 失败后，下一笔不同的增删仍命中回滚前的缓存', t => {
@@ -507,6 +510,122 @@ test('L2 同一连接等长重排、仅来源变化和未知基线都回到完�
   assert.deepEqual(reads(), [4, 4, 8])
   assert.deepEqual(JSON.parse(raw.get(id)), replayState('legacy pin new', 'legacy new pin', 'a b x', true, null))
 })
+
+test('L2 首次编辑前同连接直接改写歌曲、排序和来源，已发布的版本仍能使缓存失效', () => {
+  const { getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+  const { id } = info
+  lists.createUserLists(-1, [info])
+  lists.musicOverwrite(id, tracks('a', 'b'), replayState('a b', '', '', false, 'a b'))
+  const original = getPlaylistRevision(id)
+  db.prepare('UPDATE my_list_music_info SET name=? WHERE listId=? AND id=?').run('新歌名', id, 'b')
+  db.prepare('UPDATE my_list_music_info_order SET "order"=-1 WHERE listId=? AND musicInfoId=?').run(id, 'b')
+  db.prepare('UPDATE my_list SET sourceListId=? WHERE id=?').run('99', id)
+  assert.notEqual(getPlaylistRevision(id), original)
+  assert.equal(lists.musicsAdd(id, tracks('c'), 'bottom').sourceListId, '99')
+  assert.deepEqual(trackIds(lists.getListMusics(id)), ['b', 'a', 'c'])
+  assert.equal(lists.getListMusics(id)[0].name, '新歌名')
+  assert.deepEqual(lists.getSourceListSyncState(id).appliedIds, ['b', 'a', 'c'])
+})
+
+test('L2 纯目录改名不换歌单版本，追加和移动均沿用同连接最新名称', () => {
+  const { getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+  const { id } = info
+  lists.createUserLists(-1, [info])
+  const rename = db.prepare('UPDATE my_list SET name=? WHERE id=?')
+  const revision = getPlaylistRevision(id)
+  rename.run('追加前改名', id)
+  assert.equal(getPlaylistRevision(id), revision)
+  lists.musicsAdd(id, tracks('a'), 'bottom')
+  assert.equal(lists.getListDataForSync(true).userList.find(item => item.id === id).name, '追加前改名')
+  rename.run('移动前改名', id)
+  lists.updateUserListsPosition(0, [id], 1234)
+  assert.equal(db.prepare('SELECT name FROM my_list WHERE id=?').pluck().get(id), '移动前改名')
+  assert.equal(lists.getAllUserList()[0].name, '移动前改名')
+})
+
+test('L2 1500 张普通歌单下连续追加 100 次不重读目录，同连接改名和换来源仍立即刷新', t => {
+  const { createListQueryStatement } = require('@main/worker/dbService/modules/list/statements')
+  const local = Array.from({ length: 1500 }, (_, i) => ({ id: 'local-' + i, name: String(i), locationUpdateTime: null }))
+  lists.createUserLists(-1, [...local, info])
+  lists.musicOverwrite(info.id, tracks('a'), replayState('a', '', '', false, 'a'))
+  lists.getAllUserList()
+  const reads = t.mock.method(createListQueryStatement(), 'all')
+  for (let i = 0; i < 100; i++) lists.musicsAdd(info.id, tracks('add-' + i), 'bottom')
+  assert.equal(lists.getSourceListSyncState(info.id).appliedIds.length, 101)
+  assert.equal(reads.mock.callCount(), 0)
+
+  db.prepare('UPDATE my_list SET name=? WHERE id=?').run('新名称', info.id)
+  assert.equal(lists.getAllUserList().at(-1).name, '新名称')
+  assert.equal(reads.mock.callCount(), 1)
+  db.prepare('UPDATE my_list SET sourceListId=? WHERE id=?').run('99', info.id)
+  assert.equal(lists.musicsAdd(info.id, tracks('last'), 'bottom').sourceListId, '99')
+  assert.equal(lists.getAllUserList().at(-1).sourceListId, '99')
+  assert.equal(reads.mock.callCount(), 2)
+})
+
+test('L2 普通歌单缓存后同连接重排，首次关联来源再追加保留实际顺序', () => {
+  const { id } = info
+  lists.createUserLists(-1, [{ ...info, source: null, sourceListId: null }])
+  lists.musicOverwrite(id, tracks('a', 'b'))
+  assert.deepEqual(trackIds(lists.getListMusics(id)), ['a', 'b'])
+  db.prepare('UPDATE my_list_music_info_order SET "order"=-1 WHERE listId=? AND musicInfoId=?').run(id, 'b')
+  lists.updateUserLists([info])
+  assert.equal(lists.musicsAdd(id, tracks('c'), 'bottom').sourceListId, '42')
+  assert.deepEqual(trackIds(lists.getListMusics(id)), ['b', 'a', 'c'])
+  assert.deepEqual(lists.getSourceListSyncState(id).appliedIds, ['b', 'a', 'c'])
+})
+
+test('L2 冷启动只回读歌曲不掩盖缺失的排序行，首次追加修复来源顺序', t => {
+  const { id } = legacyInfo
+  const { queryMusicIds } = require('@main/worker/dbService/modules/list/dbHelper')
+  lists.musicOverwrite(id, tracks('a', 'b'))
+  lists.trimMusicLists(null, null)
+  db.prepare('DELETE FROM my_list_music_info_order WHERE listId=? AND musicInfoId=?').run(id, 'a')
+  assert.deepEqual(trackIds(lists.getListMusics(id)), ['a', 'b'])
+  assert.deepEqual(queryMusicIds(id), ['b'])
+  t.mock.method(console, 'warn', () => {})
+  lists.musicsAdd(id, tracks('c'), 'bottom')
+  assert.deepEqual(queryMusicIds(id), ['a', 'b', 'c'])
+  assert.deepEqual(lists.getSourceListSyncState(id).appliedIds, ['a', 'b', 'c'])
+  assert.deepEqual(trackIds(lists.getListMusics(id)), ['a', 'b', 'c'])
+})
+
+test('L2 清空收藏事务内首次读取的目录不会遮蔽随后更换的来源 ID', () => {
+  const { id } = legacyInfo
+  lists.musicsClear(['love'])
+  db.prepare('UPDATE my_list SET sourceListId=? WHERE id=?').run('99', id)
+  const edit = lists.musicsAdd(id, tracks('new'), 'bottom')
+  assert.equal(edit.sourceListId, '99')
+  assert.equal(lists.getSourceListSyncState(id).sourceListId, '99')
+  assert.deepEqual(lists.getSourceListSyncState(id).localAddedIds, ['new'])
+})
+
+for (const rename of [true, false]) {
+  test('L2 ' + (rename ? '歌单改名' : '更新歌曲信息') + '不掩盖此前同连接的重排', () => {
+    const { id } = info
+    lists.createUserLists(-1, [info])
+    lists.musicOverwrite(id, tracks('a', 'b'), replayState('a b', '', '', false, 'a b'))
+    lists.musicsAdd(id, tracks('c'), 'bottom')
+    db.prepare('UPDATE my_list_music_info_order SET "order"=-1 WHERE listId=? AND musicInfoId=?').run(id, 'b')
+    if (rename) lists.updateUserLists([{ ...info, name: '改名' }])
+    else lists.musicsUpdate([{ id, musicInfo: { ...track('c'), name: '新歌名' } }])
+    lists.musicsAdd(id, tracks('d'), 'bottom')
+    assert.deepEqual(trackIds(lists.getListMusics(id)), ['b', 'a', 'c', 'd'])
+    assert.deepEqual(lists.getSourceListSyncState(id).appliedIds, ['b', 'a', 'c', 'd'])
+  })
+}
+
+for (const directory of [true, false]) {
+  test('L2 旧库首次编辑能识别同连接改写，' + (directory ? '先读目录' : '只读歌曲'), () => {
+    const { id } = legacyInfo
+    if (directory) lists.getAllUserList()
+    lists.getListMusics(id)
+    db.prepare('UPDATE my_list SET sourceListId=? WHERE id=?').run('99', id)
+    db.prepare('UPDATE my_list_music_info SET name=? WHERE listId=? AND id=?').run('新歌名', id, 'legacy')
+    assert.equal(lists.musicsAdd(id, tracks('new'), 'bottom').sourceListId, '99')
+    assert.equal(lists.getListMusics(id)[0].name, '新歌名')
+  })
+}
 
 for (const trim of [false, true]) {
   test('L2 重新校验缺失的排序行与变更的来源身份 ' + (trim ? '已释放缓存' : '版本失配'), t => {
@@ -666,6 +785,205 @@ const setupListEvent = () => {
   const { Event } = require('@main/event/ListEvent')
   global.lx = { worker: { dbService: { ...lists } }, event_list: new Event(), appSetting: { 'list.addMusicLocationType': 'bottom' } }
 }
+
+test('L2 首次重复添加保留歌曲字段顺序、同步字节和条件写入基线', t => {
+  const { getLibraryRevision, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+  const { id } = info
+  lists.createUserLists(-1, [info])
+  // 入库对象以 name 开头，重新从歌曲表读取则以 id 开头。
+  lists.musicOverwrite(id, [{ name: 'a', ...track('a') }], replayState('a', '', '', false, 'a'))
+  const cached = lists.getListMusics(id)
+  const before = structuredClone(lists.getListDataForSync(true))
+  const expected = digest(before)
+  const revisions = () => [getLibraryRevision(), getPlaylistRevision(id)]
+  const version = revisions()
+  const changes = db.prepare('SELECT total_changes()').pluck()
+  const writes = changes.get()
+  const helper = require('@main/worker/dbService/modules/list/dbHelper')
+  const directory = t.mock.method(helper, 'queryAllUserList')
+  const songs = t.mock.method(helper, 'queryMusicInfoByListId')
+  assert.equal(lists.musicsAddWithResult(id, tracks('a'), 'top').changed, false)
+  assert.equal(lists.musicsRemoveWithResult(id, ['missing']).changed, false)
+  assert.equal(changes.get(), writes)
+  assert.deepEqual(revisions(), version)
+  assert.equal(JSON.stringify(lists.getListDataForSync(true)), JSON.stringify(before))
+  assert.equal(lists.getListMusics(id), cached)
+  assert.equal(directory.mock.callCount(), 0)
+  assert.equal(songs.mock.callCount(), 0)
+  lists.listDataOverwrite(before, expected)
+  assert.equal(digest(lists.getListDataForSync(true)), expected)
+})
+
+const captureListActions = t => {
+  setupListEvent()
+  const { registerListActionEvent, handleRemoteListAction } = require('@main/modules/sync/listEvent')
+  const actions = []
+  const unregister = registerListActionEvent(action => actions.push(JSON.parse(JSON.stringify(action))))
+  t.after(() => {
+    unregister()
+    delete global.lx
+  })
+  return { actions, handleRemoteListAction }
+}
+
+const assertConfirmedSnapshot = async expected => {
+  const manager = new ListManage({})
+  const { data, key } = await manager.createSnapshotWithData()
+  assert.equal(JSON.stringify(data), JSON.stringify(expected))
+  assert.equal(key, digest(expected))
+  assert.equal(await manager.confirmDeviceSnapshot({
+    keyInfo: { clientId: 'peer' }, feature: { list: { sourceListSync: true } },
+    remoteQueueList: { list_sync_get_md5: async() => digest(expected) },
+  }, key), true)
+  assert.equal(await manager.getDeviceCurrentSnapshotKey('peer'), key)
+}
+
+test('覆盖恢复同来源歌单与对端等值 list_update 都补齐相邻普通歌单的空来源，摘要可确认', async t => {
+  const { actions, handleRemoteListAction } = captureListActions(t)
+  const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
+  lists.createUserLists(-1, [local])
+  lists.createUserLists(lists.getAllUserList().length, [info])
+  update(tracks('old'))
+  const before = structuredClone(lists.getListDataForSync(true))
+  assert.deepEqual(JSON.parse(JSON.stringify(before.userList.at(-2))), { ...local, list: [] })
+  await global.lx.event_list.list_backup_import({
+    lists: [{ ...info, list: tracks('restored') }],
+    part: { expectedName: info.name, position: 0 },
+  })
+  const restored = structuredClone(lists.getListDataForSync(true))
+  assert.deepEqual(actions.map(item => item.action), ['list_update', 'list_music_overwrite'])
+  assert.deepEqual(actions[0].data, [info])
+  assert.equal(restored.userList.at(-2).source, null)
+  assert.equal(restored.userList.at(-2).sourceListId, null)
+
+  lists.listDataOverwrite(before)
+  for (const action of actions) await handleRemoteListAction(action)
+  await assertConfirmedSnapshot(restored)
+})
+
+test('追加来源歌单后已提交其他编辑，后续来源重置不补写普通歌单的缺省字段', () => {
+  const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
+  lists.createUserLists(-1, [local])
+  lists.createUserLists(lists.getAllUserList().length, [info])
+  lists.musicsAdd(local.id, tracks('added'), 'bottom')
+  lists.musicOverwrite(info.id, tracks('a'), replayState('a', '', '', false, 'a'))
+  assert.deepEqual(JSON.parse(JSON.stringify(lists.getListDataForSync(true).userList.at(-2))), { ...local, list: tracks('added') })
+})
+
+for (const mode of ['单歌单', '批量', '来源歌单']) {
+  test('连续两次导入新歌单（' + mode + '）保留原歌曲数组和 name 开头的键序，与对端重放摘要一致', async t => {
+    const { actions, handleRemoteListAction } = captureListActions(t)
+    const part = mode !== '批量'
+    const linked = mode === '来源歌单'
+    const original = { name: 'a', ...track('a') }
+    lists.createUserLists(-1, [{ id: 'local', name: '本地歌单', locationUpdateTime: null }])
+    lists.musicOverwrite(legacyInfo.id, [original])
+    const cached = lists.getListMusics(legacyInfo.id)
+    const before = structuredClone(lists.getListDataForSync(true))
+    for (const id of ['new-1', 'new-2']) {
+      const source = linked ? { source: 'kw', sourceListId: id } : {}
+      await global.lx.event_list.list_backup_import({
+        lists: [{ id, name: id, ...source, locationUpdateTime: null, list: tracks(id) }],
+        part: part ? { expectedName: null, position: -1 } : undefined,
+      })
+    }
+    assert.equal(lists.getListMusics(legacyInfo.id), cached)
+    const restored = structuredClone(lists.getListDataForSync(true))
+    assert.equal(JSON.stringify(restored.userList[0].list), JSON.stringify([original]))
+    assert.deepEqual(restored.userList.slice(1).map(item => item.id), ['local', 'new-1', 'new-2'])
+    assert.equal(restored.userList[1].source, null)
+    assert.equal(restored.userList[1].sourceListId, null)
+    for (const item of restored.userList.slice(2)) {
+      assert.equal(item.source, linked ? 'kw' : null)
+      assert.equal(item.sourceListId, linked ? item.id : null)
+    }
+    assert.deepEqual(actions.map(item => item.action), part
+      ? ['list_create', 'list_music_overwrite', 'list_create', 'list_music_overwrite']
+      : ['list_music_overwrite', 'list_music_overwrite'])
+
+    lists.listDataOverwrite(before)
+    for (const action of actions) await handleRemoteListAction(action)
+    await assertConfirmedSnapshot(restored)
+  })
+}
+
+test('连续导入不掩盖写前的歌曲字段变化和导入事务内的排序变化', () => {
+  lists.createUserLists(-1, [info])
+  lists.musicOverwrite(info.id, tracks('a', 'b'))
+  lists.musicOverwrite(legacyInfo.id, tracks('x', 'y'))
+  const add = id => lists.importListBackup({ lists: [{ id, name: id, locationUpdateTime: null, list: [] }] })
+  add('first')
+  db.prepare('UPDATE my_list_music_info SET name=? WHERE listId=? AND id=?').run('外部改名', info.id, 'a')
+  db.exec(`CREATE TEMP TRIGGER reorder_on_import AFTER INSERT ON my_list WHEN NEW.id='second'
+    BEGIN UPDATE my_list_music_info_order SET "order"=-1 WHERE listId='legacy-playlist' AND musicInfoId='y'; END`)
+  add('second')
+  assert.equal(lists.getListMusics(info.id)[0].name, '外部改名')
+  assert.deepEqual(trackIds(lists.getListMusics(legacyInfo.id)), ['y', 'x'])
+})
+
+test('L2 来源歌单原位换源与对端移除再添加保留未编辑歌曲的字段顺序，摘要可确认', async t => {
+  const { actions, handleRemoteListAction } = captureListActions(t)
+  const first = { name: 'a', ...track('a') }
+  lists.createUserLists(-1, [info])
+  lists.musicOverwrite(info.id, [first, track('b')], replayState('a b', '', '', false, 'a b'))
+  const before = structuredClone(lists.getListDataForSync(true))
+  await global.lx.event_list.list_music_replace({ listId: info.id, oldId: 'b', musicInfo: track('c'), replaceDuplicate: false })
+  const local = structuredClone(lists.getListDataForSync(true))
+  assert.equal(JSON.stringify(local.userList.at(-1).list), JSON.stringify([first, track('c')]))
+  assert.deepEqual(actions.map(item => item.action), ['list_music_remove', 'list_music_add', 'list_music_update_position'])
+
+  lists.listDataOverwrite(before)
+  // 换的是末曲，移除再添加后就应与本端一致，无需等待定位事件。
+  await handleRemoteListAction(actions[0])
+  await handleRemoteListAction(actions[1])
+  await assertConfirmedSnapshot(local)
+})
+
+test('L2 来源歌单连续追加以 name 开头的歌曲，与 v0.0.12 双向增量同步的摘要一致', async t => {
+  const { actions, handleRemoteListAction } = captureListActions(t)
+  lists.createUserLists(-1, [info])
+  lists.musicOverwrite(info.id, tracks('a'), replayState('a', '', '', false, 'a'))
+  const before = structuredClone(lists.getListDataForSync(true))
+  const cached = lists.getListMusics(info.id)
+  const original = cached[0]
+  const added = ['b', 'c'].map(id => ({ name: id, ...track(id) }))
+  for (const music of added) await global.lx.event_list.list_music_add(info.id, [structuredClone(music)], 'bottom')
+  assert.deepEqual(actions.map(item => item.action), ['list_music_add', 'list_music_add'])
+  // v0.0.12 将收到的歌曲原样追加到缓存，来源状态按两次手动添加计算。
+  const legacy = structuredClone(before)
+  const target = legacy.userList.at(-1)
+  for (const action of actions) target.list.push(...action.data.musicInfos)
+  assert.equal(JSON.stringify(target.list), JSON.stringify([track('a'), ...added]))
+  target.sourceSyncState = replayState('a b c', 'b c', '', false, 'a')
+  await assertConfirmedSnapshot(legacy)
+  assert.equal(lists.getListMusics(info.id), cached)
+  assert.equal(cached[0], original)
+
+  lists.listDataOverwrite(before)
+  for (const action of actions) await handleRemoteListAction(action)
+  await assertConfirmedSnapshot(legacy)
+})
+
+test('L2 释放来源编辑缓存后重复追加保留歌曲缓存，原摘要仍能用于条件覆盖', () => {
+  const { getLibraryRevision } = require('@main/worker/dbService/libraryRevision')
+  lists.createUserLists(-1, [info])
+  lists.musicOverwrite(info.id, [{ name: 'a', ...track('a') }], replayState('a', '', '', false, 'a'))
+  const cached = lists.getListMusics(info.id)
+  lists.musicsAdd(info.id, tracks('b'), 'bottom')
+  const current = structuredClone(lists.getListDataForSync(true))
+  const expected = digest(current)
+  const revision = getLibraryRevision()
+  lists.trimSourceListEdits()
+  const changes = db.prepare('SELECT total_changes()').pluck()
+  const writes = changes.get()
+  assert.equal(lists.musicsAddWithResult(info.id, tracks('b'), 'bottom').changed, false)
+  assert.equal(changes.get(), writes)
+  assert.equal(lists.getListMusics(info.id), cached)
+  assert.equal(getLibraryRevision(), revision)
+  assert.equal(digest(lists.getListDataForSync(true)), expected)
+  lists.listDataOverwrite(current, expected)
+  assert.equal(digest(lists.getListDataForSync(true)), expected)
+})
 
 test('共同快照只接受实际内容和来源状态一致的确认，旧确认不能覆盖新确认', async () => {
   setupListEvent()

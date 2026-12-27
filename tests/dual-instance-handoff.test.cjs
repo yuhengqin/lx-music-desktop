@@ -245,6 +245,19 @@ for (const stage of ['取址中', '缓冲中', '就绪']) {
   })
 }
 
+for (const event of ['setProgress', 'timeupdate']) {
+  test('P3 ' + event + ' 从 96 秒回拖到恰好剩余 10 秒时释放已就绪的备用媒体', async() => {
+    const a = await start()
+    const b = await prepare(a)
+    assert.equal(playProgress.maxPlayTime, 100)
+    if (event === 'setProgress') bus.setProgress(90)
+    else await advance(a, 90)
+    assert.equal(a.currentTime, 90)
+    assert.equal(b.src, '')
+    assert.equal(a.src, 'https://test/a')
+  })
+}
+
 test('P3 直接推进媒体时钟保持固定窗口，回拖和短曲都释放备用媒体', async() => {
   const a = await start()
   await advance(a, 90)
@@ -766,6 +779,37 @@ for (const change of ['完成', '自然结束', '暂停', '切歌', '切源']) {
   })
 }
 
+for (const takeover of [false, true]) {
+  test('P2 下载刷新抢先写入，迟到的预载不能' + (takeover ? '被在途接管' : '装载备用媒体'), async t => {
+    const a = await start()
+    const pending = Promise.withResolvers()
+    const resolve = t.mock.method(api, 'getMusicUrl')
+    resolve.mock.mockImplementationOnce(() => pending)
+    const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+    const standby = t.mock.method(media, 'prepareStandbyResource')
+    const load = t.mock.method(media, 'setResource')
+    await advance(a, 96)
+    assert.equal(resolve.mock.callCount(), 1)
+    assert.equal(await getMusicUrl({ musicInfo: songs[1], quality: '128k', isRefresh: true }), 'https://test/b')
+    if (takeover) await player.playNext()
+    pending.resolve({ type: '128k', url: 'https://test/stale' })
+    await flush()
+    assert.equal(standby.mock.callCount(), 0)
+    if (!takeover) {
+      assert.equal(latest(), a)
+      await player.playNext()
+      await flush()
+    }
+    assert.deepEqual(saves.mock.calls.map(c => c.arguments[0].url), ['https://test/b'])
+    assert.deepEqual(load.mock.calls.map(c => c.arguments[0]), ['https://test/b'])
+    assert.deepEqual(requests, ['a', 'b', 'b'])
+    assert.equal(resolve.mock.callCount(), 2)
+    assert.ok(!elements.some(element => element.calls.includes('https://test/stale')))
+    latest().fire('playing')
+    assert.deepEqual(starts, ['a', 'b'])
+  })
+}
+
 for (const reply of ['成功', '拒绝', '异常']) {
   test('P2b 接管保存中的预载后切源，旧保存' + reply + '，旧地址不装载也不接管备用媒体', async t => {
     const a = await start()
@@ -852,8 +896,15 @@ for (const mode of ['降档', '聚合换源降档', '模糊换源降档', '手�
     const expiresAt = 1100
     const key = (song, quality) => ({ ...getCurrentUrlProvider(), musicId: song.id, source: song.source, quality })
     const actualKey = key(actual, mode.includes('降档') ? '128k' : '320k')
+    let stored
+    if (cached) {
+      const { nextUrlRequestSeq, writeUrlCache } = require('@renderer/core/music/urlCache')
+      stored = { ...actualKey, url, expiresAt, requestSeq: nextUrlRequestSeq(), resolvedAt: Date.now(), lastUsedAt: Date.now() }
+      assert.equal(await writeUrlCache(stored, undefined, musicRelease(actual)), true)
+      bumpProviderRevision(actualKey.providerId, actualKey.providerRevision)
+    }
     const reads = t.mock.method(ipc, 'getMusicUrlCache', async query =>
-      cached && query.musicId === actual.id ? { ...query, url, expiresAt } : null)
+      cached && query.musicId === actual.id ? { ...stored } : null)
     const saves = t.mock.method(ipc, 'saveMusicUrlCache', async() => {
       if (mode === '保存异常') throw Error('unavailable')
       return mode !== '保存拒绝'

@@ -33,6 +33,16 @@ const ordinary = {
 }
 export const originalMusicId = () => ordinary.anchor
 
+// 未展开的歌单由位置查询按同一版本补齐顺序。锚点已删时保留删除前的快照。
+export const refreshSourceOrder = (id: string, ids: string[]) => {
+  if (ordinary.anchor !== id) return
+  const position = sequence.value.positions.get(id)
+  if (position != null && position >= 0) {
+    ordinary.originalIndex = position
+    ordinary.sourceOrder = ids
+  }
+}
+
 const shuffle = (ids: string[]) => {
   const result = ids.slice()
   for (let i = 0; i < result.length - 1; i++) {
@@ -167,10 +177,7 @@ const buildOrder = () => {
       }
     } else split = Math.max(0, ordinary.originalIndex)
   }
-  if (anchor && source.positions.has(anchor)) {
-    ordinary.sourceOrder = source.ids
-    ordinary.originalIndex = source.positions.get(anchor)!
-  }
+  if (anchor && source.ready) refreshSourceOrder(anchor, source.ids)
   return { source, random, ordered, available, positions, split, history: new Set(history), historySize: history.length, pruneHistory: history.some(id => !positions.has(id)) }
 }
 let orderCache: ReturnType<typeof buildOrder> | undefined
@@ -193,15 +200,15 @@ const insertion = (pending: (key: string) => boolean) => tempPlayList.find(item 
 const ordinaryInsertion = (order: ReturnType<typeof buildOrder>, start: number) =>
   insertion(key => key.startsWith('list:') && (order.positions.get(key.slice(5)) ?? -1) >= start)
 
-// 只有未展开、未编辑的顺序歌单才可以直接按原歌单定位。
+// 小歌单保留完整 ID 顺序，批量删除当前曲和前序歌曲后仍能定位后继。
 export const adjacentQuery = (next: boolean, automatic: boolean): LX.Playlist.CandidateQuery | undefined => {
   if (sequence.value.rules !== dislikeInfo.rules) invalidateSequence()
   const source = sequence.value
   const mode = appSetting['player.togglePlayMethod']
   const anchorId = ordinary.anchor
   const { listId, revision, rules } = source
-  if (!listId || specialList(listId) || !anchorId || source.ready || source.loading || !revision || !source.positions.has(anchorId) ||
-    exiting.value || session.value || playMusicInfo.isTempPlay ||
+  if (!listId || specialList(listId) || !anchorId || source.ready || source.loading || source.total <= 500 ||
+    !revision || !source.positions.has(anchorId) || exiting.value || session.value || playMusicInfo.isTempPlay ||
     tempPlayList.length || ordinary.order.length || ordinary.removed.size || (mode !== 'list' && mode !== 'listLoop')) return
   const wrap = !next || !automatic || mode === 'listLoop'
   return { type: 'candidate', listId, revision, anchorId, rules, direction: next ? 'next' : 'prev', wrap }
@@ -250,12 +257,7 @@ export const ordinaryCandidate = (next: boolean, automatic: boolean) => {
 }
 
 export const syncQueuePosition = () => {
-  const { ids, positions } = sequence.value
-  const position = positions.get(ordinary.anchor ?? '')
-  if (position != null && position >= 0) {
-    ordinary.originalIndex = position
-    if (ids.length) ordinary.sourceOrder = ids
-  }
+  if (ordinary.anchor && sequence.value.ready) refreshSourceOrder(ordinary.anchor, sequence.value.ids)
   invalidateSequence('playlist')
   queueRevision.value++
 }

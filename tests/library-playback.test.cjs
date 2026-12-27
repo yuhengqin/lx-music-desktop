@@ -178,6 +178,8 @@ require('@renderer/store/player/recentPlays').useRecentPlays()
 require(hooks + 'usePlayer').default()
 const current = () => playMusicInfo.musicInfo?.id
 const preview = async() => (await player.getNextPlayMusicInfo())?.musicInfo.id
+// 候选查询用例默认刚超过 500 首，保留 a、b、c 的相邻关系和从 a 回绕到 d 的路径。
+const orderedIds = (total = 501) => ['a', 'b', 'c', ...Array.from({ length: total - 4 }, (_, i) => String(i)), 'd']
 const update = next => {
   ids = next
   revision += 'x'
@@ -389,6 +391,7 @@ for (const found of [true, false]) {
 }
 
 test('普通候选延迟时插播优先，预览、跳播迟到和队列编辑不抢播', async() => {
+  ids = orderedIds()
   await player.playListById('default', 'a')
   const gate = Promise.withResolvers()
   intercept = req => req.type === 'candidate' ? gate.promise : null
@@ -429,7 +432,199 @@ test('同步重排只修正位置，移除锚点后沿旧位置继续，整单�
   assert.equal(current(), undefined)
 })
 
+test('小歌单顺播到 b，重排到首位后不经预览直接删除 b，续播 a', async() => {
+  await player.playListById('default', 'a')
+  await player.playNext(true)
+  assert.equal(current(), 'b')
+  assert.equal(playInfo.playIndex, 1)
+  update(['b', 'a', 'c', 'd'])
+  await flush()
+  assert.equal(current(), 'b')
+  assert.equal(playInfo.playIndex, 0)
+  update(['a', 'c', 'd'])
+  await flush()
+  assert.equal(current(), 'a')
+  assert.equal(playInfo.playIndex, 0)
+  assert.deepEqual(loads, ['normal-a', 'normal-b', 'normal-a'])
+})
+
+test('小歌单顺播到 b，原位替换前一首 a 为 x 后删除 b，续播 c', async() => {
+  await player.playListById('default', 'a')
+  await player.playNext(true)
+  assert.equal(current(), 'b')
+  update(['x', 'b', 'c', 'd'])
+  await flush()
+  assert.equal(sequence.value.positions.get('b'), 1)
+  assert.deepEqual(loads, ['normal-a', 'normal-b'])
+  update(['x', 'c', 'd'])
+  await flush()
+  assert.equal(current(), 'c')
+  assert.equal(playInfo.playIndex, 1)
+  assert.deepEqual(loads, ['normal-a', 'normal-b', 'normal-c'])
+})
+
+test('更新顺序在途时再次重排，迟到的旧顺序不能覆盖新位置', async() => {
+  await player.playListById('default', 'a')
+  await player.playNext(true)
+  const gate = Promise.withResolvers()
+  intercept = req => req.type === 'ids' ? gate.promise : null
+  update(['x', 'b', 'c', 'd'])
+  await flush()
+  assert.equal(queries.at(-1).type, 'ids')
+  const old = await query(queries.at(-1))
+  intercept = undefined
+  update(['b', 'x', 'c', 'd'])
+  await flush()
+  gate.resolve(old)
+  await flush()
+  assert.equal(playInfo.playIndex, 0)
+  update(['x', 'c', 'd'])
+  await flush()
+  assert.deepEqual(loads, ['normal-a', 'normal-b', 'normal-x'])
+})
+
+test('小歌单更新时队列正在展开，位置核对共享同一次 ID 读取', async() => {
+  await player.playListById('default', 'a')
+  await player.playNext(true)
+  const gate = Promise.withResolvers()
+  const before = queries.length
+  intercept = req => req.type === 'ids' ? gate.promise : null
+  update(['x', 'b', 'c', 'd'])
+  const opening = ensureSequence()
+  await flush()
+  const reads = queries.slice(before).filter(q => q.type === 'ids')
+  assert.equal(reads.length, 1)
+  gate.resolve(await query(reads[0]))
+  await opening
+  await flush()
+  assert.deepEqual(sequence.value.ids, ids)
+  intercept = undefined
+  update(['x', 'c', 'd'])
+  await flush()
+  assert.equal(current(), 'c')
+})
+
+test('小歌单仅更新歌曲字段后批量删除 a、b，仍按完整顺序从 b 续播 c', async() => {
+  await player.playListById('default', 'a')
+  await player.playNext(true)
+  assert.equal(current(), 'b')
+  update(ids)
+  await flush()
+  assert.equal(current(), 'b')
+  assert.equal(sequence.value.positions.get('b'), 1)
+  assert.deepEqual(sequence.value.ids, [])
+  update(['c', 'd'])
+  await flush()
+  assert.equal(current(), 'c')
+  assert.equal(playInfo.playIndex, 0)
+  assert.deepEqual(loads, ['normal-a', 'normal-b', 'normal-c'])
+})
+
+test('小歌单末曲 d 播完前已追加 e，通知未送达也会核对版本并续播 e', async() => {
+  await player.playListById('default', 'c')
+  await player.playNext(true)
+  assert.equal(current(), 'd')
+  assert.ok(sequence.value.hot.has('d'))
+  ids = [...ids, 'e']
+  revision = 'r2'
+  await player.playNext(true, { naturalEnd: true })
+  await flush()
+  assert.equal(current(), 'e')
+  assert.equal(playInfo.playIndex, 4)
+  assert.deepEqual(loads, ['normal-c', 'normal-d', 'normal-e'])
+  assert.deepEqual(queries.filter(q => q.type === 'track').map(q => [q.id, q.revision]), [
+    ['c', undefined], ['d', 'r1'], ['d', 'r1'], ['e', 'r2'],
+  ])
+})
+
+test('小歌单整单屏蔽后新增可播歌曲，实际停播前重新核对版本', async() => {
+  await player.playListById('default', 'b')
+  blockAll()
+  assert.equal(await preview(), undefined)
+  assert.deepEqual(queries.map(q => q.type), ['track', 'ids'])
+  ids = [...ids, 'e']
+  revision = 'r2'
+  await player.playNext(true)
+  await flush()
+  assert.equal(current(), 'e')
+  assert.deepEqual(loads, ['normal-b', 'normal-e'])
+})
+
+test('末曲核验期间主动点播，迟到的换版错误不能清除新歌的定位', async() => {
+  await player.playListById('default', 'd')
+  const gate = Promise.withResolvers()
+  intercept = req => req.type === 'track' && req.id === 'd' ? gate.promise : null
+  const next = player.playNext(true)
+  await flush()
+  assert.equal(queries.at(-1).id, 'd')
+  revision = 'r2'
+  await player.playListById('default', 'a')
+  gate.reject(Error('PLAYLIST_STALE'))
+  await next
+  assert.equal(current(), 'a')
+  assert.equal(sequence.value.revision, 'r2')
+  assert.ok(sequence.value.hot.has('a'))
+  assert.deepEqual(loads, ['normal-d', 'normal-a'])
+})
+
+test('小歌单删除 a 的通知尚未送达，从 b 切上一首时核对版本并回绕到 d', async() => {
+  await player.playListById('default', 'a')
+  await player.playNext(true)
+  assert.equal(current(), 'b')
+  assert.ok(sequence.value.hot.has('a'))
+  ids = ['b', 'c', 'd']
+  revision = 'r2'
+  await player.playPrev()
+  await flush()
+  assert.equal(current(), 'd')
+  assert.equal(playInfo.playIndex, 2)
+  assert.deepEqual(loads, ['normal-a', 'normal-b', 'normal-d'])
+  assert.deepEqual(queries.filter(q => q.type === 'track').map(q => [q.id, q.revision]), [
+    ['a', undefined], ['b', 'r1'], ['a', 'r1'], ['d', 'r2'],
+  ])
+})
+
+for (const [count, expected] of [[2, 'c'], [3, 'd']]) {
+  test('小歌单从 a 顺播到 b 后批量删除前 ' + count + ' 首，继续播放 ' + expected, async() => {
+    await player.playListById('default', 'a')
+    await player.playNext(true)
+    assert.equal(current(), 'b')
+    update(ids.slice(count))
+    await flush()
+    assert.equal(current(), expected)
+    assert.equal(playInfo.playIndex, 0)
+    assert.deepEqual(loads, ['normal-a', 'normal-b', 'normal-' + expected])
+  })
+}
+
+for (const total of [500, 501]) {
+  test('歌单更新到 ' + total + ' 首后按最新总数决定是否读取整单 ID', async() => {
+    ids = orderedIds(total === 500 ? 501 : 500)
+    await player.playListById('default', 'a')
+    await player.playNext(true)
+    const before = queries.length
+    update(orderedIds(total))
+    await flush()
+    assert.equal(sequence.value.positions.get('b'), 1)
+    assert.equal(queries.slice(before).filter(q => q.type === 'ids').length, Number(total === 500))
+    await player.playNext(true)
+    assert.equal(current(), 'c')
+    if (total === 501) assert.equal(queries.at(-1).type, 'candidate')
+  })
+
+  test(total + ' 首歌单屏蔽 b 后按' + (total === 500 ? '完整顺序' : '候选查询') + '切到 c', async() => {
+    ids = orderedIds(total)
+    blocked.add('b')
+    dislikeInfo.rules = 'b'
+    await player.playListById('default', 'a')
+    await player.playNext(true)
+    assert.equal(current(), 'c')
+    assert.deepEqual(queries.map(q => q.type), total === 500 ? ['track', 'ids', 'track'] : ['track', 'candidate'])
+  })
+}
+
 test('换版时丢弃旧候选并重新定位，修改屏蔽规则后淘汰预览', async() => {
+  ids = orderedIds()
   await player.playListById('default', 'a')
   const gate = Promise.withResolvers()
   intercept = req => req.type === 'candidate' && req.revision === 'r1' ? gate.promise : null
@@ -444,10 +639,15 @@ test('换版时丢弃旧候选并重新定位，修改屏蔽规则后淘汰预�
   assert.equal(await preview(), 'b')
   blocked.add('b')
   dislikeInfo.rules = 'b'
+  const beforePreview = queries.length
   assert.equal(await preview(), 'd')
   await player.playNext(true)
   assert.equal(current(), 'd')
-  assert.equal(queries.at(-2).rules, 'b')
+  assert.deepEqual(queries.slice(beforePreview), [
+    { type: 'ids', listId: 'default', rules: 'b' },
+    { type: 'track', listId: 'default', id: 'd', revision },
+    { type: 'track', listId: 'default', id: 'd', revision },
+  ])
 })
 
 test('五万首分页歌单点击不喜欢保留版本、总数和锚点，只淘汰旧规则的候选', async() => {
@@ -494,14 +694,15 @@ test('不喜欢写入期间重新点歌，旧曲的写入完成不能跳过新�
 })
 
 test('同一锚点按队列版本复用候选，顺序模式末尾仅后半段被屏蔽不能清空队列', async() => {
+  ids = orderedIds()
   await player.playListById('default', 'b')
   assert.deepEqual(await Promise.all([preview(), preview()]), ['c', 'c'])
   assert.equal(queries.length, 2)
   queueRevision.value++
   assert.equal(await preview(), 'c')
   assert.equal(queries.length, 3)
-  blocked = new Set(['b', 'c', 'd'])
-  dislikeInfo.rules = 'b\nc\nd'
+  blocked = new Set(ids.slice(1))
+  dislikeInfo.rules = [...blocked].join('\n')
   state.playedList.push({ ...playMusicInfo })
   assert.equal(await preview(), undefined)
   await player.playNext(true)
@@ -519,10 +720,11 @@ test('同一锚点按队列版本复用候选，顺序模式末尾仅后半段�
 })
 
 test('按候选切歌后展开队列先读到新版，锚点已删除仍按最后一次实际播放位置续播', async() => {
+  ids = orderedIds()
   await player.playListById('default', 'a')
   await player.playNext(true)
   assert.equal(current(), 'b')
-  ids = ['a', 'c', 'd']
+  ids = ids.filter(id => id !== 'b')
   revision = 'r2'
   await ensureSequence()
   assert.equal(await preview(), 'c')
@@ -533,10 +735,11 @@ test('按候选切歌后展开队列先读到新版，锚点已删除仍按最�
 
 for (const first of ['预览', '直接切歌']) {
   test('分页锚点已删，' + first + '遇到 anchor_missing 后按原下标跳过屏蔽项续播', async() => {
+    ids = orderedIds()
     blocked.add('a')
     dislikeInfo.rules = 'a'
     await player.playListById('default', 'b')
-    ids = ['a', 'c', 'd']
+    ids = ids.filter(id => id !== 'b')
     if (first === '预览') {
       assert.equal(await preview(), undefined)
       assert.equal(current(), 'b')
@@ -552,6 +755,7 @@ for (const first of ['预览', '直接切歌']) {
 
 for (const fault of ['换版', '连续过期', '读取失败']) {
   test('实际候选' + fault + '，只允许一次重新定位，读取失败不清队列', async t => {
+    ids = orderedIds()
     const errors = t.mock.method(console, 'error', () => {})
     const warnings = t.mock.method(console, 'warn', () => {})
     await player.playListById('default', 'a')
@@ -626,8 +830,9 @@ test('密集屏蔽展开队列后沿完整顺序切歌，原位置、当前项�
   assert.equal(view.items.size, 1)
   assert.equal(view.keyAt(20001), 'list:30000')
   assert.equal(view.indexOf('list:30000'), 20001)
-  await player.playNext(true)
   assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'ids'])
+  await player.playNext(true)
+  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'ids', 'track'])
   assert.equal(playInfo.playIndex, 30000)
   assert.equal(sequence.value.local, undefined)
   assert.equal(model.pages.value.total, 40001)
@@ -641,7 +846,9 @@ test('密集屏蔽展开队列后沿完整顺序切歌，原位置、当前项�
   assert.equal(await preview(), '49999')
   await player.playNext()
   assert.equal(playInfo.playIndex, 49999)
-  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'ids', 'track'])
+  assert.deepEqual(queries.slice(3), ['30000', '20000', '49999', '49999'].map(id => ({
+    type: 'track', listId: 'default', id, revision: 'r1',
+  })))
 })
 
 test('队列只为可见范围取摘要，快速滚动后丢弃迟到页面，菜单再取完整歌曲', async t => {
@@ -732,6 +939,7 @@ for (const action of ['成功', '换源', '过期', '暂停', '写失败', '新�
 }
 
 test('手动上一首读取期间的原曲结束通知不能覆盖手动选择', async() => {
+  ids = orderedIds()
   await player.playListById('default', 'c')
   const gate = Promise.withResolvers()
   intercept = req => req.type === 'candidate' ? gate.promise : null
@@ -745,6 +953,7 @@ test('手动上一首读取期间的原曲结束通知不能覆盖手动选择',
 })
 
 const startBeforePreload = async() => {
+  ids = orderedIds()
   await player.playListById('default', 'a')
   await flush()
   events.emit('Loadeddata', media.activeResourceAttemptId)
@@ -926,6 +1135,7 @@ for (const action of ['屏蔽目标', '切换音源', '插播', '删歌', '切�
 
 for (const action of ['解除屏蔽', '屏蔽目标', '切换模式']) {
   test('实际自动切歌在途' + action + '，提交前重新复核候选及停止条件', async() => {
+    ids = orderedIds()
     await player.playListById('default', 'a')
     if (action === '解除屏蔽') blockAll()
     const gate = Promise.withResolvers()

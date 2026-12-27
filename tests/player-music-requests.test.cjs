@@ -356,12 +356,19 @@ const cacheEntry = (key, url = 'cached', expiresAt = null) => ({
 })
 const currentKey = () => ({ musicId: 'A', source: 'wy', quality: '128k', ...urlCache.getCurrentUrlProvider() })
 
+// 用已确认的写入建立发行归属，模拟 SQLite 只返回实际落盘的字段。
+async function seedCache(song, entry, memory = false) {
+  assert.equal(await urlCache.writeUrlCache(entry, undefined, urlCache.musicRelease(song)), true)
+  if (!memory) urlCache.bumpProviderRevision(entry.providerId, entry.providerRevision)
+  return entry
+}
+
 for (const memory of [false, true]) {
   test('P2 点播复用' + (memory ? '内存' : 'SQLite') + '命中，只启动一次地址查询，起播只记录一次', async t => {
     const events = traceSelection(t, 11)
-    if (memory) await urlCache.writeUrlCache(cacheEntry(currentKey()))
+    const stored = await seedCache(songs[0], cacheEntry(currentKey()), memory)
     const lookups = t.mock.method(urlCache, 'startUrlRequest')
-    const reads = t.mock.method(ipc, 'getMusicUrlCache', async key => cacheEntry(key))
+    const reads = t.mock.method(ipc, 'getMusicUrlCache', async() => ({ ...stored }))
     const requests = t.mock.method(ipc, 'sendUserApiRequest')
     const saves = t.mock.method(ipc, 'saveMusicUrlCache')
     const write = Promise.withResolvers()
@@ -377,6 +384,86 @@ for (const memory of [false, true]) {
     assert.equal(requests.mock.callCount(), 0)
     assert.equal(saves.mock.callCount(), 0)
     assert.deepEqual(events.slice(-2).map(e => e.name), ['prepareHit', 'urlDone'])
+    confirmPlayback('A')
+  })
+}
+
+for (const different of [false, true]) {
+  test('P2 未确认点播读取发行未知的磁盘地址，' + (different ? '另一专辑不污染最终原曲命中' : '同一专辑也须正式核验'), async t => {
+    const events = traceSelection(t, 22)
+    const original = songs[0]
+    original.meta.albumId = 'original'
+    const candidate = different ? { ...original, meta: { ...original.meta, albumId: 'other' } } : original
+    const stored = cacheEntry(currentKey(), 'https://test/original')
+    const write = Promise.withResolvers()
+    t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+    const reads = t.mock.method(ipc, 'getMusicUrlCache', async() => stored)
+    const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+    const requests = t.mock.method(ipc, 'sendUserApiRequest')
+    useOnlinePlay({ list: [candidate] }, assert.fail).actions.play(0)
+    await flush()
+    assert.equal(reads.mock.callCount(), 1)
+    assert.deepEqual(loaded, [])
+    write.resolve()
+    await flush()
+    assert.deepEqual(loaded, ['https://test/original'])
+    assert.ok(!events.some(e => e.name === 'prepareHit'))
+    assert.ok(events.some(e => e.name === 'urlStart' && e.state === 'direct'))
+    assert.equal(reads.mock.callCount(), 1)
+    assert.equal(requests.mock.callCount(), 0)
+    assert.equal(saves.mock.callCount(), 0)
+    confirmPlayback('A')
+  })
+}
+
+test('P2 点播确认前同键刷新已成功，放弃迟到的首源准备并使用新地址', async t => {
+  const events = traceSelection(t, 24)
+  const write = Promise.withResolvers()
+  t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+  const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+  const requests = t.mock.method(ipc, 'sendUserApiRequest', async() => ({ data: { url: 'old' } }))
+  useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+  await flush()
+  assert.equal(requests.mock.callCount(), 1)
+  requests.mock.mockImplementation(async() => ({ data: { url: 'fresh' } }))
+  await require('@renderer/core/music').getMusicUrl({ musicInfo: songs[0], isRefresh: true })
+  write.resolve()
+  await flush()
+  assert.deepEqual(loaded, ['fresh'])
+  assert.equal(requests.mock.callCount(), 2)
+  assert.deepEqual(saves.mock.calls.map(c => c.arguments[0].url), ['fresh'])
+  assert.ok(events.some(e => e.name === 'prepareMiss'))
+  confirmPlayback('A')
+})
+
+for (const saved of [false, true]) {
+  test('点播保存先抛错，同曲刷新随后保存' + (saved ? '成功，改播新地址' : '失败，沿用点播地址') + '且不再取址', async t => {
+    const events = traceSelection(t, 25)
+    const clickSave = Promise.withResolvers()
+    const refreshSave = Promise.withResolvers()
+    const errors = t.mock.method(console, 'error', () => {})
+    const saves = t.mock.method(ipc, 'saveMusicUrlCache', entry => entry.url === 'click' ? clickSave.promise : refreshSave.promise)
+    const requests = t.mock.method(ipc, 'sendUserApiRequest', async() => { throw Error('source offline') })
+    requests.mock.mockImplementationOnce(async() => ({ data: { url: 'click' } }))
+    requests.mock.mockImplementationOnce(async() => ({ data: { url: 'fresh' } }), 1)
+    useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+    await flush()
+    const refresh = require('@renderer/core/music').getMusicUrl({ musicInfo: songs[0], isRefresh: true })
+    await flush()
+    assert.deepEqual(saves.mock.calls.map(c => c.arguments[0].url), ['click', 'fresh'])
+    clickSave.reject(Error('click cache unavailable'))
+    await flush()
+    const requestsBeforeReply = requests.mock.callCount()
+    assert.deepEqual(loaded, [])
+    if (saved) refreshSave.resolve(true)
+    else refreshSave.reject(Error('refresh cache unavailable'))
+    assert.equal(await refresh, 'fresh')
+    await flush()
+    assert.equal(requestsBeforeReply, 2)
+    assert.equal(requests.mock.callCount(), 2)
+    assert.equal(errors.mock.callCount(), saved ? 1 : 2)
+    assert.deepEqual(loaded, [saved ? 'fresh' : 'click'])
+    assert.ok(events.some(e => e.name === (saved ? 'prepareMiss' : 'prepareHit')))
     confirmPlayback('A')
   })
 }
@@ -414,7 +501,7 @@ for (const reason of ['过期', '清缓存', '切源', '同脚本重载', '账�
       songs[0].meta._qualitys['320k'] = {}
       require('@renderer/store').qualityList.value.wy = ['128k', '320k']
     }
-    await urlCache.writeUrlCache(cacheEntry(currentKey(), 'old', now + 100))
+    await seedCache(songs[0], cacheEntry(currentKey(), 'old', now + 100), true)
     const write = Promise.withResolvers()
     t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
     useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
@@ -482,9 +569,32 @@ for (const mode of ['无分组', '单平台', '手选发行']) {
       assert.deepEqual(reads.mock.calls.map(c => c.arguments[0].musicId), ['A', 'B'])
       assert.deepEqual(saves.mock.calls.map(c => c.arguments[0].musicId), ['B'])
       assert.ok(events.some(e => e.name === 'urlSourceToggle'))
+      assert.deepEqual(events.filter(e => e.name === 'urlSourceToggle').map(e => e.state), [mode === '单平台' ? 'direct' : 'prepared'])
       confirmPlayback('A')
     })
   }
+}
+
+for (const direct of [false, true]) {
+  test('P3 ' + (direct ? '直接取址' : '无分组点播') + '查找备用源时先提示，选中备用歌曲才计一次换源', async t => {
+    const events = traceSelection(t, 23)
+    const search = Promise.withResolvers()
+    t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', () => search.promise)
+    const first = t.mock.method(wy, 'getMusicUrl', () => { throw Error('missing') })
+    const backup = t.mock.method(kg, 'getMusicUrl', () => ({ promise: Promise.resolve({ type: '128k', url: 'other' }) }))
+    if (direct) await player.playListById('list', 'A')
+    else useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+    await flush()
+    const toggles = () => events.filter(event => event.name === 'urlSourceToggle')
+    assert.equal(state.status.value, 'toggle_source_try')
+    assert.equal(toggles().length, 0)
+    search.resolve([{ ...songs[1], source: 'kg' }])
+    await flush()
+    assert.equal(first.mock.callCount(), 1)
+    assert.equal(backup.mock.callCount(), 1)
+    assert.deepEqual(toggles().map(e => [e.attempt, e.state]), [[state.attempts.current, direct ? 'direct' : 'prepared']])
+    assert.deepEqual(loaded, ['other'])
+  })
 }
 
 for (const action of ['写入失败', '暂停', 'A→B→C']) {
@@ -533,7 +643,8 @@ test('P2 跨平台手选既定发行和音质，缓存命中不请求默认平�
   assert.equal(group.selected.song, manual)
   const find = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic')
   const requests = t.mock.method(ipc, 'sendUserApiRequest')
-  const reads = t.mock.method(ipc, 'getMusicUrlCache', async key => cacheEntry(key, 'manual'))
+  const stored = await seedCache(manual, cacheEntry({ ...currentKey(), musicId: 'B', source: 'kg', quality: '320k' }, 'manual'))
+  const reads = t.mock.method(ipc, 'getMusicUrlCache', async() => ({ ...stored }))
   useOnlinePlay({ list: songs, sourceGroups: new Map([[manual.id, group]]) }, assert.fail).playRelease(manual)
   await flush()
   assert.deepEqual(reads.mock.calls.map(c => c.arguments[0]), [{ ...currentKey(), musicId: 'B', source: 'kg', quality: '320k' }])

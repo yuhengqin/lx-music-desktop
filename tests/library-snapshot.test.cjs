@@ -377,4 +377,150 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
   assert.equal(reads.mock.callCount(), 2)
   assert.equal(saves.mock.callCount(), 2)
   assert.deepEqual(await new ListManage(user).getDeviceSnapshot('peer'), original)
+
+  await t.test('新建普通歌单后原名保存，和 v0.0.12 一样回读空来源并刷新快照', async t => {
+    const { bumpLibraryRevision, getDirectoryRevision, getLibraryChanges, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+    const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
+    const previous = service.getLibraryRevision()
+    service.createUserLists(-1, [local])
+    const before = service.getVersionedListData(true)
+    const directory = getDirectoryRevision(db)
+    const playlist = getPlaylistRevision(local.id)
+    const first = await listManage.createSnapshotWithData()
+    assert.equal(first.key, digest(before.data))
+    assert.deepEqual(JSON.parse(JSON.stringify(before.data.userList.at(-1))), { ...local, list: [] })
+    const legacy = structuredClone(before.data)
+    legacy.userList[legacy.userList.length - 1] = { id: local.id, name: local.name, source: null, sourceListId: null, locationUpdateTime: null, list: [] }
+    service.updateUserLists([{ ...local }])
+    const same = service.getVersionedListData(true)
+    assert.notEqual(same.revision, before.revision)
+    assert.equal(getDirectoryRevision(db), directory)
+    assert.equal(getPlaylistRevision(local.id), playlist)
+    assert.equal(getLibraryChanges(before.revision, same.revision), undefined)
+    assert.equal(getLibraryChanges(previous, same.revision), undefined)
+    assert.equal(JSON.stringify(same.data), JSON.stringify(legacy))
+    const normalized = await listManage.createSnapshotWithData()
+    assert.notEqual(normalized.key, first.key)
+    assert.equal(normalized.key, digest(legacy))
+    assert.equal(JSON.stringify(normalized.data), JSON.stringify(legacy))
+    assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'local-peer', true, legacy), normalized.key), true)
+    assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'old-peer', false, legacy), normalized.key), true)
+    assert.equal(await listManage.getDeviceCurrentSnapshotKey('local-peer'), normalized.key)
+    db.transaction(() => bumpLibraryRevision(db))()
+    assert.equal(service.getLibraryRevision(), same.revision)
+    service.updateUserLists([{ ...local }])
+    assert.equal(service.getLibraryRevision(), same.revision)
+    assert.equal(await listManage.createSnapshot(), normalized.key)
+
+    service.updateUserLists([{ ...local, name: '本地改名' }])
+    const current = service.getVersionedListData(true)
+    const saved = await listManage.createSnapshotWithData()
+    assert.notEqual(current.revision, same.revision)
+    assert.notEqual(saved.key, normalized.key)
+    assert.equal(getPlaylistRevision(local.id), playlist)
+    assert.equal(saved.key, digest(current.data))
+    assert.equal(JSON.stringify(saved.data), JSON.stringify(current.data))
+    assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'local-peer', true, current.data), saved.key), true)
+    assert.equal(await listManage.getDeviceCurrentSnapshotKey('local-peer'), saved.key)
+  })
+
+  await t.test('空歌单覆盖空歌单时仅来源字段规范化也要刷新已缓存的快照', async t => {
+    const { getDirectoryRevision, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+    const local = { id: 'empty', name: '空歌单', locationUpdateTime: null }
+    service.createUserLists(-1, [local])
+    const before = await listManage.createSnapshotWithData()
+    const directory = getDirectoryRevision(db)
+    const playlist = getPlaylistRevision(local.id)
+    service.importListBackup({ lists: [{ ...local, list: [] }], part: { expectedName: local.name, position: 0 } })
+    const restored = service.getListDataForSync(true)
+    assert.equal(restored.userList.at(-1).source, null)
+    assert.equal(restored.userList.at(-1).sourceListId, null)
+    assert.equal(getDirectoryRevision(db), directory)
+    assert.equal(getPlaylistRevision(local.id), playlist)
+    const saved = await listManage.createSnapshotWithData()
+    assert.notEqual(saved.key, before.key)
+    assert.equal(saved.key, digest(restored))
+    assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'empty-peer', true, restored), saved.key), true)
+  })
+
+  for (const linked of [false, true]) {
+    await t.test('单歌单覆盖' + (linked ? '解除来源' : '补齐普通歌单的空来源') + '，与对端重放的同步字节和设备确认一致', async t => {
+      const { Event } = require('@main/event/ListEvent')
+      const { getDirectoryRevision } = require('@main/worker/dbService/libraryRevision')
+      const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
+      const music = { id: 'a', name: '恢复歌曲', singer: 'artist', source: 'kw', interval: null, meta: { songId: 'a' } }
+      service.listDataOverwrite({ defaultList: [], loveList: [], userList: [] })
+      service.createUserLists(-1, [linked ? { ...local, source: 'kw', sourceListId: '42' } : local])
+      const before = structuredClone(service.getListDataForSync(true))
+      const directory = getDirectoryRevision(db)
+      const queries = t.mock.method(require('@main/worker/dbService/modules/list/dbHelper'), 'queryAllUserList')
+      const previous = global.lx.event_list
+      global.lx.event_list = new Event()
+      const actions = []
+      const unregister = listEvent.registerListActionEvent(action => actions.push(action))
+      t.after(() => {
+        unregister()
+        global.lx.event_list = previous
+      })
+      await global.lx.event_list.list_backup_import({
+        lists: [{ ...local, list: [music] }],
+        part: { expectedName: local.name, position: 0 },
+      })
+      const restored = structuredClone(service.getListDataForSync(true))
+      assert.deepEqual(actions.map(item => item.action), ['list_update', 'list_music_overwrite'])
+      assert.equal(getDirectoryRevision(db) === directory, !linked)
+      assert.equal(queries.mock.callCount(), 1)
+      assert.equal(restored.userList[0].source, null)
+      assert.equal(restored.userList[0].sourceListId, null)
+      assert.deepEqual(restored.userList[0].list, [music])
+
+      service.listDataOverwrite(before)
+      const socket = peer(t, 'backup-peer', true, restored)
+      socket.remoteQueueList.onListSyncAction = async action => listEvent.handleRemoteListAction(JSON.parse(JSON.stringify(action)))
+      for (const action of actions) await listEvent.sendListSyncAction(socket, action)
+      assert.equal(JSON.stringify(service.getListDataForSync(true)), JSON.stringify(restored))
+      const key = await listManage.createSnapshot()
+      assert.equal(key, digest(restored))
+      assert.equal(await listManage.confirmDeviceSnapshot(socket, key), true)
+      assert.equal(await listManage.getDeviceCurrentSnapshotKey('backup-peer'), key)
+    })
+  }
+
+  await t.test('连续两次改默认歌单歌曲，中间是否读快照不影响普通歌单的缺省字段和同步字节', () => {
+    const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
+    const music = { id: 'a', name: '初始', singer: 'artist', source: 'kw', interval: null, meta: { songId: 'a' } }
+    const run = readBetween => {
+      service.listDataOverwrite({ defaultList: [{ ...music }], loveList: [], userList: [] })
+      service.createUserLists(-1, [local])
+      const rename = name => service.musicsUpdate([{ id: 'default', musicInfo: { ...music, name } }])
+      rename('第一次')
+      if (readBetween) service.getVersionedListData(true)
+      rename('第二次')
+      return JSON.stringify(service.getVersionedListData(true).data)
+    }
+    const intermediate = run(true)
+    assert.equal(run(false), intermediate)
+    const { userList, defaultList } = JSON.parse(intermediate)
+    assert.deepEqual(userList, [{ ...local, list: [] }])
+    assert.equal(defaultList[0].name, '第二次')
+  })
+
+  await t.test('三张歌单只标记位置或移动时间实际变化的目录项，规范化后等值重存不换版', () => {
+    const { getLibraryChanges, getLibraryRevision } = require('@main/worker/dbService/libraryRevision')
+    const userList = ['a', 'b', 'c'].map(id => ({ ...info, id, name: id, list: [] }))
+    service.listDataOverwrite({ defaultList: [], loveList: [], userList })
+    const before = getLibraryRevision()
+    service.updateUserListsPosition(1, ['b'], 100)
+    const timed = getLibraryRevision()
+    const changes = getLibraryChanges(before, timed)
+    assert.deepEqual([...changes.keys()], ['b'])
+    assert.equal(changes.get('b').directory, true)
+    service.updateUserListsPosition(0, ['b'], 200)
+    const moved = getLibraryRevision()
+    const positions = getLibraryChanges(timed, moved)
+    assert.deepEqual([...positions.keys()].sort(), ['a', 'b'])
+    for (const change of positions.values()) assert.equal(change.directory, true)
+    service.updateUserLists(service.getAllUserList())
+    assert.equal(getLibraryRevision(), moved)
+  })
 })

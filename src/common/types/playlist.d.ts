@@ -61,8 +61,8 @@ declare namespace LX.Playlist {
     page: Page
     ids: { ids: string[], blockedIds: string[] }
     candidate:
-      | { status: 'found', track: LX.Music.MusicInfo, index: number, total: number }
-      | { status: 'end' | 'all_blocked' | 'anchor_missing', track: null, index: -1, total: number }
+    | { status: 'found', track: LX.Music.MusicInfo, index: number, total: number }
+    | { status: 'end' | 'all_blocked' | 'anchor_missing', track: null, index: -1, total: number }
     track: { track: LX.Music.MusicInfo | null, index: number, total: number }
     tracks: { tracks: Array<LX.Music.MusicInfo | null> }
     index: { index: number }

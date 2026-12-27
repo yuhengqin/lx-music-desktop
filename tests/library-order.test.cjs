@@ -6,7 +6,7 @@ const tables = require('@main/worker/dbService/tables').default
 const listModule = require.resolve('@main/worker/dbService/modules/list')
 let db, lists
 require.cache[require.resolve('@main/worker/dbService/db')] = { loaded: true, exports: { getDB: () => db } }
-const { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, getTrackChanges } = require('@main/worker/dbService/libraryRevision')
+const { getDirectoryRevision, getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, getTrackChanges } = require('@main/worker/dbService/libraryRevision')
 
 const song = id => ({ id, name: id, singer: 'artist', source: 'kw', interval: null, meta: { songId: id } })
 const songs = (...ids) => ids.map(song)
@@ -108,7 +108,9 @@ test('目录改名、调序和位置时间仅推进同步版本，临时歌单�
     () => lists.updateUserListsPosition(1, ['a'], 1234),
     () => lists.alignListPositionTimes(1234, [{ id: 'a', index: 1, time: 1235 }]),
   ]) {
+    const directory = getDirectoryRevision()
     change()
+    assert.notEqual(getDirectoryRevision(), directory)
     const current = getLibraryRevision()
     assert.notEqual(current, library)
     assert.equal(getPlaylistRevision('a'), a)
@@ -121,13 +123,16 @@ test('目录改名、调序和位置时间仅推进同步版本，临时歌单�
     library = current
   }
   assert.equal(getLibraryChanges(initial, library), undefined)
+  const directory = getDirectoryRevision()
   const temp = getPlaylistRevision('temp')
   lists.musicOverwrite('temp', songs('tmp'))
   const next = getPlaylistRevision('temp')
   assert.notEqual(next, temp)
   assert.equal(getPlaylistChanges('temp', temp, next).membershipOrOrder, true)
   assert.equal(getLibraryRevision(), library)
+  assert.equal(getDirectoryRevision(), directory)
   lists.updateUserLists([{ ...user('b'), source: 'kw', sourceListId: '1' }])
+  assert.notEqual(getDirectoryRevision(), directory)
   const changed = getPlaylistRevision('b')
   assert.notEqual(changed, b)
   const delta = getPlaylistChanges('b', b, changed)
@@ -143,8 +148,10 @@ test('空歌单新建、换 ID、删除使相关歌单版本失效，目录分�
     ["DELETE FROM my_list WHERE id='y'", ['y']],
   ]) {
     const library = getLibraryRevision()
+    const directory = getDirectoryRevision()
     const before = affected.map(getPlaylistRevision)
     db.exec(sql)
+    assert.notEqual(getDirectoryRevision(), directory)
     const all = getLibraryChanges(library, getLibraryRevision())
     assert.deepEqual([...all.keys()].sort(), affected)
     for (const [i, id] of affected.entries()) {
@@ -161,6 +168,7 @@ test('空歌单新建、换 ID、删除使相关歌单版本失效，目录分�
 
 test('首次读取和已建立监视后都拒绝发布未提交版本，回滚不残留分类，清空恢复各自换版', () => {
   const unpublished = () => {
+    assert.throws(getDirectoryRevision, /uncommitted/)
     assert.throws(getLibraryRevision, /uncommitted/)
     assert.throws(() => getPlaylistRevision('a'), /uncommitted/)
   }
@@ -170,6 +178,7 @@ test('首次读取和已建立监视后都拒绝发布未提交版本，回滚�
   }), /rollback/)
   lists.musicOverwrite('a', songs('1', '2'))
   const library = getLibraryRevision()
+  const directory = getDirectoryRevision()
   const before = getPlaylistRevision('a')
   assert.throws(db.transaction(() => {
     db.exec(`UPDATE my_list SET name='new', source='kw' WHERE id='a';
@@ -179,6 +188,7 @@ test('首次读取和已建立监视后都拒绝发布未提交版本，回滚�
     throw new Error('rollback')
   }), /rollback/)
   assert.equal(getLibraryRevision(), library)
+  assert.equal(getDirectoryRevision(), directory)
   assert.equal(getPlaylistRevision('a'), before)
   lists.musicsClear(['a'])
   const empty = getPlaylistRevision('a')
@@ -312,11 +322,17 @@ test('跨单移动在目标去重，保留选中顺序，任一端写失败后�
 
 test('来源歌单仅手动意图改变仍报告已变更，重放和过期来源均不再写入', () => {
   lists.updateSourceList({ ...sourceKey, musicInfos: songs('1', '2'), mode: 'merge' }, 'bottom')
+  const directory = getDirectoryRevision()
+  const library = getLibraryRevision()
   const edit = remoteEdit(['1'], ['missing'])
   const add = intent => lists.musicsAddWithResult('source', songs('1', 'other'), 'top', intent)
   const writes = recordOrderWrites()
   assert.deepEqual(lists.musicsAdd('source', songs('1'), 'top'), remoteEdit([]))
   assert.deepEqual(add(edit), { changed: true, edit: remoteEdit([]) })
+  assert.equal(getDirectoryRevision(), directory)
+  const delta = getLibraryChanges(library, getLibraryRevision()).get('source')
+  assert.equal(delta.sourceState, true)
+  assert.equal(delta.directory, false)
   const state = lists.getSourceListSyncState('source')
   assert.deepEqual(state.localAddedIds, ['1'])
   assert.deepEqual(state.localRemovedIds, ['missing'])
@@ -328,6 +344,20 @@ test('来源歌单仅手动意图改变仍报告已变更，重放和过期来�
   assert.equal(changes.get(), before)
   assert.deepEqual(writes, [])
   assert.deepEqual(ids('source'), ['1', '2'])
+})
+
+test('来源顺序确认只改快照时，仅延续写前已验证的排序', () => {
+  const { hasVerifiedOrder } = require('@main/worker/dbService/libraryRevision')
+  for (const missing of [false, true]) {
+    lists.updateSourceList({ ...sourceKey, musicInfos: songs('1', '2'), mode: 'overwrite' }, 'bottom')
+    if (missing) db.exec("DELETE FROM my_list_music_info_order WHERE listId='source' AND musicInfoId='1'")
+    const before = getPlaylistRevision('source')
+    const result = lists.applySourceListOrder({ ...sourceKey, ids: ['1', '2'], preserveLocalOrder: true }, 'bottom')
+    assert.equal(result.sourceSyncState.preserveLocalOrder, true)
+    const after = getPlaylistRevision('source')
+    assert.notEqual(after, before)
+    assert.equal(hasVerifiedOrder(db, 'source', after), !missing)
+  }
 })
 
 test('L1 同一连接旧端等长换曲后再置顶原曲，保留两次手动加入及其顺序', t => {
@@ -448,6 +478,47 @@ test('缺行、重复关联、孤立排序和非法序号沿兼容读取顺序�
   assert.ok(diagnostic.mock.callCount() > 0)
 })
 
+test('快照回读不发布排序校验，缺行修复提交后才可再次复用', t => {
+  const { hasVerifiedOrder } = require('@main/worker/dbService/libraryRevision')
+  const verified = () => hasVerifiedOrder(db, 'a', getPlaylistRevision('a'))
+  const helper = require('@main/worker/dbService/modules/list/dbHelper')
+  t.mock.method(console, 'warn', () => {})
+  lists.musicsAdd('a', songs('first', 'second'), 'bottom')
+  assert.equal(verified(), true)
+  lists.trimMusicLists(null, null)
+  db.exec("DELETE FROM my_list_music_info_order WHERE listId='a' AND musicInfoId='second'")
+  assert.equal(verified(), false)
+  assert.deepEqual(lists.getListDataForSync(true).userList[0].list, songs('second', 'first'))
+  assert.equal(verified(), false)
+  const check = t.mock.method(helper, 'ensureMusicOrder')
+  lists.musicsAdd('a', songs('third'), 'bottom')
+  assert.deepEqual(ids('a'), ['second', 'first', 'third'])
+  assert.equal(verified(), true)
+  lists.musicsAdd('a', songs('fourth'), 'bottom')
+  assert.deepEqual(check.mock.calls.map(call => call.arguments[1]), [false, true])
+  assert.deepEqual(read('a'), ids('a'))
+})
+
+test('普通、内置和临时歌单独立核对歌曲版本，跳版和字段修改不返回旧缓存', () => {
+  for (const id of ['a', 'default', 'love', 'temp']) {
+    lists.musicOverwrite(id, songs('x', 'y'))
+    const cached = lists.getListMusics(id)
+    db.prepare('UPDATE my_list_music_info SET name=? WHERE listId=? AND id=?').run('新歌名', id, 'x')
+    if (id !== 'temp') {
+      const data = lists.getListDataForSync(false)
+      const list = id === 'a' ? data.userList[0].list : data[id + 'List']
+      assert.equal(list[0].name, '新歌名')
+    }
+    assert.notEqual(lists.getListMusics(id), cached)
+    assert.equal(lists.getListMusics(id)[0].name, '新歌名')
+    db.prepare('UPDATE my_list_music_info_order SET "order"=-1 WHERE listId=? AND musicInfoId=?').run(id, 'y')
+    getPlaylistRevision(id)
+    db.prepare('UPDATE my_list_music_info SET name=? WHERE listId=? AND id=?').run('再次改名', id, 'x')
+    assert.deepEqual(read(id), ['y', 'x'])
+    assert.equal(lists.getListMusics(id)[1].name, '再次改名')
+  }
+})
+
 test('重排与 moveListItems 一致，负数、越界、重复选择和整单排序均能重新读取', () => {
   let expected = Array.from({ length: 96 }, (_, i) => song(String(i)))
   lists.musicOverwrite('a', expected)
@@ -541,12 +612,16 @@ test('超大来源和收藏歌单跨单移动后按需重读，快照、手动�
   assert.deepEqual(lists.getListDataForSync(true), snapshot)
 })
 
-test('五万首普通冷歌单的置顶、重复添加、换源和单曲调序保持常数条排序写入', t => {
+const seedLargeList = () => {
   db.exec(`
     WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<50000)
     INSERT INTO my_list_music_info SELECT 's'||i, 'a', '测试', '', 'kw', NULL, '{}' FROM seq;
     INSERT INTO my_list_music_info_order SELECT listId, id, rowid*1024 FROM my_list_music_info;
   `)
+}
+
+test('五万首普通冷歌单的置顶、重复添加、换源和单曲调序保持常数条排序写入', t => {
+  seedLargeList()
   const helper = require('@main/worker/dbService/modules/list/dbHelper')
   t.mock.method(helper, 'queryMusicInfoByListId', () => assert.fail('不应读取整张歌单'))
   t.mock.method(helper, 'queryMusicIds', () => assert.fail('普通写入不应向 JS 返回整单 ID'))
@@ -563,6 +638,37 @@ test('五万首普通冷歌单的置顶、重复添加、换源和单曲调序�
   const sample = db.prepare('SELECT musicInfoId FROM my_list_music_info_order WHERE listId=? ORDER BY "order", rowid LIMIT 3 OFFSET 24999').pluck()
   assert.deepEqual(sample.all('a'), ['s24999', 's50000', 'new'])
   assert.equal(lists.getMusicListCacheSize(), 0)
+})
+
+test('五万首歌单受控删除和字段更新后追加不重扫，混合更新不掩盖其他歌单缺行', t => {
+  seedLargeList()
+  const { createInvalidOrderStatement } = require('@main/worker/dbService/modules/list/statements')
+  const scans = t.mock.method(createInvalidOrderStatement(), 'get')
+  const append = (id, track) => {
+    const before = scans.mock.callCount()
+    assert.equal(lists.musicsAddWithResult(id, songs(track), 'bottom').changed, true)
+    return scans.mock.callCount() - before
+  }
+  assert.equal(append('a', 'first'), 1)
+  lists.musicsRemove('a', ['s1'])
+  assert.equal(lists.checkListExistMusic('a', 's1'), false)
+  const afterRemove = append('a', 'after-remove')
+
+  lists.musicOverwrite('b', songs('x', 'y', 'z'))
+  db.exec("DELETE FROM my_list_music_info_order WHERE listId='b' AND musicInfoId='y'")
+  assert.equal(lists.musicsUpdateWithResult([
+    { id: 'a', musicInfo: { ...song('s2'), name: '改名' } },
+    { id: 'b', musicInfo: { ...song('x'), name: '改名' } },
+  ]).changed, true)
+  assert.equal(db.prepare("SELECT name FROM my_list_music_info WHERE listId='a' AND id='s2'").pluck().get(), '改名')
+  const afterUpdate = append('a', 'after-update')
+  assert.deepEqual({ afterRemove, afterUpdate }, { afterRemove: 0, afterUpdate: 0 })
+  lists.musicsRemove('b', ['z'])
+  t.mock.method(console, 'warn', () => {})
+  assert.equal(append('b', 'repaired'), 1)
+  assert.deepEqual(ids('b'), ['y', 'x', 'repaired'])
+  lists.musicsClear(['b'])
+  assert.equal(append('b', 'after-clear'), 0)
 })
 
 test('旧端密集来源歌单首次合并保留原序，空操作不制造手动排序意图', () => {

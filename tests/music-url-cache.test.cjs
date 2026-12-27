@@ -23,12 +23,16 @@ stub('@renderer/store/setting', { appSetting })
 stub('@renderer/store', {})
 stub('@renderer/store/utils', { assertApiSupport: () => true })
 stub('@renderer/store/list/action', {})
+stub('@renderer/store/download/utils', {})
+stub('@renderer/store/heartMode/account', { account: { value: { revision: 0 } } })
+stub('@renderer/plugins/player', {})
 stub('@renderer/utils', { toOldMusicInfo: info => info, toNewMusicInfo: info => info })
 stub('@renderer/utils/musicSdk/api-source', { apis: () => api })
 stub('@renderer/utils/musicSdk', { wy: api, kg: api, findMusic: async() => [song('other', 'kg')] })
 const ipc = require('@renderer/utils/ipc')
 stub('@renderer/utils/music', { getLocalFilePath: async() => '' })
 const { getMusicUrl } = require('@renderer/core/music/online')
+const { prepareOnlineClick } = require('@renderer/core/player/prepareClick')
 const local = require('@renderer/core/music/local')
 const { requestMsg } = require('@renderer/utils/message')
 const { getCurrentUrlProvider, bumpProviderRevision, createUrlRequest, nextUrlRequestSeq, readUrlCache, writeUrlCache } = require('@renderer/core/music/urlCache')
@@ -53,13 +57,15 @@ test('旧预加载迟到，内存和 SQLite 均拒绝覆盖先完成的正式刷
   const requests = t.mock.method(api, 'getMusicUrl', () => pending)
   const reads = t.mock.method(ipc, 'getMusicUrlCache')
   const saves = t.mock.method(ipc, 'saveMusicUrlCache')
-  const preload = play('track')
+  const handoffs = []
+  const preload = play('track', { onResolved: result => handoffs.push(result) })
   await flush()
   assert.equal(requests.mock.callCount(), 1)
   requests.mock.mockImplementation(() => ({ promise: Promise.resolve({ type: '128k', url: 'new' }) }))
   assert.equal(await play('track', { isRefresh: true }), 'new')
   pending.resolve({ type: '128k', url: 'old' })
   await preload
+  assert.deepEqual(handoffs, [])
   assert.equal(saves.mock.callCount(), 1)
   assert.equal(saves.mock.calls[0].arguments[0].requestSeq, 2)
   assert.equal(await play('track'), 'new')
@@ -82,6 +88,21 @@ function delayFirstSave(t, delayReply) {
 }
 
 for (const delayReply of [false, true]) {
+  test('P2 预载的旧' + (delayReply ? '写入回复' : '写入请求') + '迟到，已确认的新地址阻止旧地址交接', async t => {
+    const release = delayFirstSave(t, delayReply)
+    const handoffs = []
+    const preload = play('track', { onResolved: result => handoffs.push(result) })
+    await flush()
+    assert.equal(urls.getMusicUrlCache(key('track'))?.url ?? null, delayReply ? 'track128k' : null)
+    t.mock.method(api, 'getMusicUrl', () => ({ promise: Promise.resolve({ type: '128k', url: 'fresh' }) }))
+    assert.equal(await play('track', { isRefresh: true }), 'fresh')
+    release()
+    await preload
+    assert.deepEqual(handoffs, [])
+    assert.equal(await play('track'), 'fresh')
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'fresh')
+  })
+
   test('P2b 新地址先确认，' + (delayReply ? '旧写成功回复' : '旧写请求') + '迟到不覆盖内存和 SQLite', async t => {
     const release = delayFirstSave(t, delayReply)
     const reads = t.mock.method(ipc, 'getMusicUrlCache')
@@ -95,6 +116,47 @@ for (const delayReply of [false, true]) {
     assert.equal(await readUrlCache(key('track')), 'new')
     assert.equal(reads.mock.callCount(), 0)
     assert.equal(urls.getMusicUrlCache(key('track')).url, 'new')
+  })
+}
+
+test('P2 其他音质写入成功、同键刷新保存失败，都不取代原预载', async t => {
+  const pending = Promise.withResolvers()
+  const handoffs = []
+  t.mock.method(api, 'getMusicUrl', () => pending, { times: 1 })
+  const preload = play('track', { onResolved: result => handoffs.push(result.url) })
+  await flush()
+  assert.equal(await play('track', { quality: '320k', isRefresh: true }), 'track320k')
+  t.mock.method(ipc, 'saveMusicUrlCache', async() => false, { times: 1 })
+  assert.equal(await play('track', { isRefresh: true }), 'track128k')
+  pending.resolve({ type: '128k', url: 'https://test/valid' })
+  await preload
+  assert.deepEqual(handoffs, ['https://test/valid'])
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'https://test/valid')
+  assert.equal(urls.getMusicUrlCache(key('track', '320k')).url, 'track320k')
+})
+
+for (const state of ['写入应答未返回', '已被内存淘汰']) {
+  test('P2 同键新地址已落盘但' + state + '，迟到的旧预载仍不能交接', async t => {
+    const pending = Promise.withResolvers()
+    const handoffs = []
+    t.mock.method(api, 'getMusicUrl', () => pending, { times: 1 })
+    const preload = play('track', { onResolved: result => handoffs.push(result) })
+    await flush()
+    const reply = state === '写入应答未返回' && delayFirstSave(t, true)
+    const refresh = play('track', { isRefresh: true })
+    await flush()
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'track128k')
+    if (!reply) {
+      await refresh
+      for (let i = 0; i < 200; i++) await writeUrlCache({ ...entry(nextUrlRequestSeq(), 'other'), musicId: String(i) })
+    }
+    pending.resolve({ type: '128k', url: 'https://test/late' })
+    await flush()
+    if (reply) reply()
+    await Promise.all([preload, refresh])
+    assert.deepEqual(handoffs, [])
+    assert.equal(await readUrlCache(key('track')), 'track128k')
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'track128k')
   })
 }
 
@@ -265,6 +327,200 @@ test('P2 同一 ID 的不同发行分别解析，补封面不影响命中', asyn
   assert.equal(await playEdition(), 'https://test/new')
   assert.equal(await playEdition(), 'https://test/new')
   assert.equal(resolve.mock.callCount(), 2)
+})
+
+test('P2 同脚本重载后，同 ID 的另一专辑不能用旧专辑地址交接', async t => {
+  const { musicRelease } = require('@renderer/core/music/urlCache')
+  const original = song('track')
+  original.meta.albumId = 'original'
+  const other = { ...original, meta: { ...original.meta, albumId: 'other' } }
+  const resolve = t.mock.method(api, 'getMusicUrl', info => ({
+    promise: Promise.resolve({ type: '128k', url: 'https://test/' + info.meta.albumId }),
+  }))
+  const { providerId, providerRevision } = getCurrentUrlProvider()
+  assert.equal(await play('track', { musicInfo: original }), 'https://test/original')
+  bumpProviderRevision(providerId, providerRevision)
+  const results = []
+  const url = await play('track', { musicInfo: other, onResolved: result => results.push(result) })
+  assert.deepEqual(results.map(r => [r.url, r.release]), [['https://test/other', musicRelease(other)]])
+  assert.equal(url, 'https://test/other')
+  assert.equal(resolve.mock.callCount(), 2)
+  assert.equal(urls.getMusicUrlCache(key('track')).url, url)
+})
+
+test('P2 同脚本重载时磁盘同键记录已被替换，不继承原写入的发行', async() => {
+  const { providerId, providerRevision } = getCurrentUrlProvider()
+  await play('track')
+  const stored = urls.getMusicUrlCache(key('track'))
+  assert.equal(await ipc.saveMusicUrlCache({ ...stored, requestSeq: nextUrlRequestSeq() }), true)
+  bumpProviderRevision(providerId, providerRevision)
+  const handoffs = []
+  await play('track', { onResolved: result => handoffs.push(result) })
+  assert.deepEqual(handoffs, [])
+})
+
+test('P2 无发行凭据的磁盘地址不向首个或后续读取者确认发行，原曲仍可正式命中', async t => {
+  const { providerId, providerRevision } = getCurrentUrlProvider()
+  assert.equal(await ipc.saveMusicUrlCache(entry(nextUrlRequestSeq(), 'https://test/original')), true)
+  bumpProviderRevision(providerId, providerRevision)
+  const resolve = t.mock.method(api, 'getMusicUrl')
+  const reads = t.mock.method(ipc, 'getMusicUrlCache')
+  const results = []
+  const track = song('track')
+  for (const albumId of ['other', 'original']) {
+    track.meta.albumId = albumId
+    await play('track', { musicInfo: track, onResolved: result => results.push(result) })
+  }
+  assert.deepEqual(results, [])
+  assert.equal(await play('track', { musicInfo: track }), 'https://test/original')
+  assert.equal(resolve.mock.callCount(), 0)
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'https://test/original')
+})
+
+const edition = (albumId, source) => {
+  const track = song('track', source)
+  track.meta.albumId = albumId
+  return track
+}
+const resolveEdition = (info, type) => ({ promise: Promise.resolve({ type, url: 'https://test/' + info.meta.albumId }) })
+
+for (const replaced of [false, true]) {
+  test('命中地址等待未知发行的同键写入失败，' + (replaced ? '条目已被另一专辑替换则拒绝交接' : '条目未变仍能交接'), async t => {
+    const selected = edition('A')
+    t.mock.method(api, 'getMusicUrl', resolveEdition)
+    assert.equal(await play('track', { musicInfo: selected }), 'https://test/A')
+    const done = Promise.withResolvers()
+    const prepared = prepareOnlineClick(selected, done.promise)
+    await flush()
+    const gate = Promise.withResolvers()
+    t.mock.method(ipc, 'saveMusicUrlCache', () => gate.promise, { times: 1 })
+    const refresh = writeUrlCache(entry(nextUrlRequestSeq(), 'unconfirmed'))
+    const accepted = []
+    const consume = prepared.consume(selected, () => true).then(url => accepted.push(url))
+    done.resolve()
+    await flush()
+    assert.deepEqual(accepted, [])
+    if (replaced) assert.equal(await play('track', { musicInfo: edition('B'), isRefresh: true }), 'https://test/B')
+    gate.resolve(false)
+    assert.equal(await refresh, false)
+    await consume
+    assert.deepEqual(accepted, [replaced ? null : 'https://test/A'])
+  })
+}
+
+for (const cached of [false, true]) {
+  test('P1 点播专辑 A ' + (cached ? '命中缓存' : '解析成功') + '后，同键专辑 B 的下载刷新已落盘未应答，仍交接 A', async t => {
+    const resolve = t.mock.method(api, 'getMusicUrl', resolveEdition)
+    const selected = edition('A')
+    if (cached) assert.equal(await play('track', { musicInfo: selected }), 'https://test/A')
+    const done = Promise.withResolvers()
+    const prepared = prepareOnlineClick(selected, done.promise)
+    await flush()
+    assert.equal(resolve.mock.callCount(), 1)
+    assert.equal(urls.getMusicUrlCache(key('track'))?.url ?? null, cached ? 'https://test/A' : null)
+
+    const reply = delayFirstSave(t, true)
+    const refresh = getMusicUrl({ musicInfo: edition('B'), quality: '128k', isRefresh: true, allowToggleSource: false })
+    await flush()
+    try {
+      assert.equal(urls.getMusicUrlCache(key('track')).url, 'https://test/B')
+      assert.equal(await prepared.consume(selected, () => true), 'https://test/A')
+    } finally {
+      done.resolve()
+      reply()
+      await refresh
+    }
+    assert.equal(await readUrlCache(key('track')), 'https://test/B')
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'https://test/B')
+  })
+}
+
+test('P1 同键专辑 B 写入后被内存淘汰，专辑 A 的迟到解析和保存回复均不能覆盖 B', async t => {
+  const { musicRelease } = require('@renderer/core/music/urlCache')
+  const result = { musicInfo: edition('A'), quality: '128k', url: 'https://test/A', isFromCache: false }
+  const reply = delayFirstSave(t, true)
+  const saving = writeUrlCache(entry(nextUrlRequestSeq(), result.url), undefined, musicRelease(result.musicInfo))
+  await flush()
+  assert.equal(urls.getMusicUrlCache(key('track')).url, result.url)
+  // 第二次 A 取址开始后，只有 B 的写入序号更新。
+  const request = createUrlRequest(true)
+  t.mock.method(api, 'getMusicUrl', resolveEdition)
+  assert.equal(await play('track', { musicInfo: edition('B'), isRefresh: true }), 'https://test/B')
+  for (let i = 0; i < 200; i++) await writeUrlCache({ ...entry(nextUrlRequestSeq(), 'other'), musicId: String(i) })
+  reply()
+  assert.equal(await saving, false)
+  const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+  await request.finish(result)
+  assert.equal(saves.mock.callCount(), 0)
+  assert.equal(await request.handoffRelease(result), musicRelease(result.musicInfo))
+  assert.equal(await readUrlCache(key('track')), 'https://test/B')
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'https://test/B')
+})
+
+test('P1 正式播放从 SQLite 命中的专辑 A 后，同 ID 同音质的专辑 B 必须重新解析', async t => {
+  assert.equal(await ipc.saveMusicUrlCache(entry(nextUrlRequestSeq(), 'https://test/A')), true)
+  const resolve = t.mock.method(api, 'getMusicUrl', resolveEdition)
+  assert.equal(await play('track', { musicInfo: edition('A') }), 'https://test/A')
+  assert.equal(resolve.mock.callCount(), 0)
+  assert.equal(await play('track', { musicInfo: edition('B') }), 'https://test/B')
+  assert.equal(await play('track', { musicInfo: edition('B') }), 'https://test/B')
+  assert.deepEqual(resolve.mock.calls.map(c => c.arguments[0].meta.albumId), ['B'])
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'https://test/B')
+})
+
+test('P1 重开库正式播放专辑 A，同脚本重载并预载 A 后点播同 ID 同音质的专辑 B 仍重新解析', async t => {
+  const { providerId, providerRevision } = getCurrentUrlProvider()
+  assert.equal(urls.saveMusicUrlCache(entry(10000, 'https://test/A')), true)
+  assert.equal(init(dir), true)
+  const resolve = t.mock.method(api, 'getMusicUrl', resolveEdition)
+  const reads = t.mock.method(ipc, 'getMusicUrlCache')
+  assert.equal(await play('track', { musicInfo: edition('A') }), 'https://test/A')
+  bumpProviderRevision(providerId, providerRevision)
+  const handoffs = []
+  assert.equal(await play('track', { musicInfo: edition('A'), onResolved: result => handoffs.push(result.url) }), 'https://test/A')
+  assert.equal(reads.mock.callCount(), 2)
+  assert.equal(resolve.mock.callCount(), 0)
+  assert.equal(await play('track', { musicInfo: edition('B') }), 'https://test/B')
+  assert.deepEqual(handoffs, ['https://test/A'])
+  assert.deepEqual(resolve.mock.calls.map(c => c.arguments[0].meta.albumId), ['B'])
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'https://test/B')
+})
+
+for (const albumId of ['A', 'B']) {
+  test('P1 预载和点播准备专辑 ' + albumId + ' 不绑定未知发行，正式播放 A 后预载 B 重新解析', async t => {
+    const { musicRelease } = require('@renderer/core/music/urlCache')
+    assert.equal(await ipc.saveMusicUrlCache(entry(nextUrlRequestSeq(), 'https://test/A')), true)
+    const resolve = t.mock.method(api, 'getMusicUrl', resolveEdition)
+    const reads = t.mock.method(ipc, 'getMusicUrlCache')
+    const candidate = edition(albumId)
+    await play('track', { musicInfo: candidate, onResolved: assert.fail })
+    const prepared = prepareOnlineClick(candidate, Promise.resolve())
+    assert.equal(await prepared.consume(candidate, () => true), null)
+    assert.equal(await play('track', { musicInfo: edition('A') }), 'https://test/A')
+    assert.equal(resolve.mock.callCount(), 0)
+    assert.equal(reads.mock.callCount(), 1)
+
+    const handoffs = []
+    const other = edition('B')
+    assert.equal(await play('track', { musicInfo: other, onResolved: result => handoffs.push(result) }), 'https://test/B')
+    assert.deepEqual(handoffs.map(r => [r.url, r.release]), [['https://test/B', musicRelease(other)]])
+    assert.equal(resolve.mock.callCount(), 1)
+  })
+}
+
+test('P1 点播首源失败后，确认换源时正式消费的 SQLite 地址也按专辑隔离', async t => {
+  assert.equal(await ipc.saveMusicUrlCache({ ...entry(nextUrlRequestSeq(), 'https://test/A'), source: 'kg' }), true)
+  t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async() => [edition('A', 'kg')])
+  const resolve = t.mock.method(api, 'getMusicUrl', (info, type) => {
+    if (info.source === 'wy') throw Error('offline')
+    return resolveEdition(info, type)
+  })
+  const primary = song('primary')
+  const prepared = prepareOnlineClick(primary, Promise.resolve())
+  assert.equal(await prepared.consume(primary, () => true), 'https://test/A')
+  assert.equal(await play('track', { musicInfo: edition('B', 'kg') }), 'https://test/B')
+  assert.deepEqual(resolve.mock.calls.map(c => c.arguments[0].source), ['wy', 'kg'])
 })
 
 test('本地文件缺失时复用在线解析结果，过期后重新解析', async t => {

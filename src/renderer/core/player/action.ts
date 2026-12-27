@@ -61,9 +61,10 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
   return getMusicUrl({
     musicInfo,
     isRefresh,
-    onToggleSource() {
+    onToggleSource(next) {
       if (isCurrent()) {
-        tracePlay?.('urlSourceToggle', attempts.current, 'direct')
+        // 查找备用源时只提示，选中具体歌曲才算一次换源。
+        if (next) tracePlay?.('urlSourceToggle', attempts.current, 'direct')
         setAllStatus(window.i18n.t('toggle_source_try'))
       }
     },
@@ -140,9 +141,10 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     }
     if (click) {
       try {
-        const url = await click.consume(musicInfo, isFetching, () => {
-          if (trace) tracePlay('urlSourceToggle', attempt, 'prepared', trace)
-          if (isFetching()) setAllStatus(window.i18n.t('toggle_source_try'))
+        const url = await click.consume(musicInfo, isFetching, next => {
+          if (!isFetching()) return
+          if (trace && next) tracePlay('urlSourceToggle', attempt, 'prepared', trace)
+          setAllStatus(window.i18n.t('toggle_source_try'))
         })
         if (!isFetching() || url) return url
       } finally {
@@ -359,7 +361,7 @@ interface Adjacent {
 }
 
 // 只查询和缓存，不接管媒体、不改变锚点。完整顺序仍负责插播、随机轮次及队列编辑。
-const findAdjacent = async(next: boolean, automatic: boolean, valid: () => boolean): Promise<Adjacent | undefined> => {
+const findAdjacent = async(next: boolean, automatic: boolean, valid: () => boolean, verify = false): Promise<Adjacent | undefined> => {
   const request = adjacentQuery(next, automatic)
   if (request) {
     const source = sequence.value
@@ -373,11 +375,15 @@ const findAdjacent = async(next: boolean, automatic: boolean, valid: () => boole
   const source = sequence.value
   if (!valid() || !source.ready) return
   const result = ordinaryCandidate(next, automatic)
-  if (!result.id) return { source, result }
-  const music = cachedTrack(result.id) ?? await readTrack(result.id)
+  // 判定到尾或停播前也要核对版本，变更通知可能晚于追加歌曲。已删除的锚点无法再按 ID 读取。
+  const checkVersion = verify && !source.local
+  const id = result.id ?? (checkVersion && !result.item ? originalMusicId() : null)
+  if (!id || (!result.id && !source.positions.has(id))) return { source, result }
+  if (checkVersion) source.hot.delete(id)
+  const music = cachedTrack(id) ?? await readTrack(id)
   if (!valid() || source !== sequence.value || ordinaryCandidate(next, automatic).id !== result.id) return
   if (!music) throw new Error('PLAYLIST_STALE')
-  return { source, result, music }
+  return { source, result, music: result.id ? music : undefined }
 }
 
 export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | null> => {
@@ -567,7 +573,7 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
     const current = captureSelection()
     const valid = () => current() && !cancelled() && !pendingList()
     try {
-      const adjacent = await findAdjacent(next, automatic, valid)
+      const adjacent = await findAdjacent(next, automatic, valid, true)
       if (!valid() || !adjacent || adjacent.source !== sequence.value) continue
       const { result, music } = adjacent
       if (result.item) {

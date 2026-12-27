@@ -33,10 +33,11 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
   }
   const prepare = async() => {
     if (trace) tracePlay('urlStart', 0, 'prepared', trace)
-    const cache = await startUrlRequest(false, signal)
+    const cache = await startUrlRequest(false, signal, true)
     if (!currentContext()) return null
     await cache.read(song, quality)
-    if (cache.hit) return { hit: cache.hit }
+    const hit = cache.hit
+    if (hit) return { cache, result: { musicInfo: song, quality, url: hit.url, expiresAt: hit.expiresAt ?? undefined, isFromCache: true } }
     // 清缓存会使在途读取返回空，不能再用已失效的快照发起首源请求。
     if (!currentContext()) return null
     try {
@@ -49,7 +50,7 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
   const prepared = prepare().catch((error: unknown) => failed(error))
   return {
     cancel,
-    async consume(music: LX.Player.PlayMusicInfo['musicInfo'], valid: () => boolean, onToggleSource?: () => void) {
+    async consume(music: LX.Player.PlayMusicInfo['musicInfo'], valid: () => boolean, onToggleSource?: (song?: Song) => void) {
       claimed = true
       const sources = !('progress' in music) && music.source !== 'local' ? getPlaybackSources(music) : undefined
       const matches = () => {
@@ -68,13 +69,6 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
         if (trace) tracePlay('prepareMiss', 0, undefined, trace)
         return null
       }
-      if ('hit' in value && value.hit) {
-        const { hit } = value
-        const usable = !hit.invalidated && hit.release === expected && hit.quality === quality &&
-          (hit.expiresAt == null || hit.expiresAt > Date.now())
-        if (trace) tracePlay(usable ? 'prepareHit' : 'prepareMiss', 0, undefined, trace)
-        return usable ? hit.url : null
-      }
       if ('error' in value) {
         if (value.error instanceof Error && (value.error.message === requestMsg.tooManyRequests || value.error.message === requestMsg.cancelRequest)) throw value.error
         // 试听写入确认后才能换源。聚合发行的首选已失败，直接按原顺序尝试剩余来源。
@@ -91,6 +85,7 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
           const others = await getOtherSource(music, false, undefined, signal)
           if (!matches()) return null
           if (!others.length) throw value.error
+          value.cache.confirmSelection()
           const result = await getOnlineOtherSourceMusicUrl({
             cache: value.cache, signal, musicInfos: [...others], retryedSource: [music.source], onToggleSource: onToggleSource ?? (() => {}),
           })
@@ -106,8 +101,9 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
         if (trace) tracePlay('prepareMiss', 0, undefined, trace)
         return null
       }
-      const url = await cache.finish(result)
-      const usable = matches() && !expired()
+      const url = result.isFromCache ? result.url : await cache.finish(result)
+      const release = await cache.handoffRelease(result)
+      const usable = matches() && !expired() && release === expected
       if (trace) tracePlay(usable ? 'prepareHit' : 'prepareMiss', 0, undefined, trace)
       return usable ? url : null
     },

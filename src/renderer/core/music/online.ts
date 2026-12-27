@@ -29,7 +29,7 @@ export const getMusicUrl = async({ musicInfo, signal, quality, isRefresh, allowT
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   onResolved?: (result: ResolvedMusicUrl) => void
 }): Promise<string> => {
-  const cache = await startUrlRequest(isRefresh, signal)
+  const cache = await startUrlRequest(isRefresh, signal, Boolean(onResolved))
   const targetQuality = quality ?? getPlayQuality(appSetting['player.playQuality'], musicInfo)
   const cachedUrl = await cache.read(musicInfo, targetQuality)
   if (cachedUrl && !onResolved) return cachedUrl
@@ -37,19 +37,19 @@ export const getMusicUrl = async({ musicInfo, signal, quality, isRefresh, allowT
     ? { musicInfo, quality: targetQuality, url: cachedUrl, isFromCache: true }
     : await handleGetOnlineMusicUrl({ musicInfo, quality, onToggleSource, allowToggleSource, signal, cache })
   const url = cachedUrl ?? await cache.finish(result)
-  if (onResolved && !signal?.aborted) {
+  if (onResolved) {
+    const release = await cache.handoffRelease(result)
+    if (!release) return url
     // 备用源也可能命中缓存，换源工具只返回字符串，必须使用本次实际命中的有效期。
     const song = result.musicInfo
     const hit = result.isFromCache ? cache.hit : null
-    if (result.isFromCache && (!hit || hit.url !== url || hit.musicId !== song.id ||
-      hit.source !== song.source || hit.quality !== result.quality || hit.invalidated)) return url
     onResolved({
       ...cache.provider,
       url,
       musicId: song.id,
       source: song.source,
       quality: result.quality,
-      release: cache.releaseFor(song),
+      release,
       expiresAt: hit ? hit.expiresAt : result.expiresAt ?? null,
     })
   }
