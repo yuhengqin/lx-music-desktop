@@ -8,6 +8,7 @@ import { restoreSourceListState, accountSourceListDelta, accountSourceListEdits,
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { initialOrder } from './musicOrder'
+import { getSnapshotCacheStats, readListSongsJson } from './snapshotCache'
 import {
   deleteUserLists,
   insertUserLists,
@@ -33,6 +34,8 @@ import {
   updateUserLists as updateUserListsFromDB,
   saveSourceListSyncState,
 } from './dbHelper'
+
+export { trimSnapshotCache } from './snapshotCache'
 
 const { assertPlaylistRevision, getLibraryRevision, getPlaylistChanges, getPlaylistRevision } = createRevisionReader(getDB)
 let userLists: LX.DBService.UserListInfo[] | undefined
@@ -423,10 +426,11 @@ const canonicalizeMusicInfo = (info: LX.Music.MusicInfo): LX.Music.MusicInfo => 
 }
 
 /** 全量扫描不算访问热度。缓存已满时直接读取缺失歌单，避免顺序扫描逐个挤掉下一项。 */
-const getSnapshotMusics = (listId: string) => {
+const getSnapshotMusics = (listId: string, stats?: { readSongRows: number }) => {
   let list = getCachedMusics(listId)
   if (!list) {
     list = readListMusics(listId)
+    if (stats) stats.readSongRows += list.length
     if (musicLists.size < dbListCacheLimit && list.length + cachedTrackCount() <= DB_TRACK_CACHE_LIMIT) setDBMusicList(listId, list)
   }
   // 仅遇到非规范歌曲时复制数组，保留缓存的数组和歌曲对象。
@@ -504,23 +508,69 @@ export const getSourceListData = (listId: string) => ({
   sourceSyncState: getSourceListSyncState(listId),
 })
 
+const buildSnapshotUserList = (list: LX.List.UserListInfo, songs: LX.Music.MusicInfo[], includeSourceSyncState: boolean) => {
+  // UserListInfo 的可选来源字段在 SQLite 冷读时为 null，JSON 会省略 undefined。
+  const entry = {
+    id: list.id,
+    name: list.name,
+    source: list.source ?? null,
+    sourceListId: list.sourceListId ?? null,
+    locationUpdateTime: list.locationUpdateTime ?? null,
+    list: songs,
+    ...(includeSourceSyncState && list.source && list.sourceListId ? { sourceSyncState: readSourceListSyncState(list) } : {}),
+  }
+  return buildUserListInfoFull(entry as LX.List.UserListInfoFull)
+}
+
 export const getListDataForSync = (includeSourceSyncState: boolean): LX.Sync.List.ListData => ({
   defaultList: getSnapshotMusics(LIST_IDS.DEFAULT),
   loveList: getSnapshotMusics(LIST_IDS.LOVE),
-  userList: getAllUserList().map(list => {
-    // UserListInfo 的可选来源字段在 SQLite 冷读时为 null，JSON 会省略 undefined。
-    const entry = {
-      id: list.id,
-      name: list.name,
-      source: list.source ?? null,
-      sourceListId: list.sourceListId ?? null,
-      locationUpdateTime: list.locationUpdateTime ?? null,
-      list: getSnapshotMusics(list.id),
-      ...(includeSourceSyncState && list.source && list.sourceListId ? { sourceSyncState: readSourceListSyncState(list) } : {}),
-    }
-    return buildUserListInfoFull(entry as LX.List.UserListInfoFull)
-  }),
+  userList: getAllUserList().map(list => buildSnapshotUserList(list, getSnapshotMusics(list.id), includeSourceSyncState)),
 })
+
+const snapshotKey = (json: string) => createHash('md5').update(json, 'utf8').digest('hex')
+
+export const getVersionedListSnapshot = ({ budgetBytes, includeLegacy, includeJson }: {
+  budgetBytes?: number
+  includeLegacy?: boolean
+  includeJson?: boolean
+} = {}) => {
+  const revision = getLibraryRevision()
+  const stats = { hitLists: 0, missLists: 0, readSongRows: 0 }
+  const songsJson = (id: string) => readListSongsJson(id, {
+    revision: getPlaylistRevision(id),
+    hotList: musicLists.get(id),
+    readSongs: () => getSnapshotMusics(id, stats),
+    stats,
+    budgetBytes,
+  })
+  const prefix = `{"defaultList":${songsJson(LIST_IDS.DEFAULT)},"loveList":${songsJson(LIST_IDS.LOVE)},"userList":[`
+  const legacy: string[] = []
+  let full: string[] | undefined
+  for (const list of getAllUserList()) {
+    const { list: _, sourceSyncState, ...info } = buildSnapshotUserList(list, [], true)
+    // 目录字段由完整路径确定顺序。只替换结尾的右括号，歌曲片段不再解析或转义。
+    const entry = `${JSON.stringify(info).slice(0, -1)},"list":${songsJson(list.id)}`
+    const plain = entry + '}'
+    if (sourceSyncState !== undefined) {
+      full ??= legacy.slice()
+      full.push(`${entry},"sourceSyncState":${JSON.stringify(sourceSyncState)}}`)
+    } else full?.push(plain)
+    legacy.push(plain)
+  }
+  const legacyJson = prefix + legacy.join(',') + ']}'
+  const fullJson = full ? prefix + full.join(',') + ']}' : legacyJson
+  const key = snapshotKey(fullJson)
+  const legacyKey = full ? snapshotKey(legacyJson) : key
+  if (getLibraryRevision() !== revision) throw new Error(LIST_SYNC_CHANGED)
+  return {
+    revision,
+    key,
+    legacyKey,
+    ...(includeJson ? { fullJson, ...(includeLegacy ? { legacyJson } : {}) } : {}),
+    stats: { ...stats, ...getSnapshotCacheStats() },
+  }
+}
 
 const matchesSourceEdit = (edit: LX.List.SourceListManualEdit, transaction?: MusicEdit) => {
   const info = transaction ? transaction.sourceEdit(edit.listId) : getSourceList(edit.listId)
@@ -921,7 +971,7 @@ export const applySourceListOrder = (order: LX.List.SourceListOrder, location: L
  * @param myListData 完整列表数据
  */
 export const listDataOverwrite = (myListData: MakeOptional<LX.List.ListDataFull, 'tempList'>, expectedMD5?: string) => {
-  if (expectedMD5 !== undefined && createHash('md5').update(JSON.stringify(getListDataForSync(true))).digest('hex') !== expectedMD5) throw new Error(LIST_SYNC_CHANGED)
+  if (expectedMD5 !== undefined && snapshotKey(JSON.stringify(getListDataForSync(true))) !== expectedMD5) throw new Error(LIST_SYNC_CHANGED)
   const dbLists: LX.DBService.UserListInfo[] = []
   const sourceSyncStates = new Map<string, LX.List.SourceListSyncState | null>()
   const listData: LX.List.ListDataFull = {

@@ -1,7 +1,7 @@
 // 独立数据库 Worker。仅传回统计，夹具、正确性对照和复位均在计时区间外。
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const { parentPort, workerData: { tmpDir, full, l1, q1, s3 } } = require('node:worker_threads')
+const { parentPort, workerData: { tmpDir, full, l1, q1, s3, y1 } } = require('node:worker_threads')
 const { serialize } = require('node:v8')
 const { init, getDB, close } = require('@main/worker/dbService/db')
 const { DB_VERSION } = require('@main/worker/dbService/tables')
@@ -459,6 +459,102 @@ async function sync(layout) {
   return report
 }
 
+function loadSnapshotLayout(count) {
+  // 10 张包含默认和收藏。单张大单保留空的内置列表，便于单独改名。
+  const size = 50000 / count
+  const items = Array.from({ length: count }, (_, i) => b0List(size, i === 2 ? 'source' : 'ordinary', false, i))
+  const userList = count === 1 ? items : items.slice(2)
+  lists.listDataOverwrite({
+    defaultList: count === 1 ? [] : items[0].list,
+    loveList: count === 1 ? [] : items[1].list,
+    tempList: [],
+    userList,
+  })
+  const { list, ...info } = userList.at(-1)
+  return { info, song: list[0], count, size }
+}
+
+function verifySnapshot({ revision, fullJson, stats }, budgetBytes) {
+  assert.equal(revision, getLibraryRevision())
+  assert.ok(stats.cacheBytes <= budgetBytes)
+  assert.ok(fullJson === JSON.stringify(lists.getListDataForSync(true)), 'Y1 与 Y0 快照字节不同')
+  return stats
+}
+
+function probeSnapshot(budgetBytes) {
+  lists.trimMusicLists(null, null)
+  return verifySnapshot(lists.getVersionedListSnapshot({ budgetBytes, includeJson: true }), budgetBytes)
+}
+
+async function snapshotSeries({ info, song, count, size }, budgetBytes, edit, expectedReused) {
+  const timer = group('y1-' + count + 'x' + size + '-' + budgetBytes + '-' + edit)
+  const heap = []
+  let stats
+  let reused = 0
+  for (let i = 0; i < samples; i++) {
+    const before = getLibraryRevision()
+    if (edit === 'rename') lists.updateUserLists([{ ...info, name: '改名-' + i }])
+    else lists.musicsUpdate([{ id: info.id, musicInfo: { ...song, name: '单曲-' + i } }])
+    assert.notEqual(getLibraryRevision(), before)
+    // 排除完整歌曲数组的命中。数据修改、Y0 字节对照和内存取样均在计时区间外。
+    lists.trimMusicLists(null, null)
+    await timer.measure(() => lists.getVersionedListSnapshot({ budgetBytes, includeJson: true }), result => {
+      heap.push(process.memoryUsage().heapUsed)
+      stats = verifySnapshot(result, budgetBytes)
+      const emptyLists = count === 1 ? 2 : 0
+      assert.equal(stats.hitLists, expectedReused + emptyLists)
+      assert.equal(stats.missLists, count - expectedReused)
+      assert.equal(stats.readSongRows, (count - expectedReused) * size)
+      reused += stats.hitLists - emptyLists
+    })
+  }
+  const steady = heap.slice(Math.floor(heap.length / 2)).sort((a, b) => a - b)
+  return {
+    ...timer.stats(), ...stats, budgetBytes, byteIdentical: true,
+    reuseRate: reused / (count * samples),
+    sampledPeakHeapBytes: Math.max(...heap), latterHalfMedianHeapBytes: steady[Math.floor(steady.length / 2)],
+  }
+}
+
+async function snapshotScenarios() {
+  const small = 8 * 1024 * 1024
+  const large = 16 * 1024 * 1024
+  const multi = loadSnapshotLayout(10)
+  const warm = probeSnapshot(large)
+  assert.equal(warm.cachedLists, 10)
+  assert.equal(warm.readSongRows, 50000)
+  const changeOne = await snapshotSeries(multi, large, 'changeOne', 9)
+  const rename = await snapshotSeries(multi, large, 'rename', 10)
+  const eviction = probeSnapshot(small)
+  assert.ok(eviction.cachedLists > 0 && eviction.cachedLists < 10)
+  assert.ok(eviction.readSongRows > 0)
+  assert.equal(probeSnapshot(large).cachedLists, 10)
+  const previous = getLibraryRevision()
+  reopen()
+  const reopened = probeSnapshot(large)
+  assert.notEqual(getLibraryRevision(), previous)
+  assert.equal(reopened.hitLists, 0)
+  assert.equal(reopened.readSongRows, 50000)
+
+  const single = {}
+  for (const budgetBytes of [small, large]) {
+    lists.trimSnapshotCache()
+    const layout = loadSnapshotLayout(1)
+    const warm = probeSnapshot(budgetBytes)
+    assert.equal(warm.cachedLists, budgetBytes === small ? 2 : 3)
+    single[budgetBytes / 1024 / 1024 + 'MiB'] = {
+      warm,
+      rename: await snapshotSeries(layout, budgetBytes, 'rename', budgetBytes === small ? 0 : 1),
+      changeOne: await snapshotSeries(layout, budgetBytes, 'changeOne', 0),
+    }
+  }
+  return {
+    cacheState: '预热片段，每次计时前清空完整歌曲数组。复用率只计非空歌单，命中数含内置歌单。',
+    '10x5000': { warm, changeOne, rename, eviction, reopened },
+    '1x50000': single,
+  }
+}
+
 // 只在独立 L1 Worker 的同步写入期间观察真实调用。保留内部事务、SQL 和版本观察器。
 function withWriteProfiler(run) {
   const sync = require('@common/utils/listSync')
@@ -800,6 +896,7 @@ function l1Writes(measure) {
 async function run() {
   assert.equal(init(tmpDir), false)
   const report = { profile: full ? 'full' : 'quick', dbVersion: DB_VERSION, samples, search: {}, ids: {}, writes: {}, sync: {} }
+  if (y1) return { profile: report.profile, dbVersion: DB_VERSION, samples, y1: await snapshotScenarios() }
   if (l1) {
     return {
       profile: report.profile,

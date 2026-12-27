@@ -81,6 +81,26 @@ test('L2 数据库 Worker 的 trimPlaylistCaches 释放来源编辑缓存，下�
   assert.deepEqual(worker.getSourceListSyncState(info.id).appliedIds, ['a', 'b', 'c', 'd'])
 })
 
+test('Y1 隐藏 30 秒后 trimPlaylistCaches 释放全部快照片段，保留播放列表也不会保留片段', t => {
+  openWorker(t)
+  const { getSnapshotCacheStats } = require('@main/worker/dbService/modules/list/snapshotCache')
+  worker.musicOverwrite('default', [{ id: 'a', name: '歌曲', singer: '', interval: null, source: 'kw', meta: {} }])
+  const { hide, unmount } = mountBackground(t, { trimListCache: () => 'default', getActiveSearchId: () => null },
+    async(name, params) => worker.trimPlaylistCaches(params.playing, params.display, params.search), async() => {})
+  const { stats, ...first } = worker.getVersionedListSnapshot({ includeJson: true })
+  assert.equal(stats.cachedLists, 2)
+  assert.ok(stats.cacheBytes > 4)
+  hide(true)
+  t.mock.timers.tick(29999)
+  assert.equal(getSnapshotCacheStats().cacheBytes, stats.cacheBytes)
+  t.mock.timers.tick(1)
+  assert.deepEqual(getSnapshotCacheStats(), { cacheBytes: 0, cachedLists: 0 })
+  const { stats: after, ...rebuilt } = worker.getVersionedListSnapshot({ includeJson: true })
+  assert.equal(after.missLists, 2)
+  assert.deepEqual(rebuilt, first)
+  unmount()
+})
+
 test('S2 停留在歌单不保护预热索引，隐藏 30、120、150 秒后重建，打开的搜索仍可恢复', async t => {
   openWorker(t)
   const listId = 'default'

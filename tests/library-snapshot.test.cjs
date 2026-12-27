@@ -558,4 +558,63 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     service.updateUserLists(service.getAllUserList())
     assert.equal(getLibraryRevision(), moved)
   })
+
+  await t.test('Y1 Worker 的完整和旧版 JSON、摘要与 Y0 一致，临时歌单不参与取数或换版', () => {
+    const song = {
+      name: '曲目"一"\n', singer: '歌手', interval: null, source: 'kw', id: '7',
+      meta: { songId: 7, nested: { z: ['7', null, 7], a: { absent: undefined, empty: null } } },
+    }
+    const source = library().userList[0]
+    const state = { ...source.sourceSyncState, localAddedIds: ['b', 'a'], localRemovedIds: ['d', 'c'], resetId: 'reset' }
+    service.listDataOverwrite({
+      defaultList: [{ ...song, id: 7 }], loveList: [song], tempList: [{ ...song, id: 'temp-only' }],
+      userList: [
+        { id: 'local', name: '本地 "list":[]', list: [{ ...song, name: '同 ID 另一版', interval: undefined }] },
+        { ...source, list: ['a', 'b'].map(id => ({ ...song, id })), sourceSyncState: state },
+        { ...info, list: [] },
+      ],
+    })
+    const check = () => {
+      const result = service.getVersionedListSnapshot({ includeJson: true, includeLegacy: true })
+      const { revision, data } = service.getVersionedListData(true)
+      assert.equal(result.revision, revision)
+      assert.equal(result.fullJson, JSON.stringify(data))
+      assert.equal(result.legacyJson, JSON.stringify(service.getListDataForSync(false)))
+      assert.equal(result.legacyJson, JSON.stringify(listEvent.withoutSourceSyncState(data)))
+      assert.equal(result.key, digest(data))
+      assert.equal(result.legacyKey, legacyDigest(data))
+      assert.notEqual(result.key, result.legacyKey)
+      return result
+    }
+    const first = check()
+    assert.equal(first.stats.cachedLists, 5)
+    assert.equal(first.stats.missLists, 5)
+    assert.equal(first.stats.readSongRows, 0)
+    assert.ok(!first.fullJson.includes('temp-only'))
+    const full = JSON.parse(first.fullJson)
+    assert.equal(full.defaultList[0].id, 7)
+    assert.equal(full.loveList[0].id, '7')
+    assert.deepEqual(full.userList[1].sourceSyncState.localAddedIds, ['a', 'b'])
+    assert.deepEqual(Object.keys(song), ['name', 'singer', 'interval', 'source', 'id', 'meta'])
+    service.musicOverwrite('temp', [song])
+    const { fullJson, legacyJson, stats, ...keys } = first
+    const hot = { ...keys, stats: { ...stats, hitLists: 5, missLists: 0 } }
+    assert.deepEqual(service.getVersionedListSnapshot(), hot)
+    assert.deepEqual(service.getVersionedListSnapshot({ includeLegacy: true }), hot)
+    assert.deepEqual(service.getVersionedListSnapshot({ includeJson: true }), { ...hot, fullJson })
+    assert.deepEqual(check(), { ...hot, fullJson, legacyJson })
+
+    service.trimMusicLists(null, null)
+    const cold = check()
+    assert.equal(cold.stats.hitLists, 3)
+    assert.equal(cold.stats.readSongRows, 2)
+    assert.equal(typeof JSON.parse(cold.fullJson).defaultList[0].id, 'string')
+    const { saveSourceListSyncState } = require('@main/worker/dbService/modules/list/dbHelper')
+    saveSourceListSyncState({ listId: source.id, state: { ...state, updatedAt: 2 } })
+    const next = check()
+    assert.equal(next.stats.hitLists, 4)
+    assert.notEqual(next.key, cold.key)
+    assert.equal(next.legacyKey, cold.legacyKey)
+    assert.equal(next.legacyJson, cold.legacyJson)
+  })
 })

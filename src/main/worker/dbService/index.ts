@@ -12,6 +12,7 @@ const common = {
   trimPlaylistCaches(playing: string | null, display: string | null, search: string | null) {
     list.trimMusicLists(playing, display)
     list.trimSourceListEdits()
+    list.trimSnapshotCache()
     trimPlaylistIndexes(playing, search)
   },
   getLibraryRevision,
