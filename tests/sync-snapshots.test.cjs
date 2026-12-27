@@ -613,6 +613,44 @@ test('酷我历史未知时长 0 在热缓存、SQLite 冷读、片段和条件�
   service.listDataOverwrite(full, hot.key)
 })
 
+for (const layout of ['缺省目录', '歌曲键序']) {
+  test('v0.0.10 仅' + layout + '不同时确认真实基线，离线删除后重连不复活', async() => {
+    const socket = listPeer()
+    socket.feature.list.sourceListSync = false
+    socket.keyInfo.isMobile = false
+    const ordinary = { id: 'local', name: 'local', source: null, sourceListId: null, locationUpdateTime: null, list: [track('a')] }
+    service.listDataOverwrite({ ...listData(), userList: [ordinary] })
+    const initial = await listManage.createSnapshot()
+    await listManage.updateDeviceSnapshotKey('peer', initial)
+    service.musicsAdd('local', [track('b')], 'bottom')
+    const key = await listManage.createSnapshot()
+    const remote = socket.remoteData = structuredClone(service.getListDataForSync(false))
+    const list = remote.userList[0]
+    if (layout === '缺省目录') {
+      delete list.source
+      delete list.sourceListId
+    } else list.list[1] = { name: 'b', ...track('b') }
+    assert.notEqual(digest(remote), key)
+    const actual = digest(remote)
+    socket.remoteQueueList.list_sync_get_md5 = async() => actual
+    list.list[1].name = '并发改名'
+    assert.equal(await listManage.confirmDeviceSnapshot(socket, key), false)
+    list.list[1].name = 'b'
+    socket.remoteQueueList.list_sync_get_md5 = async() => digest(listData('stale'))
+    assert.equal(await listManage.confirmDeviceSnapshot(socket, key), false)
+    assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), initial)
+    socket.remoteQueueList.list_sync_get_md5 = async() => digest(socket.remoteData)
+    assert.equal(await listManage.confirmDeviceSnapshot(socket, key), true)
+    assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), key)
+    assert.equal(digest(socket.remoteData), actual, '不改写旧端')
+    list.list.pop()
+    socket.remoteQueueList.list_sync_set_list_data = async data => { socket.remoteData = structuredClone(data) }
+    await sync(socket)
+    assert.deepEqual(service.getListMusics('local'), [track('a')])
+    assert.deepEqual(socket.remoteData.userList[0].list, [track('a')])
+  })
+}
+
 test('旧客户端冷读后切换为文本键，下一条增量不再沿用数字身份', async() => {
   const { legacyPeerFormat } = require('@main/modules/sync/legacyListFormat')
   const { withoutSourceSyncState } = require('@main/modules/sync/listEvent')

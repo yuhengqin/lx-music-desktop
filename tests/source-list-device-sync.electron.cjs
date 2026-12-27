@@ -654,6 +654,7 @@ async function run() {
     await link.close()
     if (legacy) {
       await numericLegacyClient(root, current, legacy, processes, relays)
+      await legacyLocalDeletion(root, current, legacy, processes, relays)
       await mixed(root, current, legacy, 'release', processes, relays)
     }
     for (const [dir, revision] of [[previous, 'previous'], [v12, 'v12']]) {
@@ -701,6 +702,43 @@ async function numericLegacyClient(root, current, legacy, processes, relays) {
   await server.exit()
   await link.close()
   console.log('PASS v0.0.10 数字来源歌单基线和并发增改')
+}
+
+async function legacyLocalDeletion(root, current, legacy, processes, relays) {
+  const port = await freePort()
+  const link = await relay(port)
+  relays.push(link)
+  const server = await instance(root, 'layout-host', current, 'new')
+  processes.push(server)
+  const client = await instance(root, 'layout-peer', legacy, 'release')
+  processes.push(client)
+  await server.call('createWithoutSending', 'other', 'other')
+  const code = await server.call('startServer', port)
+  await client.call('connect', link.port, code)
+  await connected(server, client)
+  const confirmed = expected => waitFor('v0.0.10 普通歌单 ' + expected.join(','), async() => {
+    const { server: status } = await server.call('status')
+    if (!status.count || !same(await server.call('localSongs'), expected) || !same(await client.call('localSongs'), expected)) return false
+    const file = path.join(server.dir, 'LxDatas/sync/server/list/snapshotInfo.json')
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')).clients[status.clientIds[0]]
+    return saved?.snapshotKey === digest(await server.call('fullData'))
+  })
+  await client.call('createLocalList')
+  await client.call('editLocalList', true)
+  await confirmed(['X'])
+  await client.call('addNonCanonical', 'b')
+  await confirmed(['X', 'b'])
+  await disconnected(server, client)
+  await client.call('removeLocalSong', 'b')
+  await client.call('connect', link.port)
+  await connected(server, client)
+  await confirmed(['X'])
+  await disconnected(server, client)
+  await server.call('stopServer')
+  await client.exit()
+  await server.exit()
+  await link.close()
+  console.log('PASS v0.0.10 普通歌单省略来源字段、非规范歌曲键序和离线删除')
 }
 
 // 首次握手前在旧端创建缺省来源的歌单。必须等到设备基线落盘，短暂在线不足以证明同步成功。

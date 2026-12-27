@@ -14,9 +14,9 @@ interface Snapshot {
 
 type SnapshotKeys = Required<Snapshot>
 
-// 仅向明确识别的旧桌面客户端发送带原始摘要保护的格式校正。
+// 只对已明确识别的旧桌面客户端处理热缓存布局差异。
 const isLegacyDesktop = (info: Partial<LX.Sync.ServerKeyInfo>, list: LX.Sync.ListConfig) =>
-  info.isMobile === false && !!list.sourceListSync && !list.canonicalList
+  info.isMobile === false && !list.canonicalList
 
 const getLegacyKey = (data: LX.Sync.List.ListData) => toMD5(JSON.stringify(withoutSourceSyncState(data)))
 
@@ -159,15 +159,16 @@ export class ListManage {
       if (!times && includeState && !oldDesktop) return false
       const snapshot = legacy?.data ?? await this.snapshotDataManage.getSnapshot(key)
       if (!snapshot) return false
+      let compatible = includeState ? snapshot : withoutSourceSyncState(snapshot)
       if (times) {
-        const data = includeState ? snapshot : withoutSourceSyncState(snapshot)
-        const userList = data.userList.map(list => {
+        const userList = compatible.userList.map(list => {
           const pair = times.get(list.id)
           return pair && list.locationUpdateTime === pair.local ? { ...list, locationUpdateTime: pair.remote } : list
         })
-        exact = actual === toMD5(JSON.stringify({ ...data, userList }))
+        compatible = { ...compatible, userList }
+        exact = actual === toMD5(JSON.stringify(compatible))
       }
-      if (!exact && oldDesktop) {
+      if (!exact && oldDesktop && includeState) {
         // 旧客户端没有格式协商。只在旧格式下完整内容逐字节相同且双方版本未变时，条件写回规范快照。
         const peer = await socket.remoteQueueList.list_sync_get_list_data()
         validateListSnapshot(peer)
@@ -182,8 +183,18 @@ export class ListManage {
       if (!exact && !includeState) {
         const remote = await socket.remoteQueueList.list_sync_get_list_data()
         if (this.confirmations.get(clientId) !== token) return false
+        if (oldDesktop) {
+          // v0.0.10 不支持条件写回。只按它实际发来的布局比对，不能把旧摘要配上新内容。
+          validateListSnapshot(remote)
+          const bytes = JSON.stringify(remote)
+          if (toMD5(bytes) !== actual) return false
+          const format = new LegacyFormat()
+          format.replace(remote)
+          compatible = format.project(compatible)
+          exact = JSON.stringify(compatible) === bytes
+        }
         rememberLegacyPeer(socket, remote)
-        sameMembership = getLegacySourceMembershipKey(remote) === getLegacySourceMembershipKey(snapshot)
+        if (!exact) sameMembership = getLegacySourceMembershipKey(remote) === getLegacySourceMembershipKey(oldDesktop ? compatible : snapshot)
       }
     }
     if ((!exact && !sameMembership) || await this.createSnapshot() !== key || this.confirmations.get(clientId) !== token) return false
