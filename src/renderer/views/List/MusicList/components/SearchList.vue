@@ -6,10 +6,11 @@
           <div :class="$style.form">
             <input
               ref="dom_input" v-model.trim="text" class="ignore-esc" :placeholder="placeholder || $t('list__search')" :aria-label="$t('list__search')"
+              @paste="handlePaste" @input.capture="handleInputCapture" @input="pendingPaste = false"
               @keydown.arrow-down.arrow-up.prevent @keyup.arrow-down.prevent.exact="handleKeyDown" @keyup.arrow-up.prevent.exact="handleKeyUp"
               @keyup.enter="!$event.isComposing && handleTemplistClick(resultAt(selectIndex), $event)"
-              @keyup.escape.prevent.exact="handleKeyEsc" @keydown.control.prevent="handle_key_mod_down" @keydown.meta.prevent="handle_key_mod_down"
-              @blur="handle_key_mod_up" @keyup.control.prevent="handle_key_mod_up" @keyup.meta.prevent="handle_key_mod_up" @contextmenu="handleContextMenu"
+              @keyup.escape.prevent.exact="handleKeyEsc" @keydown="handleModifier" @keyup="handleModifier"
+              @blur="handleBlur" @contextmenu="handleContextMenu"
             >
             <button type="button" :aria-label="$t('btn_close')" @click="handleHide">
               <slot>
@@ -112,6 +113,8 @@ export default {
       itemHeight: 46,
       cachedKey: null,
       searchRequestId: 0,
+      pendingPaste: false,
+      waitingForPage: false,
       /** @type {((requestId: number) => void) | null} */
       handleDelaySearch: null,
       maxHeight: 0,
@@ -133,7 +136,10 @@ export default {
     text: { flush: 'sync', handler: 'queueSearch' },
     listId: 'queueSearch',
     listVersion: 'queueSearch',
-    'pages.ready': 'queueSearch',
+    'pages.ready'(ready) {
+      if (!ready) this.queueSearch()
+      else if (this.waitingForPage) void this.handleSearch(this.searchRequestId)
+    },
     visible(n) {
       if (n) {
         this.isShow = true
@@ -169,14 +175,32 @@ export default {
     },
     resetSearch() {
       this.searchRequestId++
+      this.pendingPaste = false
+      this.waitingForPage = false
       this.selectIndex = -1
       this.results?.dispose()
       this.results = null
       this.resultList = []
     },
     queueSearch() {
+      const immediate = this.pendingPaste
       this.resetSearch()
-      if (this.visible && this.text) this.handleDelaySearch(this.searchRequestId)
+      if (!this.visible || !this.text) return
+      if (immediate) void this.handleSearch(this.searchRequestId)
+      else this.handleDelaySearch(this.searchRequestId)
+    },
+    handlePaste() {
+      this.pendingPaste = true
+      // 空剪贴板可能没有 input，等价替换也不会触发 text 的同步监听。
+      queueMicrotask(() => { this.pendingPaste = false })
+    },
+    handleInputCapture(event) {
+      // 原生粘贴的两个事件之间可能先执行微任务，在 v-model 写入前核对输入来源。
+      if (event.inputType) this.pendingPaste = event.inputType === 'insertFromPaste'
+    },
+    handleBlur() {
+      this.pendingPaste = false
+      this.isModDown = false
     },
     handleKeyEsc() {
       if (this.text.length > 0) {
@@ -185,11 +209,8 @@ export default {
         this.handleHide()
       }
     },
-    handle_key_mod_down() {
-      this.isModDown = true
-    },
-    handle_key_mod_up() {
-      this.isModDown = false
+    handleModifier(event) {
+      this.isModDown = event.ctrlKey || event.metaKey
     },
     handle_key_mod_f_down() {
       if (this.visible) this.dom_input.focus()
@@ -242,25 +263,29 @@ export default {
       }
     },
     handleContextMenu() {
-      let str = clipboardReadText()
-      str = str.trim()
-      str = str.replace(/\t|\r\n|\n|\r/g, ' ')
-      str = str.replace(/\s+/g, ' ')
       const dom_input = this.dom_input
+      if (!dom_input) return
+      const str = clipboardReadText().trim().replace(/\s+/g, ' ')
       const text = dom_input.value
-      // if (dom_input.selectionStart == dom_input.selectionEnd) {
-      const value = text.substring(0, dom_input.selectionStart) + str + text.substring(dom_input.selectionEnd, text.length)
-      // event.target.value = value
+      const start = dom_input.selectionStart ?? dom_input.selectionEnd ?? text.length
+      const end = dom_input.selectionEnd ?? start
+      const prefix = text.slice(0, start) + str
+      const value = (prefix + text.slice(end)).trim()
+      dom_input.value = value
+      if (dom_input.selectionStart !== null) {
+        const caret = Math.min(prefix.trimStart().length, value.length)
+        dom_input.setSelectionRange?.(caret, caret)
+      }
+      this.pendingPaste = value !== this.text
       this.text = value
-      // } else {
-      //   clipboardWriteText(text.substring(dom_input.selectionStart, dom_input.selectionEnd))
-      // }
     },
     /** @param {number} requestId */
     async handleSearch(requestId) {
       if (requestId !== this.searchRequestId) return
       if (this.pages) {
-        if (!this.pages.active || !this.pages.ready) return
+        if (!this.pages.active) return
+        this.waitingForPage = !this.pages.ready
+        if (this.waitingForPage) return
         const results = this.results = this.pages.search(this.text)
         this.dom_list.scrollToIndex(0)
         await results.load()

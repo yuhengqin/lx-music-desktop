@@ -367,3 +367,31 @@ node tests/search-navigation.electron.cjs cold-search
   - `runtime --long`：首播 `38.8 ms`，下一首 `10.5 ms`，冷搜 `44.4 ms`，20 次换词 P50 `37.1 ms` / P95 `41.6 ms`。
   - `--b0-stages`（各 `samples=3`，仅作链路验证；S1/S2/Q2 正式对比另跑 `samples>=20`）：1k `input0` 总 `28.0 ms`（`inputToQuery` `26.1 ms`），`paste` `28.0 ms`（`26.3 ms`）；50k `input0` `73.8 ms`（`queryRoundTrip` `46.4 ms`），`input50` `30.5 ms`，`paste` `35.8 ms`（`inputToQuery` `26.2 ms`）。
 - **未验证范围**：真实在线音源、旧版生产构建 `dist` 跨版本联测、Windows/Linux 平台。
+
+### 10.2 R0　统一提交版本与变更分类（提交 `8f1c3dd4`）
+
+- **状态**：已采用并提交。
+- **变更**：改造 `src/main/worker/dbService/libraryRevision.ts` 与 `src/main/worker/dbService/modules/playlistQueries.ts`，按歌单分别记录目录、来源状态、成员顺序和歌曲字段四类变化，消除 `max(kind)` + 单 `trackId` 混叠。新增 `getPlaylistChanges()`、`getLibraryChanges()`，保留 `getTrackChanges()`（仅在同连接、相邻单提交且成员顺序未变并确认单一 `trackId` 改写时返回提示；连续提交/多曲/跳版/换 ID 均保守放弃）。
+- **验证**：`library-queries.test.cjs`、`library-order.test.cjs`、`library-snapshot.test.cjs` 共 61/61 通过，主进程 `tsc` 与局部 `eslint` 通过。
+
+### 10.3 Y0　快照序列化与兼容契约（高风险暂停，待用户裁定）
+
+- **状态**：**暂停**（Y0 生产代码修改及 Y1/Y2/Y3 均暂不推进；复现测试暂存于独立工作树 `/tmp/lx-wt-y0`）。
+- **冲突证据（SQLite v7）**：以 `musicOverwrite` 写入非规范字段顺序歌曲（`name, singer, interval, source, id, meta`）后：
+  - 含来源状态视图：热读 MD5 `55576893fcdb4a211f74ad82ea4aa6fa` vs 冷读及重启 MD5 `43844e0c940753470970cb25b19c577b`（547 B）。
+  - 不含来源状态视图：热读 MD5 `6cfbd542f3e7ab4131d4b113eb222c55` vs 冷读及重启 MD5 `5b6739973f0120c944ee3992924937e5`（367 B）。
+- **旧端对照复现**：使用本地 Git 标签 `v0.0.11` 与 `v0.0.12` 真实服务端同步代码模拟双向合并：
+  - 保留原版热读行为：一次合并成功，基线推进，连接保持 `ready: true`。
+  - 强制按冷读规范字节回复：旧服务端仍要求热读摘要 `55576893…`，客户端始终回复 `43844e0c…`，连续 3 次抛出 `LIST_SYNC_CHANGED` 后以 close code `4101` 断开，基线停留在旧值。
+- **根因**：`v0.0.11` 与 `v0.0.12` 服务端同样声明 `sourceListSync` 并要求完整视图 MD5 精确匹配，当前协议缺少序列化规范版本协商位，无法在不改协议的前提下同时满足“旧端兼容”与“强制冷读字节唯一”。
+- **处理**：保留原版生产实现，待其余独立批次完成后汇总证据提交用户裁定。
+
+### 10.4 S1　粘贴跳过防抖
+
+- **状态**：已采用。
+- **变更**：修改 `src/renderer/views/List/MusicList/components/SearchList.vue`（并补充 `tests/list-search.test.cjs`、`tests/library-view.test.cjs`）。区分普通输入、IME 组词确认、原生 `paste`（含 `inputType === 'insertFromPaste'` 核对）和右键 `handleContextMenu`；等价替换/空剪贴板/失焦均清零标记；对齐 `v-model.trim` 首尾规范化；保持与无 `.cancel()` 的 `debounce` 桩兼容；同时修复 `Ctrl+V`/`Command+V` 原先被 `@keydown.control.prevent`/`@keydown.meta.prevent` 阻止默认粘贴的问题。
+- **验证**：`list-search.test.cjs`、`library-view.test.cjs` 30/30 通过，`vue-tsc`、`eslint`、`npm run build` 通过。
+- **Electron 正式对比（`--runtime --b0-stages --full`，每组 `samples=20`，索引命中）**：
+  - 1,000 首：粘贴总耗时 P50 `1.8 ms` / P95 `3.9 ms` / max `4.2 ms`（`inputToQuery` P50 `0.1 ms`，`queryRoundTrip` P50 `0.9 ms`，20 轮共 40 次 IPC）；较基线（约 `28.0 ms`）缩短 `26.2 ms`（达到 ≥15 ms 目标）。对照普通输入 `input0` P50 `28.5 ms`（`inputToQuery` `26.5 ms`）。
+  - 5,000 首：粘贴总耗时 P50 `2.4 ms` / P95 `4.6 ms` / max `9.2 ms`（`inputToQuery` P50 `0.1 ms`，`queryRoundTrip` P50 `1.5 ms`，20 轮共 40 次 IPC）；较普通输入 `input0` P50 `28.0 ms`（`inputToQuery` `26.3 ms`）缩短 `25.6 ms`（达到 ≥15 ms 目标）。
+- **未验证范围**：Windows/Linux 平台粘贴键位与真实系统输入法。

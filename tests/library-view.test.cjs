@@ -171,6 +171,122 @@ test('独立搜索窗口按关键词分页，旧响应、停用的窗口和过�
   await assert.rejects(pages.index('wy_49199'), /PLAYLIST_STALE/)
 })
 
+const mountPlaylistSearch = async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = dataset(t, 10)
+  const props = vue.shallowReactive({ listId: 'library', listVersion: 1, visible: true, pages: fixture.open() })
+  const search = component(require.resolve('@renderer/views/List/MusicList/components/SearchList.vue'), {
+    '@common/utils': require('@common/utils/common'),
+    '@common/utils/vueTools': vue,
+  }, { key_event: { on() {}, off() {} } })
+  search.render = () => vue.h('div', { ref: 'dom_container' }, [
+    vue.h('input', { ref: 'dom_input' }), vue.h('div', { ref: 'dom_list' }),
+  ])
+  const renderer = vue.createRenderer({
+    createElement: () => ({
+      offsetParent: { clientHeight: 500 }, $el: { offsetTop: 34 }, focus() {}, scrollToIndex() {},
+    }),
+    insert() {}, remove() {}, parentNode() {}, nextSibling() {},
+  })
+  const app = renderer.createApp({ render: () => vue.h(search, { ...props, ref: 'search' }) })
+  const vm = app.mount({}).$refs.search
+  t.after(() => app.unmount())
+  await vue.nextTick()
+  const paste = text => {
+    vm.handlePaste()
+    vm.text = text
+  }
+  const searches = () => fixture.calls.filter(q => q.type === 'search')
+  return { ...fixture, props, vm, paste, searches }
+}
+
+test('首页未就绪只保留最后一次粘贴，就绪后立即搜索，已就绪时粘贴取代防抖', async t => {
+  const { props, vm, paste, searches } = await mountPlaylistSearch(t)
+  paste('旧词')
+  t.mock.timers.tick(30)
+  paste('新词')
+  await vue.nextTick()
+  assert.deepEqual(searches(), [])
+  await props.pages.load()
+  await flush()
+  assert.deepEqual(searches().map(q => q.text), ['新词'])
+  const first = vm.results
+  assert.equal(first.get(0).id, 'wy_9')
+  vm.text = '待取消'
+  assert.equal(first.active, false)
+  t.mock.timers.tick(10)
+  paste('立即')
+  assert.deepEqual(searches().map(q => q.text), ['新词', '立即'])
+  t.mock.timers.tick(25)
+  assert.equal(searches().length, 2)
+  vm.handleKeyEsc()
+  assert.equal(vm.results, null)
+  await flush()
+  assert.equal(vm.results, null)
+})
+
+test('未就绪粘贴后清空或改为普通输入，页面就绪不抢跑也不重搜', async t => {
+  const { props, vm, paste, searches, open } = await mountPlaylistSearch(t)
+  paste('取消')
+  vm.handleKeyEsc()
+  await props.pages.load()
+  t.mock.timers.tick(25)
+  assert.deepEqual(searches(), [])
+  props.pages.dispose()
+  props.pages = open()
+  props.listVersion++
+  await vue.nextTick()
+  paste('粘贴')
+  vm.text = '随后键入'
+  t.mock.timers.tick(10)
+  await props.pages.load()
+  t.mock.timers.tick(14)
+  assert.deepEqual(searches(), [])
+  t.mock.timers.tick(1)
+  assert.deepEqual(searches().map(q => q.text), ['随后键入'])
+})
+
+test('粘贴后切页换版丢弃迟到响应，新页查询失败可重试', async t => {
+  const { props, db, vm, paste, searches, stale, error } = await mountPlaylistSearch(t)
+  const gate = Promise.withResolvers()
+  const read = db.read
+  db.read = async query => {
+    if (query.text === '新') throw new Error('search failed')
+    const response = await read(query)
+    if (query.text === '旧') await gate.promise
+    return response
+  }
+  await props.pages.load()
+  paste('旧')
+  const old = vm.results
+  props.pages.dispose()
+  props.listId = 'next'
+  props.listVersion++
+  props.pages = createPlaylistPages('next', stale, error)
+  t.after(props.pages.dispose)
+  db.revision = '2'
+  await vue.nextTick()
+  assert.equal(old.active, false)
+  paste('新')
+  t.mock.method(console, 'warn', () => {})
+  await props.pages.load()
+  await flush()
+  assert.equal(vm.results.failed, true)
+  db.read = read
+  vm.queueSearch()
+  t.mock.timers.tick(25)
+  await flush()
+  const current = vm.results
+  assert.equal(current.get(0).id, 'wy_9')
+  gate.resolve()
+  await flush()
+  assert.equal(old.get(0), undefined)
+  assert.equal(vm.results, current)
+  assert.deepEqual(searches().map(q => [q.listId, q.revision, q.text]), [
+    ['library', '1', '旧'], ['next', '2', '新'], ['next', '2', '新'],
+  ])
+})
+
 test('整单摘要复用游标，每次至多 500 条，切换或关闭立即截断，换版拒绝混读', async t => {
   const { calls, db } = dataset(t, 1200)
   const { list, revision } = await readPlaylistSummaries('library', () => true)
