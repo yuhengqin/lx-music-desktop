@@ -9,7 +9,34 @@
 		100000000000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000001 /* main.swift */; };
 		100000000000000000000002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000002 /* AppDelegate.swift */; };
 		100000000000000000000003 /* DataDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000003 /* DataDirectory.swift */; };
+		100000000000000000000004 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000007; };
+		100000000000000000000005 /* SourceHostProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008; };
+		100000000000000000000006 /* SourceHostEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
+		100000000000000000000007 /* SourceHostCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000A; };
+		100000000000000000000008 /* LXSourceHost.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = 200000000000000000000006; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		900000000000000000000001 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 600000000000000000000001;
+			proxyType = 1;
+			remoteGlobalIDString = 500000000000000000000002;
+			remoteInfo = LXSourceHost;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		300000000000000000000004 /* Embed XPC Services */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/XPCServices";
+			dstSubfolderSpec = 16;
+			files = (100000000000000000000008 /* LXSourceHost.xpc in Embed XPC Services */);
+			name = "Embed XPC Services";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		200000000000000000000001 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
@@ -17,6 +44,13 @@
 		200000000000000000000003 /* DataDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDirectory.swift; sourceTree = "<group>"; };
 		200000000000000000000004 /* LXMusicNative.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LXMusicNative.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000005 /* BuildDomain.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = BuildDomain.sh; sourceTree = "<group>"; };
+		200000000000000000000006 /* LXSourceHost.xpc */ = {isa = PBXFileReference; explicitFileType = wrapper.xpc-service; includeInIndex = 0; path = LXSourceHost.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000000000000000000007 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		200000000000000000000008 /* SourceHostProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/LXSource/Sources/SourceHostProtocol.swift; sourceTree = SOURCE_ROOT; };
+		200000000000000000000009 /* SourceHostEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/LXSource/Sources/SourceHostEngine.swift; sourceTree = SOURCE_ROOT; };
+		20000000000000000000000A /* SourceHostCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceHostCheck.swift; sourceTree = "<group>"; };
+		20000000000000000000000B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		20000000000000000000000C /* LXSourceHost.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LXSourceHost.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -24,6 +58,7 @@
 			isa = PBXGroup;
 			children = (
 				400000000000000000000002 /* App */,
+				400000000000000000000004 /* SourceHost */,
 				400000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,8 +76,21 @@
 		};
 		400000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
-			children = (200000000000000000000004 /* LXMusicNative.app */);
+			children = (200000000000000000000004 /* LXMusicNative.app */, 200000000000000000000006 /* LXSourceHost.xpc */);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		400000000000000000000004 /* SourceHost */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000007 /* main.swift */,
+				200000000000000000000008 /* SourceHostProtocol.swift */,
+				200000000000000000000009 /* SourceHostEngine.swift */,
+				20000000000000000000000A /* SourceHostCheck.swift */,
+				20000000000000000000000B /* Info.plist */,
+				20000000000000000000000C /* LXSourceHost.entitlements */,
+			);
+			path = SourceHost;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -52,15 +100,27 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 800000000000000000000002 /* LXMusicNative */;
 			buildPhases = (
-				300000000000000000000001 /* 构建 LXDomain */,
+				300000000000000000000001 /* 构建 LXDomain 与 LXSource */,
 				300000000000000000000002 /* Sources */,
+				300000000000000000000004 /* Embed XPC Services */,
 			);
 			buildRules = ();
-			dependencies = ();
+			dependencies = (900000000000000000000002 /* LXSourceHost */);
 			name = LXMusicNative;
 			productName = LXMusicNative;
 			productReference = 200000000000000000000004 /* LXMusicNative.app */;
 			productType = "com.apple.product-type.application";
+		};
+		500000000000000000000002 /* LXSourceHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 800000000000000000000003 /* LXSourceHost */;
+			buildPhases = (300000000000000000000003 /* Sources */);
+			buildRules = ();
+			dependencies = ();
+			name = LXSourceHost;
+			productName = LXSourceHost;
+			productReference = 200000000000000000000006 /* LXSourceHost.xpc */;
+			productType = "com.apple.product-type.xpc-service";
 		};
 /* End PBXNativeTarget section */
 
@@ -75,18 +135,18 @@
 			productRefGroup = 400000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (500000000000000000000001 /* LXMusicNative */);
+			targets = (500000000000000000000001 /* LXMusicNative */, 500000000000000000000002 /* LXSourceHost */);
 		};
 /* End PBXProject section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		300000000000000000000001 /* 构建 LXDomain */ = {
+		300000000000000000000001 /* 构建 LXDomain 与 LXSource */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = ();
-			name = "构建 LXDomain";
-			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXDomain.a");
+			name = "构建 LXDomain 与 LXSource";
+			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXDomain.a", "$(DOMAIN_PRODUCTS)/libLXSource.a");
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh App/BuildDomain.sh";
@@ -101,10 +161,29 @@
 				100000000000000000000001 /* main.swift in Sources */,
 				100000000000000000000002 /* AppDelegate.swift in Sources */,
 				100000000000000000000003 /* DataDirectory.swift in Sources */,
+				100000000000000000000007 /* SourceHostCheck.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		300000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000004 /* main.swift in Sources */,
+				100000000000000000000005 /* SourceHostProtocol.swift in Sources */,
+				100000000000000000000006 /* SourceHostEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		900000000000000000000002 /* LXSourceHost */ = {
+			isa = PBXTargetDependency;
+			target = 500000000000000000000002 /* LXSourceHost */;
+			targetProxy = 900000000000000000000001;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		700000000000000000000001 /* Debug */ = {
@@ -139,7 +218,7 @@
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXDomain");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -154,13 +233,43 @@
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXDomain");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lxmusic.native.validation;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		700000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
+				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_FILE = SourceHost/Info.plist;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.lxmusic.native.validation.source-host";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		700000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
+				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_FILE = SourceHost/Info.plist;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.lxmusic.native.validation.source-host";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 			};
 			name = Release;
 		};
@@ -176,6 +285,12 @@
 		800000000000000000000002 /* LXMusicNative */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (700000000000000000000003 /* Debug */, 700000000000000000000004 /* Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		800000000000000000000003 /* LXSourceHost */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (700000000000000000000005 /* Debug */, 700000000000000000000006 /* Release */);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
