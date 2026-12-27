@@ -287,6 +287,153 @@ test('同步手动加入、清空与移动时对端已存在或并发增加的�
 })
 
 const crypto = require('node:crypto')
+
+// L1 固定 v7 的逐步结果。期望值独立于被测的编辑和合并算法，不能从写入回执反推。
+const replayIds = text => text ? text.split(' ') : []
+const replayTracks = ids => ids.map(id => id === 'r' ? { ...track(id), source: 'wy' } : track(id))
+function replayState(applied, added, removed, preserveLocalOrder, remote = 'a b c d', updatedAt = 100, resetId = 'original') {
+  return {
+    source: info.source,
+    sourceListId: info.sourceListId,
+    updatedAt,
+    remoteIds: replayIds(remote),
+    appliedIds: replayIds(applied),
+    localAddedIds: replayIds(added),
+    localRemovedIds: replayIds(removed),
+    preserveLocalOrder,
+    ...(remote === null ? { hasRemoteSnapshot: false } : {}),
+    ...(resetId ? { resetId } : {}),
+  }
+}
+
+// 状态语句失败与真正的 COMMIT 失败分别注入。延迟外键只在最外层提交时检查。
+function installReplayFaults() {
+  let mode
+  db.pragma('foreign_keys = ON')
+  db.function('l1_fault', () => mode)
+  db.exec(`CREATE TEMP TABLE l1_parent (id INTEGER PRIMARY KEY);
+    CREATE TEMP TABLE l1_child (id REFERENCES l1_parent(id) DEFERRABLE INITIALLY DEFERRED)`)
+  for (const op of ['INSERT', 'UPDATE']) {
+    db.exec(`CREATE TEMP TRIGGER l1_${op} AFTER ${op} ON main.my_list_source_sync BEGIN
+      SELECT RAISE(ABORT, 'L1 state write') WHERE l1_fault() = 'state';
+      INSERT INTO l1_child SELECT 1 WHERE l1_fault() = 'commit';
+    END`)
+  }
+  return value => { mode = value }
+}
+
+for (const restart of [false, true]) {
+  test('L1 来源编辑、远端重放、备份恢复与下一轮合并逐步对照 ' + (restart ? '逐步重开' : '连续编辑与回滚'), t => {
+    const { parseBackup } = require('@common/utils/backup')
+    const { getLibraryRevision, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+    const { queryMusicIds, querySourceListSyncState } = require('@main/worker/dbService/modules/list/dbHelper')
+    let now = 100
+    let session = 0
+    t.mock.method(Date, 'now', () => now)
+    const uuid = t.mock.method(crypto, 'randomUUID', () => 'session-' + ++session)
+    const fault = restart ? null : installReplayFaults()
+    const id = info.id
+    const target = legacyInfo.id
+    const key = { listId: id, source: info.source, sourceListId: info.sourceListId }
+    lists.createUserLists(0, [info])
+
+    const versions = () => [getLibraryRevision(), getPlaylistRevision(id), getPlaylistRevision(target)]
+    const check = (label, state, other) => {
+      for (const [listId, expected] of [[id, state], [target, other]]) {
+        const ids = expected?.appliedIds ?? (listId === target ? ['legacy', 'a'] : [])
+        assert.deepEqual(lists.getListMusics(listId), replayTracks(ids), label + ' 歌曲 ' + listId)
+        assert.deepEqual(lists.getSourceListSyncState(listId), expected, label + ' 来源 ' + listId)
+        assert.deepEqual(queryMusicIds(listId), ids, label + ' 排序表 ' + listId)
+        assert.deepEqual(querySourceListSyncState(listId), expected, label + ' 状态表 ' + listId)
+      }
+    }
+    let previous
+    let previousTarget
+    function step(label, write, state, other = previousTarget, touched = [id]) {
+      const before = versions()
+      const noop = touched.length === 0
+      if (fault && !noop) {
+        for (const [mode, error] of [['state', /L1 state write/], ['commit', /FOREIGN KEY/]]) {
+          fault(mode)
+          assert.throws(write, error, label)
+          fault(null)
+          assert.equal(db.inTransaction, false)
+          assert.deepEqual(versions(), before, label + ' 失败不推进版本')
+          check(label + ' 回滚', previous, previousTarget)
+        }
+      }
+      const total = db.prepare('SELECT total_changes()').pluck()
+      const start = total.get()
+      const result = write()
+      if (noop) {
+        assert.equal(result.changed, false, label)
+        assert.equal(total.get(), start, label)
+        assert.deepEqual(versions(), before, label)
+      } else {
+        const after = versions()
+        assert.notEqual(after[0], before[0], label)
+        assert.equal(after[1] !== before[1], touched.includes(id), label)
+        assert.equal(after[2] !== before[2], touched.includes(target), label)
+      }
+      check(label, state, other)
+      if (restart) {
+        const image = db.serialize()
+        db.close()
+        db = new Database(image)
+        reloadWorker()
+        check(label + ' 重开', state, other)
+      }
+      previous = state
+      previousTarget = other
+    }
+
+    const initial = replayState('a b c d', '', '', false)
+    step('建立快照', () => {
+      uuid.mock.mockImplementationOnce(() => 'original')
+      return update(tracks('a', 'b', 'c', 'd'), 'overwrite')
+    }, initial)
+    step('置顶', () => lists.musicsAdd(id, tracks('h'), 'top'), replayState('h a b c d', 'h', '', false))
+    step('追加', () => lists.musicsAdd(id, tracks('t'), 'bottom'), replayState('h a b c d t', 'h t', '', false))
+    step('批量置顶去重', () => lists.musicsAdd(id, [...tracks('z', 'h', 'e'), { ...track('z'), name: '另一发行' }], 'top'),
+      replayState('z e h a b c d t', 'e h t z', '', false))
+    step('移除', () => lists.musicsRemove(id, ['b']), replayState('z e h a c d t', 'e h t z', 'b', false))
+    step('加回', () => lists.musicsAdd(id, tracks('b'), 'bottom'), replayState('z e h a c d t b', 'b e h t z', '', false))
+    step('重复添加', () => lists.musicsAddWithResult(id, tracks('b', 'e', 'b'), 'top'), previous, previousTarget, [])
+    step('原位换源', () => lists.musicReplace({ listId: id, oldId: 'c', musicInfo: replayTracks(['r'])[0], replaceDuplicate: false }),
+      replayState('z e h a r d t b', 'b e h r t z', 'c', true))
+    step('跨单移动', () => lists.musicsMove(id, target, tracks('d', 'e'), 'top'),
+      replayState('z h a r t b', 'b h r t z', 'c d e', true),
+      replayState('d e legacy a', 'd e', '', true, null, 1, null), [id, target])
+    step('多选重排', () => lists.musicsPositionUpdate(id, 0, ['b', 'r']), replayState('b r z h a t', 'b h r t z', 'c d e', true))
+
+    const saved = lists.getListDataForSync(true).userList.find(list => list.id === id)
+    const backup = JSON.stringify({ type: 'playListPart_v2', data: saved })
+    const intent = { ...key, addedIds: ['a'], removedIds: ['x'] }
+    const replay = () => lists.musicsAddWithResult(id, tracks('a'), 'bottom', intent)
+    step('只改远端手动意图', replay, replayState('b r z h a t', 'a b h r t z', 'c d e x', true))
+    step('同一意图重放', replay, previous, previousTarget, [])
+    const incoming = {
+      listId: id,
+      musicInfos: tracks('d', 'c', 'n', 'x'),
+      sourceSyncState: replayState('d c n x', '', '', false, 'd c n x', 200),
+      sourceMerge: { ids: [...initial.appliedIds], state: initial, mode: 'merge' },
+    }
+    step('远端快照重放', () => lists.applyRemoteSourceListUpdate(incoming, 'bottom', false),
+      replayState('b r z h a t n', 'a b h r t z', 'c d e x', true, 'd c n x', 200))
+    // v7 的单歌单恢复会重写目录，另一张歌单的版本也推进，但歌曲与快照不变。
+    step('备份恢复', () => {
+      const parsed = parseBackup(JSON.parse(backup), 'part')
+      uuid.mock.mockImplementationOnce(() => 'restored')
+      return lists.importListBackup({ lists: parsed.lists, part: { expectedName: info.name, position: 0 } })
+    }, replayState('b r z h a t', 'b h r t z', 'c d e', true, 'a b c d', 100, 'restored'), previousTarget, [id, target])
+    now = 300
+    step('恢复后合并', () => update(tracks('n', 'd', 'c', 'x', 'w')),
+      replayState('b r z h t n x w', 'b h r t z', 'c d e', true, 'n d c x w', 300, 'restored'))
+    step('目标单首次合并', () => lists.updateSourceList({ ...key, listId: target, musicInfos: tracks('a', 'd', 'k'), mode: 'merge' }, 'bottom'),
+      previous, replayState('d e legacy a k', 'd e legacy', '', true, 'a d k', 300, null), [target])
+  })
+}
+
 const digest = value => crypto.createHash('md5').update(JSON.stringify(value)).digest('hex')
 
 class TestSnapshots {

@@ -93,6 +93,46 @@ const fromSource = (current, remoteIds, updatedAt, mode = 'merge', extra) => {
 const baseOf = value => ({ ids: ids(value.musicInfos), state: value.sourceSyncState })
 const reconcile = (first, second, base) => mergeSourceListReplicas(first, second, base, 'bottom')
 
+test('L1 旧端等长改写后先核对编辑前顺序，再记录本次置顶和删除再加入', () => {
+  const original = {
+    source: 'kw',
+    sourceListId: '42',
+    updatedAt: 100,
+    resetId: 'original',
+    remoteIds: ['a', 'b', 'c', 'd'],
+    appliedIds: ['a', 'b', 'c', 'z'],
+    localAddedIds: ['z'],
+    localRemovedIds: ['d'],
+    preserveLocalOrder: false,
+  }
+  const before = structuredClone(original)
+  // 旧端调序并把 c 换成 k，歌曲数量仍相同。这里固定 v7 两次核对的每个结果。
+  const steps = [
+    ['top', ['b', 'a', 'z', 'k'], ['k', 'z'], ['c', 'd']],
+    ['top', ['c', 'h', 'b', 'a', 'z', 'k'], ['c', 'h', 'k', 'z'], ['d']],
+    ['bottom', ['c', 'h', 'b', 'a', 'z'], ['c', 'h', 'z'], ['d', 'k']],
+    ['bottom', ['c', 'h', 'b', 'a', 'z', 'k'], ['c', 'h', 'k', 'z'], ['d']],
+  ]
+  let previous = original
+  for (const [location, appliedIds, localAddedIds, localRemovedIds] of steps) {
+    const saved = structuredClone(previous)
+    const next = accountSourceListEdits(previous, [...appliedIds], location)
+    assert.deepEqual(previous, saved)
+    assert.deepEqual(next, { ...before, appliedIds, localAddedIds, localRemovedIds, preserveLocalOrder: true })
+    previous = next
+  }
+  const result = merge(previous.appliedIds, ['d', 'b', 'new', 'b'], previous)
+  assert.deepEqual(ids(result.musicInfos), ['c', 'h', 'b', 'z', 'k', 'new'])
+  assert.deepEqual(result.snapshot, {
+    remoteIds: ['d', 'b', 'new'],
+    appliedIds: ['c', 'h', 'b', 'z', 'k', 'new'],
+    localAddedIds: ['c', 'h', 'k', 'z'],
+    localRemovedIds: ['d'],
+    preserveLocalOrder: true,
+    resetId: 'original',
+  })
+})
+
 test('设备重新连接时较新的来源观测保留另一设备的手动加入和删除', () => {
   const common = fromSource({ musicInfos: [] }, ['a', 'remove'], 10)
   const edited = replica(songs('a', 'pin'), accountSourceListEdits(common.sourceSyncState, ['a', 'pin'], 'bottom'), 10)

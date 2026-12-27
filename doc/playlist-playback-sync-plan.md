@@ -395,3 +395,16 @@ node tests/search-navigation.electron.cjs cold-search
   - 1,000 首：粘贴总耗时 P50 `1.8 ms` / P95 `3.9 ms` / max `4.2 ms`（`inputToQuery` P50 `0.1 ms`，`queryRoundTrip` P50 `0.9 ms`，20 轮共 40 次 IPC）；较基线（约 `28.0 ms`）缩短 `26.2 ms`（达到 ≥15 ms 目标）。对照普通输入 `input0` P50 `28.5 ms`（`inputToQuery` `26.5 ms`）。
   - 5,000 首：粘贴总耗时 P50 `2.4 ms` / P95 `4.6 ms` / max `9.2 ms`（`inputToQuery` P50 `0.1 ms`，`queryRoundTrip` P50 `1.5 ms`，20 轮共 40 次 IPC）；较普通输入 `input0` P50 `28.0 ms`（`inputToQuery` `26.3 ms`）缩短 `25.6 ms`（达到 ≥15 ms 目标）。
 - **未验证范围**：Windows/Linux 平台粘贴键位与真实系统输入法。
+
+### 10.5 L1　来源歌单写入分解与语义对照
+
+- **状态**：已采用并提交（仅测试与基准，无 `src/` 业务改动）。
+- **变更**：扩展 `tests/library-perf.cjs`、`tests/perf-b0-scenarios.cjs`（新增 `--b0-only --l1 --full/--quick`，结果位于 `b0.l1`），并在 `tests/source-list-merge.test.cjs`、`tests/source-list-sync-db.test.cjs`、`tests/library-order.test.cjs`、`tests/backup-source.test.cjs` 补齐确定性重放对照（固定时间与生成 ID、逐步重开、旧端等长换曲、备份恢复与故障回滚）。
+- **50k 有效远端快照成本分解（`samples=20`，P50 ms）**：
+  - 首次头插/尾插总耗时 `43.65 / 46.05 ms`；连接内复用（`checkedOrders` 命中）头插/尾插 `35.94 / 35.80 ms`。
+  - 复用头插分项：成员检查 `0.006`、顺序校验 `0.034`、读取整单 ID `2.89`、状态读取 `0.14`、JSON 解析 `3.72`、状态验证 `5.69`、编辑意图计算 `18.42`、JSON 序列化 `2.88`、状态写入 `0.32`、事务提交 `1.54`、版本发布 `0.018`。
+  - 状态 JSON `1,127,978 B`，独立探测 WAL 增量 `1,174,232 B`。其中 `remoteIds` 占 `563,890 B`（49.99%，序列化耗时约 49.1%–49.2%，即 `1.44–1.49 ms`），`appliedIds` 占 `563,914 B`（49.99%，耗时约 50.7%–50.8%）。
+  - 结论：L2 优先消除整单 ID 读取、状态读取解析验证及两次完整意图计算（理论省约 `31 ms`）；叠 `remoteIds` 片段复用上限约 `32.3 ms`（约 89%–90%），仍需生成变化后的 `appliedIds` 并写入完整 v7 JSON 提交事务。
+- **批量对照（50k 有效快照、连接复用，P50 ms）**：`10×1` vs `1×10` 头插 `399.96` vs `41.75`，尾插 `408.86` vs `40.09`，头插含重复 `347.26` vs `37.12`，尾插含重复 `298.75` vs `37.07`。
+- **关键基线发现**：单歌单备份恢复（`importListBackup`）会重写歌单目录，导致旁边未修改歌单的版本也会推进。
+- **验证**：4 组单测 83/83 通过；完整模式 2,880 样本（144 组）全部通过。

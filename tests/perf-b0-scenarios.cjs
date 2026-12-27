@@ -1,16 +1,19 @@
 // 独立数据库 Worker。仅传回统计，夹具、正确性对照和复位均在计时区间外。
 const assert = require('node:assert/strict')
-const { parentPort, workerData: { tmpDir, full } } = require('node:worker_threads')
+const fs = require('node:fs')
+const { parentPort, workerData: { tmpDir, full, l1 } } = require('node:worker_threads')
 const { serialize } = require('node:v8')
 const { init, getDB, close } = require('@main/worker/dbService/db')
 const { DB_VERSION } = require('@main/worker/dbService/tables')
-const { getLibraryRevision } = require('@main/worker/dbService/libraryRevision')
+const revision = require('@main/worker/dbService/libraryRevision')
+const { getLibraryRevision } = revision
 const { queryPlaylist, trimPlaylistIndexes } = require('@main/worker/dbService/modules/playlistQueries')
 const lists = require('@main/worker/dbService/modules/list')
-const { queryMusicIds, saveSourceListSyncState } = require('@main/worker/dbService/modules/list/dbHelper')
+const dbHelper = require('@main/worker/dbService/modules/list/dbHelper')
+const { queryMusicIds, saveSourceListSyncState } = dbHelper
 const { indexSearchItem, searchItems } = require('@common/utils/playlistSearch')
 const { b0List, b0Track } = require('./library-perf-fixture.cjs')
-const { b0Statistics } = require('./library-perf.cjs')
+const { b0Statistics, statistics } = require('./library-perf.cjs')
 
 const samples = full ? 20 : 3
 const sizes = full ? [1000, 5000, 10000, 50000] : [1000]
@@ -262,9 +265,357 @@ async function sync(layout) {
   return report
 }
 
+// 只在独立 L1 Worker 的同步写入期间观察真实调用。保留内部事务、SQL 和版本观察器。
+function withWriteProfiler(run) {
+  const sync = require('@common/utils/listSync')
+  const restore = []
+  const stages = {}
+  let active
+  let currentStage
+  function observe(target, key, stage, record, enabled) {
+    stages[stage] = 0
+    const original = target[key]
+    target[key] = function(...args) {
+      if (!active || (enabled && !enabled.call(this, ...args))) return original.apply(this, args)
+      const outer = currentStage
+      currentStage = stage
+      try {
+        const start = performance.now()
+        const result = original.apply(this, args)
+        active.ms[stage] += performance.now() - start
+        record?.(active, result, ...args)
+        return result
+      } finally {
+        currentStage = outer
+      }
+    }
+    restore.push(() => { target[key] = original })
+  }
+  try {
+    observe(dbHelper, 'assertListExists', 'listLookup', trace => { trace.rows.list++ })
+    observe(dbHelper, 'hasMusic', 'hasMusic', (trace, found) => {
+      trace.memberLookups++
+      if (found) trace.rows.memberHits++
+    })
+    observe(dbHelper, 'ensureMusicOrder', 'ensureMusicOrder', (trace, order, id, checked) => {
+      trace.rows.bounds++
+      trace.checkedOrders.push(checked)
+    })
+    observe(dbHelper, 'queryMusicIds', 'queryMusicIds', (trace, ids) => { trace.rows.ids += ids.length })
+    observe(dbHelper, 'querySourceListSyncState', 'stateRead', (trace, state) => {
+      if (state) trace.rows.state++
+    })
+    observe(JSON, 'parse', 'parse', null, () => currentStage === 'stateRead')
+    observe(sync, 'isSourceListSyncState', 'validate')
+    observe(sync, 'accountSourceListEdits', 'accountSourceListEdits', trace => { trace.accountCalls++ })
+    observe(dbHelper, 'saveSourceListSyncState', 'stateWrite')
+    observe(JSON, 'stringify', 'stringify', (trace, json, state) => {
+      trace.state = state
+      trace.serialized.push(json)
+    }, () => currentStage === 'stateWrite')
+    // better-sqlite3 的 transaction 在回调返回后执行缓存的 COMMIT 语句。
+    const statements = Object.getPrototypeOf(getDB().prepare('COMMIT'))
+    observe(statements, 'run', 'commit', trace => { trace.commits++ }, function() { return this.source === 'COMMIT' })
+    // 按单发布通常已在 editMusics 返回前完成，库版本读取只需取回新值。
+    observe(revision, 'rememberOrderedPlaylists', 'publish')
+    observe(revision, 'getLibraryRevision', 'publish')
+    return run(write => {
+      const trace = {
+        ms: { ...stages },
+        // 统计返回给业务层的行数。校验 SQL 内部扫描的索引项不算返回行。
+        rows: { list: 0, memberHits: 0, bounds: 0, ids: 0, state: 0 },
+        memberLookups: 0,
+        accountCalls: 0,
+        commits: 0,
+        checkedOrders: [],
+        serialized: [],
+      }
+      active = trace
+      try {
+        const start = performance.now()
+        trace.results = write()
+        trace.total = performance.now() - start
+      } finally {
+        active = undefined
+      }
+      // 读写辅助函数包含 JSON 处理，拆出两项后各阶段互不重叠。
+      trace.ms.stateRead -= trace.ms.parse
+      trace.ms.stateWrite -= trace.ms.stringify
+      return trace
+    })
+  } finally {
+    for (const reset of restore) reset()
+  }
+}
+
+// V8 单独编码数组与编码对象内的数组可能走不同路径。保留独立实测值，另用
+// 同结构对象只保留一段，扣除两段均为空的开销，再按各段用时之和估算占比。
+// 均在写入计时外使用末次提交的对象，轮换起点，避免把探测计入真实写入。
+function jsonParts(state, raw) {
+  const { remoteIds, appliedIds } = state
+  const values = [
+    remoteIds, appliedIds, { ...state, appliedIds: [] }, { ...state, remoteIds: [] },
+    { ...state, remoteIds: [], appliedIds: [] },
+  ]
+  const times = values.map(() => [])
+  const bytes = []
+  for (let round = 0; round < 3; round++) {
+    for (let i = 0; i < values.length; i++) {
+      const index = (round + i) % values.length
+      const start = performance.now()
+      const json = JSON.stringify(values[index])
+      times[index].push(performance.now() - start)
+      if (round === 0 && index < 2) bytes[index] = Buffer.byteLength(json)
+    }
+  }
+  const ms = times.map(samples => samples.sort((a, b) => a - b)[1])
+  const overhead = ms[4]
+  const nested = [remoteIds, appliedIds].map((ids, i) => ids.length ? Math.max(0, ms[i + 2] - overhead) : 0)
+  const stateJsonBytes = Buffer.byteLength(raw)
+  const part = i => ({
+    bytes: bytes[i],
+    byteShare: bytes[i] / stateJsonBytes,
+    standaloneMs: ms[i],
+    nestedMs: nested[i],
+    estimatedTimeShare: nested[i] / (nested[0] + nested[1] + overhead),
+  })
+  return { stateJsonBytes, remoteIds: part(0), appliedIds: part(1) }
+}
+
+function reopen() {
+  lists.trimMusicLists(null, null)
+  close()
+  assert.equal(init(tmpDir), true)
+}
+
+function l1Cases(info, location) {
+  const batch = Array.from({ length: 10 }, (_, i) => b0Track(800000 + i, true))
+  const cases = [
+    { name: 'firstEdit', cold: true, input: [batch[0]], added: [batch[0]] },
+    { name: 'reuse', input: [batch[0]], added: [batch[0]] },
+  ]
+  // 十个输入位置不变。重复组包含批内同 ID 不同发行和原单已有曲，末项仍为新曲。
+  for (const duplicates of [false, true]) {
+    const input = [...batch]
+    if (duplicates) input.splice(7, 2, b0Track(800001, true, true), info.list[1])
+    const added = duplicates ? [...batch.slice(0, 7), batch[9]] : batch
+    const prefix = duplicates ? 'duplicates' : 'unique'
+    cases.push({ name: prefix + '10x1', singles: true, input, added }, { name: prefix + '1x10', input, added })
+  }
+  return cases.map(scene => {
+    const requests = scene.singles ? scene.input.map(song => [song]) : [scene.input]
+    const additions = ids(scene.added)
+    const changes = scene.singles ? requests.map(([song]) => scene.added.includes(song)) : [true]
+    const ordered = location === 'top' && scene.singles ? [...additions].reverse() : additions
+    return { ...scene, requests, additions, changes, ordered }
+  })
+}
+
+function l1Series(info, location, scene, measure) {
+  const { id, list, sourceSyncState } = info
+  const { cold, requests, additions, changes, ordered } = scene
+  const prime = b0Track(900000)
+  const original = ids(list)
+  const base = cold ? original : [...original, prime.id]
+  const expected = location === 'top' ? ordered.concat(base) : base.concat(ordered)
+  const state = {
+    ...(sourceSyncState ?? {
+      source: info.source,
+      sourceListId: info.sourceListId,
+      updatedAt: 1,
+      remoteIds: [],
+      localRemovedIds: [],
+      preserveLocalOrder: true,
+      hasRemoteSnapshot: false,
+    }),
+    appliedIds: expected,
+    localAddedIds: (cold ? [...additions] : [...additions, prime.id]).sort(),
+  }
+  const prepare = () => {
+    reopen()
+    getLibraryRevision()
+    if (!cold) assert.equal(lists.musicsAddWithResult(id, [prime], 'bottom').changed, true)
+    return getLibraryRevision()
+  }
+  const restore = () => {
+    const db = getDB()
+    db.transaction(() => {
+      dbHelper.removeMusicInfos(id, [...additions, prime.id])
+      if (sourceSyncState) saveSourceListSyncState({ listId: id, state: sourceSyncState })
+      else db.prepare('DELETE FROM my_list_source_sync WHERE listId=?').run(id)
+    })()
+  }
+  const write = () => requests.map(input => ({
+    result: lists.musicsAddWithResult(id, input, location),
+    version: revision.getLibraryRevision(),
+  }))
+  const readState = () => getDB().prepare('SELECT state FROM my_list_source_sync WHERE listId=?').pluck().get(id)
+  const verify = () => {
+    assert.deepEqual(queryMusicIds(id), expected)
+    const raw = readState()
+    assert.deepEqual(JSON.parse(raw), state)
+    return raw
+  }
+
+  // 单独探测业务表和 WAL。清空旧 WAL 并仅在探测连接禁用自动检查点，避免文件复用低估增量。
+  prepare()
+  const db = getDB()
+  db.pragma('wal_autocheckpoint = 0')
+  db.pragma('wal_checkpoint(TRUNCATE)')
+  const walSize = () => fs.statSync(db.name + '-wal').size
+  const startBytes = walSize()
+  const changedRows = probeChanges(write)
+  const walBytes = walSize() - startBytes
+  assert.ok(walBytes > 0)
+  assert.deepEqual(changedRows, { songs: additions.length, order: additions.length, state: changes.filter(Boolean).length, directory: 0 })
+  reopen()
+  verify()
+  for (const song of scene.added) {
+    const row = getDB().prepare('SELECT meta FROM my_list_music_info WHERE listId=? AND id=?').pluck().get(id, song.id)
+    assert.deepEqual(JSON.parse(row), song.meta)
+  }
+  restore()
+
+  // 最后一首违反非空约束。单加保留此前提交的前缀，批加连同前面已插入的行一并撤销。
+  prepare()
+  for (const input of requests.slice(0, -1)) lists.musicsAddWithResult(id, input, location)
+  const snapshot = () => ({
+    order: queryMusicIds(id),
+    raw: readState(),
+    songs: getDB().prepare('SELECT count(*) FROM my_list_music_info WHERE listId=?').pluck().get(id),
+  })
+  const before = snapshot()
+  const version = getLibraryRevision()
+  const playlist = revision.getPlaylistRevision(id)
+  const broken = [...requests.at(-1)]
+  broken[broken.length - 1] = { ...broken.at(-1), name: null }
+  assert.throws(() => lists.musicsAddWithResult(id, broken, location), /NOT NULL/)
+  assert.equal(getLibraryRevision(), version)
+  assert.equal(revision.getPlaylistRevision(id), playlist)
+  assert.deepEqual(snapshot(), before)
+  reopen()
+  assert.deepEqual(snapshot(), before)
+  restore()
+
+  const times = []
+  const phases = []
+  const parts = []
+  let counters
+  function sample() {
+    let previous = prepare()
+    const trace = measure(write)
+    for (const [index, { result, version }] of trace.results.entries()) {
+      assert.equal(result.changed, changes[index])
+      assert.equal(previous !== version, changes[index])
+      previous = version
+    }
+    const raw = verify()
+    assert.equal(trace.serialized.at(-1), raw)
+    assert.equal(trace.commits, requests.length)
+    assert.deepEqual(trace.checkedOrders, changes.filter(Boolean).map(() => !cold))
+    assert.equal(trace.serialized.length, changedRows.state)
+    const data = {
+      queryRows: trace.rows,
+      memberLookups: trace.memberLookups,
+      commits: trace.commits,
+      checkedOrdersHits: trace.checkedOrders.filter(Boolean).length,
+      accountCalls: trace.accountCalls,
+      serializedBytes: trace.serialized.reduce((sum, json) => sum + Buffer.byteLength(json), 0),
+    }
+    if (counters) assert.deepEqual(data, counters)
+    else counters = data
+    times.push(trace.total)
+    phases.push(trace.ms)
+    parts.push(jsonParts(trace.state, raw))
+    restore()
+  }
+  const estimate = !!sourceSyncState && scene.name === 'reuse'
+  return { sample, report: () => writeSummary(times, phases, parts, counters, changedRows, walBytes, estimate) }
+}
+
+function writeSummary(times, phases, parts, counters, changedRows, walBytes, estimate) {
+  const medianShare = values => +values.sort((a, b) => a - b)[Math.ceil(values.length / 2) - 1].toFixed(4)
+  const stages = Object.fromEntries(Object.keys(phases[0]).map(key => [key, statistics(phases.map(ms => ms[key]))]))
+  const partStats = key => {
+    const { bytes, byteShare } = parts[0][key]
+    return {
+      bytes,
+      byteShare,
+      standalone: statistics(parts.map(p => p[key].standaloneMs)),
+      nested: statistics(parts.map(p => p[key].nestedMs)),
+      estimatedTimeShare: medianShare(parts.map(p => p[key].estimatedTimeShare)),
+    }
+  }
+  const report = {
+    ...b0Statistics(times, [], samples * counters.commits),
+    stages,
+    ...counters,
+    changedRows,
+    walBytes,
+    finalState: { stateJsonBytes: parts[0].stateJsonBytes, remoteIds: partStats('remoteIds'), appliedIds: partStats('appliedIds') },
+    verified: { reopen: true, rollback: true },
+  }
+  // 仅对快照有效且校验已命中的单首写入估算。逐样本相加，再取中位数。
+  // 假设缓存命中和增量计算均免费，仍须生成 appliedIds 并向 SQLite 写入完整状态。
+  if (estimate) {
+    const cost = values => ({ ...statistics(values), shareP50: medianShare(values.map((value, i) => value / times[i])) })
+    const readAndAccount = phases.map(ms => ms.queryMusicIds + ms.stateRead + ms.parse + ms.validate + ms.accountSourceListEdits)
+    const remoteEncoding = phases.map((ms, i) => ms.stringify * parts[i].remoteIds.estimatedTimeShare)
+    report.l2Ceiling = {
+      readAndAccount: cost(readAndAccount),
+      remoteEncoding: cost(remoteEncoding),
+      combined: cost(readAndAccount.map((value, i) => value + remoteEncoding[i])),
+    }
+  }
+  return report
+}
+
+function l1Writes(measure) {
+  const report = {}
+  for (const size of [1000, 5000, 10000, 50000]) {
+    report[size] = {}
+    for (const kind of ['noRemoteSnapshot', 'withRemoteSnapshot', 'manualOrder']) {
+      const info = b0List(size, kind === 'noRemoteSnapshot' ? 'legacy' : 'source')
+      if (kind === 'manualOrder') {
+        info.list.reverse()
+        info.sourceSyncState.appliedIds = ids(info.list)
+        info.sourceSyncState.preserveLocalOrder = true
+      }
+      load(info)
+      const result = report[size][kind] = { top: {}, bottom: {} }
+      const jobs = Object.keys(result).flatMap(location => l1Cases(info, location).map(scene => ({ location, scene })))
+      // 第 0 轮验证并探测，之后交替轮换场景，减少持续负载对某一组的偏差。
+      for (let round = 0; round <= samples; round++) {
+        for (const job of jobs) {
+          const { location, scene } = job
+          try {
+            if (!round) job.series = l1Series(info, location, scene, measure)
+            else job.series.sample()
+            if (round === samples) result[location][scene.name] = job.series.report()
+          } catch (cause) {
+            throw new Error([size, kind, location, scene.name, round ? 'sample-' + round : 'probe'].join('/'), { cause })
+          }
+        }
+        jobs.reverse()
+      }
+    }
+  }
+  return report
+}
+
 async function run() {
   assert.equal(init(tmpDir), false)
   const report = { profile: full ? 'full' : 'quick', dbVersion: DB_VERSION, samples, search: {}, ids: {}, writes: {}, sync: {} }
+  if (l1) {
+    return {
+      profile: report.profile,
+      dbVersion: DB_VERSION,
+      samples,
+      cacheState: 'firstEdit 重开连接，reuse 和批量对照先在同一连接追加一首',
+      walProbe: '独立探测，写入前截断 WAL，探测期间禁用自动检查点',
+      l1: withWriteProfiler(l1Writes),
+    }
+  }
   report.coldStart = await coldStart(sizes.at(-1))
   for (const size of sizes) {
     report.search[size] = { short: await search(size, false), long: await search(size, true) }

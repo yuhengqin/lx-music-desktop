@@ -17,6 +17,59 @@ const lists = require('@renderer/store/songList/action')
 const boards = require('@renderer/store/leaderboard/action')
 const { loadCompleteSourceList } = require('@renderer/store/list/loadCompleteSourceList')
 
+test('L1 同一批歌曲恢复有快照和无快照的备份，下一轮合并分别遵循原有意图和历史顺序', () => {
+  const { mergeSourceList, restoreSourceListState } = require('@common/utils/listSync')
+  const identity = { source: 'kw', sourceListId: '42' }
+  const song = id => ({ id, name: id, singer: 'artist', source: 'kw', interval: null, meta: { songId: id, albumName: '', qualitys: [], _qualitys: {} } })
+  const saved = {
+    ...identity,
+    updatedAt: 100,
+    remoteIds: ['a', 'b', 'd'],
+    appliedIds: ['z', 'a', 'd'],
+    localAddedIds: ['z'],
+    localRemovedIds: ['b'],
+    preserveLocalOrder: false,
+    resetId: 'previous',
+  }
+  const remoteIds = ['b', 'd', 'n']
+  for (const known of [true, false]) {
+    const data = {
+      id: 'saved',
+      name: '已收藏',
+      ...identity,
+      list: [...saved.appliedIds.map(song), { ...song('z'), name: '重复发行' }],
+      ...(known ? { sourceSyncState: saved } : {}),
+    }
+    const [parsed] = parseBackup(JSON.parse(JSON.stringify({ type: 'playListPart_v2', data })), 'part').lists
+    assert.deepEqual(parsed.list, saved.appliedIds.map(song))
+    assert.deepEqual(parsed.sourceSyncState, known ? saved : undefined)
+    const resetId = known ? 'restored' : 'legacy'
+    const restored = restoreSourceListState(parsed.source, parsed.sourceListId, parsed.list.map(song => song.id), parsed.sourceSyncState, resetId)
+    assert.deepEqual(restored, known ? { ...saved, resetId } : {
+      ...identity,
+      updatedAt: 1,
+      remoteIds: [],
+      appliedIds: ['z', 'a', 'd'],
+      localAddedIds: [],
+      localRemovedIds: [],
+      preserveLocalOrder: true,
+      hasRemoteSnapshot: false,
+      resetId,
+    })
+    const result = mergeSourceList(parsed.list, remoteIds.map(song), restored, 'merge', 'bottom')
+    const appliedIds = known ? ['d', 'n', 'z'] : ['z', 'a', 'd', 'b', 'n']
+    assert.deepEqual(result.musicInfos, appliedIds.map(song))
+    assert.deepEqual(result.snapshot, {
+      remoteIds,
+      appliedIds,
+      localAddedIds: known ? ['z'] : ['a', 'z'],
+      localRemovedIds: known ? ['b'] : [],
+      preserveLocalOrder: !known,
+      resetId,
+    })
+  }
+})
+
 test('来源列表或歌曲音质有空位时不能跳过空位后覆盖原有歌单', async() => {
   const song = { source: 'kw', name: '曲目', songmid: 1, types: [], _types: {} }
   const load = async list => loadCompleteSourceList(async() => ({ list, total: list.length, limit: 2 }))

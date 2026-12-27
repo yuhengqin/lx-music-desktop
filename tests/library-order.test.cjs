@@ -330,6 +330,51 @@ test('来源歌单仅手动意图改变仍报告已变更，重放和过期来�
   assert.deepEqual(ids('source'), ['1', '2'])
 })
 
+test('L1 同一连接旧端等长换曲后再置顶原曲，保留两次手动加入及其顺序', t => {
+  t.mock.method(Date, 'now', () => 200)
+  const initial = {
+    source: source.source,
+    sourceListId: source.sourceListId,
+    updatedAt: 100,
+    resetId: 'original',
+    remoteIds: ['a', 'b', 'c'],
+    appliedIds: ['a', 'b', 'c'],
+    localAddedIds: [],
+    localRemovedIds: [],
+    preserveLocalOrder: false,
+  }
+  const check = (order, state) => {
+    assert.deepEqual(ids('source'), order)
+    assert.deepEqual(read('source'), order)
+    assert.deepEqual(lists.getSourceListSyncState('source'), state)
+  }
+  lists.musicOverwrite('source', songs(...initial.appliedIds), initial)
+  check(initial.appliedIds, initial)
+  getLibraryRevision()
+  lists.musicsAdd('source', songs('pin'), 'bottom')
+  const warm = { ...initial, appliedIds: ['a', 'b', 'c', 'pin'], localAddedIds: ['pin'] }
+  check(warm.appliedIds, warm)
+  const version = getPlaylistRevision('source')
+  // 旧端只覆盖歌曲，快照中仍有 a。只核对数量或仅对照最终顺序都会漏记加回。
+  const changed = ['old', 'b', 'c', 'pin']
+  lists.musicOverwrite('source', songs(...changed))
+  assert.notEqual(getPlaylistRevision('source'), version)
+  check(changed, warm)
+  const add = () => lists.musicsAdd('source', songs('a'), 'top')
+  db.exec("CREATE TEMP TRIGGER fail_order AFTER INSERT ON my_list_music_info_order BEGIN SELECT RAISE(ABORT, 'failed order'); END")
+  assert.throws(add, /failed order/)
+  check(changed, warm)
+  db.exec('DROP TRIGGER fail_order')
+  add()
+  const added = { ...initial, appliedIds: ['a', ...changed], localAddedIds: ['a', 'old', 'pin'] }
+  check(added.appliedIds, added)
+  reload()
+  check(added.appliedIds, added)
+  lists.updateSourceList({ ...sourceKey, musicInfos: songs('c', 'b', 'n'), mode: 'merge' }, 'bottom')
+  const next = { ...added, updatedAt: 200, remoteIds: ['c', 'b', 'n'], appliedIds: ['c', 'b', 'n', 'a', 'old', 'pin'] }
+  check(next.appliedIds, next)
+})
+
 test('跨越正负大整数的多选移动精确等分间隙，重复或已删除的 ID 跳过', () => {
   const moving = Array.from({ length: 36 }, (_, i) => String(i))
   const min = -(2 ** 50) + 13
