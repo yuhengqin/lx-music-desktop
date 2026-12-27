@@ -16,6 +16,7 @@ const tracks = ids => ids.map(track)
 const ids = state => state.musicInfos.map(music => music.id)
 const sorted = values => [...values].sort()
 const same = isDeepStrictEqual
+const digest = data => createHash('md5').update(JSON.stringify(data)).digest('hex')
 
 if (process.versions.electron) {
   runInstance().catch(error => { console.error(error); process.exit(1) })
@@ -126,6 +127,7 @@ async function runInstance() {
   const overwrite = events.list_data_overwrite.bind(events)
   events.list_data_overwrite = async(data, isRemote, expectedMD5) => {
     if (isRemote && expectedMD5 && beforeSyncWrite) {
+      assert.equal(expectedMD5, digest(await database.getListDataForSync(true)), '并发编辑前应匹配本机完整快照')
       const song = beforeSyncWrite
       beforeSyncWrite = undefined
       concurrentWrites++
@@ -206,6 +208,17 @@ async function runInstance() {
       return { lists, musicInfos, sourceSyncState }
     },
     async fullData() { return database.getListDataForSync(true) },
+    async legacyData() {
+      if (revision !== 'release') return database.getListDataForSync(false)
+      // v0.0.10 的 getLocalListData 逐表取数，按协议字段顺序组装目录，歌曲保持旧端原样。
+      const defaultList = await database.getListMusics('default')
+      const loveList = await database.getListMusics('love')
+      const userList = []
+      for (const { id, name, source, sourceListId, locationUpdateTime } of await database.getAllUserList()) {
+        userList.push({ id, name, source, sourceListId, locationUpdateTime, list: await database.getListMusics(id) })
+      }
+      return { defaultList, loveList, userList }
+    },
     async exit() { setImmediate(() => app.exit(0)) },
   }
   process.on('message', async({ id, command, args }) => {
@@ -359,7 +372,7 @@ async function converged(label, server, client, expected, full = true) {
   if (server.revision === 'new') await waitFor(`${label} 的共同快照`, async() => {
     const local = await server.call('fullData')
     if (full && !same(local, await client.call('fullData'))) return '来源状态或歌曲顺序尚未一致'
-    const key = createHash('md5').update(JSON.stringify(local)).digest('hex')
+    const key = digest(local)
     try {
       const info = JSON.parse(fs.readFileSync(path.join(server.dir, 'LxDatas/sync/server/list/snapshotInfo.json'), 'utf8'))
       const { server: status } = await server.call('status')
@@ -649,6 +662,10 @@ async function mixed(root, current, older, revision, processes, relays) {
     await client.call('connect', link.port, code)
     await connected(server, client)
     await converged(`${label} 初始同步`, server, client, ['a', 'b', 'c'], false)
+    const [modernData, oldData] = await Promise.all([modern.call('legacyData'), old.call('legacyData')])
+    assert.ok(modernData.userList.every(list => !Object.hasOwn(list, 'sourceSyncState')))
+    assert.equal(JSON.stringify(modernData), JSON.stringify(oldData), label + ' 初始同步的旧版协议字节')
+    if (revision === 'previous') assert.equal(digest(await modern.call('fullData')), digest(await old.call('fullData')), label + ' 来源状态摘要')
     await checkPositionSync(label, link, server, client, ['a', 'b', 'c'], false)
     await overlapping(link, modern, old,
       [['update', ['a', 'c', 'cloud']]],

@@ -74,6 +74,31 @@ function peer(t, clientId, sourceListSync, remote) {
   }
 }
 
+test('历史快照按原字节和原键读取，新建快照不改写已确认的共同基线', async t => {
+  const { current, storage, file, user } = setup(t)
+  const history = library()
+  history.defaultList = [
+    { name: '数字 ID', singer: 'artist', interval: null, source: 'kw', id: 7, meta: { songId: 7 } },
+    { name: '字符串 ID', singer: 'artist', interval: null, source: 'kw', id: '7', meta: { songId: '7' } },
+  ]
+  current.data.defaultList = history.defaultList.map(({ id, name, singer, source, interval, meta }) => ({ id, name, singer, source, interval, meta }))
+  const original = JSON.stringify(history)
+  const key = toMD5(original)
+  await storage.saveSnapshot(key, original)
+  await listManage.updateDeviceSnapshotKey('peer', key)
+
+  const reopened = new ListManage(user)
+  assert.deepEqual(await reopened.getDeviceSnapshot('peer'), history)
+  assert.equal(await reopened.getLegacySnapshotKey(key), legacyDigest(history))
+  const next = await reopened.createSnapshot()
+  assert.equal(next, digest(current.data))
+  assert.notEqual(next, key)
+  assert.equal(await reopened.confirmDeviceSnapshot(peer(t, 'peer', true, history), next), false)
+  assert.equal(await reopened.getDeviceCurrentSnapshotKey('peer'), key)
+  assert.equal(JSON.stringify(await reopened.getDeviceSnapshot('peer')), original)
+  assert.equal(fs.readFileSync(file(key), 'utf8'), original)
+})
+
 test('同一批广播的 8 台新旧设备分别确认，整库快照和旧版摘要各生成一次', async t => {
   const { db, current, storage, saves, user } = setup(t)
   const key = digest(current.data)
@@ -378,7 +403,7 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
   assert.equal(saves.mock.callCount(), 2)
   assert.deepEqual(await new ListManage(user).getDeviceSnapshot('peer'), original)
 
-  await t.test('新建普通歌单后原名保存，和 v0.0.12 一样回读空来源并刷新快照', async t => {
+  await t.test('方案 C：普通歌单原名保存仍按 v0.0.12 回读空来源，刷新后快照键不变', async t => {
     const { bumpLibraryRevision, getDirectoryRevision, getLibraryChanges, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
     const local = { id: 'local', name: '本地歌单', locationUpdateTime: null }
     const previous = service.getLibraryRevision()
@@ -388,11 +413,14 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     const playlist = getPlaylistRevision(local.id)
     const first = await listManage.createSnapshotWithData()
     assert.equal(first.key, digest(before.data))
-    assert.deepEqual(JSON.parse(JSON.stringify(before.data.userList.at(-1))), { ...local, list: [] })
+    assert.deepEqual(service.getAllUserList().at(-1), local)
     const legacy = structuredClone(before.data)
     legacy.userList[legacy.userList.length - 1] = { id: local.id, name: local.name, source: null, sourceListId: null, locationUpdateTime: null, list: [] }
+    assert.equal(JSON.stringify(before.data), JSON.stringify(legacy))
+    const previousReads = reads.mock.callCount()
     service.updateUserLists([{ ...local }])
     const same = service.getVersionedListData(true)
+    assert.deepEqual(service.getAllUserList().at(-1), { ...local, source: null, sourceListId: null })
     assert.notEqual(same.revision, before.revision)
     assert.equal(getDirectoryRevision(db), directory)
     assert.equal(getPlaylistRevision(local.id), playlist)
@@ -400,7 +428,8 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     assert.equal(getLibraryChanges(previous, same.revision), undefined)
     assert.equal(JSON.stringify(same.data), JSON.stringify(legacy))
     const normalized = await listManage.createSnapshotWithData()
-    assert.notEqual(normalized.key, first.key)
+    assert.equal(reads.mock.callCount(), previousReads + 2)
+    assert.equal(normalized.key, first.key)
     assert.equal(normalized.key, digest(legacy))
     assert.equal(JSON.stringify(normalized.data), JSON.stringify(legacy))
     assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'local-peer', true, legacy), normalized.key), true)
@@ -424,21 +453,26 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     assert.equal(await listManage.getDeviceCurrentSnapshotKey('local-peer'), saved.key)
   })
 
-  await t.test('空歌单覆盖空歌单时仅来源字段规范化也要刷新已缓存的快照', async t => {
+  await t.test('方案 C：空歌单覆盖仅补齐来源字段时刷新已缓存的快照，字节和键不变', async t => {
     const { getDirectoryRevision, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
     const local = { id: 'empty', name: '空歌单', locationUpdateTime: null }
     service.createUserLists(-1, [local])
     const before = await listManage.createSnapshotWithData()
+    const previousReads = reads.mock.callCount()
+    assert.deepEqual(service.getAllUserList().at(-1), local)
     const directory = getDirectoryRevision(db)
     const playlist = getPlaylistRevision(local.id)
     service.importListBackup({ lists: [{ ...local, list: [] }], part: { expectedName: local.name, position: 0 } })
     const restored = service.getListDataForSync(true)
+    assert.deepEqual(service.getAllUserList().at(-1), { ...local, source: null, sourceListId: null })
     assert.equal(restored.userList.at(-1).source, null)
     assert.equal(restored.userList.at(-1).sourceListId, null)
     assert.equal(getDirectoryRevision(db), directory)
     assert.equal(getPlaylistRevision(local.id), playlist)
     const saved = await listManage.createSnapshotWithData()
-    assert.notEqual(saved.key, before.key)
+    assert.equal(reads.mock.callCount(), previousReads + 1)
+    assert.equal(JSON.stringify(saved.data), JSON.stringify(before.data))
+    assert.equal(saved.key, before.key)
     assert.equal(saved.key, digest(restored))
     assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'empty-peer', true, restored), saved.key), true)
   })
@@ -496,12 +530,13 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
       rename('第一次')
       if (readBetween) service.getVersionedListData(true)
       rename('第二次')
+      assert.deepEqual(service.getAllUserList(), [local])
       return JSON.stringify(service.getVersionedListData(true).data)
     }
     const intermediate = run(true)
     assert.equal(run(false), intermediate)
     const { userList, defaultList } = JSON.parse(intermediate)
-    assert.deepEqual(userList, [{ ...local, list: [] }])
+    assert.deepEqual(userList, [{ ...local, source: null, sourceListId: null, list: [] }])
     assert.equal(defaultList[0].name, '第二次')
   })
 

@@ -412,13 +412,32 @@ export const getListMusics = (listId: string): LX.Music.MusicInfo[] => {
   return targetList
 }
 
+// 同步快照只统一顶层字段，键序与 readListMusics 一致。
+const musicInfoKeys = ['id', 'name', 'singer', 'source', 'interval', 'meta']
+const canonicalizeMusicInfo = (info: LX.Music.MusicInfo): LX.Music.MusicInfo => {
+  const keys = Object.keys(info)
+  if (keys.length === musicInfoKeys.length && keys.every((key, index) => key === musicInfoKeys[index])) return info
+  const { id, name, singer, source, interval, meta } = info
+  const canonical = { id, name, singer, source, interval, meta }
+  return canonical as LX.Music.MusicInfo
+}
+
 /** 全量扫描不算访问热度。缓存已满时直接读取缺失歌单，避免顺序扫描逐个挤掉下一项。 */
 const getSnapshotMusics = (listId: string) => {
-  const cached = getCachedMusics(listId)
-  if (cached) return cached
-  const list = readListMusics(listId)
-  if (musicLists.size < dbListCacheLimit && list.length + cachedTrackCount() <= DB_TRACK_CACHE_LIMIT) setDBMusicList(listId, list)
-  return list
+  let list = getCachedMusics(listId)
+  if (!list) {
+    list = readListMusics(listId)
+    if (musicLists.size < dbListCacheLimit && list.length + cachedTrackCount() <= DB_TRACK_CACHE_LIMIT) setDBMusicList(listId, list)
+  }
+  // 仅遇到非规范歌曲时复制数组，保留缓存的数组和歌曲对象。
+  let canonical: LX.Music.MusicInfo[] | undefined
+  for (let i = 0; i < list.length; i++) {
+    const song = canonicalizeMusicInfo(list[i])
+    if (song === list[i]) continue
+    canonical ??= list.slice()
+    canonical[i] = song
+  }
+  return canonical ?? list
 }
 
 /**
@@ -488,11 +507,19 @@ export const getSourceListData = (listId: string) => ({
 export const getListDataForSync = (includeSourceSyncState: boolean): LX.Sync.List.ListData => ({
   defaultList: getSnapshotMusics(LIST_IDS.DEFAULT),
   loveList: getSnapshotMusics(LIST_IDS.LOVE),
-  userList: getAllUserList().map(list => buildUserListInfoFull({
-    ...list,
-    list: getSnapshotMusics(list.id),
-    ...(includeSourceSyncState && list.source && list.sourceListId ? { sourceSyncState: readSourceListSyncState(list) } : {}),
-  })),
+  userList: getAllUserList().map(list => {
+    // UserListInfo 的可选来源字段在 SQLite 冷读时为 null，JSON 会省略 undefined。
+    const entry = {
+      id: list.id,
+      name: list.name,
+      source: list.source ?? null,
+      sourceListId: list.sourceListId ?? null,
+      locationUpdateTime: list.locationUpdateTime ?? null,
+      list: getSnapshotMusics(list.id),
+      ...(includeSourceSyncState && list.source && list.sourceListId ? { sourceSyncState: readSourceListSyncState(list) } : {}),
+    }
+    return buildUserListInfoFull(entry as LX.List.UserListInfoFull)
+  }),
 })
 
 const matchesSourceEdit = (edit: LX.List.SourceListManualEdit, transaction?: MusicEdit) => {
@@ -620,7 +647,7 @@ const addCachedMusics = (listId: string, added: LX.Music.MusicInfo[], location: 
     dropMusicList(listId)
     return
   }
-  // 旧端按广播对象的字段顺序计算摘要。热缓存与 SQLite 回读的键序统一留给 Y0。
+  // 缓存保留广播对象的字段顺序，生成同步快照时统一键序。
   if (location === 'top') arrUnshift(list, added)
   else arrPush(list, added)
   touchDBMusicList(listId)

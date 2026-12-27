@@ -765,6 +765,124 @@ for (const restart of [false, true]) {
 
 const digest = value => crypto.createHash('md5').update(JSON.stringify(value)).digest('hex')
 
+const reopenLibrary = () => {
+  const image = db.serialize()
+  db.close()
+  db = new Database(image)
+  reloadWorker()
+}
+
+const snapshotFixture = () => {
+  const input = {
+    name: '曲目', singer: 'artist', interval: null, source: 'kw', id: 'kw_7',
+    meta: { songId: 7, albumId: '007', albumName: '', picUrl: null, qualitys: [{ type: '128k', size: null }], _qualitys: { '128k': { size: null } } },
+  }
+  const { id, name, singer, source, interval, meta } = input
+  const canonical = { id, name, singer, source, interval, meta }
+  const sourceSyncState = {
+    source: 'kw', sourceListId: '42', updatedAt: 123, remoteIds: [id], appliedIds: [id],
+    localAddedIds: [], localRemovedIds: [], preserveLocalOrder: false,
+  }
+  return { input, canonical, sourceSyncState }
+}
+
+const checkSnapshotViews = (expected, fullMD5, legacyMD5) => {
+  const { withoutSourceSyncState } = require('@main/modules/sync/listEvent')
+  const full = lists.getListDataForSync(true)
+  const legacy = lists.getListDataForSync(false)
+  const projected = withoutSourceSyncState(full)
+  const expectedLegacy = { ...expected, userList: expected.userList.map(({ sourceSyncState, ...list }) => list) }
+  for (const [actual, reference, md5] of [[full, expected, fullMD5], [legacy, expectedLegacy, legacyMD5], [projected, expectedLegacy, legacyMD5]]) {
+    const bytes = JSON.stringify(actual)
+    const expectedBytes = JSON.stringify(reference)
+    assert.deepEqual(JSON.parse(bytes), JSON.parse(expectedBytes))
+    assert.equal(bytes, expectedBytes)
+    assert.equal(digest(actual), md5)
+  }
+  for (const data of [legacy, projected]) assert.ok(data.userList.every(list => !Object.hasOwn(list, 'sourceSyncState')))
+  return full
+}
+
+test('Y0 方案 C：非规范写入的热读、淘汰后冷读与关库重开均使用 SQLite 冷读字节', () => {
+  const { getLibraryRevision } = require('@main/worker/dbService/libraryRevision')
+  const { input, canonical, sourceSyncState } = snapshotFixture()
+  const expected = { defaultList: [], loveList: [], userList: [{ ...info, list: [canonical], sourceSyncState }] }
+  const check = () => checkSnapshotViews(expected, '43844e0c940753470970cb25b19c577b', '5b6739973f0120c944ee3992924937e5')
+  lists.listDataOverwrite({ defaultList: [], loveList: [], userList: [{ ...info, list: [] }] })
+  lists.musicOverwrite(info.id, [input], sourceSyncState)
+  const revision = getLibraryRevision()
+  const cached = lists.getListMusics(info.id)
+  const hot = check()
+  assert.equal(lists.getListMusics(info.id), cached)
+  assert.equal(cached[0], input)
+  assert.deepEqual(Object.keys(input), ['name', 'singer', 'interval', 'source', 'id', 'meta'])
+  assert.equal(hot.userList[0].list[0].meta, input.meta)
+
+  lists.trimMusicLists(null, null)
+  assert.deepEqual(check(), hot)
+  assert.equal(getLibraryRevision(), revision)
+  reopenLibrary()
+  assert.notEqual(getLibraryRevision(), revision)
+  assert.deepEqual(check(), hot)
+  lists.listDataOverwrite(hot, digest(hot))
+  check()
+})
+
+test('Y0 内置歌单按冷读键序输出，目录补齐空字段时保留缓存原值', () => {
+  const { input, canonical } = snapshotFixture()
+  const local = { id: 'local', name: '本地' }
+  lists.listDataOverwrite({ defaultList: [input], loveList: [{ ...input, id: '7' }], userList: [{ ...local, list: [] }] })
+  const expected = {
+    defaultList: [canonical], loveList: [{ ...canonical, id: '7' }],
+    userList: [{ ...local, source: null, sourceListId: null, locationUpdateTime: null, list: [] }],
+  }
+  const check = () => checkSnapshotViews(expected, digest(expected), digest(expected))
+  check()
+  assert.deepEqual(lists.getAllUserList(), [local])
+  assert.equal(lists.getListMusics('default')[0], input)
+  lists.trimMusicLists(null, null)
+  check()
+  reopenLibrary()
+  check()
+
+  // 历史数字 ID 进入缓存时也只调整键序，不转换类型。
+  lists.musicOverwrite('default', [{ ...input, id: 7 }])
+  const data = lists.getListDataForSync(true)
+  assert.equal(data.defaultList[0].id, 7)
+  assert.equal(data.loveList[0].id, '7')
+})
+
+test('Y0 快照保留同 ID 的不同内容、嵌套元数据和目录调整，过期摘要不能覆盖真实编辑', () => {
+  const { LIST_SYNC_CHANGED } = require('@common/constants_sync')
+  const { canonical, sourceSyncState } = snapshotFixture()
+  const local = { id: 'other', name: '本地', source: null, sourceListId: null, locationUpdateTime: null }
+  const other = {
+    ...canonical, name: '另一个版本',
+    meta: { songId: '7', albumName: '', albumId: 7, picUrl: undefined, qualitys: [], _qualitys: {}, nested: { id: 7, ids: ['7', null, 7], absent: undefined } },
+  }
+  const source = { ...info, list: [canonical], sourceSyncState }
+  const before = { defaultList: [canonical], loveList: [], userList: [source, { ...local, list: [other] }] }
+  lists.listDataOverwrite(structuredClone({ ...before, userList: [source, { ...local, list: [] }] }))
+  lists.musicsAdd(local.id, [other], 'bottom')
+  checkSnapshotViews(before, '7eea7ec233ea9ac4e2dd3b7921a0260f', 'f6f6680142bd47d32a8ee67305eba31b')
+  lists.updateUserListsPosition(0, [local.id], 567)
+  assert.throws(() => lists.listDataOverwrite(before, digest(before)), { message: LIST_SYNC_CHANGED })
+  const moved = { ...before, userList: [{ ...local, locationUpdateTime: 567, list: [other] }, source] }
+  const checkMoved = () => checkSnapshotViews(moved, 'ebe4103f6fec55c5a1263454f4831d5b', 'a33f176377920400ed6c7bf3c7cf881e')
+  checkMoved()
+  assert.equal(lists.getListMusics(local.id)[0], other)
+  assert.ok(Object.hasOwn(other.meta.nested, 'absent'))
+  lists.trimMusicLists(null, null)
+  checkMoved()
+  reopenLibrary()
+  const full = checkMoved()
+  assert.ok(!Object.hasOwn(full.userList[0].list[0].meta.nested, 'absent'))
+  lists.musicsUpdate([{ id: local.id, musicInfo: { ...other, name: '同 ID 改名' } }])
+  assert.throws(() => lists.listDataOverwrite(before, digest(moved)), { message: LIST_SYNC_CHANGED })
+  reopenLibrary()
+  assert.equal(lists.getListMusics(local.id)[0].name, '同 ID 改名')
+})
+
 class TestSnapshots {
   constructor() {
     this.info = { latest: null, list: [], time: 0, clients: {} }
@@ -845,7 +963,9 @@ test('覆盖恢复同来源歌单与对端等值 list_update 都补齐相邻普�
   lists.createUserLists(lists.getAllUserList().length, [info])
   update(tracks('old'))
   const before = structuredClone(lists.getListDataForSync(true))
-  assert.deepEqual(JSON.parse(JSON.stringify(before.userList.at(-2))), { ...local, list: [] })
+  // 方案 C 仅在同步输出补齐空来源，仍用缺省字段的原目录验证对端回读。
+  assert.deepEqual(lists.getAllUserList().at(-2), local)
+  assert.deepEqual(before.userList.at(-2), { ...local, source: null, sourceListId: null, list: [] })
   await global.lx.event_list.list_backup_import({
     lists: [{ ...info, list: tracks('restored') }],
     part: { expectedName: info.name, position: 0 },
@@ -855,9 +975,12 @@ test('覆盖恢复同来源歌单与对端等值 list_update 都补齐相邻普�
   assert.deepEqual(actions[0].data, [info])
   assert.equal(restored.userList.at(-2).source, null)
   assert.equal(restored.userList.at(-2).sourceListId, null)
+  assert.deepEqual(lists.getAllUserList().at(-2), { ...local, source: null, sourceListId: null })
 
+  before.userList.splice(-2, 1, { ...local, list: [] })
   lists.listDataOverwrite(before)
   for (const action of actions) await handleRemoteListAction(action)
+  assert.deepEqual(lists.getAllUserList().at(-2), { ...local, source: null, sourceListId: null })
   await assertConfirmedSnapshot(restored)
 })
 
@@ -867,7 +990,8 @@ test('追加来源歌单后已提交其他编辑，后续来源重置不补写�
   lists.createUserLists(lists.getAllUserList().length, [info])
   lists.musicsAdd(local.id, tracks('added'), 'bottom')
   lists.musicOverwrite(info.id, tracks('a'), replayState('a', '', '', false, 'a'))
-  assert.deepEqual(JSON.parse(JSON.stringify(lists.getListDataForSync(true).userList.at(-2))), { ...local, list: tracks('added') })
+  assert.deepEqual(lists.getAllUserList().at(-2), local)
+  assert.deepEqual(lists.getListDataForSync(true).userList.at(-2), { ...local, source: null, sourceListId: null, list: tracks('added') })
 })
 
 for (const mode of ['单歌单', '批量', '来源歌单']) {
@@ -889,7 +1013,9 @@ for (const mode of ['单歌单', '批量', '来源歌单']) {
     }
     assert.equal(lists.getListMusics(legacyInfo.id), cached)
     const restored = structuredClone(lists.getListDataForSync(true))
-    assert.equal(JSON.stringify(restored.userList[0].list), JSON.stringify([original]))
+    // 方案 C 保留热缓存的键序，快照始终按冷读键序生成。
+    assert.equal(JSON.stringify(cached), JSON.stringify([original]))
+    assert.equal(JSON.stringify(restored.userList[0].list), JSON.stringify(tracks('a')))
     assert.deepEqual(restored.userList.slice(1).map(item => item.id), ['local', 'new-1', 'new-2'])
     assert.equal(restored.userList[1].source, null)
     assert.equal(restored.userList[1].sourceListId, null)
@@ -929,7 +1055,9 @@ test('L2 来源歌单原位换源与对端移除再添加保留未编辑歌曲�
   const before = structuredClone(lists.getListDataForSync(true))
   await global.lx.event_list.list_music_replace({ listId: info.id, oldId: 'b', musicInfo: track('c'), replaceDuplicate: false })
   const local = structuredClone(lists.getListDataForSync(true))
-  assert.equal(JSON.stringify(local.userList.at(-1).list), JSON.stringify([first, track('c')]))
+  // 方案 C 下换源仍保留未编辑歌曲的原键序，只有快照统一键序。
+  assert.equal(JSON.stringify(lists.getListMusics(info.id)), JSON.stringify([first, track('c')]))
+  assert.equal(JSON.stringify(local.userList.at(-1).list), JSON.stringify(tracks('a', 'c')))
   assert.deepEqual(actions.map(item => item.action), ['list_music_remove', 'list_music_add', 'list_music_update_position'])
 
   lists.listDataOverwrite(before)
@@ -939,14 +1067,14 @@ test('L2 来源歌单原位换源与对端移除再添加保留未编辑歌曲�
   await assertConfirmedSnapshot(local)
 })
 
-test('L2 来源歌单连续追加以 name 开头的歌曲，与 v0.0.12 双向增量同步的摘要一致', async t => {
+const checkIncrementalSnapshots = async(t, nameFirst) => {
   const { actions, handleRemoteListAction } = captureListActions(t)
   lists.createUserLists(-1, [info])
   lists.musicOverwrite(info.id, tracks('a'), replayState('a', '', '', false, 'a'))
   const before = structuredClone(lists.getListDataForSync(true))
   const cached = lists.getListMusics(info.id)
   const original = cached[0]
-  const added = ['b', 'c'].map(id => ({ name: id, ...track(id) }))
+  const added = nameFirst ? ['b', 'c'].map(id => ({ name: id, ...track(id) })) : tracks('b', 'c')
   for (const music of added) await global.lx.event_list.list_music_add(info.id, [structuredClone(music)], 'bottom')
   assert.deepEqual(actions.map(item => item.action), ['list_music_add', 'list_music_add'])
   // v0.0.12 将收到的歌曲原样追加到缓存，来源状态按两次手动添加计算。
@@ -955,14 +1083,23 @@ test('L2 来源歌单连续追加以 name 开头的歌曲，与 v0.0.12 双向�
   for (const action of actions) target.list.push(...action.data.musicInfos)
   assert.equal(JSON.stringify(target.list), JSON.stringify([track('a'), ...added]))
   target.sourceSyncState = replayState('a b c', 'b c', '', false, 'a')
-  await assertConfirmedSnapshot(legacy)
+  const expected = structuredClone(legacy)
+  if (nameFirst) {
+    expected.userList.at(-1).list = tracks('a', 'b', 'c')
+    assert.notEqual(digest(expected), digest(legacy))
+  }
+  await assertConfirmedSnapshot(expected)
   assert.equal(lists.getListMusics(info.id), cached)
   assert.equal(cached[0], original)
+  assert.equal(JSON.stringify(cached), JSON.stringify(target.list))
 
   lists.listDataOverwrite(before)
   for (const action of actions) await handleRemoteListAction(action)
-  await assertConfirmedSnapshot(legacy)
-})
+  await assertConfirmedSnapshot(expected)
+}
+
+test('L2 来源歌单连续追加标准键序歌曲，与 v0.0.12 双向增量同步的摘要一致', t => checkIncrementalSnapshots(t, false))
+test('L2 方案 C：连续追加以 name 开头的歌曲，双向重放均按冷读键序确认快照', t => checkIncrementalSnapshots(t, true))
 
 test('L2 释放来源编辑缓存后重复追加保留歌曲缓存，原摘要仍能用于条件覆盖', () => {
   const { getLibraryRevision } = require('@main/worker/dbService/libraryRevision')
