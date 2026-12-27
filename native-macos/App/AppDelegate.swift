@@ -1,8 +1,9 @@
 import AppKit
 import LXDomain
+import OSLog
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private lazy var window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -25,10 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
 
         window.title = "LX Music 原生验证版"
+        window.delegate = self
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.center()
-        showWindow()
+        presentWindow()
         if selfCheck {
             Task { await checkLifecycle() }
         }
@@ -44,9 +46,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showWindow() {
+        let reopening = !window.isVisible
+        presentWindow()
+        if reopening && window.isVisible { lifecycle.emitEvent("WindowReopened") }
+    }
+
+    private func presentWindow() {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        if window.isVisible { lifecycle.emitEvent("WindowVisible") }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        lifecycle.emitEvent("WindowWillClose")
     }
 
     private func checkLifecycle() async {
@@ -69,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        lifecycle.emitEvent("ApplicationWillTerminate")
         logCheck("应用即将退出")
     }
 }
