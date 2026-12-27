@@ -503,3 +503,29 @@ node tests/search-navigation.electron.cjs cold-search
 - **提前量决策**：弱网合成样本未显示 `not_triggered`/`queued` 为主要损失，且无法可靠计量客户端实际接收总字节，未满足自适应提前量试验门禁，保留固定 10 秒窗口。
 - **验证**：`dual-instance-handoff.test.cjs`、`player-buffering-recovery.test.cjs`、`media-device-sound-effect.test.cjs`、`library-playback.test.cjs` 共 204/204 通过，`vue-tsc`、`eslint`、`npm run build`、`node tests/user-api-cancel.electron.cjs` 通过。Electron `--handoff --full` 交接核心指标通过：冷播 `443.4 ms`，10 次手动切歌 P50 `213.1 ms` / P95 `216.5 ms` / max `216.5 ms`，请求 `11` 次、成功 `11` 次、接管 `10` 次逐次核对匹配（注：该轮后续 `sampleHidden` 因 `document.hidden === false` 未触发回收，将在 Z 阶段复核）。
 - **未验证范围**：真实弱网、客户端实际接收总字节与物理音频输出。
+
+### 10.15 Z　全量验收、审查修复与收尾
+
+- **状态**：除高风险暂停的 **Y0–Y3** 外，第 0–7 批（B0、R0、S1、L1、P1、Q1、L2、Q2、S2、P2、S3、P2b、P3、Z）已全部完成验证并完成本地原子提交（未推送远程）。
+- **审查修复提交（`c091174c`）**：
+  - 主进程 DB（`libraryRevision.ts`、`modules/list/index.ts`）：引入独立 `getDirectoryRevision()`（仅随 `my_list` 表自身变更推进，1,500 张普通歌单连续追加 100 次 0 次目录重读）与内存 `bumpLibraryRevision()`；统一 `updateUserLists()` 与 `importListBackup()` 的等值目录回读（缺省来源字段规范化为 `null` 以对齐 `v0.0.12`，并避免 `confirmDeviceSnapshot()` 漂移）；保留无变更重复添加零写入且不淘汰 `musicLists`；受控删除/更新/清空延续已验证排序校验（50k 删除/更新后追加排序重扫均 0 次）；连续导入备份延续未修改歌单歌曲缓存版本。热/冷非规范字段顺序统一问题明确留归暂停的 Y0，不在 L2 做局部键序改写。
+  - 渲染端播放器与缓存（`playQueue.ts`、`useWatchList.ts`、`action.ts`、`urlCache.ts`、`online.ts`、`prepareClick.ts`、`usePreloadNextMusic.ts`）：小歌单（`<=500`）保留完整 ID 顺序并按最新版本刷新（501 首以上保留 Q1/Q2 候选查询），切歌及判定播完前核对数据库版本；修复预载退出窗口 `remaining >= PRELOAD_WINDOW`（恰好 10 s 释放）；引入 `UrlWrite` 追加链并等待较新 `pending` 写入终态，区分投机读取与正式消费及 `storedRequestSeq` 磁盘原始序号，避免跨发行串播或并发保存失败误丢有效地址；拆分搜索提示与实际换源计数 `urlSourceToggle`。
+  - 配套与诊断：`src/common/types/playlist.d.ts` 修复两处 ESLint 缩进错误；`tests/runtime-perf.cjs` 将 `p1Scroll` 改造为原子可重试等待并增加匿名化异常栈输出，消除 `--p1-stages --full` 中 `weakSkip` 的 `Script failed to execute` 竞态。
+- **核心前后指标对照（基线 `c7f8c2c6` / B0 → 最终 Stage-Z）**：
+  - `test:perf -- --full`（Stage-Z 首轮 `b14284bf`）：50k 冷启动 `11.37 → 7.77 ms`（-31.7%）；50k 长文本搜索置顶后重搜 `47.59 → 14.79 ms`（-68.9%）、短文本 `34.58 → 13.41 ms`（-61.2%）、冷建 `99.69 → 66.61 ms`（-33.2%）；50k 屏蔽 1/2/3 首候选查询 `90.44 / 108.52 / 93.50 ms → 0.091 / 0.094 / 0.095 ms`（-99.9%）；`sqlite url400` `0.701 → 0.478 ms`（-31.8%）。
+  - `test:perf -- --b0-only --l1`（最终 `c091174c`）：50k `withRemoteSnapshot` 连接内复用 P50 `top` **`4.15 ms`**（P95 `11.19`）/ `bottom` **`4.13 ms`**（P95 `7.19`），较 L1 `35.94 / 35.80 ms` 降 **88.5%**；`manualOrder` `4.40 / 4.48 ms`。
+  - `library-view.electron.cjs --full`（`z2`）：空歌单 `123.50 MiB`，50k 首开 `22.50 ms`，复开 P50 `5.80 ms` / P95 `7.40 ms`；`search-navigation.electron.cjs cold-search` 首行 `55.90 ms`。
+  - `runtime --q2-blocked --full`（`z2`，50k 屏蔽 1/2/3 首）：`92.2 → 16.8`（-75.4）、`91.5 → 18.5`（-73.0）、`91.9 → 19.1`（-72.8 ms），全部 20/20 达标。
+  - `runtime --long`（`z`）：首播 `38.8 → 22.0 ms`、下一首 `10.5 → 7.0 ms`、冷搜 `44.4 → 46.7 ms`、换词 P50 `37.1 → 34.7 ms` / P95 `41.6 → 37.8 ms`。
+  - `runtime --p1-stages --full`（最终 `c091174c`）：**16/16 组 × 20 样本 = 320/320（100%）**；`online` `314.9 ms`、`fallback` `497.1 ms`（`req=40, toggle=20`）、`manual` `209.8 ms`、`natural` `5.6 ms`、`expired` `321.2 ms`、`weakSkip` `1121.3 ms`，正常 `urlCacheSaveWaitP50Ms` `0.7–1.1 ms`。
+  - `runtime --handoff --full`（最终 `c091174c`）：冷播 `344.8–384.8 ms`（末轮 `384.8 ms`），10 次手动切歌 P50 `209.1 ms` / P95 `211.8 ms` / max `211.8 ms`，请求 `11` 次、成功 `11` 次、接管 `10` 次；隐藏 150 s 主进程 `80.92 MiB`、渲染进程 `75.64 MiB`（合计 `156.57 MiB`，较 B0 `76.19 + 70.91 = 147.10 MiB` 增 `+9.47 MiB`，≤ `10 MiB`），完成 2 轮回收并释放 1 个空闲 Worker。
+  - 150 s 后台隐匿内存分项（`--memory --full --long --stay` / `--search-open`）：
+    - `stay`（`z3`）：`hidden-5` 主 `137.94` / 渲染 `89.58` / GPU `63.47` / 整组 `317.65` / DB 堆 `21.18 MiB` → `hidden-150` 主 `107.22` / 渲染 `77.25` / GPU `51.16` / 整组 `261.10` / DB 堆 `4.901 MiB`（`trims=2, released=1`）。
+    - `search-open`（`z`）：`hidden-5` 主 `137.85` / 渲染 `92.14` / GPU `83.20` / 整组 `340.07` / DB 堆 `21.34 MiB` → `hidden-150` 主 `109.89` / 渲染 `78.13` / GPU `68.47` / 整组 `282.10` / DB 堆 `18.24 MiB`（`trims=2, released=1`）。
+  - 最终静态与全套回归（`c091174c`）：`npm run typecheck` 通过、`npm run lint` 0 错误 0 警告、`npm test` **1,538/1,538** 通过、`npm run build` 通过、`npm run test:electron` **7/7** 通过。
+- **未验证范围**：
+  - 真实在线音源与真实弱网、客户端实际接收总字节与物理音频输出。
+  - 旧版生产构建 `dist` 的跨版本 Electron 联测（已用本地 `v0.0.11`/`v0.0.12` Git 标签同步源码模块对照验证）。
+  - Windows 与 Linux 平台（含粘贴快捷键与系统输入法）。
+  - 高风险暂停的 **Y0–Y3**（复现工作树 `/tmp/lx-wt-y0` 完好保留，待用户裁定）。
+  - 最后一轮渲染/DB 收口修复（`c091174c` 中最后 6 项修复）按用户指令不再开启额外只读 Codex 复审循环，已由全部 1,538 项单测及 Electron 全套件验证通过。
