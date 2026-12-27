@@ -1,8 +1,11 @@
+import CommonCrypto
+import CryptoKit
 import Darwin
 import Foundation
 import JavaScriptCore
 import Security
 import os
+import zlib
 
 enum SourceGlobalPolicy {
     case minimal
@@ -323,6 +326,7 @@ private final class ScriptRuntime {
         var deadline: DispatchTime
         let interval: Int?
         let callback: JSValue
+        let isUtility: Bool
     }
     private var timers: [Int32: Timer] = [:]
     var timerCount: Int { executor.check(); return timers.count }
@@ -340,11 +344,12 @@ private final class ScriptRuntime {
         executor.activate(wakeup) { [weak self] in self?.fire() }
 
         // 只向引导函数传参，不在全局留下原生对象或临时桥名。反向引用必须为弱引用。
-        let schedule: @convention(block) (JSValue, Int32, Bool) -> Int32 = { [weak self] fn, delay, repeats in
-            self?.schedule(fn, delay: Int(delay), repeats: repeats) ?? 0
+        let schedule: @convention(block) (JSValue, Int32, Bool, Bool) -> Int32 = { [weak self] fn, delay, repeats, isUtility in
+            self?.schedule(fn, delay: Int(delay), repeats: repeats, isUtility: isUtility) ?? 0
         }
         let clear: @convention(block) (Int32) -> Void = { [weak self] id in
             self?.executor.check()
+            guard self?.timers[id]?.isUtility == false else { return }
             self?.timers.removeValue(forKey: id)
         }
         let report: @convention(block) () -> Void = { [weak self] in
@@ -360,9 +365,20 @@ private final class ScriptRuntime {
             return status == errSecSuccess ? bytes.base64EncodedString() : nil
         }
         let host: @convention(block) (String) -> String? = { Self.canonicalHost($0) }
+        let utility: @convention(block) (String, JSValue, JSValue, JSValue, JSValue) -> JSValue? = {
+            [weak self] operation, input, mode, key, iv in
+            guard let self else { return nil }
+            self.executor.check()
+            defer { self.context.exception = nil }
+            do throws(SourceUtils.Failure) {
+                return try SourceUtils.call(operation, input, mode, key, iv, in: self.context)
+            } catch {
+                return JSValue(newErrorFromMessage: error.message, in: self.context)
+            }
+        }
         defer { context.exception = nil }
         guard let bootstrap = context.evaluateScript(Self.bootstrap),
-              let api = bootstrap.call(withArguments: [schedule, clear, report, random, host, policy == .probe]),
+              let api = bootstrap.call(withArguments: [schedule, clear, report, random, host, policy == .probe, utility]),
               context.exception == nil, api.isObject else { throw .hostUnavailable }
         control = api
     }
@@ -400,12 +416,12 @@ private final class ScriptRuntime {
 
     deinit { wakeup.cancel() }
 
-    private func schedule(_ fn: JSValue, delay: Int, repeats: Bool) -> Int32 {
+    private func schedule(_ fn: JSValue, delay: Int, repeats: Bool, isUtility: Bool) -> Int32 {
         executor.check()
         guard !isClosed, timers.count < 1024 else { return 0 }
         repeat { nextID = nextID == .max ? 1 : nextID + 1 } while timers[nextID] != nil
         let deadline = DispatchTime.now() + .milliseconds(max(delay, 0))
-        timers[nextID] = Timer(deadline: deadline, interval: repeats ? max(delay, 1) : nil, callback: fn)
+        timers[nextID] = Timer(deadline: deadline, interval: repeats ? max(delay, 1) : nil, callback: fn, isUtility: isUtility)
         if deadline < armed {
             armed = deadline
             wakeup.schedule(deadline: deadline)
@@ -452,7 +468,7 @@ private final class ScriptRuntime {
 
 private extension ScriptRuntime {
     static let bootstrap = #"""
-    ((schedule, clear, report, random, canonicalHost, probe) => {
+    ((schedule, clear, report, random, canonicalHost, probe, utility) => {
       'use strict'
       const root = globalThis
       Object.defineProperty(root, 'WebAssembly', { value: undefined, writable: false, configurable: false })
@@ -467,7 +483,7 @@ private extension ScriptRuntime {
       }
       const register = repeats => (fn, delay = 0, ...args) => {
         if (typeof fn !== 'function') throw new TypeError('Expected timer callback')
-        const id = schedule(() => invoke(fn, root, args), Math.max(0, delay | 0), repeats)
+        const id = schedule(() => invoke(fn, root, args), Math.max(0, delay | 0), repeats, false)
         if (!id) throw new RangeError('Timer limit (1024)')
         return id
       }
@@ -616,6 +632,7 @@ private extension ScriptRuntime {
         }
       })
 
+      \#(sourceUtils)
       Object.assign(root, { setTimeout: register(false), setInterval: register(true),
         clearTimeout: cancel, clearInterval: cancel, console, queueMicrotask,
         AbortController, AbortSignal, TextEncoder, TextDecoder, URL, URLSearchParams, atob, btoa, crypto })
@@ -974,6 +991,424 @@ private extension ScriptRuntime {
       }
       toString() { return this.href }
       toJSON() { return this.href }
+    }
+    """#
+}
+
+// MARK: - lx.utils。XPC 与辅助进程的编译清单均直接引用当前文件。
+
+private enum SourceUtils {
+    static let limit = 10 * 1024 * 1024
+    static let randomLimit = 1024 * 1024
+    static let cipherNameLimit = 32
+    struct Failure: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
+
+    // 不经 NSArray/NSNumber 桥接。以 JSC 实际视图和底层存储为准，脚本可遮蔽长度和偏移属性。
+    private static func bytes(_ value: JSValue, limit: Int = limit) throws(Failure) -> Data {
+        if value.isString {
+            guard let text = value.toString(), text.utf8.count <= limit else { throw Failure("Input exceeds limit") }
+            return Data(text.utf8)
+        }
+        let ctx = value.context.jsGlobalContextRef
+        guard JSValueGetTypedArrayType(ctx, value.jsValueRef, nil) == kJSTypedArrayTypeUint8Array,
+              let view = JSValueToObject(ctx, value.jsValueRef, nil),
+              let storage = JSObjectGetTypedArrayBuffer(ctx, view, nil) else { throw Failure("Invalid byte view") }
+        let count = JSObjectGetTypedArrayByteLength(ctx, view, nil)
+        let offset = JSObjectGetTypedArrayByteOffset(ctx, view, nil)
+        let capacity = JSObjectGetArrayBufferByteLength(ctx, storage, nil)
+        guard (0...limit).contains(count), offset >= 0, offset <= capacity, count <= capacity - offset
+        else { throw Failure("Input exceeds limit") }
+        if count == 0 { return Data() }
+        // 指针仅到下一次 JSC 调用前有效，立即拷贝到独立存储。
+        guard let base = JSObjectGetArrayBufferBytesPtr(ctx, storage, nil) else { throw Failure("Invalid byte view") }
+        return Data(bytes: base.advanced(by: offset), count: count)
+    }
+
+    private static func array(_ data: Data, in context: JSContext) throws(Failure) -> JSValue {
+        let ctx = context.jsGlobalContextRef
+        guard data.count <= limit,
+              let view = JSObjectMakeTypedArray(ctx, kJSTypedArrayTypeUint8Array, data.count, nil)
+        else { throw Failure("Output exceeds limit") }
+        if !data.isEmpty {
+            guard let base = JSObjectGetTypedArrayBytesPtr(ctx, view, nil) else { throw Failure("Invalid byte view") }
+            data.copyBytes(to: base.assumingMemoryBound(to: UInt8.self), count: data.count)
+        }
+        return JSValue(jsValueRef: view, in: context)
+    }
+
+    static func call(_ operation: String, _ input: JSValue, _ mode: JSValue, _ key: JSValue, _ iv: JSValue,
+                     in context: JSContext) throws(Failure) -> JSValue {
+        if operation == "random" {
+            guard input.isNumber, let count = Int(exactly: input.toDouble()), (0...randomLimit).contains(count)
+            else { throw Failure("Invalid random byte count") }
+            var data = Data(count: count)
+            if count > 0 {
+                let status = data.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
+                guard status == errSecSuccess else { throw Failure("Random source unavailable") }
+            }
+            return try array(data, in: context)
+        }
+        let data = try bytes(input, limit: operation == "rsa" ? 128 : limit)
+        switch operation {
+        case "bytes": return try array(data, in: context)
+        case "utf8": return JSValue(object: String(decoding: data, as: UTF8.self), in: context)
+        case "base64": return JSValue(object: data.base64EncodedString(), in: context)
+        case "md5": return JSValue(object: hex(Data(Insecure.MD5.hash(data: data))), in: context)
+        case "hex": return JSValue(object: hex(data), in: context)
+        case "aes":
+            guard mode.isString, let text = JSValueToStringCopy(context.jsGlobalContextRef, mode.jsValueRef, nil)
+            else { throw Failure("Unknown cipher") }
+            defer { JSStringRelease(text) }
+            // 转小写可能增加 UTF-16 长度。在创建 Swift 字符串和分割模式名之前复核。
+            guard JSStringGetLength(text) <= cipherNameLimit else {
+                throw Failure("Cipher name exceeds limit: \(cipherNameLimit)")
+            }
+            guard let name = mode.toString() else { throw Failure("Unknown cipher") }
+            return try array(aes(data, name, bytes(key, limit: 32), bytes(iv, limit: 4096)), in: context)
+        case "rsa": return try array(rsa(data, bytes(key, limit: 4096)), in: context)
+        case "deflate", "inflate":
+            return try array(compress(data, inflate: operation == "inflate").get(), in: context)
+        default: throw Failure("Unknown utility")
+        }
+    }
+
+    private static func hex(_ data: Data) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var result = [UInt8]()
+        result.reserveCapacity(data.count * 2)
+        for byte in data {
+            result.append(digits[Int(byte >> 4)])
+            result.append(digits[Int(byte & 15)])
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+
+    private static func aes(_ data: Data, _ name: String, _ key: Data, _ iv: Data) throws(Failure) -> Data {
+        // Electron 43 的 BoringSSL 列出 17 种 AES，缺少 192 位 CFB。
+        let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "aes", ["128", "192", "256"].contains(parts[1]),
+              let bits = Int(parts[1]) else { throw Failure("Unknown cipher") }
+        let mode: CCMode
+        switch parts[2] {
+        case "ecb": mode = CCMode(kCCModeECB)
+        case "cbc": mode = CCMode(kCCModeCBC)
+        case "ctr": mode = CCMode(kCCModeCTR)
+        case "cfb" where bits != 192: mode = CCMode(kCCModeCFB)
+        case "ofb": mode = CCMode(kCCModeOFB)
+        case "gcm":
+            // preload 只拼接 update 和 final，没有附加 getAuthTag()。
+            guard !iv.isEmpty else { throw Failure("Invalid initialization vector") }
+            guard key.count == bits / 8 else { throw Failure("Invalid key length") }
+            if iv.count < 12 { return try shortIVCiphertext(data, key, iv) }
+            guard let nonce = try? AES.GCM.Nonce(data: iv) else { throw Failure("Invalid initialization vector") }
+            do { return try AES.GCM.seal(data, using: SymmetricKey(data: key), nonce: nonce).ciphertext }
+            catch { throw Failure("AES encryption failed") }
+        default: throw Failure("Unknown cipher")
+        }
+        guard iv.count == (mode == kCCModeECB ? 0 : kCCBlockSizeAES128) else {
+            throw Failure("Invalid initialization vector")
+        }
+        guard key.count == bits / 8 else { throw Failure("Invalid key length") }
+        return try encrypt(data, mode, key, iv)
+    }
+
+    // CryptoKit 不接受短于 12 字节的 IV，Electron 接受 1...11 字节。仅为旧桥计算
+    // SP 800-38D §7.1 的密文部分，短 IV 的 GHASH 输入恰好两块。AES 仍由系统执行。
+    private static func shortIVCiphertext(_ data: Data, _ key: Data, _ iv: Data) throws(Failure) -> Data {
+        let zero = Data(count: 16)
+        let ctr = CCMode(kCCModeCTR)
+        let hashKey = try encrypt(zero, ctr, key, zero)
+        var counter = [UInt8](repeating: 0, count: 16)
+        var blocks = [UInt8](repeating: 0, count: 32)
+        blocks.replaceSubrange(0..<iv.count, with: iv)
+        blocks[31] = UInt8(iv.count * 8)
+        for start in [0, 16] {
+            var v = Array(hashKey)
+            var product = [UInt8](repeating: 0, count: 16)
+            for i in 0..<16 {
+                let byte = counter[i] ^ blocks[start + i]
+                for bit in (0..<8).reversed() {
+                    let mask = UInt8(0) &- ((byte >> bit) & 1)
+                    let reduction = (UInt8(0) &- (v[15] & 1)) & 0xe1
+                    for j in (0..<16).reversed() {
+                        product[j] ^= v[j] & mask
+                        v[j] = (v[j] >> 1) ^ (j == 0 ? reduction : v[j - 1] << 7)
+                    }
+                }
+            }
+            counter = product
+        }
+        // GCM 的 inc32 只递增最后四字节。跨越低位回绕时重新初始化系统 CTR。
+        let first = counter.suffix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } &+ 1
+        let beforeWrap = (Int(UInt32.max) - Int(first) + 1) * 16
+        var initial = Data(counter.prefix(12))
+        withUnsafeBytes(of: first.bigEndian) { initial.append(contentsOf: $0) }
+        if data.count <= beforeWrap { return try encrypt(data, ctr, key, initial) }
+        var result = try encrypt(data.prefix(beforeWrap), ctr, key, initial)
+        initial.resetBytes(in: 12..<16)
+        result.append(try encrypt(data.dropFirst(beforeWrap), ctr, key, initial))
+        return result
+    }
+
+    private static func encrypt(_ data: Data, _ mode: CCMode, _ key: Data, _ iv: Data) throws(Failure) -> Data {
+        let padded = mode == kCCModeECB || mode == kCCModeCBC
+        let size = padded ? (data.count / 16 + 1) * 16 : data.count
+        guard size <= limit else { throw Failure("Output exceeds limit") }
+        if size == 0 { return Data() }
+        var ref: CCCryptorRef?
+        let status = key.withUnsafeBytes { k in
+            iv.withUnsafeBytes { v in
+                CCCryptorCreateWithMode(CCOperation(kCCEncrypt), mode, CCAlgorithm(kCCAlgorithmAES),
+                    CCPadding(padded ? ccPKCS7Padding : ccNoPadding), iv.isEmpty ? nil : v.baseAddress,
+                    k.baseAddress, k.count, nil, 0, 0, mode == kCCModeCTR ? CCModeOptions(kCCModeOptionCTR_BE) : 0, &ref)
+            }
+        }
+        guard status == kCCSuccess, let ref else { throw Failure("AES initialization failed") }
+        defer { CCCryptorRelease(ref) }
+        var output = Data(count: size)
+        let ok = output.withUnsafeMutableBytes { dest in
+            data.withUnsafeBytes { src in
+                var used = 0, final = 0
+                guard let start = dest.baseAddress,
+                      CCCryptorUpdate(ref, src.baseAddress, src.count, start, size, &used) == kCCSuccess,
+                      used <= size else { return false }
+                return CCCryptorFinal(ref, start.advanced(by: used), size - used, &final) == kCCSuccess && used + final == size
+            }
+        }
+        guard ok else { throw Failure("AES encryption failed") }
+        return output
+    }
+
+    private static func rsa(_ data: Data, _ pem: Data) throws(Failure) -> Data {
+        let text = String(decoding: pem, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = text.hasPrefix("-----BEGIN RSA PUBLIC KEY-----") ? "RSA PUBLIC KEY" : "PUBLIC KEY"
+        let start = "-----BEGIN \(label)-----", end = "-----END \(label)-----"
+        let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic]
+        guard text.hasPrefix(start), text.hasSuffix(end),
+              let der = Data(base64Encoded: text.dropFirst(start.count).dropLast(end.count).filter { !$0.isWhitespace }),
+              let key = SecKeyCreateWithData(der as CFData, attributes as CFDictionary, nil),
+              SecKeyGetBlockSize(key) == 128 else { throw Failure("Invalid 1024-bit RSA public key") }
+        // 旧版固定补到 128 字节，不随传入公钥的位数改变。
+        var block = Data(count: 128 - data.count)
+        block.append(data)
+        guard let result = SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, block as CFData, nil)
+        else { throw Failure("RSA encryption failed") }
+        return result as Data
+    }
+
+    private static func compress(_ data: Data, inflate: Bool) -> Result<Data, Failure> {
+        var stream = z_stream()
+        let status = inflate ? inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+                             : deflateInit_(&stream, Z_DEFAULT_COMPRESSION, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        guard status == Z_OK else { return .failure(Failure("zlib initialization failed")) }
+        defer { _ = inflate ? inflateEnd(&stream) : deflateEnd(&stream) }
+        return data.withUnsafeBytes { input in
+            stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: Bytef.self).baseAddress)
+            stream.avail_in = uInt(input.count)
+            var output = Data()
+            var scratch = [UInt8](repeating: 0, count: 32 * 1024)
+            return scratch.withUnsafeMutableBufferPointer { chunk in
+                repeat {
+                    // 恰好到上限时仍允许读取尾部校验和。多产生一个字节就停止，不信任流内长度。
+                    let capacity = min(chunk.count, limit - output.count + 1)
+                    stream.next_out = chunk.baseAddress
+                    stream.avail_out = uInt(capacity)
+                    let code = inflate ? zlib.inflate(&stream, Z_NO_FLUSH) : zlib.deflate(&stream, Z_FINISH)
+                    let written = capacity - Int(stream.avail_out)
+                    guard written <= limit - output.count else { return .failure(Failure("zlib output exceeds 10 MiB limit")) }
+                    output.append(chunk.baseAddress!, count: written)
+                    if code == Z_STREAM_END { return .success(output) }
+                    if code == Z_NEED_DICT { return .failure(Failure("Missing dictionary")) }
+                    guard code == Z_OK else {
+                        let reason = stream.msg.map { String(cString: $0) }
+                        return .failure(Failure(reason ?? (code == Z_BUF_ERROR ? "unexpected end of file" : "zlib error \(code)")))
+                    }
+                } while true
+            }
+        }
+    }
+}
+
+private extension ScriptRuntime {
+    static let sourceUtils = #"""
+    {
+      const limit = \#(SourceUtils.limit), randomLimit = \#(SourceUtils.randomLimit)
+      const Bytes = Uint8Array, isView = ArrayBuffer.isView, trunc = Math.trunc
+      const cipherNameLimit = \#(SourceUtils.cipherNameLimit)
+      const stringProto = String.prototype, toLowerCase = stringProto.toLowerCase
+      const lower = Function.call.bind(toLowerCase), descriptor = Object.getOwnPropertyDescriptor
+      const field = (ctor, key) => Function.call.bind(Object.getOwnPropertyDescriptor(ctor.prototype, key).get)
+      const storageSize = field(ArrayBuffer, 'byteLength')
+      const dvBuffer = field(DataView, 'buffer'), dvOffset = field(DataView, 'byteOffset'), dvSize = field(DataView, 'byteLength')
+      const check = (n, max = limit) => {
+        if (n > max) throw new RangeError('Input exceeds limit: ' + max)
+      }
+      function call(op, input, mode, key, iv) {
+        const result = utility(op, input, mode, key, iv)
+        if (result instanceof Error) {
+          if (result.message === 'Invalid initialization vector') throw new TypeError(result.message)
+          if (result.message === 'Invalid key length' || result.message.includes('exceeds limit'))
+            throw new RangeError(result.message)
+          throw result
+        }
+        if (result == null) throw new Error('Utility unavailable')
+        return result
+      }
+      // Hash.update 和 Cipher.update 读取整个视图的原始字节，Buffer.from 则逐元素截取低八位。
+      function raw(value, allowStorage = false, max = limit) {
+        if (typeof value === 'string') { check(value.length, max); return value }
+        if (isView(value)) {
+          const typed = kind(value) !== undefined
+          const n = typed ? byteLength(value) : dvSize(value)
+          check(n, max)
+          return typed ? new Bytes(buffer(value), offset(value), n) : new Bytes(dvBuffer(value), dvOffset(value), n)
+        }
+        if (allowStorage && value instanceof ArrayBuffer) {
+          const n = storageSize(value)
+          check(n, max)
+          return new Bytes(value, 0, n)
+        }
+        throw new TypeError('Expected string or byte view')
+      }
+      function encoding(name) {
+        if (name === undefined) return 'utf8'
+        if (typeof name !== 'string' || name.length > 32) throw new TypeError('Unknown encoding')
+        switch (name.toLowerCase()) {
+          case 'utf8': case 'utf-8': return 'utf8'
+          case 'latin1': case 'binary': return 'latin1'
+          case 'ucs2': case 'ucs-2': case 'utf16le': case 'utf-16le': return 'utf16le'
+          case 'hex': case 'ascii': case 'base64': case 'base64url': return name.toLowerCase()
+          default: throw new TypeError('Unknown encoding: ' + name)
+        }
+      }
+      function decodeDigits(text, hex) {
+        // Node 的 hex 在首个非法半字节处截止。Base64 跳过杂字符，接受 URL 字母表和缺失补位。
+        check(text.length, 2 * limit)
+        const out = new Bytes(Math.min(limit, Math.floor(text.length * (hex ? 0.5 : 0.75))))
+        let count = 0, bits = 0, acc = 0
+        for (let i = 0; i < text.length; i++) {
+          const c = text.charCodeAt(i) & 255
+          let digit
+          if (hex) {
+            if (c >= 48 && c <= 57) digit = c - 48
+            else if ((c | 32) >= 97 && (c | 32) <= 102) digit = (c | 32) - 87
+            else break
+            acc = (acc << 4) | digit
+            bits += 4
+          } else {
+            if (c === 61) break
+            digit = c === 45 ? 62 : c === 95 ? 63 : alphabet.indexOf(String.fromCharCode(c))
+            if (digit < 0) continue
+            acc = (acc << 6) | digit
+            bits += 6
+          }
+          if (bits >= 8) {
+            check(count + 1)
+            out[count++] = acc >> (bits -= 8)
+          }
+        }
+        return count === out.length ? out : out.slice(0, count)
+      }
+      function from(value, format, length) {
+        if (typeof value === 'string') {
+          const enc = encoding(typeof format === 'string' && format ? format : undefined)
+          if (enc === 'hex' || enc === 'base64' || enc === 'base64url') return decodeDigits(value, enc === 'hex')
+          const wide = enc === 'utf16le'
+          check(value.length * (wide ? 2 : 1))
+          if (enc === 'utf8') return call('bytes', value)
+          const out = new Bytes(value.length * (wide ? 2 : 1))
+          for (let i = 0, j = 0; i < value.length; ++i) {
+            const code = value.charCodeAt(i)
+            out[j++] = code
+            if (wide) out[j++] = code >> 8
+          }
+          return out
+        }
+        if (isView(value)) {
+          if (kind(value) === undefined) return new Bytes()
+          check(byteLength(value))
+          return new Bytes(value)
+        }
+        if (value instanceof ArrayBuffer) {
+          const start = +format || 0
+          const remaining = storageSize(value) - start
+          const count = length === undefined ? undefined : Math.max(0, +length || 0)
+          if (remaining < 0 || count > remaining) throw new RangeError('Outside of buffer bounds')
+          const view = new Bytes(value, start, count)
+          check(byteLength(view))
+          return view
+        }
+        if (value && typeof value === 'object') {
+          if (value.type === 'Buffer' && Array.isArray(value.data)) value = value.data
+          const size = value.length
+          if (size !== undefined) {
+            const n = typeof size === 'number' && size > 0 ? Math.floor(size) : 0
+            check(n)
+            const out = new Bytes(n)
+            for (let i = 0; i < n; i++) out[i] = value[i]
+            return out
+          }
+        }
+        throw new TypeError('Expected string, ArrayBuffer or array-like object')
+      }
+      function bufToString(buf, format) {
+        const bytes = from(buf, 'binary')
+        if (!bytes.length) return ''
+        const enc = encoding(format)
+        if (enc === 'hex' || enc === 'utf8' || enc === 'base64') return call(enc, bytes)
+        if (enc === 'base64url') return call('base64', bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const wide = enc === 'utf16le', mask = enc === 'ascii' ? 127 : 255
+        let text = '', chunk = []
+        for (let i = 0; i < bytes.length - (wide ? 1 : 0); ++i) {
+          chunk.push(wide ? bytes[i] | (bytes[++i] << 8) : bytes[i] & mask)
+          if (chunk.length === 8192) { text += String.fromCharCode(...chunk); chunk = [] }
+        }
+        return text + String.fromCharCode(...chunk)
+      }
+      const utilsCrypto = Object.freeze({
+        aesEncrypt(buffer, mode, key, iv) {
+          if (typeof mode !== 'string') throw new TypeError('Expected cipher name')
+          if (mode.length > cipherNameLimit) throw new RangeError('Cipher name exceeds limit: ' + cipherNameLimit)
+          if (descriptor(stringProto, 'toLowerCase')?.value !== toLowerCase)
+            throw new Error('Cipher name conversion modified')
+          return call('aes', raw(buffer), lower(mode), raw(key, true), iv === null ? new Bytes() : raw(iv, true, 4096))
+        },
+        rsaEncrypt(buffer, key) {
+          if (kind(buffer) !== 'Uint8Array') throw new TypeError('Expected Uint8Array')
+          check(byteLength(buffer), 128)
+          return call('rsa', buffer, undefined, raw(key, true, 4096))
+        },
+        randomBytes(size) {
+          if (typeof size !== 'number') throw new TypeError('Expected numeric size')
+          if (!(size >= 0 && size <= randomLimit)) throw new RangeError('Invalid random byte count')
+          return call('random', trunc(size))
+        },
+        md5(str) { return call('md5', raw(str)) }
+      })
+      // 先复制调用时的视图，下一轮在本 VM 的专用线程处理。卸载时随定时器一同释放。
+      let queuedBytes = 0
+      function stream(op, input) {
+        return new Promise((resolve, reject) => {
+          const snapshot = call('bytes', raw(input, true))
+          const size = byteLength(snapshot)
+          if (queuedBytes + size > 2 * limit) throw new RangeError('zlib queue exceeds 20 MiB limit')
+          const id = schedule(() => {
+            queuedBytes -= size
+            try { resolve(call(op, snapshot)) } catch (error) { reject(error) }
+          }, 0, false, true)
+          if (!id) reject(new RangeError('Timer limit (1024)'))
+          else queuedBytes += size
+        })
+      }
+      const utils = Object.freeze({
+        crypto: utilsCrypto,
+        buffer: Object.freeze({ from(...args) { return from(...args) }, bufToString }),
+        zlib: Object.freeze({ inflate(buf) { return stream('inflate', buf) }, deflate(data) { return stream('deflate', data) } })
+      })
+      Object.defineProperty(root, 'lx', { value: Object.freeze({ utils }), enumerable: true })
     }
     """#
 }

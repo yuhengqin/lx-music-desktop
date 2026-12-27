@@ -48,8 +48,19 @@ func checkSourceHost() async -> Never {
         let isolated = try await evaluate("""
             (() => {
               const names = ['require','process','fetch','XMLHttpRequest','WebSocket','FileManager',
-                'ObjC','URLSession','NSFileManager','NSProcessInfo','SecItemCopyMatching','lx','Buffer'];
+                'ObjC','URLSession','NSFileManager','NSProcessInfo','SecItemCopyMatching','utility','Buffer'];
               if (!names.every(k => typeof globalThis[k] === 'undefined')) return false;
+              const binding = Object.getOwnPropertyDescriptor(globalThis, 'lx');
+              if (!binding || binding.writable !== false || binding.configurable || !binding.value) return false;
+              const frozenObject = obj => obj && typeof obj === 'object' && Object.isFrozen(obj);
+              const frozenKeys = (obj, keys) => frozenObject(obj) && Reflect.ownKeys(obj).length === keys.length
+                && keys.every(key => {
+                  const field = Object.getOwnPropertyDescriptor(obj, key);
+                  return field?.enumerable && field.writable === false;
+                });
+              const groups = ['crypto','buffer','zlib'];
+              if (!frozenKeys(lx, ['utils']) || !frozenKeys(lx.utils, groups)
+                || !groups.every(k => frozenObject(lx.utils[k]))) return false;
               if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return false;
               try { setTimeout('0', 0); return false } catch (e) { if (!(e instanceof TypeError)) return false }
               const ids = [];
