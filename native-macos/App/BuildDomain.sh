@@ -8,7 +8,11 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
 if [ "${SWIFTPM_SANDBOX_OPTION:-}" = "--disable-sandbox" ]; then
     set -- --disable-sandbox
 fi
-for product in LXDomain LXSource LXInterface; do
+products="LXDomain LXSource LXInterface"
+if [ "${TARGET_NAME:-}" = "LXSourceHost" ]; then
+    products=LXNetwork
+fi
+for product in $products; do
     swift build --product "$product" --arch arm64 -c "${DOMAIN_PRODUCTS##*/}" \
         --scratch-path .build/xcode --cache-path .swiftpm-cache \
         --config-path .swiftpm-config --security-path .swiftpm-security \

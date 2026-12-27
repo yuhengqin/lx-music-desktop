@@ -1,4 +1,7 @@
 import Foundation
+#if !LX_PIPE_TEST
+import LXNetwork
+#endif
 
 public enum SourceHostError: String, Error, Codable, Sendable {
     case syntaxError, scriptException, invalidResponse
@@ -49,6 +52,8 @@ enum HostCommand: Codable, Sendable, Equatable {
 struct HostRequest: Codable, Sendable {
     let command: HostCommand
     let expectedInstanceId: String?
+    enum Mode: Codable, Sendable { case regular, isolated, cancel }
+    var mode: Mode = .regular
 }
 
 enum HostResult: Codable, Sendable, Equatable {
@@ -111,4 +116,76 @@ func processStartTime(_ pid: Int32) throws -> UInt64? {
         throw SourceHostError.invalidResponse
     }
     return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
+// 反向接口仅允许提交和撤回值类型请求，不传网络句柄或代理设置。
+@objc(LXSourceHTTPProtocol)
+protocol SourceHTTPProtocol {
+    func transfer(_ message: Data, identity: Data, withReply reply: @escaping @Sendable (Data) -> Void)
+    func cancelTransfer(_ message: Data)
+}
+
+struct HTTPIdentity: Codable, Hashable, Sendable {
+    let instanceId: String
+    let generation: UInt64
+    let requestId: String?
+    let transferId: UUID
+}
+
+// 身份单独编码，主进程只需解码小信封就能核对归属并预留正文预算。
+enum HTTPMessage {
+    static let identityLimit = 2048
+    static let ownerLimit = 16
+    static let connectionLimit = 64
+    static let byteLimit = 32 * 1024 * 1024
+    static let wireLimit = ScriptHTTPRequest.bodyLimit + 256 * 1024
+}
+
+enum HTTPReply: Codable, Sendable {
+    case response(ScriptHTTPResponse)
+    case failure(ScriptHTTPError)
+
+    func encoded() -> Data {
+        // 空信封由对端判为传输失败。
+        (try? PropertyListEncoder().encode(self)) ?? Data()
+    }
+}
+
+// 仅服务端使用。连接由 XPC 管理，弱引用避免服务、连接和引擎互相持有。
+final class RemoteHTTPExecutor: ScriptRequestExecutor, @unchecked Sendable {
+    private weak var connection: NSXPCConnection?
+    private let instanceId: String
+    private let generation: UInt64
+    private let requestId: String?
+
+    init(_ connection: NSXPCConnection?, instanceId: String, generation: UInt64, requestId: String?) {
+        self.connection = connection
+        self.instanceId = instanceId
+        self.generation = generation
+        self.requestId = requestId
+    }
+
+    func execute(_ request: ScriptHTTPRequest, completion: @escaping ScriptHTTPCompletion) -> ScriptHTTPCancel {
+        let identity = HTTPIdentity(instanceId: instanceId, generation: generation, requestId: requestId, transferId: UUID())
+        guard let data = try? PropertyListEncoder().encode(request), data.count <= HTTPMessage.wireLimit,
+              let cancel = try? PropertyListEncoder().encode(identity), cancel.count <= HTTPMessage.identityLimit,
+              let peer = connection?.remoteObjectProxyWithErrorHandler({ _ in completion(.failure(.network)) })
+                as? any SourceHTTPProtocol else {
+            completion(.failure(.network))
+            return {}
+        }
+        peer.transfer(data, identity: cancel) { reply in
+            guard reply.count <= RequestGuard.maxResponseBytes + 256 * 1024,
+                  let result = try? PropertyListDecoder().decode(HTTPReply.self, from: reply)
+            else { return completion(.failure(.network)) }
+            switch result {
+            case .response(let response): completion(.success(response))
+            case .failure(let error): completion(.failure(error))
+            }
+        }
+        return { [self] in
+            let proxy = connection?.remoteObjectProxyWithErrorHandler { _ in completion(.failure(.network)) }
+            (proxy as? any SourceHTTPProtocol)?.cancelTransfer(cancel)
+        }
+    }
 }

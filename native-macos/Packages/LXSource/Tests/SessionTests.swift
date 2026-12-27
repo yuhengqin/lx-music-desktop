@@ -33,6 +33,7 @@ private func nextEvent<Event: Sendable>(_ stream: AsyncStream<Event>) async thro
 private final class ControlledHost: HostConnection {
     enum LoadTiming {
         case normal, stalled, late
+        case stallUnload(AsyncStream<UInt64>.Continuation)
         case delayNextPing(AsyncStream<@Sendable () -> Void>.Continuation)
     }
 
@@ -72,7 +73,7 @@ private final class ControlledHost: HostConnection {
         case .loadScript(let generation, _, _):
             loaded = generation
             switch loadTiming {
-            case .normal: reply(.done)
+            case .normal, .stallUnload: reply(.done)
             case .stalled: break
             case .late:
                 Thread.sleep(forTimeInterval: 0.15)
@@ -81,7 +82,11 @@ private final class ControlledHost: HostConnection {
                 let done = HostReply(generation: generation, requestId: nil, instanceId: instanceId, result: .done)
                 channel.yield { respond(.success(done)) }
             }
-        case .unloadScript:
+        case .unloadScript(let current):
+            if case .stallUnload(let channel) = loadTiming {
+                channel.yield(current)
+                return
+            }
             loaded = nil
             reply(.done)
         case .checkSandbox: reply(.failure(.invalidRequest))
@@ -100,6 +105,8 @@ private final class ControlledHost: HostConnection {
         guard pid == processIdentifier, startTime == 1 else { throw SourceHostError.invalidResponse }
         return HostProcess(pid: pid, startTime: startTime)
     }
+
+    func revokeHTTP() {} // 此替身没有反向通道。
 
     func invalidate() -> HostCleanup? { cleanup }
 }
@@ -371,6 +378,27 @@ func cleanupFailure() async throws {
     release.yield(())
     await #expect(throws: SourceHostError.terminationFailed) { try await host.ping() }
     await #expect(throws: SourceHostError.terminationFailed) { try await host.ping() }
+    await #expect(throws: SourceHostError.terminationFailed) { try await host.unloadScript(generation: 1) }
+}
+
+@Test("显式卸载触发终止时等待退役结果，失败不能提前报告成功", .timeLimit(.minutes(1)))
+func unloadDuringCleanup() async throws {
+    let (stream, channel) = AsyncStream<Pending>.makeStream()
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    defer { channel.finish(); release.finish() }
+    let host = SourceHostSession {
+        ControlledHost(channel, $0, cleanup: {
+            for await _ in gate { break }
+            throw POSIXError(.EPERM)
+        })
+    }
+    try await host.loadScript(generation: 1, scriptId: "a", source: "1")
+    let work = Task { try await host.evaluateIsolated(generation: 1, requestId: "r", expressionOrAction: "1") }
+    _ = try await nextEvent(stream)
+    let unload = Task { try await host.unloadScript(generation: 1) }
+    await #expect(throws: SourceHostError.superseded) { try await work.value }
+    release.yield(())
+    await #expect(throws: SourceHostError.terminationFailed) { try await unload.value }
 }
 
 @Test("大 JSON 的解析计入截止时间，后续请求独立派发", .timeLimit(.minutes(1)))
@@ -427,4 +455,135 @@ func stalledRestore() async throws {
     current.reply(.json(Data("3".utf8)))
     #expect(try await next.value.bytes == Data("3".utf8))
     #expect(connections.withLock { $0 } == 3)
+}
+
+@Test("独立求值并发派发，单键取消保留连接和另外两个在途请求")
+func isolatedSession() async throws {
+    let (stream, channel) = AsyncStream<Pending>.makeStream()
+    defer { channel.finish() }
+    let host = SourceHostSession { ControlledHost(channel, $0) }
+    try await host.loadScript(generation: 1, scriptId: "a", source: "1")
+    var work = [Task<Data, any Error>]()
+    var pending = [Pending]()
+    for id in ["A", "B", "C"] {
+        work.append(Task {
+            try await host.evaluateIsolated(generation: 1, requestId: id, expressionOrAction: "1").bytes
+        })
+        pending.append(try await nextEvent(stream))
+    }
+    await host.cancel(generation: 1, requestId: "A")
+    let cancel = try await nextEvent(stream)
+    #expect(cancel.id == "A" && cancel.instanceId == pending[0].instanceId)
+    #expect(pending.allSatisfy { $0.instanceId == cancel.instanceId })
+    cancel.reply(.done)
+    pending[0].reply(.json(Data("0".utf8)))
+    pending[2].reply(.json(Data("2".utf8)))
+    pending[1].reply(.json(Data("1".utf8)))
+    let first = work[0]
+    await #expect(throws: SourceHostError.cancelled) { try await first.value }
+    #expect(try await work[1].value == Data("1".utf8))
+    #expect(try await work[2].value == Data("2".utf8))
+    await #expect(throws: SourceHostError.duplicateRequest) {
+        try await host.evaluate(generation: 1, requestId: "A", expressionOrAction: "2")
+    }
+}
+
+@Test("独立求值回包实例不符时终止旧连接，不重放同连接上的同步命令")
+func isolatedInstanceMismatch() async throws {
+    let (stream, channel) = AsyncStream<Pending>.makeStream()
+    defer { channel.finish() }
+    let host = SourceHostSession { ControlledHost(channel, $0) }
+    try await host.loadScript(generation: 1, scriptId: "a", source: "let n = 0")
+    let a = Task { try await host.evaluateIsolated(generation: 1, requestId: "A", expressionOrAction: "1") }
+    let pending = try await nextEvent(stream)
+    let b = Task { try await host.evaluate(generation: 1, requestId: "B", expressionOrAction: "++n") }
+    let sync = try await nextEvent(stream)
+    pending.respond(.success(HostReply(generation: 1, requestId: "A", instanceId: "其他实例", result: .json(Data("1".utf8)))))
+    await #expect(throws: SourceHostError.instanceMismatch) { try await a.value }
+    await #expect(throws: SourceHostError.hostUnavailable) { try await b.value }
+    sync.reply(.json(Data("1".utf8)))
+    let fresh = Task { try await host.evaluateIsolated(generation: 1, requestId: "C", expressionOrAction: "n") }
+    let event = try await nextEvent(stream)
+    #expect(event.id == "C" && event.instanceId != pending.instanceId)
+    event.reply(.json(Data("0".utf8)))
+    #expect(try await fresh.value.bytes == Data("0".utf8))
+}
+
+@Test("旧宿主不确认卸载时有界终止，换代尚在等待清理时仍可显式卸载", arguments: [false, true])
+func boundedUnload(replace: Bool) async throws {
+    let (_, channel) = AsyncStream<Pending>.makeStream()
+    let (events, unloads) = AsyncStream<UInt64>.makeStream()
+    let (terminations, terminated) = AsyncStream<Bool>.makeStream()
+    defer { channel.finish(); unloads.finish(); terminated.finish() }
+    let host = SourceHostSession {
+        ControlledHost(channel, $0, cleanup: { terminated.yield(true) }, loadTiming: .stallUnload(unloads))
+    }
+    try await host.loadScript(generation: 1, scriptId: "first", source: "1")
+    let task = Task {
+        if replace { try await host.loadScript(generation: 2, scriptId: "second", source: "2") }
+        else { try await host.unloadScript(generation: 1) }
+    }
+    #expect(try await nextEvent(events) == 1)
+    if replace { try await host.unloadScript(generation: 2) }
+    await #expect(throws: replace ? SourceHostError.superseded : SourceHostError.timeout) { try await task.value }
+    #expect(try await nextEvent(terminations))
+}
+
+@Test("宿主先报超时也需确认清理，错误实例回执使连接失效且不会重放同步命令")
+func invalidCleanupReply() async throws {
+    let (stream, channel) = AsyncStream<Pending>.makeStream()
+    defer { channel.finish() }
+    let host = SourceHostSession { ControlledHost(channel, $0) }
+    try await host.loadScript(generation: 1, scriptId: "a", source: "1")
+    let a = Task { try await host.evaluateIsolated(generation: 1, requestId: "A", expressionOrAction: "1") }
+    let initial = try await nextEvent(stream)
+    initial.reply(.failure(.timeout))
+    await #expect(throws: SourceHostError.timeout) { try await a.value }
+    let cancel = try await nextEvent(stream)
+    #expect(cancel.id == "A" && cancel.instanceId == initial.instanceId)
+    let b = Task { try await host.evaluate(generation: 1, requestId: "B", expressionOrAction: "2") }
+    let synchronous = try await nextEvent(stream)
+    cancel.respond(.success(HostReply(generation: 1, requestId: "A", instanceId: "错误实例", result: .done)))
+    await #expect(throws: SourceHostError.hostUnavailable) { try await b.value }
+    let c = Task { try await host.evaluate(generation: 1, requestId: "C", expressionOrAction: "3") }
+    let fresh = try await nextEvent(stream)
+    #expect(fresh.id == "C" && fresh.instanceId != initial.instanceId)
+    cancel.reply(.done)
+    synchronous.reply(.json(Data("2".utf8)))
+    fresh.reply(.json(Data("3".utf8)))
+    #expect(try await c.value.bytes == Data("3".utf8))
+}
+
+@Test("完全空闲时已取消的调用者也不能遗留旧宿主", arguments: [false, true])
+func cancelledIdleHost(replace: Bool) async throws {
+    let (_, channel) = AsyncStream<Pending>.makeStream()
+    let (terminations, terminated) = AsyncStream<Bool>.makeStream()
+    defer { channel.finish(); terminated.finish() }
+    let host = SourceHostSession {
+        ControlledHost(channel, $0, cleanup: { terminated.yield(true) })
+    }
+    try await host.loadScript(generation: 1, scriptId: "old", source: "1")
+    let cancelled = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        if replace { try await host.loadScript(generation: 2, scriptId: "next", source: "2") }
+        else { try await host.unloadScript(generation: 1) }
+    }
+    await #expect(throws: SourceHostError.cancelled) { try await cancelled.value }
+    #expect(try await nextEvent(terminations))
+    try await host.loadScript(generation: 3, scriptId: "fresh", source: "3")
+}
+
+@Test("空闲卸载超时后若终止失败仍返回 terminationFailed", .timeLimit(.minutes(1)))
+func idleUnloadTimeoutTerminationFailure() async throws {
+    let (_, channel) = AsyncStream<Pending>.makeStream()
+    let (events, unloads) = AsyncStream<UInt64>.makeStream()
+    defer { channel.finish(); unloads.finish() }
+    let host = SourceHostSession {
+        ControlledHost(channel, $0, cleanup: { throw POSIXError(.EPERM) }, loadTiming: .stallUnload(unloads))
+    }
+    try await host.loadScript(generation: 1, scriptId: "old", source: "1")
+    let unload = Task { try await host.unloadScript(generation: 1) }
+    #expect(try await nextEvent(events) == 1)
+    // 卸载超时触发异步终止并以 EPERM 失败时，显式卸载必须返回 terminationFailed。
+    await #expect(throws: SourceHostError.terminationFailed) { try await unload.value }
 }
