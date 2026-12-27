@@ -1,0 +1,2960 @@
+{
+  "arch" : "arm64",
+  "audible" : true,
+  "deviceRequested" : true,
+  "os" : "Version 27.0 (Build 26A428)",
+  "physicalOutputVerified" : false,
+  "rows" : [
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "length" : 44100,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06257275420716116,
+          "seekMatched" : true,
+          "toneHz" : 430.6640625
+        }
+      },
+      "player" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "pcm_s16le",
+        "frames" : 44100,
+        "path" : "audio/pcm_s16le-44100.wav",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06250789623259997,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "pcm_s16le",
+        "frames" : 48000,
+        "path" : "audio/pcm_s16le-48000.wav",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 96000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "length" : 96000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.021333333333333333,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.06273975595369118,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "pcm_s16le",
+        "frames" : 96000,
+        "path" : "audio/pcm_s16le-96000.wav",
+        "rate" : 96000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088012695,
+          "rate" : 44100,
+          "rms" : 0.059367046542760156,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.0843811,
+          "rate" : 44100,
+          "rms" : 0.05935839186693441,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088012695,
+          "rate" : 44100,
+          "rms" : 0.059367046542760156,
+          "toneHz" : 439
+        },
+        "length" : 44100,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.083984375,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.059440689568995744,
+          "seekMatched" : true,
+          "toneHz" : 430.6640625
+        }
+      },
+      "player" : {
+        "duration" : 1.0448979591836736,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 45504,
+          "matchesFixture" : true,
+          "paddingFrames" : 1404,
+          "pcmSeconds" : 1.0318367346938775,
+          "peak" : 0.088012695,
+          "rate" : 44100,
+          "rms" : 0.0584440037896386,
+          "toneHz" : 425.45490506329116
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.10116577,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.05904835408934314,
+          "seekMatched" : true,
+          "toneHz" : 436
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "mp3",
+        "frames" : 44100,
+        "path" : "audio/mp3-44100.mp3",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08444214,
+          "rate" : 48000,
+          "rms" : 0.059369154713006564,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.084228516,
+          "rate" : 48000,
+          "rms" : 0.05936597353022273,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08444214,
+          "rate" : 48000,
+          "rms" : 0.059369154713006564,
+          "toneHz" : 439
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.08404541,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.059390415862913,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 1.032,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48960,
+          "matchesFixture" : true,
+          "paddingFrames" : 960,
+          "pcmSeconds" : 1.02,
+          "peak" : 0.08444214,
+          "rate" : 48000,
+          "rms" : 0.05878422488688023,
+          "toneHz" : 430.3921568627451
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08831787,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.05849676618338154,
+          "seekMatched" : true,
+          "toneHz" : 428
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "mp3",
+        "frames" : 48000,
+        "path" : "audio/mp3-48000.mp3",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "length" : 44100,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06257275420716116,
+          "seekMatched" : true,
+          "toneHz" : 430.6640625
+        }
+      },
+      "player" : {
+        "duration" : 1.0216780045351475,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "error" : "播放超时",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 45056,
+          "matchesFixture" : true,
+          "paddingFrames" : 956,
+          "pcmSeconds" : 1.0216780045351475,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.061818875349073724,
+          "toneHz" : 429.6852805397727
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 44100,
+        "path" : "audio/flac-44100.flac",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06250789623259997,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 1.0026666666666666,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48128,
+          "matchesFixture" : true,
+          "paddingFrames" : 128,
+          "pcmSeconds" : 1.0026666666666666,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06240151842939299,
+          "toneHz" : 437.83244680851067
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 48000,
+        "path" : "audio/flac-48000.flac",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 96000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "length" : 96000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.021333333333333333,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.06273975595369118,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 1.0026666666666666,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 96256,
+          "matchesFixture" : true,
+          "paddingFrames" : 256,
+          "pcmSeconds" : 1.0026666666666666,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062401822144364426,
+          "toneHz" : 437.83244680851067
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 46976,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.48933333333333334,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.06249310041912266,
+          "seekMatched" : false,
+          "toneHz" : 439.37329700272477
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 96000,
+        "path" : "audio/flac-96000.flac",
+        "rate" : 96000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.09173006,
+          "rate" : 44100,
+          "rms" : 0.062477596287244766,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08859174,
+          "rate" : 44100,
+          "rms" : 0.06248941889812749,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.09173006,
+          "rate" : 44100,
+          "rms" : 0.062477596287244766,
+          "toneHz" : 439
+        },
+        "length" : 44100,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.08840872,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06255176302390268,
+          "seekMatched" : true,
+          "toneHz" : 430.6640625
+        }
+      },
+      "player" : {
+        "duration" : 0.9753287981859411,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "error" : "播放超时",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0.9753287981859411,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.09173006,
+          "rate" : 44100,
+          "rms" : 0.06247759628724383,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08859174,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06248941889812669,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "aac",
+        "frames" : 44100,
+        "path" : "audio/aac-44100.m4a",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.092049986,
+          "rate" : 48000,
+          "rms" : 0.06245996571715621,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08853293,
+          "rate" : 48000,
+          "rms" : 0.06247801198878968,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.092049986,
+          "rate" : 48000,
+          "rms" : 0.06245996571715621,
+          "toneHz" : 439
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.08843518,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06250835953515509,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 0.9773333333333334,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0.9773333333333334,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.092049986,
+          "rate" : 48000,
+          "rms" : 0.06245996571715517,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08853293,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.062478011988788676,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "aac",
+        "frames" : 48000,
+        "path" : "audio/aac-48000.m4a",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.097472414,
+          "rate" : 96000,
+          "rms" : 0.06250980953309904,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088561915,
+          "rate" : 96000,
+          "rms" : 0.062485760684989275,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 96000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.097472414,
+          "rate" : 96000,
+          "rms" : 0.06250980953309904,
+          "toneHz" : 439
+        },
+        "length" : 96000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.021333333333333333,
+          "peak" : 0.088436276,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.06273957528642843,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 0.9886666666666667,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0.9886666666666667,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.097472414,
+          "rate" : 96000,
+          "rms" : 0.06250980953309675,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0.5,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088561915,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.062485760684988255,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "aac",
+        "frames" : 96000,
+        "path" : "audio/aac-96000.m4a",
+        "rate" : 96000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08921105,
+          "rate" : 44100,
+          "rms" : 0.06237951388241808,
+          "toneHz" : 438
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08906585,
+          "rate" : 44100,
+          "rms" : 0.06232408439442778,
+          "seekMatched" : true,
+          "toneHz" : 436
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08921105,
+          "rate" : 44100,
+          "rms" : 0.06237951388241808,
+          "toneHz" : 438
+        },
+        "length" : 44100,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.034349553,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.08906585,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06257317652985281,
+          "seekMatched" : false,
+          "toneHz" : 430.6640625
+        }
+      },
+      "player" : {
+        "duration" : 1.04734693877551,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.04734693877551,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089756206,
+          "rate" : 44100,
+          "rms" : 0.062472020734138954,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "vorbis",
+        "frames" : 44100,
+        "path" : "audio/vorbis-44100.ogg",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08911734,
+          "rate" : 48000,
+          "rms" : 0.06240203755782423,
+          "toneHz" : 438
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08910485,
+          "rate" : 48000,
+          "rms" : 0.06233424127650578,
+          "seekMatched" : true,
+          "toneHz" : 436
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08911734,
+          "rate" : 48000,
+          "rms" : 0.06240203755782423,
+          "toneHz" : 438
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.1104999,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.08888027,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06218466541469187,
+          "seekMatched" : false,
+          "toneHz" : 445.3125
+        }
+      },
+      "player" : {
+        "duration" : 1.0262708333333332,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.0262708333333332,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08911734,
+          "rate" : 48000,
+          "rms" : 0.06247982847560231,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "vorbis",
+        "frames" : 48000,
+        "path" : "audio/vorbis-48000.ogg",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.0624678437620009,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.06242786351818828,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 96000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.0624678437620009,
+          "toneHz" : 439
+        },
+        "length" : 96000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.05939456,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.021333333333333333,
+          "peak" : 0.08881669,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.062372187079358196,
+          "seekMatched" : false,
+          "toneHz" : 468.75
+        }
+      },
+      "player" : {
+        "duration" : 1.0145625,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.0145625,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.06250440475274655,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "vorbis",
+        "frames" : 96000,
+        "path" : "audio/vorbis-96000.ogg",
+        "rate" : 96000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089122675,
+          "rate" : 48000,
+          "rms" : 0.06259102370879156,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08893606,
+          "rate" : 48000,
+          "rms" : 0.06261297277188246,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089122675,
+          "rate" : 48000,
+          "rms" : 0.06259102370879156,
+          "toneHz" : 439
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.04968864,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.08372485,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.04824308586840308,
+          "seekMatched" : false,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 1.02,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.02,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089122675,
+          "rate" : 48000,
+          "rms" : 0.06259102370879055,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "opus",
+        "frames" : 48000,
+        "path" : "audio/opus-48000.ogg",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "granuleVerified",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "length" : 0,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06257275420716116,
+          "seekMatched" : true,
+          "toneHz" : 430.6640625
+        }
+      },
+      "oggFLAC" : {
+        "channels" : 2,
+        "frames" : 44100,
+        "rate" : 44100
+      },
+      "player" : {
+        "duration" : 0,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0,
+        "full" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false
+        },
+        "seek" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 44100,
+        "path" : "audio/flac-44100.ogg",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "granuleVerified",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "length" : 0,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06250789623259997,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "oggFLAC" : {
+        "channels" : 2,
+        "frames" : 48000,
+        "rate" : 48000
+      },
+      "player" : {
+        "duration" : 0,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0,
+        "full" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false
+        },
+        "seek" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 48000,
+        "path" : "audio/flac-48000.ogg",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 96000,
+          "integrity" : "granuleVerified",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "length" : 0,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.021333333333333333,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.06273975595369118,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "oggFLAC" : {
+        "channels" : 2,
+        "frames" : 96000,
+        "rate" : 96000
+      },
+      "player" : {
+        "duration" : 0,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "firstTime" : 0,
+          "frames" : 0,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0,
+        "full" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false
+        },
+        "seek" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 96000,
+        "path" : "audio/flac-96000.ogg",
+        "rate" : 96000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08921105,
+          "rate" : 44100,
+          "rms" : 0.06237951388241808,
+          "toneHz" : 438
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08906585,
+          "rate" : 44100,
+          "rms" : 0.06232408439442778,
+          "seekMatched" : true,
+          "toneHz" : 436
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08921105,
+          "rate" : 44100,
+          "rms" : 0.06237951388241808,
+          "toneHz" : 438
+        },
+        "length" : 44100,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.034349553,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.08906585,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06257317652985281,
+          "seekMatched" : false,
+          "toneHz" : 430.6640625
+        }
+      },
+      "player" : {
+        "duration" : 1.04734693877551,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.04734693877551,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089756206,
+          "rate" : 44100,
+          "rms" : 0.062472020734138954,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "vorbis",
+        "frames" : 44100,
+        "path" : "audio/vorbis-44100.oga",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08911734,
+          "rate" : 48000,
+          "rms" : 0.06240203755782423,
+          "toneHz" : 438
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08910485,
+          "rate" : 48000,
+          "rms" : 0.06233424127650578,
+          "seekMatched" : true,
+          "toneHz" : 436
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08911734,
+          "rate" : 48000,
+          "rms" : 0.06240203755782423,
+          "toneHz" : 438
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.1104999,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.08888027,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06218466541469187,
+          "seekMatched" : false,
+          "toneHz" : 445.3125
+        }
+      },
+      "player" : {
+        "duration" : 1.0262708333333332,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.0262708333333332,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.08911734,
+          "rate" : 48000,
+          "rms" : 0.06247982847560231,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "vorbis",
+        "frames" : 48000,
+        "path" : "audio/vorbis-48000.oga",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.0624678437620009,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.06242786351818828,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 96000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.0624678437620009,
+          "toneHz" : 439
+        },
+        "length" : 96000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.05939456,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.021333333333333333,
+          "peak" : 0.08881669,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.062372187079358196,
+          "seekMatched" : false,
+          "toneHz" : 468.75
+        }
+      },
+      "player" : {
+        "duration" : 1.0145625,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.0145625,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089437045,
+          "rate" : 96000,
+          "rms" : 0.06250440475274655,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "vorbis",
+        "frames" : 96000,
+        "path" : "audio/vorbis-96000.oga",
+        "rate" : 96000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089122675,
+          "rate" : 48000,
+          "rms" : 0.06259102370879156,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.08893606,
+          "rate" : 48000,
+          "rms" : 0.06261297277188246,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "duration" : 1,
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "knownLength",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089122675,
+          "rate" : 48000,
+          "rms" : 0.06259102370879156,
+          "toneHz" : 439
+        },
+        "length" : 48000,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0.04968864,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.08372485,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.04824308586840308,
+          "seekMatched" : false,
+          "toneHz" : 421.875
+        }
+      },
+      "player" : {
+        "duration" : 1.02,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 1.02,
+        "full" : {
+          "channels" : 2,
+          "end" : "completed",
+          "firstTime" : 0,
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.089122675,
+          "rate" : 48000,
+          "rms" : 0.06259102370879055,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "error" : "noFrames",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "opus",
+        "frames" : 48000,
+        "path" : "audio/opus-48000.oga",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 44100,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 22050,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 44100,
+          "integrity" : "granuleVerified",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 44100,
+          "rms" : 0.062485337750743844,
+          "toneHz" : 439
+        },
+        "length" : 0,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 430.6640625,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.046439909297052155,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 44100,
+          "rms" : 0.06257275420716116,
+          "seekMatched" : true,
+          "toneHz" : 430.6640625
+        }
+      },
+      "oggFLAC" : {
+        "channels" : 2,
+        "frames" : 44100,
+        "rate" : 44100
+      },
+      "player" : {
+        "duration" : 0,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "firstTime" : 0,
+          "frames" : 0,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0,
+        "full" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false
+        },
+        "seek" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 44100,
+        "path" : "audio/flac-44100.oga",
+        "rate" : 44100
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 24000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 48000,
+          "integrity" : "granuleVerified",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 48000,
+          "rms" : 0.06248466505978345,
+          "toneHz" : 439
+        },
+        "length" : 0,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.042666666666666665,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 48000,
+          "rms" : 0.06250789623259997,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "oggFLAC" : {
+        "channels" : 2,
+        "frames" : 48000,
+        "rate" : 48000
+      },
+      "player" : {
+        "duration" : 0,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "firstTime" : 0,
+          "frames" : 0,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0,
+        "full" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false
+        },
+        "seek" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 48000,
+        "path" : "audio/flac-48000.oga",
+        "rate" : 48000
+      }
+    },
+    {
+      "device" : {
+        "full" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        },
+        "seek" : {
+          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
+          "frames" : 0
+        }
+      },
+      "engine" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 96000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "seek" : {
+          "channels" : 2,
+          "end" : "renderOffline",
+          "frames" : 48000,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.5,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "seekMatched" : true,
+          "toneHz" : 438
+        }
+      },
+      "file" : {
+        "full" : {
+          "channels" : 2,
+          "end" : "eofErr (-39)",
+          "frames" : 96000,
+          "integrity" : "granuleVerified",
+          "matchesFixture" : true,
+          "pcmSeconds" : 1,
+          "peak" : 0.088378906,
+          "rate" : 96000,
+          "rms" : 0.062484969179438576,
+          "toneHz" : 439
+        },
+        "length" : 0,
+        "seek" : {
+          "channels" : 2,
+          "delta" : 0,
+          "firstTime" : 0.5,
+          "frames" : 2048,
+          "initialHz" : 421.875,
+          "matchesFixture" : true,
+          "pcmSeconds" : 0.021333333333333333,
+          "peak" : 0.088378906,
+          "positionMatched" : true,
+          "rate" : 96000,
+          "rms" : 0.06273975595369118,
+          "seekMatched" : true,
+          "toneHz" : 421.875
+        }
+      },
+      "oggFLAC" : {
+        "channels" : 2,
+        "frames" : 96000,
+        "rate" : 96000
+      },
+      "player" : {
+        "duration" : 0,
+        "full" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0,
+          "clockStart" : 0,
+          "error" : "播放超时",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockEnd" : 0,
+          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "frames" : 0,
+          "seekMatched" : false
+        }
+      },
+      "reader" : {
+        "duration" : 0,
+        "full" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false
+        },
+        "seek" : {
+          "error" : "decodeFailed(stage: \"启动读取\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-12780))",
+          "frames" : 0,
+          "matchesFixture" : false,
+          "positionMatched" : false,
+          "seekMatched" : false
+        }
+      },
+      "sample" : {
+        "channels" : 2,
+        "codec" : "flac",
+        "frames" : 96000,
+        "path" : "audio/flac-96000.oga",
+        "rate" : 96000
+      }
+    }
+  ],
+  "schemaVersion" : 2
+}
