@@ -1,4 +1,4 @@
-import { getCurrentUrlProvider, musicRelease, startUrlRequest } from '../music/urlCache'
+import { getCurrentUrlProvider, musicRelease, startUrlRequest, type UrlExpiryListener } from '../music/urlCache'
 import { getMusicUrl } from '../music'
 import { getPlaybackSources, tryPlaybackSources, type PlaybackSource } from '../music/playbackSources'
 import { getOnlineOtherSourceMusicUrl, getOtherSource, getPlayQuality, handleGetOnlineMusicUrl } from '../music/utils'
@@ -50,7 +50,7 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
   const prepared = prepare().catch((error: unknown) => failed(error))
   return {
     cancel,
-    async consume(music: LX.Player.PlayMusicInfo['musicInfo'], valid: () => boolean, onToggleSource?: (song?: Song) => void) {
+    async consume(music: LX.Player.PlayMusicInfo['musicInfo'], valid: () => boolean, onToggleSource?: (song?: Song) => void, onExpiresAt?: UrlExpiryListener) {
       claimed = true
       const sources = !('progress' in music) && music.source !== 'local' ? getPlaybackSources(music) : undefined
       const matches = () => {
@@ -71,11 +71,12 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
       }
       if ('error' in value) {
         if (value.error instanceof Error && (value.error.message === requestMsg.tooManyRequests || value.error.message === requestMsg.cancelRequest)) throw value.error
+        if (value.cache && (await value.cache.unchangedRelease(song, quality) !== expected || !matches())) return null
         // 试听写入确认后才能换源。聚合发行的首选已失败，直接按原顺序尝试剩余来源。
         if (sources && !sources[0].allowSearchFallback) {
           const url = await tryPlaybackSources(sources, async source => {
             if (source === sources[0]) throw value.error
-            return getMusicUrl({ musicInfo: source.song, quality: source.quality, signal, allowToggleSource: false })
+            return getMusicUrl({ onExpiresAt, musicInfo: source.song, quality: source.quality, signal, allowToggleSource: false })
           }, onToggleSource)
           return matches() ? url : null
         }
@@ -90,7 +91,7 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
             cache: value.cache, signal, musicInfos: [...others], retryedSource: [music.source], onToggleSource: onToggleSource ?? (() => {}),
           })
           if (!matches()) return null
-          const url = await value.cache.finish(result)
+          const url = await value.cache.finish(result, onExpiresAt)
           return matches() ? url : null
         }
         return null
@@ -105,6 +106,7 @@ export const prepareOnlineClick = (song: Song, done: Promise<void>, selected?: P
       const release = await cache.handoffRelease(result)
       const usable = matches() && !expired() && release === expected
       if (trace) tracePlay(usable ? 'prepareHit' : 'prepareMiss', 0, undefined, trace)
+      if (usable) onExpiresAt?.(result.expiresAt ?? null)
       return usable ? url : null
     },
   }

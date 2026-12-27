@@ -15,7 +15,7 @@ import {
 } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
 import { withPlaybackSources, type PlaybackSource } from '../music/playbackSources'
-import { getCurrentUrlProvider } from '../music/urlCache'
+import { getCurrentUrlProvider, type UrlExpiryListener } from '../music/urlCache'
 import { getMusicUrl, getPicPath, getLyricInfo } from '../music/index'
 import { acceptCandidate, adjacentQuery, heartNext, insertionAfter, jumpOrdinary, listItem, ordinaryCandidate, originalMusicId, queueView, queueRevision, recordOrdinary, resetQueue, syncQueuePosition } from './playQueue'
 import { cachedTrack, ensureSequence, locateTrack, playlistRemoved, readCandidate, readTrack, sequence, specialList, type Located } from '@renderer/store/player/sequence'
@@ -47,11 +47,11 @@ const diffCurrentMusicInfo = (curMusicInfo: LX.Music.MusicInfo | LX.Download.Lis
   return gettingUrlId != createGettingUrlId(curMusicInfo) || curMusicInfo.id != playMusicInfo.musicInfo?.id
 }
 
-const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh: boolean, isCurrent: () => boolean) => {
+const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh: boolean, isCurrent: () => boolean, onExpiresAt: UrlExpiryListener) => {
   const toggleMusicInfo = ('progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo).meta.toggleMusicInfo
   if (toggleMusicInfo) {
     try {
-      return await getMusicUrl({ musicInfo: toggleMusicInfo, isRefresh, allowToggleSource: false })
+      return await getMusicUrl({ onExpiresAt, musicInfo: toggleMusicInfo, isRefresh, allowToggleSource: false })
     } catch {
       // 指定来源不可用时，沿用原曲的换源规则。
       if (!isCurrent()) return null
@@ -61,6 +61,7 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
   return getMusicUrl({
     musicInfo,
     isRefresh,
+    onExpiresAt,
     onToggleSource(next) {
       if (isCurrent()) {
         // 查找备用源时只提示，选中具体歌曲才算一次换源。
@@ -117,6 +118,8 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   }
   setAllStatus(window.i18n.t('player__getting_url'))
   if (appSetting['player.autoSkipOnError']) scheduleRecovery(URL_TIMEOUT, handleFailure)
+  let expiresAt: number | null = null
+  const onExpiresAt: UrlExpiryListener = deadline => { expiresAt = deadline }
   const load = async() => {
     let click = options?.prepared
     if (options?.usePreload && !isRefresh) {
@@ -145,7 +148,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
           if (!isFetching()) return
           if (trace && next) tracePlay('urlSourceToggle', attempt, 'prepared', trace)
           setAllStatus(window.i18n.t('toggle_source_try'))
-        })
+        }, onExpiresAt)
         if (!isFetching() || url) return url
       } finally {
         click.cancel()
@@ -153,7 +156,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
       }
     }
     if (trace) tracePlay('urlStart', attempt, isRefresh ? 'refresh' : 'direct', trace)
-    return getMusicPlayUrl(musicInfo, isRefresh, isFetching)
+    return getMusicPlayUrl(musicInfo, isRefresh, isFetching, onExpiresAt)
   }
   void load().then((url) => {
     if (!isFetching()) return
@@ -161,7 +164,9 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     clearRecoveryTimer()
     if (!url) return
     if (trace) tracePlay('urlDone', attempt, 'success', trace)
-    void setResource(url, attempt, isCurrent).catch(() => {
+    void setResource(url, attempt, isCurrent, expiresAt).then(status => {
+      if (status === 'expired' && isCurrent()) handleFailure()
+    }, () => {
       if (!isCurrent()) return
       if (trace) tracePlay('outcome', attempt, 'failed', trace)
       // 输出设备不可用时保留选择，避免从默认设备播放或触发音源跳过。

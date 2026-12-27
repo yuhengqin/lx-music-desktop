@@ -540,7 +540,7 @@ export const releaseStandbyResource = (reason: 'released' | 'device' | 'media' =
 }
 
 type StandbyStatus = 'ready' | 'failed' | 'cancelled'
-export const prepareStandbyResource = async(src: string, signal: AbortSignal): Promise<{ status: StandbyStatus, deviceId: string }> => {
+export const prepareStandbyResource = async(src: string, signal: AbortSignal, expiresAt: number | null = null): Promise<{ status: StandbyStatus, deviceId: string }> => {
   releaseStandbyResource()
   if (signal.aborted) return { status: 'cancelled', deviceId: '' }
   const element = standbyAudio = newAudio()
@@ -578,6 +578,10 @@ export const prepareStandbyResource = async(src: string, signal: AbortSignal): P
       if (audioContext) getOrCreateMediaInput(element)
       else if (deviceId) await element.setSinkId(deviceId)
       if (element === standbyAudio && !signal.aborted) {
+        if (expiresAt != null && expiresAt <= Date.now()) {
+          finish('cancelled')
+          return
+        }
         if (trace) {
           tracePlay('setResource', 0, 'standby', trace)
           element.addEventListener('loadstart', () => { tracePlay('loadstart', 0, 'standby', trace) }, { once: true })
@@ -656,7 +660,7 @@ export const activateStandbyResource = async(src: string, attempt: number, isCur
   }
 }
 
-export const setResource = async(src: string, attempt: number, isCurrent: () => boolean = () => true) => {
+export const setResource = async(src: string, attempt: number, isCurrent: () => boolean = () => true, expiresAt: number | null = null) => {
   if (!audio) return
   const element = newAudio()
   replaceAudio(audio, element, attempt)
@@ -672,6 +676,8 @@ export const setResource = async(src: string, attempt: number, isCurrent: () => 
     }
   }
   if (valid()) {
+    // 输出设备绑定可能跨过地址有效期。交给本次播放的有限刷新逻辑处理。
+    if (expiresAt != null && expiresAt <= Date.now()) return 'expired' as const
     tracePlay('setResource', attempt, 'direct')
     element.src = src
   }

@@ -168,7 +168,7 @@ export const consumeReadyPreload = (music: Music, manual = false, onMiss?: (reas
   return {
     prepared: {
       cancel: () => { controller.abort() },
-      async consume(current, valid) {
+      async consume(current, valid, _onToggleSource, onExpiresAt) {
         let entry
         try {
           entry = await snapshot.resource
@@ -182,6 +182,7 @@ export const consumeReadyPreload = (music: Music, manual = false, onMiss?: (reas
           onMiss?.(reason ?? 'media_failed')
           return null
         }
+        onExpiresAt?.(entry.expiresAt)
         return entry.url
       },
     },
@@ -258,7 +259,7 @@ const preloadNextMusicUrl = async(curTime: number) => {
         continue
       }
       snapshot.media = { ...entry, ready: false }
-      const { status, deviceId } = await prepareStandbyResource(entry.url, signal)
+      const { status, deviceId } = await prepareStandbyResource(entry.url, signal, entry.expiresAt)
       if (!isCurrent()) return
       if (status === 'cancelled') {
         lastMiss = mismatch(snapshot, targetMusicInfo, entry) ?? 'media_failed'

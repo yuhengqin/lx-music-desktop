@@ -972,3 +972,41 @@ test('P1 协议仅应答合成媒体，首地址断流，刷新后返回有效 R
   assert.deepEqual([job.requests, job.mediaRequests, job.breaks], [2, 2, 1])
   assert.equal((await fixture.respond(new Request('https://other.invalid/'))).status, 404)
 })
+
+for (const refresh of ['已保存', '保存中', '被拒绝', '不同发行']) {
+  test('首源准备失败后并发刷新' + refresh + '，只复用同发行已确认地址', async t => {
+    traceSelection(t, 71)
+    const write = Promise.withResolvers()
+    const saving = Promise.withResolvers()
+    t.mock.method(require('@renderer/store/list/action'), 'addListMusics', () => write.promise)
+    const search = t.mock.method(require('@renderer/utils/musicSdk'), 'findMusic', async() => [{ ...songs[1], source: 'kg' }])
+    const first = t.mock.method(wy, 'getMusicUrl')
+    first.mock.mockImplementationOnce(() => { throw Error('missing') })
+    t.mock.method(kg, 'getMusicUrl', () => ({ promise: Promise.resolve({ type: '128k', url: 'other' }) }))
+    t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise, { times: 1 })
+    useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
+    await flush()
+    assert.equal(first.mock.callCount(), 1)
+    const original = songs[0]
+    const musicInfo = refresh === '不同发行' ? { ...original, meta: { ...original.meta, albumId: 'other' } } : original
+    const pending = require('@renderer/core/music').getMusicUrl({ musicInfo, isRefresh: true })
+    await flush()
+    if (refresh !== '保存中') {
+      saving.resolve(refresh !== '被拒绝')
+      await pending
+    }
+    write.resolve()
+    await flush()
+    if (refresh === '保存中') {
+      assert.deepEqual(loaded, [])
+      saving.resolve(true)
+      await pending
+      await flush()
+    }
+    const hit = refresh === '已保存' || refresh === '保存中'
+    assert.deepEqual(loaded, [hit ? 'user_api_old' : 'other'])
+    assert.equal(first.mock.callCount(), 2)
+    assert.equal(search.mock.callCount(), Number(!hit))
+    confirmPlayback('A')
+  })
+}

@@ -1,4 +1,4 @@
-import { startUrlRequest } from './urlCache'
+import { startUrlRequest, type UrlExpiryListener } from './urlCache'
 import { checkCancelled } from './cancellation'
 import { encodePath } from '@common/utils/common'
 import { updateListMusics } from '@renderer/store/list/action'
@@ -69,9 +69,10 @@ const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handl
   throw new Error('source not found')
 }
 
-export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
+export const getMusicUrl = async({ musicInfo, signal, onExpiresAt, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
   musicInfo: LX.Music.MusicInfoLocal
   signal?: AbortSignal
+  onExpiresAt?: UrlExpiryListener
   isRefresh: boolean
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
@@ -85,7 +86,8 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
 
   const cache = await startUrlRequest(isRefresh, signal)
   try {
-    return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, cache, signal).then(cache.finish)
+    const result = await getOnlineOtherSourceMusicUrlByLocal(musicInfo, cache, signal)
+    return await cache.finish(result, onExpiresAt)
   } catch (err) {
     checkCancelled(signal, err)
   }
@@ -94,7 +96,8 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
 
   onToggleSource()
   return getOtherSourceByLocal(musicInfo, async(otherSource) => {
-    return getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, signal, cache }).then(cache.finish)
+    const result = await getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, signal, cache })
+    return cache.finish(result, onExpiresAt)
   }, signal)
 }
 

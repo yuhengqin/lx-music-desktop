@@ -13,6 +13,7 @@ let requestSeq = 0
 interface CachedUrl extends MusicUrlCacheEntry {
   release?: string
 }
+export type UrlExpiryListener = (expiresAt: number | null) => void
 interface UrlResult {
   musicInfo: LX.Music.MusicInfo
   quality: LX.Quality
@@ -175,6 +176,18 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal, specu
   const checkProvider = () => {
     if (!isActive(snapshot) || generation !== providerGeneration) throw new Error(requestMsg.cancelRequest)
   }
+  // 只有保存成功的同发行或未知发行刷新才能取代原地址。等待期间可能又有写入或缓存被替换。
+  const unchangedRelease = async(song: LX.Music.MusicInfo, quality: LX.Quality, hit?: CachedUrl | null) => {
+    const id = cacheKey(key(song, quality))
+    const release = releaseFor(song)
+    while (snapshot === getCurrentUrlProvider() && !signal?.aborted) {
+      if (hit && (hit !== cache.get(id) || hit !== lookup?.hit)) return
+      const pending: Array<Promise<void>> = []
+      if (hasNewerWrite(since, id, hit?.requestSeq ?? seq, release, pending)) return
+      if (!pending.length) return release
+      await Promise.all(pending)
+    }
+  }
   return {
     provider: snapshot,
     // 点播首源失败后，已确认的选曲沿用原请求序号，后续换源按正式播放读取。
@@ -191,29 +204,23 @@ export const createUrlRequest = (isRefresh: boolean, signal?: AbortSignal, specu
       lookup = { song, release, hit }
       return hit?.url ?? null
     },
+    // 准备失败也要等同发行刷新落定，成功才交回正式路径读缓存。
+    unchangedRelease,
     async handoffRelease({ musicInfo, quality, url, isFromCache }: UrlResult) {
-      const id = cacheKey(key(musicInfo, quality))
-      const targetRelease = releaseFor(musicInfo)
       const hit = isFromCache ? lookup?.hit : null
-      if (isFromCache && (!hit || hit.url !== url || hit.release !== targetRelease)) return
-      // 只有保存成功的同发行或未知发行刷新才能取代原地址。等待期间可能又有写入或缓存被替换。
-      while (snapshot === getCurrentUrlProvider() && !signal?.aborted) {
-        if (hit && (hit !== cache.get(id) || hit !== lookup?.hit)) return
-        const pending: Array<Promise<void>> = []
-        if (hasNewerWrite(since, id, hit?.requestSeq ?? seq, targetRelease, pending)) return
-        if (!pending.length) return targetRelease
-        await Promise.all(pending)
-      }
+      if (isFromCache && (!hit || hit.url !== url || hit.release !== releaseFor(musicInfo))) return
+      return unchangedRelease(musicInfo, quality, hit)
     },
-    finish: async({ musicInfo, quality, url, expiresAt, isFromCache }: UrlResult) => {
+    finish: async({ musicInfo, quality, url, expiresAt, isFromCache }: UrlResult, onExpiresAt?: UrlExpiryListener) => {
       // 预载和点播准备由接管方复核时效。正式取址（含换源）过期则使用已有的有限刷新预算。
+      const deadline = isFromCache ? lookup?.hit?.expiresAt : expiresAt
       const validUrl = () => {
         checkProvider()
-        const deadline = isFromCache ? lookup?.hit?.expiresAt : expiresAt
         if (!speculative && deadline != null && deadline <= Date.now()) throw new Error(requestMsg.timeout)
         return url
       }
       validUrl()
+      onExpiresAt?.(deadline ?? null)
       if (isFromCache || snapshot !== getCurrentUrlProvider() || signal?.aborted) return url
       const target = key(musicInfo, quality)
       if (hasNewerWrite(since, cacheKey(target), seq)) return url

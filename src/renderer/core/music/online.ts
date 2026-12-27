@@ -1,7 +1,7 @@
 import { updateListMusics } from '@renderer/store/list/action'
 import { appSetting } from '@renderer/store/setting'
 import { saveLyric } from '@renderer/utils/ipc'
-import { startUrlRequest } from './urlCache'
+import { startUrlRequest, type UrlExpiryListener } from './urlCache'
 import type { MusicUrlCacheKey } from '@common/ipcNames'
 import {
   buildLyricInfo,
@@ -20,10 +20,11 @@ export interface ResolvedMusicUrl extends MusicUrlCacheKey {
   release: string
 }
 
-export const getMusicUrl = async({ musicInfo, signal, quality, isRefresh, allowToggleSource = true, onToggleSource = () => {}, onResolved }: {
+export const getMusicUrl = async({ musicInfo, signal, onExpiresAt, quality, isRefresh, allowToggleSource = true, onToggleSource = () => {}, onResolved }: {
   musicInfo: LX.Music.MusicInfoOnline
   quality?: LX.Quality
   signal?: AbortSignal
+  onExpiresAt?: UrlExpiryListener
   isRefresh: boolean
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
@@ -32,11 +33,14 @@ export const getMusicUrl = async({ musicInfo, signal, quality, isRefresh, allowT
   const cache = await startUrlRequest(isRefresh, signal, Boolean(onResolved))
   const targetQuality = quality ?? getPlayQuality(appSetting['player.playQuality'], musicInfo)
   const cachedUrl = await cache.read(musicInfo, targetQuality)
-  if (cachedUrl && !onResolved) return cachedUrl
+  if (cachedUrl && !onResolved) {
+    onExpiresAt?.(cache.hit?.expiresAt ?? null)
+    return cachedUrl
+  }
   const result = cachedUrl
     ? { musicInfo, quality: targetQuality, url: cachedUrl, isFromCache: true }
     : await handleGetOnlineMusicUrl({ musicInfo, quality, onToggleSource, allowToggleSource, signal, cache })
-  const url = cachedUrl ?? await cache.finish(result)
+  const url = cachedUrl ?? await cache.finish(result, onExpiresAt)
   if (onResolved) {
     const release = await cache.handoffRelease(result)
     if (!release) return url

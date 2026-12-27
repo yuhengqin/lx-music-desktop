@@ -1,3 +1,4 @@
+import type { UrlExpiryListener } from './urlCache'
 import { checkCancelled } from './cancellation'
 import { encodePath } from '@common/utils/common'
 import { getDownloadFilePath } from '@renderer/utils/music'
@@ -10,9 +11,10 @@ import {
 import { buildLyricInfo, getCachedLyricInfo } from './utils'
 import { buildSavePath } from '@renderer/store/download/utils'
 
-export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
+export const getMusicUrl = async({ musicInfo, signal, onExpiresAt, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
   musicInfo: LX.Download.ListItem
   signal?: AbortSignal
+  onExpiresAt?: UrlExpiryListener
   isRefresh: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   allowToggleSource?: boolean
@@ -24,7 +26,7 @@ export const getMusicUrl = async({ musicInfo, signal, isRefresh, allowToggleSour
     if (path) return encodePath(path)
   }
 
-  return getOnlineMusicUrl({ musicInfo: musicInfo.metadata.musicInfo, isRefresh, onToggleSource, allowToggleSource, signal })
+  return getOnlineMusicUrl({ onExpiresAt, musicInfo: musicInfo.metadata.musicInfo, isRefresh, onToggleSource, allowToggleSource, signal })
 }
 
 export const getPicUrl = async({ musicInfo, isRefresh, listId, onToggleSource = () => {} }: {

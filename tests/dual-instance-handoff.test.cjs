@@ -460,6 +460,62 @@ test('P3 手动切歌时备用设备仍在绑定，迟到的绑定不能给旧�
   assert.deepEqual(starts, ['a', 'b'])
 })
 
+for (const mode of ['直接播放', '缓存命中', '预载', '在途接管', '暂停', '连续过期']) {
+  test('等待输出设备时地址到期，禁止装载旧地址：' + mode, async t => {
+    const a = await start()
+    await media.setMediaDeviceId('headphones')
+    const gate = Promise.withResolvers()
+    let now = 10000
+    t.mock.method(Date, 'now', () => now)
+    t.after(async() => {
+      switchSink = null
+      gate.resolve()
+      player.pause()
+      await media.setMediaDeviceId('default')
+    })
+    const offset = elements.length
+    const stale = 'https://test/expired'
+    const fresh = 'https://test/fresh'
+    const resolving = Promise.withResolvers()
+    let count = 0
+    t.mock.method(api, 'getMusicUrl', (_, type) => {
+      const first = ++count === 1 && mode !== '缓存命中'
+      const expired = first || mode === '连续过期'
+      const result = { type, url: expired ? stale : fresh, expiresAt: now + (expired ? 100 : 1000) }
+      return { promise: first && mode === '在途接管' ? resolving.promise.then(() => result) : Promise.resolve(result) }
+    })
+    if (mode === '缓存命中') t.mock.method(ipc, 'getMusicUrlCache', async key => ({ ...key, url: stale, expiresAt: now + 100 }))
+    switchSink = async() => {
+      await gate.promise
+      now += 100
+    }
+    if (mode === '预载' || mode === '在途接管') await advance(a, 96)
+    if (mode !== '预载') await player.playNext()
+    resolving.resolve()
+    await flush()
+    const b = latest()
+    assert.notEqual(a, b)
+    assert.deepEqual(b.calls, ['sink:headphones'])
+    if (mode === '暂停') player.pause()
+    gate.resolve()
+    await flush()
+    assert.ok(!elements.slice(offset).some(element => element.calls.includes(stale)))
+    assert.deepEqual(starts, ['a'])
+    if (mode === '暂停' || mode === '预载') {
+      assert.equal(count, 1)
+      if (mode === '预载') assert.equal(b.src, '')
+    } else if (mode === '连续过期') {
+      assert.equal(count, 3)
+      assert.ok(!latest().src)
+    } else {
+      assert.equal(latest().src, fresh)
+      assert.equal(count, mode === '缓存命中' ? 1 : 2)
+      latest().fire('playing')
+      assert.deepEqual(starts, ['a', 'b'])
+    }
+  })
+}
+
 test('P3 直接推进时钟后连续 10 次手动接管，逐次核对成功取址、媒体和起播目标', async t => {
   const ids = Array.from({ length: 11 }, (_, index) => 'target-' + index)
   const source = t.mock.method(api, 'getMusicUrl')
