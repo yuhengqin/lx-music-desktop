@@ -2268,3 +2268,47 @@ test('旧端缓存复核在增量确认后合并请求，保留备份能力并�
   await tick()
   assert.equal(syncs.length, 1)
 })
+
+test('来源快照明确使用 .0 字符串时，重启、改名和下一次合并保留删除意图', () => {
+  const sourceListId = '42.0'
+  const sourceSyncState = {
+    source: 'kw', sourceListId, updatedAt: 123, remoteIds: ['a', 'b'], appliedIds: ['a'],
+    localAddedIds: [], localRemovedIds: ['b'], preserveLocalOrder: false,
+  }
+  lists.listDataOverwrite({
+    defaultList: [], loveList: [],
+    userList: [{ ...info, sourceListId, list: tracks('a'), sourceSyncState }],
+  })
+  const hot = lists.getVersionedListSnapshot({ includeJson: true, includeLegacy: true })
+  reopenLibrary()
+  const cold = lists.getVersionedListSnapshot({ includeJson: true, includeLegacy: true })
+  assert.equal(cold.fullJson, hot.fullJson)
+  assert.equal(cold.legacyJson, hot.legacyJson)
+  lists.updateUserLists([{ ...lists.getAllUserList()[0], name: '新名称' }])
+  assert.deepEqual(lists.getSourceListSyncState(info.id), sourceSyncState)
+  assert.deepEqual(trackIds(update(tracks('a', 'b', 'c'), 'merge', sourceListId).musicInfos), ['a', 'c'])
+})
+
+test('没有来源快照的历史数值仍去掉 SQLite 的 .0 后缀，非数字来源 ID 原样保留', () => {
+  db.prepare('UPDATE my_list SET sourceListId=? WHERE id=?').run('42.0', legacyInfo.id)
+  lists.createUserLists(0, [{ ...info, sourceListId: 'group.0' }])
+  reopenLibrary()
+  assert.deepEqual(lists.getAllUserList().map(item => item.sourceListId), ['group.0', '42'])
+})
+
+test('同一歌曲对象写入两张歌单，更新一张后另一张的热读、片段和冷读仍然一致', () => {
+  const { canonical } = snapshotFixture()
+  const shared = [canonical]
+  lists.listDataOverwrite({ defaultList: shared, loveList: shared, userList: [{ ...info, list: [canonical] }] })
+  lists.getVersionedListSnapshot()
+  lists.musicsUpdate([{ id: 'default', musicInfo: { ...canonical, name: '仅修改试听列表' } }])
+  const snapshot = lists.getVersionedListSnapshot({ includeJson: true })
+  const data = lists.getListDataForSync(true)
+  assert.equal(data.defaultList[0].name, '仅修改试听列表')
+  assert.equal(data.loveList[0].name, '曲目')
+  assert.equal(data.userList[0].list[0].name, '曲目')
+  assert.equal(snapshot.fullJson, JSON.stringify(data))
+  lists.listDataOverwrite(data, snapshot.key)
+  reopenLibrary()
+  assert.equal(lists.getVersionedListSnapshot({ includeJson: true }).fullJson, snapshot.fullJson)
+})

@@ -34,8 +34,6 @@ import {
   createMusicInfoOrderStatement,
 } from './statements'
 
-const idFixRxp = /\.0$/
-
 const sourceSyncUpsert = () => getDB().prepare<[{
   listId: string
   source: LX.OnlineSource
@@ -76,10 +74,12 @@ export const querySourceListSyncState = (listId: string): unknown => {
 export const queryAllUserList = () => {
   const list = createListQueryStatement().all() as LX.DBService.UserListInfo[]
   for (const info of list) {
-    // 兼容v2.3.0之前版本插入数字类型的ID导致其意外在末尾追加 .0 的问题
-    if (info.sourceListId?.endsWith?.('.0')) {
-      info.sourceListId = info.sourceListId.replace(idFixRxp, '')
-    }
+    // 旧版数值绑定会多出 .0。来源快照明确记录的字符串身份必须保留，否则重启会丢失编辑意图。
+    if (!info.sourceListId || !/^-?\d+\.0$/.test(info.sourceListId)) continue
+    const exact = getDB().prepare(`
+      SELECT 1 FROM my_list_source_sync WHERE listId=? AND source=? AND sourceListId=?
+    `).get(info.id, info.source, info.sourceListId)
+    if (!exact) info.sourceListId = info.sourceListId.slice(0, -2)
   }
   return list
 }

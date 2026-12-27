@@ -922,14 +922,11 @@ export const musicsUpdateWithResult = (musicInfos: LX.List.ListActionMusicUpdate
   for (const { id, musicInfo } of musicInfos) {
     const targetList = musicLists.get(id)
     if (targetList == null) continue
-    const targetMusic = targetList.find(item => item.id == musicInfo.id)
-    if (!targetMusic) continue
+    const index = targetList.findIndex(item => item.id === musicInfo.id)
+    if (index < 0) continue
     touchDBMusicList(id)
-    targetMusic.name = musicInfo.name
-    targetMusic.singer = musicInfo.singer
-    targetMusic.source = musicInfo.source
-    targetMusic.interval = musicInfo.interval
-    targetMusic.meta = musicInfo.meta
+    // 同一次导入可在多张歌单中引用同一首歌。只替换本次写入的行。
+    targetList[index] = musicInfo
   }
   return { changed }
 }
@@ -1069,10 +1066,13 @@ export const listDataOverwrite = (myListData: MakeOptional<LX.List.ListDataFull,
   musicLists.clear()
   musicListRevisions.clear()
   rememberOrderedPlaylists([LIST_IDS.DEFAULT, LIST_IDS.LOVE, LIST_IDS.TEMP, ...dbLists.map(list => list.id)], getDB())
-  setDBMusicList(LIST_IDS.DEFAULT, listData.defaultList)
-  setDBMusicList(LIST_IDS.LOVE, listData.loveList)
-  setDBMusicList(LIST_IDS.TEMP, listData.tempList)
-  for (const list of listData.userList) setDBMusicList(storedId(list.id), list.list)
+  const cacheList = (id: string, songs: LX.Music.MusicInfo[]) => {
+    if (songs.length <= DB_TRACK_CACHE_LIMIT) setDBMusicList(id, songs.slice())
+  }
+  cacheList(LIST_IDS.DEFAULT, listData.defaultList)
+  cacheList(LIST_IDS.LOVE, listData.loveList)
+  cacheList(LIST_IDS.TEMP, listData.tempList)
+  for (const list of listData.userList) cacheList(storedId(list.id), list.list)
   evictDBMusicLists()
 }
 
