@@ -1,0 +1,148 @@
+[
+  {
+    "id": "wy_1",
+    "name": "Track 1 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 91",
+    "source": "wy",
+    "interval": "03:30",
+    "meta": {
+      "songId": "1",
+      "albumName": "Album 451 · 北方的风与夏日旅行",
+      "qualitys": [
+        {
+          "type": "128k",
+          "size": null
+        }
+      ],
+      "_qualitys": {
+        "128k": {
+          "size": null
+        }
+      }
+    }
+  },
+  {
+    "id": "kg_2",
+    "name": "Track 2 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 104",
+    "source": "kg",
+    "interval": "03:30",
+    "meta": {
+      "songId": "2",
+      "albumName": "Album 464 · 北方的风与夏日旅行",
+      "qualitys": [
+        {
+          "type": "128k",
+          "size": null,
+          "hash": "hash-2"
+        }
+      ],
+      "_qualitys": {
+        "128k": {
+          "size": null,
+          "hash": "hash-2"
+        }
+      },
+      "hash": "hash-2",
+      "albumAudioId": "2"
+    }
+  },
+  {
+    "id": "tx_3",
+    "name": "星辰大海 3 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 105",
+    "source": "tx",
+    "interval": "03:30",
+    "meta": {
+      "songId": "3",
+      "albumName": "Album 225 · 北方的风与夏日旅行",
+      "qualitys": [
+        {
+          "type": "128k",
+          "size": null
+        }
+      ],
+      "_qualitys": {
+        "128k": {
+          "size": null
+        }
+      },
+      "strMediaMid": "3"
+    }
+  },
+  {
+    "id": "mg_4",
+    "name": "Track 4 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 62",
+    "source": "mg",
+    "interval": "03:30",
+    "meta": {
+      "songId": "4",
+      "albumName": "Album 142 · 北方的风与夏日旅行",
+      "qualitys": [
+        {
+          "type": "128k",
+          "size": null
+        }
+      ],
+      "_qualitys": {
+        "128k": {
+          "size": null
+        }
+      },
+      "copyrightId": "4"
+    }
+  },
+  {
+    "id": "local_5",
+    "name": "Track 5 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 47",
+    "source": "local",
+    "interval": "03:30",
+    "meta": {
+      "songId": "/synthetic/5.flac"
+    }
+  },
+  {
+    "id": "local_11",
+    "name": "星辰大海 11 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 57",
+    "source": "local",
+    "interval": "03:30",
+    "meta": {
+      "filePath": "/synthetic/11.flac"
+    }
+  },
+  {
+    "id": "kw_0",
+    "name": "星辰大海 0 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 90",
+    "source": "kw",
+    "interval": null,
+    "meta": {
+      "songId": "0"
+    }
+  },
+  {
+    "id": "wy_1",
+    "name": "Track 1 (Acoustic · 海边的夏夜)",
+    "singer": "歌手 Artist 91",
+    "source": "wy",
+    "interval": "03:30",
+    "meta": {
+      "songId": "1",
+      "albumName": "另一发行 451 · 北方的风与夏日旅行",
+      "qualitys": [
+        {
+          "type": "128k",
+          "size": null
+        }
+      ],
+      "_qualitys": {
+        "128k": {
+          "size": null
+        }
+      }
+    }
+  }
+]

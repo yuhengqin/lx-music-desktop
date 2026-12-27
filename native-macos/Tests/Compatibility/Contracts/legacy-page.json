@@ -1,0 +1,25 @@
+{
+  "type": "page",
+  "revision": "v4",
+  "offset": 0,
+  "total": 2,
+  "rows": [
+    {
+      "id": "kg_2",
+      "name": "Track 2 (Acoustic · 海边的夏夜)",
+      "singer": "歌手 Artist 104",
+      "source": "kg",
+      "interval": "03:30",
+      "songId": "2",
+      "albumName": "Album 464 · 北方的风与夏日旅行",
+      "albumAudioId": "2"
+    }
+  ],
+  "next": {
+    "order": -1024,
+    "rowid": 9,
+    "offset": 1,
+    "listId": "p",
+    "revision": "v4"
+  }
+}

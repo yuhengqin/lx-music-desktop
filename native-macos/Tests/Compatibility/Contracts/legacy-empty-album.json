@@ -1,0 +1,53 @@
+[
+  {
+    "id": "kw_123",
+    "name": "合成",
+    "singer": "歌手",
+    "source": "kw",
+    "interval": null,
+    "meta": {
+      "songId": "123",
+      "albumName": "",
+      "picUrl": null,
+      "qualitys": [
+        {
+          "type": "128k",
+          "size": "1M"
+        }
+      ],
+      "_qualitys": {
+        "128k": {
+          "size": "1M"
+        }
+      },
+      "albumId": ""
+    }
+  },
+  {
+    "id": "tx_mid123",
+    "name": "合成",
+    "singer": "歌手",
+    "source": "tx",
+    "interval": null,
+    "meta": {
+      "songId": "mid123",
+      "albumName": "",
+      "picUrl": "",
+      "qualitys": [
+        {
+          "type": "128k",
+          "size": "1M"
+        }
+      ],
+      "_qualitys": {
+        "128k": {
+          "size": "1M"
+        }
+      },
+      "albumId": "",
+      "strMediaMid": "media123",
+      "id": 123,
+      "albumMid": ""
+    }
+  }
+]

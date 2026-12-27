@@ -1,0 +1,34 @@
+{
+  "intent": {
+    "attemptId": "a1",
+    "target": {
+      "track": {
+        "source": "kg",
+        "id": {
+          "token": "\"kg_2\""
+        }
+      },
+      "songId": {
+        "token": "\"2\""
+      },
+      "albumName": "Album 464 · 北方的风与夏日旅行",
+      "hash": "hash-2",
+      "albumAudioId": {
+        "token": "\"2\""
+      },
+      "quality": "128k",
+      "qualityHash": "hash-2",
+      "downloadId": "d1",
+      "releaseKey": "[\"kg_2\",\"kg\",\"Track 2 (Acoustic · 海边的夏夜)\",\"歌手 Artist 104\",\"03:30\",{\"songId\":\"2\",\"albumName\":\"Album 464 · 北方的风与夏日旅行\",\"qualitys\":[{\"type\":\"128k\",\"size\":null,\"hash\":\"hash-2\"}],\"_qualitys\":{\"128k\":{\"size\":null,\"hash\":\"hash-2\"}},\"hash\":\"hash-2\",\"albumAudioId\":\"2\"}]"
+    },
+    "queueVersion": 8,
+    "outputDevice": "default",
+    "preloadId": "pre1"
+  },
+  "phase": "failed",
+  "monotonicNs": 1200000,
+  "failure": {
+    "reason": "deviceBindFailed",
+    "message": "无法绑定指定输出设备"
+  }
+}

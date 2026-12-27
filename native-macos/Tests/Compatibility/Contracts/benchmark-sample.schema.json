@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LXDomain BenchmarkSample v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "scenario", "build", "commit", "round", "point", "monotonicNs",
+    "cache", "audioOutput", "outputPath", "processGroup", "processes", "metric", "unit", "status"
+  ],
+  "definitions": {
+    "text": { "type": "string", "minLength": 1 },
+    "positiveInt": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+  },
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "scenario": {
+      "enum": [
+        "emptyStartup", "coldLaunch", "firstInstall", "open50k", "search20", "pasteCold",
+        "localPlayback", "controlledOnline", "backgroundSource", "backgroundAfterSearch",
+        "desktopLyrics", "effects", "spectrum", "effectsSpectrum", "pausedHidden",
+        "operationLoop", "scroll120", "scroll60", "continuous8h"
+      ]
+    },
+    "build": { "enum": ["Electron v0.0.13 Release", "native-macos Release"] },
+    "commit": { "type": "string", "pattern": "^[a-f0-9]{7,40}$" },
+    "round": { "$ref": "#/definitions/positiveInt" },
+    "point": {
+      "type": "string",
+      "pattern": "^(launch|interactive|input|firstRow|firstFrame|click|selected|resolving|resolved|mediaReady|started|mediaClock|digitalLoopback|audible|peak|steady|hidden5|hidden6|hidden60|hidden150|reopen|window|idle)(/[1-9][0-9]*)?$"
+    },
+    "monotonicNs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "cache": { "enum": ["cold", "warm", "bypass"] },
+    "audioOutput": { "enum": ["none", "muted", "device", "loopback"] },
+    "outputPath": { "$ref": "#/definitions/text" },
+    "processGroup": { "$ref": "#/definitions/text" },
+    "processes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pid", "type"],
+        "properties": {
+          "pid": { "$ref": "#/definitions/positiveInt" },
+          "type": { "$ref": "#/definitions/text" }
+        }
+      }
+    },
+    "metric": {
+      "enum": [
+        "footprint", "networkBytes", "latency", "duration", "energy", "idleEnergy", "power",
+        "cpu", "gpu", "wakeups", "sourceRequests", "mediaRequests", "frames", "missedFrames"
+      ]
+    },
+    "unit": { "enum": ["bytes", "ms", "joules", "watts", "percent", "count"] },
+    "status": { "enum": ["ok", "failed", "cancelled", "unmeasured"] },
+    "value": { "type": "number", "minimum": 0, "maximum": 9007199254740991 },
+    "reason": { "$ref": "#/definitions/text" }
+  },
+  "if": { "properties": { "status": { "const": "ok" } } },
+  "then": {
+    "required": ["value"],
+    "properties": { "reason": false },
+    "allOf": [
+      {
+        "if": { "properties": { "scenario": { "const": "backgroundSource" } } },
+        "then": { "properties": { "audioOutput": { "enum": ["device", "loopback"] } } }
+      },
+      {
+        "if": { "properties": { "point": { "type": "string", "pattern": "^idle(/|$)" } } },
+        "else": { "properties": { "processes": { "type": "array", "minItems": 1 } } }
+      }
+    ]
+  },
+  "else": { "required": ["reason"], "properties": { "value": false } },
+  "allOf": [
+    {
+      "if": { "properties": { "metric": { "const": "energy" } } },
+      "then": { "properties": { "point": { "type": "string", "pattern": "^window(/|$)" } } }
+    },
+    {
+      "if": { "properties": { "point": { "type": "string", "pattern": "^idle(/|$)" } } },
+      "then": { "properties": {
+        "metric": { "enum": ["idleEnergy", "duration"] },
+        "processes": { "type": "array", "maxItems": 0 }
+      } },
+      "else": { "properties": { "metric": { "not": { "const": "idleEnergy" } } } }
+    }
+  ],
+  "oneOf": [
+    { "properties": { "metric": { "enum": ["footprint", "networkBytes"] }, "unit": { "const": "bytes" }, "value": { "type": "integer" } } },
+    { "properties": { "metric": { "enum": ["latency", "duration"] }, "unit": { "const": "ms" } } },
+    { "properties": { "metric": { "enum": ["energy", "idleEnergy"] }, "unit": { "const": "joules" } } },
+    { "properties": { "metric": { "enum": ["power"] }, "unit": { "const": "watts" } } },
+    { "properties": { "metric": { "enum": ["cpu", "gpu"] }, "unit": { "const": "percent" } } },
+    { "properties": { "metric": { "enum": ["wakeups", "sourceRequests", "mediaRequests", "frames", "missedFrames"] }, "unit": { "const": "count" }, "value": { "type": "integer" } } }
+  ]
+}

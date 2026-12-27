@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "scenario": "backgroundSource",
+  "build": "Electron v0.0.13 Release",
+  "commit": "262f1c35",
+  "round": 1,
+  "point": "hidden150",
+  "monotonicNs": 150000000000,
+  "cache": "warm",
+  "audioOutput": "device",
+  "outputPath": "run-01/electron",
+  "processGroup": "run-01-app",
+  "processes": [
+    {
+      "pid": 101,
+      "type": "main"
+    },
+    {
+      "pid": 102,
+      "type": "renderer"
+    },
+    {
+      "pid": 103,
+      "type": "sourceHost"
+    },
+    {
+      "pid": 104,
+      "type": "gpu"
+    }
+  ],
+  "metric": "footprint",
+  "unit": "bytes",
+  "status": "ok",
+  "value": 123456789
+}
