@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { Worker, parentPort, workerData: { tmpDir, full, l1, q1, s3, y1, y2, y2Database } } = require('node:worker_threads')
-const { serialize } = require('node:v8')
+const { serialize, deserialize } = require('node:v8')
 const { init, getDB, close } = require('@main/worker/dbService/db')
 const { DB_VERSION } = require('@main/worker/dbService/tables')
 const revision = require('@main/worker/dbService/libraryRevision')
@@ -431,7 +431,8 @@ async function sync(layout) {
   const report = { listSizes: layout }
   for (const includeState of [true, false]) {
     const expected = { defaultList: [], loveList: [], userList: includeState ? userList : userList.map(({ sourceSyncState, ...info }) => info) }
-    const groups = ['cold', 'hot'].map(name => ({ name, total: group('sync-' + name), reads: [], serializations: [] }))
+    const expectedJson = JSON.stringify(expected)
+    const groups = ['cold', 'hot'].map(name => ({ name, total: group('sync-' + name), reads: [], serializations: [], encodingChanges: 0 }))
     for (let i = 0; i < samples; i++) {
       lists.trimMusicLists(null, null)
       let previous
@@ -444,11 +445,16 @@ async function sync(layout) {
           const end = performance.now()
           return { data, buffer, readMs: read - start, serializeMs: end - read }
         }, ({ data, buffer, readMs, serializeMs }) => {
-          // 两种读法分别保留首份字节。缓存命中与冷读允许字段顺序不同。
-          if (!entry.reference) {
+          // V8 对相同文本可能选用单字节或双字节编码。冷读和热读都必须与同一份协议 JSON 完全一致。
+          if (!entry.reference || !buffer.equals(entry.reference)) {
             assert.deepEqual(data, expected)
+            assert.ok(JSON.stringify(data) === expectedJson, '相同视图的同步 JSON 字节发生变化')
+            if (entry.reference) {
+              assert.deepEqual(deserialize(buffer), expected)
+              entry.encodingChanges++
+            }
             entry.reference = buffer
-          } else assert.ok(buffer.equals(entry.reference), '相同视图的快照发生变化')
+          }
           entry.reads.push(readMs)
           entry.serializations.push(serializeMs)
           entry.reusedLists = data.userList.filter(({ list }, j) => list === previous?.userList[j].list).length
@@ -458,7 +464,7 @@ async function sync(layout) {
     }
     report[includeState ? 'withSourceState' : 'withoutSourceState'] = Object.fromEntries(groups.map(entry => [entry.name, {
       ...entry.total.stats(), read: b0Statistics(entry.reads), serialize: b0Statistics(entry.serializations),
-      v8Bytes: entry.reference.byteLength, reusedLists: entry.reusedLists,
+      v8Bytes: entry.reference.byteLength, encodingChanges: entry.encodingChanges, reusedLists: entry.reusedLists,
     }]))
   }
   return report
