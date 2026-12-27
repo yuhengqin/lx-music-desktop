@@ -100,7 +100,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 800000000000000000000002 /* LXMusicNative */;
 			buildPhases = (
-				300000000000000000000001 /* 构建 LXDomain 与 LXSource */,
+				300000000000000000000001 /* 构建 LXDomain、LXSource 与 LXInterface */,
 				300000000000000000000002 /* Sources */,
 				300000000000000000000004 /* Embed XPC Services */,
 			);
@@ -140,13 +140,13 @@
 /* End PBXProject section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		300000000000000000000001 /* 构建 LXDomain 与 LXSource */ = {
+		300000000000000000000001 /* 构建 LXDomain、LXSource 与 LXInterface */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = ();
-			name = "构建 LXDomain 与 LXSource";
-			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXDomain.a", "$(DOMAIN_PRODUCTS)/libLXSource.a");
+			name = "构建 LXDomain、LXSource 与 LXInterface";
+			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXDomain.a", "$(DOMAIN_PRODUCTS)/libLXSource.a", "$(DOMAIN_PRODUCTS)/libLXInterface.a");
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh App/BuildDomain.sh";
@@ -218,7 +218,7 @@
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXDomain");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXInterface", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -233,7 +233,7 @@
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXDomain");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXSource", "-lLXInterface", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;

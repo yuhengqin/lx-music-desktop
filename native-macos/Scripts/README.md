@@ -1,4 +1,4 @@
-# P0-06 原生测试与性能入口
+# 原生测试与性能入口
 
 在仓库根目录执行。脚本使用 Bash、Git 和 Node.js 标准库，沿用 [原生构建环境](../README.md)、[P0-03 样本工具](../Tests/Fixtures/README.md) 和 [P0-05 双端规范](../Tests/Compatibility/Contracts/benchmark-spec.md)。P0-01 调用已有的 Python 3 校验器，P0-05 需要能直接加载 TypeScript 的 Node.js。无需安装 npm 包。
 
@@ -29,28 +29,57 @@ SwiftPM、Clang 和 Xcode 缓存使用工程已忽略的路径。仅当受限环
 
 自检等待受控进程和下级 sleep 就绪后再发信号。依次断言通过 0、故意失败 23、SIGINT 130 和 SIGTERM 143，核对原因、三个 PID、进程组与临时目录。自检整体通过时返回 0。测试日志中的预期失败与取消不会写作应用性能读数。
 
-## 性能归档
+## C01 宿主机验收与性能归档
+
+在已登录的 macOS 图形会话中，从本工作树构建 Release。关闭同一验证包的其他实例，保持前台可激活。运行时不要切换窗口、启动构建或调整系统负载。以下命令在仓库根目录执行，保留基准归档，退出时清理自检目录。
 
 ```sh
-S=native-macos/Scripts
-out=$(mktemp -d)
-"$S/bench.sh" emptyStartup --out "$out"
-node native-macos/Tests/Compatibility/Contracts/validate_benchmark_jsonl.mjs "$out/samples.jsonl"
-"$S/bench.sh" backgroundSource --round 2
+(
+  set -eu
+  unset LX_NATIVE_DATA_DIR
+  S=native-macos/Scripts
+  C=native-macos/Tests/Compatibility/Contracts
+  "$S/test.sh" P0-02
+  app="$PWD/native-macos/.derived-data/Build/Products/Release/LXMusicNative.app"
+  exe="$app/Contents/MacOS/LXMusicNative"
+  lipo -archs "$exe"
+  otool -L "$exe"
+  plutil -p "$app/Contents/Info.plist"
+  work=$(mktemp -d)
+  trap 'rmdir "$work/全新 数据" "$work"' EXIT
+  LX_NATIVE_DATA_DIR="$work/全新 数据" "$exe" --lifecycle-check
+  "$S/verify_scripts.sh"
+  out=$(mktemp -d)
+  echo "归档目录 $out"
+  "$S/bench.sh" emptyStartup --out "$out/emptyStartup"
+  "$S/bench.sh" coldLaunch --rounds 20 --out "$out/coldLaunch"
+  "$S/bench.sh" firstInstall --rounds 20 --out "$out/firstInstall"
+  node "$C/validate_benchmark_jsonl.mjs" "$out"/*/samples.jsonl
+)
 ```
 
-场景 ID 直接取自 [BenchmarkSample Schema](../Tests/Compatibility/Contracts/benchmark-sample.schema.json)。无参数时列出全部 ID。每次调用记录一轮，默认轮号 1。默认新建临时归档，`--out` 接受仓库外的新目录或空目录。输出的 `output=` 指向保留的归档，`outputPath` 相对于归档的父目录。测试和采样的中间文件另行清理。
+检查主程序仅含 arm64、没有 CFBundleURLTypes。脚本检查主程序的直接链接与导入符号，拒绝 JavaScriptCore、AVFAudio、AVFoundation、AVAudioEngine、AVPlayer 或 JSContext。正常启动路线仅创建空窗口，音源自检仍需单独指定 `--source-host-check`。链接检查与进程快照的覆盖范围有限，无法检测任意动态创建的对象或快照间已退出的短命进程。
 
-- `samples.jsonl` 为 UTF-8，每行一个观测点和指标。写出后自动执行冻结的单端校验器。单调时间以本轮拉起受控进程前为原点，缺测行记录判定时间。主对照保留 hidden150 整组内存及负载、空载各两行能量与时长。
-- `environment.json` 记录 HEAD、原生目录是否有改动、系统与工具信息、共享清单摘要、时间、条件和启动参数。先在当前工作树构建 Release，已有可执行文件在启动检查时另记 SHA-256。工作区有改动时，HEAD 只标识基底。清单不转储环境变量、脚本内容或个人数据。
-- 退出 0 表示归档通过校验。查看每行的 `status` 区分有效读数与缺测。执行或校验失败返回非零，取消沿用 130、143。失败、取消与缺测行只写原因，省略 `value`。当前场景均待业务或观测条件接入，`cold` 和 `none` 对应未加载目标缓存、无音频输出。不得将这些行计为有效样本。
+`--lifecycle-check` 在原有六条事件之间还检查 `orderOut` 和恢复。可手动用 ⌘W 关窗、⌘0 或 Dock 重开、⌘Q 退出。Instruments 的 os_signpost 子系统为 `com.lxmusic.native.validation`，类别为 `Lifecycle`，事件有 Launch、DataDirectoryReady、ApplicationReady、WindowVisible、WindowWillClose、WindowReopened 和 ApplicationWillTerminate。
 
-### 空库与内存
+### 三项启动场景
 
-`emptyStartup` 检查本工作树的 Release 产物和 CoreGraphics 会话。具备条件时以临时中文空格路径设置 `LX_NATIVE_DATA_DIR`，运行 `--lifecycle-check` 并核对六条事件。缺少条件时在清单和样本中说明。P0-02 只短暂关窗，首次可操作和隐藏 6 秒的正式读数留给 C01。
+- `coldLaunch` 每轮预建隔离配置目录，再拉起全新进程。当前空窗口没有持久配置文件。目标缓存为空，不清理系统缓存。
+- `firstInstall` 让全新进程从不存在的数据目录开始，含创建和写入探针。两个场景都使用中文空格路径，测完删除。基准拒绝外部传入的 `LX_NATIVE_DATA_DIR`，避免误用已有配置。
+- `emptyStartup` 使用新目录、空库、无音源、无播放。首次可操作后执行 `orderOut`，确认不可见，再等待 6 秒。应用收到采集器完成通知后才退出，超时或取消时回收应用及采样工具各自的进程组。
 
-在图形会话中可用 Instruments 的 os_signpost 查看子系统 `com.lxmusic.native.validation`、类别 `Lifecycle` 的 Launch、DataDirectoryReady、ApplicationReady、WindowVisible、WindowWillClose、WindowReopened 和 ApplicationWillTerminate。窗口可见时刻不能直接当作首次可操作时刻。
+单独运行 `LX_NATIVE_DATA_DIR="$work/数据" "$exe" --startup-probe --hide-seconds 6` 可观察逐行 JSON。省略隐藏参数时到首次可操作即退出。探针在启动回调返回后，检查事件循环、可见非最小化的键窗口及关闭命令的响应目标。首次可操作和窗口可见分别计时。无图形会话时自检与探针在数据目录检查后以 77 退出。
 
-空库检查后使用两个受控 sleep 进程探测采样权限，清单中的 `footprintProbe` 只记录探测状态与进程。探测结束后回收进程，探测字节数不进入应用样本。后续场景在真实观测点向 [footprint.mjs](footprint.mjs) 的 `footprint(targets, work)` 传入当时全部归属进程的 `{pid, type}` 清单及独占临时目录。一次执行 `/usr/bin/footprint -f bytes -j 文件 -p PID …`，按唯一 PID 只加总 `proc.footprint`。角色冲突、缺 PID 或读数无效会报错，工具不可用或权限不足标为未测。自检中的合成报告仅用于验证去重、拒绝缺失进程和避免重复累加分类。
+`bench.sh` 额外设置 `LX_NATIVE_PROBE_CONTROL=1`，以管道发送 sync、可选的 hide 和 finish。在拉起进程前取 Node 单调时钟零点，故 launch 相对时延为 0。Swift 用 DispatchTime 记录入口和可操作等原始纳秒，按十进制字符串传输。用 sync 往返中点估计两端偏移，半程为误差界，清单保留收发时间、偏移和误差。interactive 时延包含进程创建、进入 Swift 前的装载和目录检查，不包含后续握手及进程枚举。
 
-列表与滚动等待 C02，播放和后台负载等待 C03，音效与频谱等待 B05，桌面歌词等待 G04。能耗、实际出声和跨端统计仍需按共享规范在相同条件下复测。
+- 首次可操作、等待隐藏采样期间每秒及采样前后，用 `ps` 检查进程组、后代及应用包内进程，含由 launchd 拉起的 XPC。额外辅助进程或主 PID 缺失均判失败。清单只保存归属进程和检查时间。
+- `hidden6/footprint` 对应观测点 hidden6、指标 footprint。向 [footprint.mjs](footprint.mjs) 传入采样时的完整清单，执行一次 `/usr/bin/footprint -f bytes -j 文件 -p PID …`。按唯一 PID 加总 proc.footprint 原始字节，不重复累加分类。记录调用起止时间，除以 1048576 可换算为 MiB。
+- window 的 cpu、wakeups 取隐藏完成至采样时的计数差。仅有主进程时，CPU 为 getrusage(RUSAGE_SELF) 用户和系统毫秒增量之和除以实际间隔毫秒后乘 100%，单核满载为 100%。唤醒为 TASK_POWER_INFO 的 task_interrupt_wakeups 差值，含探针自身开销。缺少读数仅标记对应项未测。两者均不代表实测能耗。
+
+### 文件与判定
+
+场景 ID 取自 [BenchmarkSample Schema](../Tests/Compatibility/Contracts/benchmark-sample.schema.json)。`--round` 指定起始轮号，`--rounds` 指定轮数，均默认 1。每轮串行，`--out` 接受仓库外的新目录或空目录，省略时自动新建临时归档。输出的 `output=` 指向归档，outputPath 相对于其父目录。
+
+- `samples.jsonl` 每行一个观测点和指标，写出后运行冻结的单端校验器。退出 0 只表示归档通过校验。检查每行 status，只有 ok 计入有效结果。缺构建、图形会话或测量权限时记 unmeasured。启动或核验失败记 failed，返回非零。SIGINT、SIGTERM 记 cancelled，返回 130、143。非成功行仅写原因，不带 value。
+- `environment.json` 含 HEAD、工作区状态、系统与工具信息、可执行文件和共享样本清单的 SHA-256、各轮原始标记、进程清单、时间和失败原因。工作区有改动时 HEAD 只标识基底。interactive 汇总请求、有效、失败、取消、未测数，按升序第 ceil(p × n) 个有效值报告 P50、P95 和最大值。少于 20 个有效样本仅供冒烟，补样时从下一轮号开始另存。双端对照仍须按 P0-05 同机交替复测。
+- 其余场景保留原有观测点和 unmeasured 原因。主对照保留 hidden150 整组内存及负载、空载各两行能量与时长。双 sleep 进程的采样器冒烟仅在 `verify_scripts.sh` 运行，不计入应用性能。
