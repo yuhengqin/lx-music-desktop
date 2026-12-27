@@ -589,23 +589,57 @@ test('排序和查重弹窗接入摘要后不读整表，写入带读取时版�
   assert.ok(calls.every(q => q.type === 'page' && q.limit === 500))
 })
 
-test('返回刚离开的歌单只复用首屏，后台更新或超出两张后重新查询', async t => {
-  const { calls, db } = dataset(t)
+const mountListInfo = (t, total = 50000, hidden = false) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, db } = dataset(t, total)
   const original = global.window
+  const originalDocument = global.document
   const events = new (require('node:events').EventEmitter)()
   global.window = { app_event: events }
-  t.after(() => { global.window = original })
-  let unmount
-  stub('@common/utils/vueTools', { ...vueTools, onBeforeUnmount(fn) { unmount = fn } })
+  global.document = Object.assign(new EventTarget(), { hidden })
+  const scope = vue.effectScope()
+  t.after(() => {
+    scope.stop()
+    global.window = original
+    global.document = originalDocument
+  })
+  stub('@common/utils/vueTools', { ...vueTools, onBeforeUnmount: vue.onScopeDispose })
   stub('@renderer/store/player/state', { playMusicInfo: {} })
   const useListInfo = require('@renderer/views/List/MusicList/useListInfo').default
   const props = vue.reactive({ listId: 'a' })
-  const { list } = scopeFor(t).run(() => useListInfo({ props, onLoadedList() {}, onBeforeChange() {}, onError: assert.fail }))
+  const cancelled = []
+  const ipc = require('@common/rendererIpc')
+  const send = ipc.rendererInvoke
+  t.mock.method(ipc, 'rendererInvoke', async(name, params) => {
+    if (name === PLAYER_EVENT_NAME.list_cancel_prepare) {
+      cancelled.push(params)
+      return
+    }
+    return send(name, params)
+  })
+  const read = db.read
+  const prepare = t.mock.fn(async request => ({ type: request.type, revision: request.revision, indexed: total }))
+  db.read = request => request.type === 'prepareSearch' ? prepare(request) : read(request)
+  const { list, reload } = scope.run(() => useListInfo({ props, onLoadedList() {}, onBeforeChange() {}, onError: assert.fail }))
   const show = async id => {
     props.listId = id
     await flush()
     assert.equal(list.value.ready, true)
   }
+  const hide = hidden => {
+    document.hidden = hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  const tick = async ms => {
+    t.mock.timers.tick(ms)
+    await flush()
+  }
+  const speculative = () => calls.filter(q => q.speculativeToken)
+  return { calls, db, events, list, show, hide, tick, prepare, speculative, cancelled, reload, unmount: () => scope.stop() }
+}
+
+test('返回刚离开的歌单只复用首屏，后台更新或超出两张后重新查询', async t => {
+  const { calls, db, events, list, show, unmount } = mountListInfo(t)
   await show('a')
   const first = list.value
   await show('b')
@@ -625,4 +659,159 @@ test('返回刚离开的歌单只复用首屏，后台更新或超出两张后�
   assert.equal(reads(), 3)
   unmount()
   assert.equal(events.listenerCount('myListUpdate'), 0)
+})
+
+test('S2 达到两万首时冷加载和 recent 命中都从首屏成功开始计时，支持 500、1500 和 off', async t => {
+  const { show, calls, tick, speculative, list, cancelled } = mountListInfo(t, 20000)
+  await show('a')
+  await tick(499)
+  assert.deepEqual(speculative(), [])
+  await tick(1)
+  assert.equal(speculative().length, 1)
+  window.__lxPlaylistPrewarmMs = 1500
+  await show('b')
+  await show('a')
+  await tick(1499)
+  assert.equal(speculative().length, 1)
+  await tick(1)
+  assert.deepEqual(speculative().map(q => [q.type, q.listId, q.revision]), [
+    ['prepareSearch', 'a', '1'], ['prepareSearch', 'a', '1'],
+  ])
+  assert.notEqual(speculative()[0].speculativeToken, speculative()[1].speculativeToken)
+  assert.equal(calls.filter(q => q.listId === 'a' && q.offset === 0).length, 1)
+  window.__lxPlaylistPrewarmMs = 'off'
+  await show('b')
+  await tick(3000)
+  await list.value.prepareSearch()
+  assert.equal(speculative().length, 2)
+  assert.deepEqual(calls.at(-1), { listId: 'b', revision: '1', type: 'prepareSearch' })
+  assert.deepEqual(cancelled, [])
+})
+
+test('S2 低于阈值不预热，切后台再回来也不启动', async t => {
+  const { show, hide, tick, speculative } = mountListInfo(t, 19999)
+  await show('a')
+  await tick(2000)
+  hide(true)
+  hide(false)
+  await tick(2000)
+  assert.deepEqual(speculative(), [])
+})
+
+test('S2 首屏未完成时不计停留时间，已开框时跳过推测请求，关闭并重新显示后可预热', async t => {
+  const { db, list, tick, hide, reload, speculative } = mountListInfo(t)
+  const { keepSearchIndex, getActiveSearchId } = require('@renderer/store/list/listManage/cache')
+  await flush()
+  const gate = Promise.withResolvers()
+  const read = db.read
+  db.read = async request => {
+    if (request.type === 'page' && !request.offset) await gate.promise
+    return read(request)
+  }
+  reload()
+  await tick(2000)
+  assert.equal(list.value.ready, false)
+  gate.resolve()
+  await flush()
+  await tick(499)
+  assert.deepEqual(speculative(), [])
+  const close = keepSearchIndex('a')
+  t.after(close)
+  await list.value.prepareSearch()
+  await tick(1)
+  assert.deepEqual(speculative(), [])
+  close()
+  hide(true)
+  hide(false)
+  await tick(500)
+  assert.equal(speculative().length, 1)
+  assert.equal(getActiveSearchId(), null)
+})
+
+test('S2 隐藏、换版、快速切换 20 张和卸载均清除尚未到期的计时器', async t => {
+  const { show, db, events, tick, speculative, hide, unmount } = mountListInfo(t, 50000, true)
+  await show('a')
+  await tick(1000)
+  hide(false)
+  await tick(499)
+  hide(true)
+  await tick(1000)
+  hide(false)
+  await tick(499)
+  db.revision = '2'
+  events.emit('myListUpdate', ['a'])
+  await show('a')
+  await tick(499)
+  for (let i = 0; i < 20; i++) {
+    await show('list-' + i)
+    await tick(499)
+  }
+  unmount()
+  await tick(1000)
+  assert.deepEqual(speculative(), [])
+  assert.equal(require('node:events').getEventListeners(document, 'visibilitychange').length, 0)
+})
+
+test('S2 在途预热逐次撤销，恢复可见重计时，迟到的旧应答不影响新令牌', async t => {
+  const { show, hide, db, events, tick, prepare, speculative, cancelled, unmount } = mountListInfo(t)
+  const gates = []
+  prepare.mock.mockImplementation(request => {
+    const gate = Promise.withResolvers()
+    gates.push(() => gate.resolve({ type: request.type, revision: request.revision, indexed: 50000 }))
+    return gate.promise
+  })
+  await show('a')
+  await tick(500)
+  hide(true)
+  assert.equal(cancelled.length, 1)
+  await tick(150000)
+  assert.equal(speculative().length, 1)
+  hide(false)
+  await tick(499)
+  assert.equal(speculative().length, 1)
+  await tick(1)
+  gates[0]()
+  await flush()
+  db.revision = '2'
+  events.emit('myListUpdate', ['a'])
+  assert.equal(cancelled.length, 2)
+  await show('a')
+  await tick(500)
+  await show('b')
+  assert.equal(cancelled.length, 3)
+  await tick(500)
+  unmount()
+  assert.deepEqual(cancelled.map(q => [q.listId, q.revision]), [['a', '1'], ['a', '1'], ['a', '2'], ['b', '2']])
+  assert.equal(new Set(cancelled.map(q => q.speculativeToken)).size, 4)
+  assert.deepEqual(cancelled.map(q => ({ ...q, type: 'prepareSearch' })), speculative())
+  for (const resolve of gates) resolve()
+  await flush()
+})
+
+test('S2 首屏读取失败不调度，重载后预热失败保持静默，显式开框和搜索可重试', async t => {
+  const { db, show, tick, prepare, speculative, list, reload } = mountListInfo(t)
+  const warning = t.mock.method(console, 'warn', () => {})
+  await show('a')
+  const read = db.read
+  db.read = async() => { throw new Error('page failed') }
+  reload()
+  await flush()
+  assert.equal(list.value.failed, true)
+  await tick(2000)
+  assert.deepEqual(speculative(), [])
+  assert.equal(warning.mock.callCount(), 1)
+  db.read = read
+  prepare.mock.mockImplementationOnce(async() => { throw new Error('index failed') })
+  reload()
+  await show('a')
+  await tick(500)
+  assert.equal(speculative().length, 1)
+  assert.equal(warning.mock.callCount(), 1)
+  assert.equal(list.value.failed, false)
+  await list.value.prepareSearch()
+  assert.equal(prepare.mock.callCount(), 2)
+  const result = list.value.search('歌曲')
+  t.after(result.dispose)
+  await result.load()
+  assert.equal(result.get(0).id, 'wy_49999')
 })

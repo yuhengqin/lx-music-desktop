@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises'
 import type Database from 'better-sqlite3'
 import { LIST_IDS, SPLIT_CHAR } from '@common/constants'
+import type { PlaylistPrewarm, PlaylistQuery } from '@common/ipcNames'
 import { createPlaylistSearch, type SearchListMusicMatch } from '@common/utils/playlistSearch'
 import { getDB } from '../db'
 import { getPlaylistChanges, getPlaylistRevision } from '../libraryRevision'
@@ -11,8 +12,9 @@ import { PlaylistOrder, readDislikeField, readSearchField, readTrack, type Track
 const validId = (id: string) => typeof id === 'string' && id.length > 0 && !id.includes('\0')
 const validCount = (count: number) => Number.isSafeInteger(count) && count > 0 && count <= 500
 
-const validRequest = (query: LX.Playlist.Query) => {
+const validRequest = (query: PlaylistQuery) => {
   if (!query || !validId(query.listId) || (query.revision !== undefined && !validId(query.revision))) return false
+  if ('speculativeToken' in query && (query.type !== 'prepareSearch' || !query.revision || !validId(query.speculativeToken))) return false
   switch (query.type) {
     case 'prepareSearch':
     case 'summary': return true
@@ -110,24 +112,38 @@ interface QueryOrder extends PlaylistOrder {
   previousBlocked?: NonNullable<PlaylistOrder['previousBlocked']> & { positions?: ReadonlyMap<string, number> }
 }
 
+interface SearchCallers {
+  required: boolean
+  tokens: Set<string>
+}
+
 const connections = new WeakMap<Database.Database, {
   orders: IndexCache<QueryOrder>
   searches: IndexCache<SearchIndex>
+  building: Map<string, { revision: string, callers: SearchCallers, task: Promise<SearchIndex> }>
 }>()
 const caches = (db: Database.Database) => {
   let cache = connections.get(db)
-  if (!cache) connections.set(db, cache = { orders: new IndexCache(), searches: new IndexCache() })
+  if (!cache) connections.set(db, cache = { orders: new IndexCache(), searches: new IndexCache(), building: new Map() })
   return cache
 }
+
+export const cancelPlaylistPrepare = ({ listId, revision, speculativeToken }: PlaylistPrewarm) => {
+  const pending = connections.get(getDB())?.building.get(listId)
+  if (pending && pending.revision === revision) pending.callers.tokens.delete(speculativeToken)
+}
+
 export const trimPlaylistIndexes = (playing: string | null, search: string | null) => {
   const db = getDB()
   const cache = connections.get(db)
+  cache?.building.forEach(({ callers }, id) => {
+    if (id !== search) callers.tokens.clear()
+  })
   cache?.searches.trim(search)
   cache?.orders.trim(playing)
   db.pragma('shrink_memory')
 }
 
-const building = new WeakMap<PlaylistOrder, Promise<SearchIndex>>()
 const matching = new WeakMap<PlaylistOrder, Map<string, Promise<SearchListMusicMatch[]>>>()
 
 const cacheOrder = (order: QueryOrder) => {
@@ -322,15 +338,27 @@ const readSearchBlock = (order: PlaylistOrder, offset: number, size: number) => 
   return new SearchBlock(rows)
 }
 
-const buildSearch = async(order: PlaylistOrder, previous?: SearchIndex): Promise<SearchIndex> => {
+const buildSearch = async(order: PlaylistOrder, callers: SearchCallers, previous?: SearchIndex): Promise<SearchIndex> => {
+  const checkCallers = () => {
+    if (!callers.required && !callers.tokens.size) throw new Error('PLAYLIST_PREPARE_CANCELLED')
+  }
   const delta = previous && reusableFields(order, previous)
   const updated = delta?.updated == null ? undefined : readSearchField(order.db, order.listId, delta.updated)
   const old = new Map<string, number>()
   if (delta && previous) {
-    for (const block of previous.blocks) for (const id of block.ids) old.set(id, old.size)
+    for (const block of previous.blocks) {
+      for (const id of block.ids) old.set(id, old.size)
+      // 换版时整理旧块也可能遍历整单，推测任务仍逐块让出 Worker。
+      if (!callers.required) {
+        await setImmediate()
+        checkCallers()
+        assertCurrent(order)
+      }
+    }
   }
   const index: SearchIndex = { revision: order.revision, total: order.total, blocks: [], bytes: 512 + order.listId.length * 2 }
   await inBatches(order, (offset, size) => {
+    checkCallers()
     if (offset !== index.blocks.length * blockSize) return
     let block: SearchBlock
     if (delta && previous) {
@@ -347,22 +375,30 @@ const buildSearch = async(order: PlaylistOrder, previous?: SearchIndex): Promise
     index.bytes += block.bytes
     index.blocks.push(block)
   })
+  checkCallers()
   assertCurrent(order)
   caches(order.db).searches.set(order.listId, index, index.bytes)
   return index
 }
 
-const searchIndex = async(order: PlaylistOrder) => {
-  const cached = caches(order.db).searches.get(order.listId)
+const searchIndex = async(order: PlaylistOrder, speculativeToken?: string) => {
+  const { searches, building } = caches(order.db)
+  const cached = searches.get(order.listId)
   if (cached?.revision === order.revision) return cached
-  const pending = building.get(order)
-  if (pending) return pending
-  const task = buildSearch(order, cached)
-  building.set(order, task)
+  // 顺序缓存可能已被淘汰。按连接、歌单和版本共享，正式查询一旦加入就不能再取消。
+  const pending = building.get(order.listId)
+  if (pending?.revision === order.revision) {
+    if (speculativeToken) pending.callers.tokens.add(speculativeToken)
+    else pending.callers.required = true
+    return pending.task
+  }
+  const callers = { required: !speculativeToken, tokens: new Set(speculativeToken ? [speculativeToken] : []) }
+  const task = buildSearch(order, callers, cached)
+  building.set(order.listId, { revision: order.revision, callers, task })
   try {
     return await task
   } finally {
-    building.delete(order)
+    if (building.get(order.listId)?.task === task) building.delete(order.listId)
   }
 }
 
@@ -401,7 +437,7 @@ const searchPlaylist = async(order: PlaylistOrder, text: string) => {
   }
 }
 
-export const queryPlaylist = async(request: LX.Playlist.Query): Promise<LX.Playlist.Result> => {
+export const queryPlaylist = async(request: PlaylistQuery): Promise<LX.Playlist.Result> => {
   if (!validRequest(request)) throw new Error('PLAYLIST_INVALID_QUERY')
   const { type, listId } = request
   if (listId !== LIST_IDS.DEFAULT && listId !== LIST_IDS.LOVE && listId !== LIST_IDS.TEMP && !createListExistsStatement().get(listId)) {
@@ -435,7 +471,7 @@ export const queryPlaylist = async(request: LX.Playlist.Query): Promise<LX.Playl
   }
   switch (type) {
     case 'prepareSearch': {
-      const index = await searchIndex(order)
+      const index = await searchIndex(order, 'speculativeToken' in request ? request.speculativeToken : undefined)
       return { type, revision, indexed: Math.min(order.total, index.blocks.length * blockSize) }
     }
     case 'summary': return { type, revision, total: order.total }

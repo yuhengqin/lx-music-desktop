@@ -14,6 +14,14 @@ export interface MusicUrlCacheEntry extends MusicUrlCacheKey {
   requestSeq: number
 }
 
+export interface PlaylistPrewarm {
+  listId: string
+  revision: string
+  speculativeToken: string
+}
+
+export type PlaylistQuery = LX.Playlist.Query | (PlaylistPrewarm & { type: 'prepareSearch' })
+
 const modules = {
   common: {
     get_env_params: 'get_env_params',
@@ -45,6 +53,7 @@ const modules = {
     list_update_position: 'list_update_position',
     list_music_get: 'list_music_get',
     list_query: 'list_query',
+    list_cancel_prepare: 'list_cancel_prepare',
     list_trim: 'list_trim',
     list_reset: 'list_reset',
     list_music_add: 'list_music_add',

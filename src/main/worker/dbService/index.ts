@@ -2,12 +2,13 @@ import { init } from './db'
 import { exposeWorker } from '../utils/worker'
 import { list, lyric, music_url, music_other_source, download, dislike_list, recentPlay } from './modules/index'
 import { getLibraryRevision } from './libraryRevision'
-import { queryPlaylist, trimPlaylistIndexes } from './modules/playlistQueries'
+import { cancelPlaylistPrepare, queryPlaylist, trimPlaylistIndexes } from './modules/playlistQueries'
 
 
 const common = {
   init,
   queryPlaylist,
+  cancelPlaylistPrepare,
   trimPlaylistCaches(playing: string | null, display: string | null, search: string | null) {
     list.trimMusicLists(playing, display)
     list.trimSourceListEdits()

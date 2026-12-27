@@ -8,12 +8,16 @@ const { setTimeout: delay } = require('node:timers/promises')
 
 // npm run test:perf:runtime -- --b0-stages --size=5000 [--full] [--long]
 // npm run test:perf:runtime -- --p1-stages [--full]
-const stages = process.argv.includes('--b0-stages')
+// npm run test:perf:runtime -- --s2-prewarm [--full]（固定 50k 长文本）
+const prewarm = process.argv.includes('--s2-prewarm')
+const stages = prewarm || process.argv.includes('--b0-stages')
 const playback = process.argv.includes('--p1-stages')
 const runtime = stages || playback || process.argv.includes('--runtime')
+if (prewarm) assert.ok(!['--b0-stages', '--p1-stages', '--handoff'].some(flag => process.argv.includes(flag)), '--s2-prewarm 需单独运行')
 if (playback) assert.ok(!stages && !process.argv.includes('--handoff'), '--p1-stages 与 --handoff、--b0-stages 需分开运行')
-const size = stages ? Number(process.argv.find(arg => arg.startsWith('--size='))?.slice(7) ?? 5000) : 50000
+const size = stages ? Number(process.argv.find(arg => arg.startsWith('--size='))?.slice(7) ?? (prewarm ? 50000 : 5000)) : 50000
 if (stages) {
+  if (prewarm) assert.equal(size, 50000, '--s2-prewarm 固定测量 50000 首')
   assert.ok([1000, 5000, 50000].includes(size), '--size 只支持 1000、5000 或 50000')
   assert.ok(!process.argv.includes('--handoff'), '--handoff 与 --b0-stages 需分开运行')
 }

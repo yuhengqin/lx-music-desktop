@@ -9,7 +9,7 @@ const dislike = require('@renderer/store/dislikeList/action')
 let db
 let trace
 require.cache[require.resolve('@main/worker/dbService/db')] = { loaded: true, exports: { getDB: () => db } }
-const { queryPlaylist, trimPlaylistIndexes } = require('@main/worker/dbService/modules/playlistQueries')
+const { queryPlaylist, cancelPlaylistPrepare, trimPlaylistIndexes } = require('@main/worker/dbService/modules/playlistQueries')
 const { PlaylistOrder } = require('@main/worker/dbService/modules/query/playlistOrder')
 const { createMusicInfoQueryStatement } = require('@main/worker/dbService/modules/list/statements')
 const { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, getTrackChanges } = require('@main/worker/dbService/libraryRevision')
@@ -757,6 +757,138 @@ test('搜索框预热与首个关键词共用分块索引，换词不再读取�
   db.exec('UPDATE my_list_music_info_order SET "order"=-1 WHERE musicInfoId=\'2499\'')
   assert.equal((await search('acoustic')).rows[0].id, '2499')
   assert.ok(!trace.some(sql => sql.includes('json_extract')))
+})
+
+const prewarm = (speculativeToken, listId = 'list') => ({
+  type: 'prepareSearch', listId, revision: getPlaylistRevision(listId), speculativeToken,
+})
+const fieldReads = () => trace.filter(sql => sql.includes('json_extract')).length
+
+test('S2 撤销最后一个推测调用方才停在当前块，不发布半成品，正式查询从头重试', async() => {
+  insert('list', sample(2100))
+  const a = prewarm('a')
+  const b = prewarm('b')
+  trace = []
+  const pending = [queryPlaylist(a), queryPlaylist(b)]
+  cancelPlaylistPrepare(a)
+  cancelPlaylistPrepare({ ...b, revision: 'old' })
+  await nextTurn()
+  const before = fieldReads()
+  assert.ok(before > 1 && before < 5)
+  cancelPlaylistPrepare(b)
+  await Promise.all(pending.map(task => assert.rejects(task, /PLAYLIST_PREPARE_CANCELLED/)))
+  assert.equal(fieldReads(), before)
+  trace = []
+  assert.deepEqual((await search('track-2099')).indices, [2099])
+  assert.equal(fieldReads(), 5)
+})
+
+test('S2 连续撤销 20 张歌单的在途预热，下一轮不再读取任何旧块', async() => {
+  const tracks = sample(1025)
+  const lists = Array.from({ length: 20 }, (_, i) => 'large-' + i)
+  for (const [i, id] of lists.entries()) {
+    db.prepare('INSERT INTO my_list (id, name, position) VALUES (?,?,?)').run(id, id, i + 1)
+    insert(id, tracks)
+  }
+  trace = []
+  const cancelled = lists.map(id => {
+    const request = prewarm(id, id)
+    const task = queryPlaylist(request)
+    cancelPlaylistPrepare(request)
+    return assert.rejects(task, /PLAYLIST_PREPARE_CANCELLED/)
+  })
+  assert.equal(fieldReads(), lists.length)
+  await Promise.all(cancelled)
+  await nextTurn()
+  assert.equal(fieldReads(), lists.length)
+  assert.equal((await query('prepareSearch', { listId: lists.at(-1) })).indexed, tracks.length)
+  assert.equal(fieldReads(), lists.length + 3)
+})
+
+for (const type of ['search', 'prepareSearch']) {
+  test('S2 ' + type + ' 经渲染去重和主进程接管推测构建，随后撤销令牌不影响正式请求', async t => {
+    const { PLAYER_EVENT_NAME } = require('@common/ipcNames')
+    const handlers = new Map()
+    loadWith('@main/modules/commonRenderers/list/rendererEvent', {
+      '@common/mainIpc': { mainHandle: (id, listener) => handlers.set(id, listener) },
+    }).default()
+    const invoke = (id, params) => handlers.get(id)({ params: structuredClone(params) })
+    const renderer = loadWith('@renderer/store/list/playlistQuery', { '@common/rendererIpc': { rendererInvoke: invoke } })
+    const service = { queryPlaylist: t.mock.fn(queryPlaylist), cancelPlaylistPrepare: t.mock.fn(cancelPlaylistPrepare) }
+    const previous = global.lx
+    global.lx = { worker: { dbService: service } }
+    t.after(() => { global.lx = previous })
+    insert('list', sample(2100))
+    const { listId, revision } = prewarm('a')
+    const controller = new AbortController()
+    trace = []
+    const prepare = renderer.prewarmPlaylistSearch({ listId, revision }, controller.signal)
+    await nextTurn()
+    assert.ok(fieldReads() > 0 && fieldReads() < 5)
+    // 顺序对象即使被淘汰，同一连接、歌单和版本也只能有一个构建。
+    trimPlaylistIndexes(null, listId)
+    const request = { listId, revision, type, ...(type === 'search' && { text: 'track-2099', offset: 0, limit: 1 }) }
+    const formal = renderer.queryPlaylist(request)
+    const duplicate = renderer.queryPlaylist(request)
+    controller.abort()
+    const [ready, result, same] = await Promise.all([prepare, formal, duplicate])
+    assert.equal(ready.indexed, 2100)
+    assert.deepEqual(same, result)
+    if (type === 'search') assert.deepEqual(result.indices, [2099])
+    else assert.equal(result.indexed, 2100)
+    assert.equal(service.queryPlaylist.mock.callCount(), 2)
+    const { speculativeToken } = service.queryPlaylist.mock.calls[0].arguments[0]
+    assert.ok(speculativeToken)
+    assert.deepEqual(service.cancelPlaylistPrepare.mock.calls.map(c => c.arguments[0]), [{ listId, revision, speculativeToken }])
+    assert.equal(fieldReads(), 5)
+
+    for (const params of [prewarm(''), { ...prewarm('bad'), revision: undefined }, { ...prewarm('bad'), speculativeToken: 1 }]) {
+      await assert.rejects(invoke(PLAYER_EVENT_NAME.list_query, params), /PLAYLIST_INVALID_QUERY/)
+      await assert.rejects(invoke(PLAYER_EVENT_NAME.list_cancel_prepare, params), /PLAYLIST_INVALID_QUERY/)
+      await assert.rejects(queryPlaylist(params), /PLAYLIST_INVALID_QUERY/)
+    }
+    assert.equal(service.queryPlaylist.mock.callCount(), 2)
+    assert.equal(service.cancelPlaylistPrepare.mock.callCount(), 1)
+  })
+}
+
+test('S2 换版复用旧字段时可在整理旧块期间取消，候选查询可插队且不读取整单 ID', async t => {
+  insert('list', sample(2100))
+  await query('prepareSearch')
+  db.exec("UPDATE my_list_music_info SET name='fresh' WHERE id='track-2099'")
+  const read = t.mock.method(PlaylistOrder.prototype, 'read')
+  const request = prewarm('update')
+  const pending = queryPlaylist(request)
+  const next = await candidate('track-0', { rules: 'track-1' })
+  assert.equal(next.track.id, 'track-2')
+  cancelPlaylistPrepare(request)
+  await assert.rejects(pending, /PLAYLIST_PREPARE_CANCELLED/)
+  assert.equal(read.mock.callCount(), 0)
+  assert.deepEqual((await search('fresh')).indices, [2099])
+})
+
+test('S2 预热出错或构建中换版均移除旧任务，迟到的取消不影响新版本', async t => {
+  insert('list', sample(1200))
+  const read = PlaylistOrder.prototype.read
+  let fail = true
+  t.mock.method(PlaylistOrder.prototype, 'read', function(kind, offset, ...args) {
+    if (fail && kind === 'search' && offset === 512) {
+      fail = false
+      throw new Error('index read failed')
+    }
+    return read.call(this, kind, offset, ...args)
+  })
+  await assert.rejects(queryPlaylist(prewarm('failure')), /index read failed/)
+  assert.deepEqual((await search('track-1199')).indices, [1199])
+  trimPlaylistIndexes(null, null)
+  const old = prewarm('token')
+  const pending = queryPlaylist(old)
+  db.exec("UPDATE my_list_music_info SET name='changed' WHERE id='track-1199'")
+  const current = queryPlaylist(prewarm('token'))
+  cancelPlaylistPrepare(old)
+  await assert.rejects(pending, /PLAYLIST_STALE/)
+  assert.equal((await current).indexed, 1200)
+  assert.deepEqual((await search('changed')).indices, [1199])
 })
 
 test('受控新增后按提交版本复用排序校验，之后外部换版仍完整核对', async() => {

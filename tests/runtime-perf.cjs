@@ -8,6 +8,8 @@ const { statistics, b0Metadata, b0Statistics } = require('./library-perf.cjs')
 
 // npm run test:perf:runtime -- --q2-blocked [--full] [--long]
 const q2 = process.argv.includes('--q2-blocked')
+const s2Prewarm = process.argv.includes('--s2-prewarm')
+const longFields = s2Prewarm || process.argv.includes('--long')
 const localFiles = dir => (q2 ? ['a.wav', 'b.wav', 'c.wav', 'd.wav', 'e.wav'] : ['a.wav', 'b.wav']).map(name => path.join(dir, name))
 
 function signal(seconds = 120) {
@@ -34,7 +36,7 @@ async function seed(js, dir, size = 50000) {
   for (const file of files) fs.writeFileSync(file, wav)
   await js(`
     const files = ${JSON.stringify(files)}
-    const long = ${process.argv.includes('--long')}
+    const long = ${longFields}
     require('electron').ipcRenderer.invoke('player_list_music_add', {
       id: 'default', addMusicLocationType: 'bottom',
       musicInfos: Array.from({ length: ${size} }, (_, i) => ({
@@ -161,7 +163,7 @@ module.exports = async({ wc, js, wait, key, mod, dir, probe, size, p1 }) => {
   }
   await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
   await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
-  const title = i => JSON.stringify('曲目 ' + i + (process.argv.includes('--long') ? ' (Acoustic Session 2025 · 海边的夏夜与清晨)' : ''))
+  const title = i => JSON.stringify('曲目 ' + i + (longFields ? ' (Acoustic Session 2025 · 海边的夏夜与清晨)' : ''))
   const firstMs = await timed(`timeTrack(${title(0)}, () => document.querySelector('#my-list .num button').click())`)
   await delay(180)
   const nextMs = await timed(`timeTrack(${title(1)}, () => playerButton('next').click())`)
@@ -319,6 +321,7 @@ function setupStages(files) {
     if (!current || name !== 'player_list_query' || data.listId !== 'default' ||
       (data.type === 'page' && data.limit !== 1)) return invoke(name, ...args)
     const request = { type: data.type, sentAt: now() }
+    if (data.speculativeToken) request.speculative = true
     current.row.requests.push(request)
     if (data.type === 'search') current.row.querySentAt = request.sentAt
     const result = await invoke(name, ...args).catch(error => {
@@ -328,7 +331,8 @@ function setupStages(files) {
     request.resolvedAt = now()
     Object.assign(request, result.b0Trace)
     delete result.b0Trace
-    if (data.type === 'prepareSearch') current.row.indexed = result.indexed
+    if (request.speculative) request.indexed = result.indexed
+    else if (data.type === 'prepareSearch') current.row.indexed = result.indexed
     if (data.type === 'search' && active === current) {
       current.row.queryResolvedAt = request.resolvedAt
       current.expect(data, result)
@@ -337,9 +341,9 @@ function setupStages(files) {
   }
 
   // 在焦点事件内输入，不让主进程 40 ms 的轮询混入 0 ms 组。粘贴不读写系统剪贴板。
-  window.armSearch = async(operation, index, prepareMs, paste, size) => {
+  window.armSearch = async(operation, index, prepareMs, paste, size, s2) => {
     const word = index === null ? '无匹配 ' + operation : '曲目 ' + index
-    if (paste) {
+    if (paste && !s2) {
       const prepared = await invoke('player_list_query', { type: 'prepareSearch', listId: 'default' })
       if (prepared.indexed !== size) throw new Error('B0_INDEX_INCOMPLETE')
     } else {
@@ -394,6 +398,24 @@ function setupStages(files) {
     window.key_event.on('key_mod+f_down', opened)
     input.addEventListener('focus', focus, { once: true })
     window.stageResult = current.promise
+    if (s2) {
+      // 先清索引再进页，保留真实的首屏、停留计时和推测 IPC。首行就绪后立即通知主进程开框。
+      window.__lxPlaylistPrewarmMs = s2.delayMs
+      const list = document.getElementById('my-list')
+      const ready = Promise.withResolvers()
+      observer = new MutationObserver(() => {
+        if (!list.querySelector('.list-item')?.innerText.includes('曲目 0')) return
+        observer.disconnect()
+        row.pageReadyAt = now()
+        if (s2.dwellMs) timer = setTimeout(ready.resolve, s2.dwellMs)
+        else ready.resolve()
+      })
+      observer.observe(list, { childList: true, subtree: true, characterData: true })
+      list.querySelector('[aria-label=试听列表]').click()
+      await Promise.race([ready.promise, current.promise])
+      if (document.hidden) finish('window-hidden')
+      return active === current
+    }
   }
 
   const urls = files.map(file => require('node:url').pathToFileURL(file).href)
@@ -437,13 +459,11 @@ async function b0Stages({ js, wait, key, mod, dir, size }) {
   const samples = process.argv.includes('--full') ? 20 : 3
   const files = localFiles(dir)
   const report = {
-    ...b0Metadata('electron-prod', { playback: 'local-wav', input: 'trim-before-open', paste: 'index-hit', empty: 'trim-before-open' }),
-    electron: process.versions.electron, size, long: process.argv.includes('--long'), samples,
-    b0: { search: {}, playback: {} },
+    ...b0Metadata('electron-prod', s2Prewarm ? 'trim-before-visit' : { playback: 'local-wav', input: 'trim-before-open', paste: 'index-hit', empty: 'trim-before-open' }),
+    electron: process.versions.electron, size, long: longFields, samples,
+    ...(s2Prewarm ? { s2: { immediate: {}, dwell: {} } } : { b0: { search: {}, playback: {} } }),
   }
   await js('(' + setupStages.toString() + ')(' + JSON.stringify(files) + ')')
-  await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
-  await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
   let operation = 0
   const groups = []
   const record = async(group, sample, search) => {
@@ -463,10 +483,17 @@ async function b0Stages({ js, wait, key, mod, dir, size }) {
     if (row.operation !== id || times.some((time, i) => !Number.isFinite(time) || (i && time < times[i - 1]))) row.failure ??= 'invalid-clock'
     if (requests.some(req => !req.requestId || !Number.isFinite(req.mainMs) || !Number.isFinite(req.workerMs))) row.failure ??= 'missing-trace'
     if (search && (row.indexed !== size || requests.filter(req => req.type === 'search').length !== 1)) row.failure ??= 'search-mismatch'
+    if (s2Prewarm) {
+      const expected = group.delayMs !== 'off' && group.dwellMs > 0
+      const prewarms = requests.filter(req => req.speculative)
+      if (!Number.isFinite(row.pageReadyAt) || row.pageReadyAt > row.openAt) row.failure ??= 'invalid-page-clock'
+      if (prewarms.length !== Number(expected) || prewarms.some(req => req.indexed !== size || req.resolvedAt > row.openAt)) row.failure ??= 'prewarm-mismatch'
+      if (requests.filter(req => req.type === 'prepareSearch' && !req.speculative).length !== 1) row.failure ??= 'open-mismatch'
+    }
     if (!search && !(row.currentTime > 0)) row.failure ??= 'media-clock'
     if (row.failure) {
       group.failures.push({ operation: id, reason: row.failure })
-      throw new Error('B0 ' + row.failure)
+      throw new Error((s2Prewarm ? 'S2 ' : 'B0 ') + row.failure)
     }
     group.raw.push(row)
   }
@@ -474,8 +501,12 @@ async function b0Stages({ js, wait, key, mod, dir, size }) {
     const group = target[name] = { raw: [], failures: [], requestCount: 0 }
     groups.push(() => {
       const elapsed = (from, to) => b0Statistics(group.raw.map(row => row[to] - row[from]), group.failures, group.requestCount)
-      if (target === report.b0.search) {
+      if (s2Prewarm || target === report.b0.search) {
         Object.assign(group, elapsed('inputAt', 'domReadyAt'))
+        if (s2Prewarm) {
+          group.pageToOpen = elapsed('pageReadyAt', 'openAt')
+          group.openToDom = elapsed('openAt', 'domReadyAt')
+        }
         group.openToInput = elapsed('openAt', 'inputAt')
         group.inputToQuery = elapsed('inputAt', 'querySentAt')
         group.queryRoundTrip = elapsed('querySentAt', 'queryResolvedAt')
@@ -488,6 +519,30 @@ async function b0Stages({ js, wait, key, mod, dir, size }) {
     return group
   }
   try {
+    if (s2Prewarm) {
+      const modes = ['off', 500, 1500]
+      for (const [scenario, dwellMs] of [['immediate', 0], ['dwell', 2000]]) {
+        const variants = modes.map(delayMs => Object.assign(create(report.s2[scenario], delayMs), { delayMs, dwellMs }))
+        for (let i = 0; i < samples; i++) {
+          // 每轮轮换首个档位，同一轮使用同一关键词。
+          for (let j = 0; j < variants.length; j++) {
+            const group = variants[(i + j) % variants.length]
+            const config = JSON.stringify({ delayMs: group.delayMs, dwellMs })
+            await record(group, async id => {
+              const armed = await js(`armSearch(${id}, ${size - 100 + i}, 0, true, ${size}, ${config})`)
+              if (armed) key('F', mod)
+              return js('window.stageResult')
+            }, true)
+            await wait('!document.querySelector("input.ignore-esc")?.offsetHeight')
+            await js('document.querySelector("#my-list [aria-label=我的收藏]").click()')
+            await wait('document.querySelector("#my-list [aria-label=我的收藏][aria-selected=true]") && !document.querySelector("#my-list .list-item")')
+          }
+        }
+      }
+      return
+    }
+    await js('document.querySelector("#my-list [aria-label=试听列表]").click()')
+    await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
     const playback = ['click', 'next'].map(name => create(report.b0.playback, name))
     for (let i = 0; i < samples; i++) {
       for (const [index, group] of playback.entries()) {

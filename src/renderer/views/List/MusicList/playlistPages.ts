@@ -1,5 +1,5 @@
 import { shallowReactive, toRaw } from '@common/utils/vueTools'
-import { isStalePlaylistError, queryPlaylist } from '@renderer/store/list/playlistQuery'
+import { isStalePlaylistError, prewarmPlaylistSearch, queryPlaylist } from '@renderer/store/list/playlistQuery'
 import type { Song, SongPages } from '@renderer/components/material/SongTable/types'
 
 const pageSize = 100
@@ -23,7 +23,7 @@ export interface PlaylistPages extends SongPages {
   firstPage: () => FirstPage | undefined
   load: () => Promise<void>
   index: (id: string) => Promise<number>
-  prepareSearch: () => Promise<void>
+  prepareSearch: (signal?: AbortSignal) => Promise<void>
   search: (text: string) => PlaylistPages
   dispose: () => void
 }
@@ -201,12 +201,13 @@ export function createPlaylistPages(listId: string, onStale: () => void, onError
     ids,
     tracks,
     fail,
-    async prepareSearch() {
+    async prepareSearch(signal) {
       try {
-        await queryPlaylist({ ...request(), type: 'prepareSearch' })
+        if (signal) await prewarmPlaylistSearch(request(), signal)
+        else await queryPlaylist({ ...request(), type: 'prepareSearch' })
       } catch (error) {
         // 预热失败不改变歌单页面，用户正式输入时由结果页提供重试。
-        if (!disposed && !isStalePlaylistError(error)) console.warn('歌单搜索预热失败', error)
+        if (!signal && !disposed && !isStalePlaylistError(error)) console.warn('歌单搜索预热失败', error)
       }
     },
     search(text: string): PlaylistPages {

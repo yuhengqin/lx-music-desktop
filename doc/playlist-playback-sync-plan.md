@@ -458,3 +458,13 @@ node tests/search-navigation.electron.cjs cold-search
   - 相邻屏蔽 2 首：`90.8 ms`（P95 `98.4`，40 IPC）→ **`16.1 ms`（P95 `17.4`，20 IPC）**，缩短 **`74.7 ms`**。
   - 相邻屏蔽 3 首：`87.7 ms`（P95 `107.3`，40 IPC）→ **`16.0 ms`（P95 `19.1`，20 IPC）**，缩短 **`71.7 ms`**。
   - 全部成功率 100%，远超 ≥25 ms 目标。
+
+### 10.10 S2　大歌单空闲预热实验
+
+- **状态**：**采用**（默认阈值 `≥20,000` 首、停留 `500 ms` 后预热）。
+- **变更**：改造 `useListInfo.js`、`playlistPages.ts`、`playlistQuery.ts`、`rendererEvent.ts`、`dbService/index.ts`、`playlistQueries.ts`、`ipcNames.ts`，并补齐 13 个 S2 单测与 `--s2-prewarm` 基准入口。冷加载与 `recent` 命中均在首屏成功且窗口可见后调度；推测预热携带独立令牌并经轻量取消通道传播，Worker 每 512 首检查取消；一旦正式 `search` 或显式开框 `prepareSearch` 附着同版本构建，立即升级为不可取消，确保不中断用户搜索；保持 16 MiB 索引预算与后台回收。
+- **验证**：`library-queries.test.cjs`、`library-view.test.cjs`、`background-idle.test.cjs` 共 63/63 通过，双端 `tsc`/`vue-tsc`、`npm run build` 通过；50k 长文本 Node Worker + Comlink 验证单独撤销仅读 1 块，正式接管完整读完 98 块。
+- **Electron 正式对比（`--s2-prewarm --full`，50k 长文本，`samples=20`，输入至首行 DOM P50）**：
+  - 停留 2 秒后开框即粘贴（`dwell`）：`off` `108.1 ms`（P95 `176.2`）→ **`500 ms` `15.2 ms`（P95 `20.1`，缩短 `92.9 ms` / -85.9%）**；`1500 ms` `15.6 ms`（P95 `18.5`，缩短 `92.5 ms`）。远超 ≥25 ms 门禁。
+  - 刚进页立即开框（`immediate`，单列）：`off` `93.4 ms`、`500 ms` `94.2 ms`、`1500 ms` `93.5 ms`（无退步）。
+- **选型理由**：`500 ms` 与 `1500 ms` 稳态收益一致，前者额外覆盖 0.5–1.5 秒停留场景；后台内存与无搜索场景回归将在 Z 阶段继续核实。

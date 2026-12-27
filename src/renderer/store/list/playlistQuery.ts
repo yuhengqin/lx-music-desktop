@@ -1,4 +1,4 @@
-import { PLAYER_EVENT_NAME } from '@common/ipcNames'
+import { PLAYER_EVENT_NAME, type PlaylistPrewarm, type PlaylistQuery } from '@common/ipcNames'
 import { rendererInvoke } from '@common/rendererIpc'
 
 type InFlight = Map<string, Promise<unknown>>
@@ -39,12 +39,28 @@ const validCandidate = ({ status, track, index, total }: LX.Playlist.Success<'ca
     (status === 'all_blocked' || (total > 0 && (status === 'end' || status === 'anchor_missing')))
 }
 
-export const queryPlaylist = async<Q extends LX.Playlist.Query>(request: Q): Promise<LX.Playlist.Success<Q['type']>> => {
+export const queryPlaylist = async<Q extends PlaylistQuery>(request: Q): Promise<LX.Playlist.Success<Q['type']>> => {
   const result = await readPlaylistOnce(request.listId, JSON.stringify(request),
-    async() => rendererInvoke<LX.Playlist.Query, LX.Playlist.Result>(PLAYER_EVENT_NAME.list_query, request))
+    async() => rendererInvoke<PlaylistQuery, LX.Playlist.Result>(PLAYER_EVENT_NAME.list_query, request))
   if (request.revision != null && request.revision !== result.revision) throw new Error('PLAYLIST_STALE')
   if (result.type !== request.type || !result.revision || (result.type === 'candidate' && !validCandidate(result))) {
     throw new Error('Invalid playlist response')
   }
   return result as LX.Playlist.Success<Q['type']>
+}
+
+// 令牌参与 readPlaylistOnce 的键。开框请求必须单独送达 Worker，才能接管推测构建。
+export const prewarmPlaylistSearch = async(request: Required<LX.Playlist.Request>, signal: AbortSignal) => {
+  signal.throwIfAborted()
+  const params = { ...request, speculativeToken: crypto.randomUUID() }
+  const cancel = () => {
+    void rendererInvoke<PlaylistPrewarm>(PLAYER_EVENT_NAME.list_cancel_prepare, params)
+      .catch(error => { console.warn('取消歌单搜索预热失败', error) })
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    return await queryPlaylist({ ...params, type: 'prepareSearch' })
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
 }

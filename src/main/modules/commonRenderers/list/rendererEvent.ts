@@ -1,5 +1,5 @@
 import { mainHandle } from '@common/mainIpc'
-import { PLAYER_EVENT_NAME } from '@common/ipcNames'
+import { PLAYER_EVENT_NAME, type PlaylistPrewarm, type PlaylistQuery } from '@common/ipcNames'
 
 const queryTypes: Array<LX.Playlist.Query['type']> = ['summary', 'prepareSearch', 'page', 'ids', 'candidate', 'track', 'tracks', 'index', 'search']
 const validId = (value: string) => typeof value === 'string' && value.length > 0 && !value.includes('\0')
@@ -16,9 +16,14 @@ export default () => {
   mainHandle<{ playing: string | null, display: string | null, search: string | null }>(PLAYER_EVENT_NAME.list_trim, async({ params }) => {
     await global.lx.worker.dbService.trimPlaylistCaches(params.playing, params.display, params.search)
   })
-  mainHandle<LX.Playlist.Query, LX.Playlist.Result>(PLAYER_EVENT_NAME.list_query, async({ params }) => {
+  mainHandle<PlaylistPrewarm>(PLAYER_EVENT_NAME.list_cancel_prepare, async({ params }) => {
+    if (!params || !validId(params.listId) || !validId(params.revision) || !validId(params.speculativeToken)) throw new Error('PLAYLIST_INVALID_QUERY')
+    await global.lx.worker.dbService.cancelPlaylistPrepare(params)
+  })
+  mainHandle<PlaylistQuery, LX.Playlist.Result>(PLAYER_EVENT_NAME.list_query, async({ params }) => {
     if (!params || !queryTypes.includes(params.type) || !validId(params.listId) ||
       (params.revision !== undefined && !validId(params.revision))) throw new Error('PLAYLIST_INVALID_QUERY')
+    if ('speculativeToken' in params && (params.type !== 'prepareSearch' || !params.revision || !validId(params.speculativeToken))) throw new Error('PLAYLIST_INVALID_QUERY')
     if (params.type === 'candidate' && (!validId(params.anchorId) ||
       (params.direction !== 'next' && params.direction !== 'prev') || typeof params.wrap !== 'boolean' ||
       (params.rules !== undefined && typeof params.rules !== 'string'))) throw new Error('PLAYLIST_INVALID_QUERY')
