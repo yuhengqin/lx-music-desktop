@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+cd "$PROJECT_DIR"
+export CLANG_MODULE_CACHE_PATH="$PROJECT_DIR/.clang-module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
+# 仅在不支持嵌套沙盒的构建环境中传入 SwiftPM 的 --disable-sandbox。
+if [ "${SWIFTPM_SANDBOX_OPTION:-}" = "--disable-sandbox" ]; then
+    set -- --disable-sandbox
+fi
+swift build --product LXDomain --arch arm64 -c "${DOMAIN_PRODUCTS##*/}" \
+    --scratch-path .build/xcode --cache-path .swiftpm-cache \
+    --config-path .swiftpm-config --security-path .swiftpm-security \
+    "$@"
