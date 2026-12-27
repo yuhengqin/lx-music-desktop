@@ -48,8 +48,18 @@ func checkSourceHost() async -> Never {
         let isolated = try await evaluate("""
             (() => {
               const names = ['require','process','fetch','XMLHttpRequest','WebSocket','FileManager',
-                'ObjC','URLSession','NSFileManager','NSProcessInfo','SecItemCopyMatching','lx','setTimeout'];
+                'ObjC','URLSession','NSFileManager','NSProcessInfo','SecItemCopyMatching','lx','Buffer'];
               if (!names.every(k => typeof globalThis[k] === 'undefined')) return false;
+              if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return false;
+              try { setTimeout('0', 0); return false } catch (e) { if (!(e instanceof TypeError)) return false }
+              const ids = [];
+              try {
+                for (let i = 0; i < 1024; i++) ids.push(setTimeout(() => {}, 60000));
+                try { ids.push(setTimeout(() => {}, 60000)); return false }
+                catch (e) { if (!(e instanceof RangeError)) return false }
+                clearTimeout(ids.pop());
+                ids.push(setTimeout(() => {}, 60000));
+              } finally { ids.forEach(clearTimeout) }
               try { require('fs').readFileSync(\(path)); return false } catch {}
               try { void process.env.LX_SOURCE_PROBE; return false } catch {}
               try { ObjC.import('Foundation'); return false } catch {}

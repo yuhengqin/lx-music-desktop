@@ -3,8 +3,10 @@
 `LXMusicNative.app/Contents/XPCServices/LXSourceHost.xpc` 的服务名为
 `com.lxmusic.native.validation.source-host`。`Info.plist` 指定应用私有 XPC 服务，
 `LXSourceHost.entitlements` 只启用 App Sandbox，不申请网络、用户目录或文件访问扩展。
-沙盒仍有系统允许的容器访问能力。JS 只在服务的裸 `JSContext` 内运行，没有原生对象、
-文件、网络、凭据、曲库、定时器或 `lx` 接口。
+沙盒仍有系统允许的容器访问能力。JS 在服务内的独立 `JSContext` 中运行，默认加载
+[A03 最小运行环境](../Tests/Compatibility/UserAPI/runtime-env-matrix.md)，没有通用原生桥、
+文件、直连网络、凭据、曲库或 `lx` 接口。定时器仅接受函数，每个 VM 共用 1024 个名额，
+卸载或切换代次时清除。引擎在专用线程运行 RunLoop，串行处理命令、定时器与 JSC 延迟任务。
 
 ## 签名和运行边界
 
@@ -66,7 +68,9 @@ native-macos/SourceHost/verify_xpc.sh
 2. **临时 ad-hoc 沙盒重签副本验收**。脚本只在临时目录签名，检查服务权限仅有 App Sandbox，
    再由应用的 `--source-host-check` 入口连接真实服务。主进程创建并读回仅含合成数据的文件。
    服务根据 UUID 构造固定前缀的路径，只读打开必须得到 EPERM 或 EACCES。探针不接收任意路径，
-   不返回文件内容，也不暴露给 JS。另行检查 JS 全局对象、异常恢复、代次切换和卸载。
+   不返回文件内容，也不暴露给 JS。另行检查 JS 禁用全局、异常恢复、代次切换和卸载。
+   定时器探针检查 `setTimeout` 拒绝字符串、第 1025 次注册抛出 `RangeError`，
+   以及 `clearTimeout` 能释放名额，结束时清除全部探针定时器。
    300 ms 死循环超时应在 300 ms 至 3 秒内返回。超时和主动强杀都需确认旧实例消失、
    PID 变化且重载后求值成功。自检总时限 60 秒。
 

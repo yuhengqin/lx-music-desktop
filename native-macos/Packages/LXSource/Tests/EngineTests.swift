@@ -51,9 +51,10 @@ func isolation() throws {
     defer { try? FileManager.default.removeItem(at: file) }
     let path = String(decoding: try JSONEncoder().encode(file.path), as: UTF8.self)
     #expect(engine.perform(.loadScript(generation: 1, scriptId: "probe", source: "void 0")) == .done)
+    #expect(engine.run("typeof setTimeout === 'function'") == .json(Data("true".utf8)))
     for name in ["require", "process", "Buffer", "window", "document", "fetch", "XMLHttpRequest",
                  "WebSocket", "FileManager", "URLSession", "ObjC", "NSFileManager", "NSProcessInfo",
-                 "SecItemCopyMatching", "LXLibrary", "accountScope", "lx", "setTimeout"] {
+                 "SecItemCopyMatching", "LXLibrary", "accountScope", "lx"] {
         #expect(engine.run("typeof \(name) === 'undefined'") == .json(Data("true".utf8)))
     }
     for text in ["require('fs').readFileSync(\(path))", "FileManager.default.contents(\(path))",
