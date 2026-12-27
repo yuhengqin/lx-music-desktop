@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events'
+import { storedId, storedListData } from '@common/utils/playlistId'
 // import {
 //   // getAllUserList as getAllUserListByDB,
 //   createUserLists,
@@ -38,6 +39,7 @@ export class Event extends EventEmitter {
    */
   async list_data_overwrite(listData: MakeOptional<LX.List.ListDataFull, 'tempList'>, isRemote: boolean = false, expectedMD5?: string) {
     fixListIdType(listData.userList)
+    if (isRemote) listData = { ...listData, ...storedListData(listData) }
     await global.lx.worker.dbService.listDataOverwrite(listData, expectedMD5)
     this.emit('list_data_overwrite', listData, isRemote)
     this.list_changed()
@@ -89,6 +91,7 @@ export class Event extends EventEmitter {
    */
   async list_create(position: number, lists: LX.List.UserListInfo[], isRemote: boolean = false) {
     fixListIdType(lists)
+    if (isRemote) lists = lists.map(list => ({ ...list, id: storedId(list.id) }))
     await global.lx.worker.dbService.createUserLists(position, lists)
     this.emit('list_create', position, lists, isRemote)
     this.list_changed()

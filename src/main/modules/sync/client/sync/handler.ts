@@ -4,6 +4,7 @@
 // import { modules } from '../modules'
 
 import { featureVersion } from '../modules'
+import { setLegacyFormat } from '@main/modules/sync/legacyListFormat'
 
 const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'finished'> = {
   async getEnabledFeatures(socket, serverType, supportedFeatures) {
@@ -11,8 +12,10 @@ const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'fi
     const features: LX.Sync.EnabledFeatures = {}
     socket.sourceListSync = featureVersion.sourceListSync === supportedFeatures.sourceListSync
     socket.listBackupSync = featureVersion.listBackupSync === supportedFeatures.listBackupSync
+    const canonicalList = supportedFeatures.canonicalList === 1
+    setLegacyFormat(socket, serverType === 'desktop-app' && socket.sourceListSync && !canonicalList)
     if (featureVersion.list == supportedFeatures.list) {
-      features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync, listBackupSync: socket.listBackupSync }
+      features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync, listBackupSync: socket.listBackupSync, ...(canonicalList && { canonicalList }) }
     }
     switch (serverType) {
       case 'server':

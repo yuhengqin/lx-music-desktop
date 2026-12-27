@@ -1,4 +1,5 @@
 import { LIST_IDS } from '@common/constants'
+import { storedId, storedEdit, storedSong, storedSongs } from '@common/utils/playlistId'
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { buildUserListInfoFull, isSourceListSyncState } from '@common/utils/listSync'
 
@@ -385,7 +386,9 @@ export const registerListActionEvent = (sendListAction: (action: LX.Sync.List.Ac
 }
 
 export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList, preferIncoming = false): Promise<LX.Sync.List.ActionList | undefined> => {
-  const { action, data, sourceEdits } = syncAction
+  // 渲染进程的增量通知与落库用同一套键。原始操作仍供旧协议按对端格式确认。
+  const { action, data } = syncAction
+  const sourceEdits = syncAction.sourceEdits?.map(storedEdit)
   let resolved = syncAction
   // console.log('handleRemoteListAction', action)
 
@@ -399,52 +402,55 @@ export const handleRemoteListAction = async(syncAction: LX.Sync.List.ActionList,
       await global.lx.event_list.list_create(data.position, data.listInfos, true)
       break
     case 'list_remove':
-      await global.lx.event_list.list_remove(data, true)
+      await global.lx.event_list.list_remove(data.map(storedId), true)
       break
     case 'list_update':
       await global.lx.event_list.list_update(data.map(list => ({
         ...list,
+        id: storedId(list.id),
         source: list.source ?? undefined,
         sourceListId: list.sourceListId ?? undefined,
       })), true)
       break
     case 'list_update_position': {
       const { position, ids, locationUpdateTime = Date.now() } = data
-      await global.lx.event_list.list_update_position(position, ids, true, locationUpdateTime)
+      await global.lx.event_list.list_update_position(position, ids.map(storedId), true, locationUpdateTime)
       resolved = { action, data: { position, ids, locationUpdateTime } }
       break
     }
     case 'list_music_add':
-      await global.lx.event_list.list_music_add(data.id, data.musicInfos, data.addMusicLocationType, true, sourceEdits?.find(edit => edit.listId === data.id))
+      await global.lx.event_list.list_music_add(storedId(data.id), storedSongs(data.musicInfos), data.addMusicLocationType, true, sourceEdits?.find(edit => edit.listId === storedId(data.id)))
       break
     case 'list_music_move':
-      await global.lx.event_list.list_music_move(data.fromId, data.toId, data.musicInfos, data.addMusicLocationType, true, sourceEdits)
+      await global.lx.event_list.list_music_move(storedId(data.fromId), storedId(data.toId), storedSongs(data.musicInfos), data.addMusicLocationType, true, sourceEdits)
       break
     case 'list_music_remove':
-      await global.lx.event_list.list_music_remove(data.listId, data.ids, true, sourceEdits?.find(edit => edit.listId === data.listId))
+      await global.lx.event_list.list_music_remove(storedId(data.listId), data.ids.map(storedId), true, sourceEdits?.find(edit => edit.listId === storedId(data.listId)))
       break
     case 'list_music_update':
-      await global.lx.event_list.list_music_update(data, true)
+      await global.lx.event_list.list_music_update(data.map(item => ({ ...item, id: storedId(item.id), musicInfo: storedSong(item.musicInfo) })), true)
       break
     case 'list_music_update_position':
-      await global.lx.event_list.list_music_update_position(data.listId, data.position, data.ids, true)
+      await global.lx.event_list.list_music_update_position(storedId(data.listId), data.position, data.ids.map(storedId), true)
       break
     case 'list_music_overwrite':
       if (data.backupList) {
-        const backupList = await global.lx.event_list.list_remote_backup(data.listId, data.musicInfos, data.backupList)
+        const backupList = await global.lx.event_list.list_remote_backup(storedId(data.listId), storedSongs(data.musicInfos), {
+          ...data.backupList, info: { ...data.backupList.info, id: storedId(data.backupList.info.id) },
+        })
         if (!backupList.info.source) resolved = { action, data: { ...data, backupList } }
       } else if (data.sourceMerge) {
         const result = await global.lx.event_list.list_remote_source_update(data, preferIncoming)
         if (!result) return
         resolved = { action, data: result }
-      } else await global.lx.event_list.list_music_overwrite(data.listId, data.musicInfos, true, data.sourceSyncState ?? null)
+      } else await global.lx.event_list.list_music_overwrite(storedId(data.listId), storedSongs(data.musicInfos), true, data.sourceSyncState ?? null)
       break
     case 'list_music_clear':
-      await global.lx.event_list.list_music_clear(data, true, sourceEdits)
+      await global.lx.event_list.list_music_clear(data.map(storedId), true, sourceEdits)
       break
     default:
       throw new Error('unknown list sync action')
   }
-  if (preferIncoming) for (const order of syncAction.sourceOrders ?? []) await global.lx.event_list.list_remote_source_order(order)
+  if (preferIncoming) for (const order of syncAction.sourceOrders ?? []) await global.lx.event_list.list_remote_source_order({ ...order, listId: storedId(order.listId) })
   return resolved
 }

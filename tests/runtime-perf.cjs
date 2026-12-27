@@ -456,6 +456,7 @@ function setupStages(files) {
     if (urls.includes(value)) media.set(value, this)
     src.set.call(this, value)
   } })
+  window.stageAudio = index => media.get(urls[index])
   window.stagePlay = (operation, index) => {
     const { row, finish, promise } = begin(operation)
     let timer
@@ -655,6 +656,33 @@ async function q2Blocked({ js, wait, dir, size }) {
     process.stdout.write(JSON.stringify(report) + '\n', error => error ? reject(error) : resolve())
   })
   for (const group of Object.values(report.q2)) assert.notEqual(group.reductionMs, null, 'Q2 样本异常')
+  // 计时外检查两个删除竞态。仅在隔离测试库直接提交，固定通知晚于自然曲尾的交错。
+  await js(`window.lxData.appSetting['player.togglePlayMethod'] = 'list'
+    require('electron').ipcRenderer.invoke('dislike_overwrite_dislike_music_infos', ${JSON.stringify(rows[4].name)})`)
+  await delay(180)
+  const play = async index => {
+    const row = await js(`stagePlay(${++operation}, ${index})`)
+    assert.ok(!row.failure && row.currentTime > 0, row.failure)
+  }
+  await play(0)
+  await js(`window.resumed = []
+    window.app_event.on('playbackStarted', ({ musicInfo }) => resumed.push(musicInfo.id))
+    stageAudio(0).currentTime = stageAudio(0).duration - 7`)
+  await wait('stageAudio(1)?.readyState >= 2')
+  const db = global.lx.worker.dbService
+  await db.musicsRemove('default', [files[1]])
+  const next = await db.queryPlaylist({ type: 'page', listId: 'default', offset: 1, limit: 1 })
+  assert.equal(next.rows[0].id, files[2])
+  await js('stageAudio(0).currentTime = stageAudio(0).duration - 0.2')
+  await wait('resumed.length > 0')
+  assert.deepEqual(await js('resumed'), [files[2]], '已预载的下一首删除后不能接管')
+  // 再次从分页模式顺播到第 2 首，同时删除当前曲和前一首。
+  await play(0)
+  await play(2)
+  await js(`require('electron').ipcRenderer.invoke('player_list_music_remove', { listId: 'default', ids: ${JSON.stringify([files[0], files[2]])} })`)
+  await wait('resumed.length >= 4')
+  assert.deepEqual(await js('resumed'), [files[2], files[0], files[2], files[3]], '批量删除后不能跳过首个存活后继')
+  console.log('PASS 预载后延迟通知与批量删除续播')
 }
 
 // P1 只替换音源应答和媒体传输。列表、URL 缓存、选曲、重试和媒体元素均走生产路径。
@@ -662,7 +690,9 @@ const p1Origin = 'https://p1.example.invalid/'
 const baseline = { sourceMs: 180, mediaMs: 120 }
 const weakNetwork = { sourceMs: 400, mediaMs: 700 }
 const tracksPerRound = 13
-const p1Cases = {
+// npm run test:perf:runtime -- --p1-stages --p2-board [--full]
+const boardOnly = process.argv.includes('--p2-board')
+const p1Cases = boardOnly ? { board: { entry: 'online', toggle: true, board: true } } : {
   online: { entry: 'online' },
   single: { entry: 'single' },
   fallback: { entry: 'online', toggle: true },
@@ -712,7 +742,7 @@ function createP1Fixture() {
     const target = targetFor(job, request)
     if (Number(info.musicInfo.songmid) !== target || info.type !== '128k') job.mismatch = true
     await delay(job.sourceMs)
-    if (job.toggle && request === 1) {
+    if (job.toggle && (request === 1 || (job.board && source === job.firstSource))) {
       job.firstSource = source
       throw new Error('P1_SOURCE_UNAVAILABLE')
     }
@@ -788,7 +818,20 @@ function setupP1Search() {
     first = id
     location.hash = '#/search?text=P1' + id + '&type=music&source=all&page=1'
   }
+  // 走未分组的榜单入口。首个平台持续失败，另一个平台必须匹配同一首歌。
+  window.p1Board = page => {
+    first = 10000 + page * 100
+    location.hash = '#/leaderboard?source=kg&boardId=kg__8888&page=' + page
+    return first
+  }
   const response = host => {
+    if (host === 'mobilecdnbj.kugou.com') return {
+      errcode: 0, data: { total: 2000, info: Array.from({ length: 100 }, (_, i) => ({
+        audio_id: first + i, songname: 'P1 ' + (first + i), authors: [{ author_name: 'S' + (first + i) }],
+        remark: 'P1', duration: 20, hash: String(first + i).padStart(32, '0'),
+        filesize: 320044, '320filesize': 0, sqfilesize: 0, filesize_high: 0,
+      })) },
+    }
     const ids = [first, first + 1, first + 2]
     if (host === 'search.kuwo.cn') return {
       TOTAL: '3', abslist: ids.map(id => ({
@@ -1231,33 +1274,41 @@ async function p1Stages({ wc, js, wait, p1 }) {
     assert.ok(await js('lx.apiInitPromise[0]'))
     await js('(' + setupP1Search.toString() + ')()')
     await js(`(${setupP1})(${JSON.stringify(p1Origin)}, ${samples}, ${tracksPerRound}, ${p1InvokeError})`)
-    for (let i = 0; i < samples; i++) {
-      p1.phase = 'search'
-      const first = 1 + i * 3
-      await js('p1Search(' + first + ')')
-      await wait('p1Button(' + first + ') && p1Button(' + (first + 1) + ') && p1Button(' + (first + 2) + ') && document.querySelectorAll("#view [data-source-index]").length === 2')
-      await measure('online', first)
-      await measure('single', first + 1)
-      await measure('fallback', first + 2)
-    }
-    p1.phase = 'list'
-    await js("location.hash = '#/list?id=default'")
-    await wait('document.querySelector("#my-list .list-item")')
-    for (let i = 0; i < samples; i++) {
-      const first = 1000 + tracksPerRound * i
-      await measure('playlist', first)
-      await measure('manual', first + 1)
-      await measure('buffering', first + 2)
-      await measure('natural', first + 3)
-      await measure('expired', first + 4)
-      await measure('cache', first)
-      await measure('fast', first + 5)
-      await measure('slow', first + 6)
-      await measure('interrupted', first + 7)
-      await measure('sqlite', first + 8)
-      await measure('weakManual', first + 9)
-      await measure('weakNatural', first + 10)
-      await measure('weakSkip', first + 12)
+    if (boardOnly) {
+      for (let page = 1; page <= samples; page++) {
+        const id = await js('p1Board(' + page + ')')
+        await wait('p1Button(' + id + ')')
+        await measure('board', id)
+      }
+    } else {
+      for (let i = 0; i < samples; i++) {
+        p1.phase = 'search'
+        const first = 1 + i * 3
+        await js('p1Search(' + first + ')')
+        await wait('p1Button(' + first + ') && p1Button(' + (first + 1) + ') && p1Button(' + (first + 2) + ') && document.querySelectorAll("#view [data-source-index]").length === 2')
+        await measure('online', first)
+        await measure('single', first + 1)
+        await measure('fallback', first + 2)
+      }
+      p1.phase = 'list'
+      await js("location.hash = '#/list?id=default'")
+      await wait('document.querySelector("#my-list .list-item")')
+      for (let i = 0; i < samples; i++) {
+        const first = 1000 + tracksPerRound * i
+        await measure('playlist', first)
+        await measure('manual', first + 1)
+        await measure('buffering', first + 2)
+        await measure('natural', first + 3)
+        await measure('expired', first + 4)
+        await measure('cache', first)
+        await measure('fast', first + 5)
+        await measure('slow', first + 6)
+        await measure('interrupted', first + 7)
+        await measure('sqlite', first + 8)
+        await measure('weakManual', first + 9)
+        await measure('weakNatural', first + 10)
+        await measure('weakSkip', first + 12)
+      }
     }
   } finally {
     for (const [name, rows] of Object.entries(groups)) report.p1[name] = p1Summary(rows, { ...baseline, ...p1Cases[name] })

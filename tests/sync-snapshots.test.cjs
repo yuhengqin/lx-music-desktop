@@ -287,9 +287,10 @@ test('Y1 切换连接和关闭重开时隔离片段，原连接仍命中自己�
   assert.equal(reopened.fullJson, initial.fullJson)
 })
 
-test('Y1 数字 ID 的原歌曲数组被另一连接换出后，切回时按 Y0 冷读字节重建', () => {
+test('Y1 数字 ID 在换连接和缓存淘汰后保持冷读字节，切回时仍可命中', () => {
   service.musicOverwrite('default', [{ ...track('7'), id: 7 }])
-  assert.equal(JSON.parse(checkFragments().fullJson).defaultList[0].id, 7)
+  const hot = checkFragments()
+  assert.equal(JSON.parse(hot.fullJson).defaultList[0].id, '7.0')
   const original = db
   db = new Database(original.serialize())
   let cold
@@ -301,7 +302,8 @@ test('Y1 数字 ID 的原歌曲数组被另一连接换出后，切回时按 Y0 
     db = original
   }
   const restored = checkFragments()
-  assert.equal(restored.stats.hitLists, 1)
+  assert.equal(restored.stats.hitLists, 2)
+  assert.equal(hot.fullJson, cold.fullJson)
   assert.equal(restored.fullJson, cold.fullJson)
 })
 
@@ -526,4 +528,18 @@ test('首次合并重建同版本丢失的歌单，修复写入失败不确认�
   socket.moduleReadys.list = false
   await sync(socket)
   assert.equal(socket.finished, 2)
+})
+
+test('历史共同快照的数字 ID 与 SQLite 文本键参与同一次三方合并，离线删除不复活', async() => {
+  const socket = listPeer('new')
+  const previous = listData()
+  previous.defaultList.push({ ...track('旧曲'), id: 7 })
+  previous.userList.push({ id: 42, name: '旧歌单', locationUpdateTime: null, list: [track('z')] })
+  service.listDataOverwrite(structuredClone(previous))
+  const bytes = JSON.stringify(previous)
+  const key = digest(previous)
+  await listManage.snapshotDataManage.saveSnapshot(key, bytes)
+  await listManage.updateDeviceSnapshotKey('peer', key)
+  await sync(socket)
+  await assertMerged(socket, 'new')
 })

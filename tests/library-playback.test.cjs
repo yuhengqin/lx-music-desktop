@@ -49,6 +49,7 @@ const query = async request => {
   const response = { type, revision }
   if (request.revision && request.revision !== revision) throw new Error('PLAYLIST_STALE')
   switch (type) {
+    case 'summary': return { ...response, total: ids.length }
     case 'candidate': return { ...response, total: ids.length, ...candidate(request) }
     case 'ids': return { ...response, ids: ids.slice(), blockedIds: request.rules ? [...blocked] : [] }
     case 'index': return { ...response, index }
@@ -537,6 +538,52 @@ test('小歌单末曲 d 播完前已追加 e，通知未送达也会核对版本
   ])
 })
 
+for (const kind of ['found', 'all_blocked', 'end']) {
+  test('分页候选 ' + kind + ' 已预览，变更通知迟到时仍按最新歌单续播', async() => {
+    ids = orderedIds()
+    await player.playListById('default', kind === 'end' ? 'd' : 'a')
+    if (kind === 'all_blocked') blockAll()
+    const expected = kind === 'found' ? 'b' : undefined
+    assert.equal(await preview(), expected)
+    assert.equal(await preview(), expected)
+    assert.deepEqual(queries.map(q => q.type), ['track', 'candidate'])
+    ids = kind === 'found' ? ids.filter(id => id !== 'b') : [...ids, 'e']
+    revision = 'r2'
+    await player.playNext(true, { naturalEnd: true })
+    await flush()
+    const target = kind === 'found' ? 'c' : 'e'
+    assert.equal(current(), target)
+    assert.equal(loads.at(-1), 'normal-' + target)
+    assert.equal(loads.length, 2)
+  })
+}
+
+test('分页播放同时删除当前曲和前序曲，按存活的前驱数量续播，跳过屏蔽曲', async t => {
+  const Database = require('better-sqlite3')
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  for (const sql of require('@main/worker/dbService/tables').default.values()) db.exec(sql)
+  stub('@main/worker/dbService/db', { getDB: () => db })
+  const lists = require('@main/worker/dbService/modules/list')
+  const { queryPlaylist } = require('@main/worker/dbService/modules/playlistQueries')
+  intercept = queryPlaylist
+  for (const direct of [false, true]) {
+    ids = orderedIds(503)
+    lists.musicOverwrite('default', ids.map(song))
+    blocked = new Set(direct ? ['b', '0'] : ['d'])
+    dislikeInfo.rules = [...blocked].join('\n')
+    await player.playListById('default', direct ? 'c' : 'a')
+    if (!direct) await player.playNext(true)
+    assert.equal(current(), direct ? 'c' : 'b')
+    assert.equal(sequence.value.ready, false)
+    lists.musicsRemove('default', direct ? ['a', 'c'] : ['a', 'b'])
+    update(ids.filter(id => id !== 'a' && id !== (direct ? 'c' : 'b')))
+    for (let i = 0; i < 8 && current() !== (direct ? '1' : 'c'); i++) await flush()
+    assert.equal(current(), direct ? '1' : 'c')
+    assert.equal(playInfo.playIndex, direct ? 2 : 0)
+  }
+})
+
 test('小歌单整单屏蔽后新增可播歌曲，实际停播前重新核对版本', async() => {
   await player.playListById('default', 'b')
   blockAll()
@@ -709,14 +756,15 @@ test('同一锚点按队列版本复用候选，顺序模式末尾仅后半段�
   assert.equal(current(), 'b')
   assert.equal(originalMusicId(), 'b')
   assert.equal(state.playedList.length, 1)
-  assert.equal(queries.length, 4)
+  assert.equal(queries.length, 5)
+  assert.deepEqual(queries.at(-1), { type: 'summary', listId: 'default', revision })
   await player.playNext()
   assert.equal(current(), 'a')
   appSetting['player.togglePlayMethod'] = 'listLoop'
   assert.equal(await preview(), 'a')
   await player.playNext(true)
   assert.equal(current(), 'a')
-  assert.deepEqual(queries.slice(1).map(q => q.wrap), [false, false, false, true, true])
+  assert.deepEqual(queries.filter(q => q.type === 'candidate').map(q => q.wrap), [false, false, false, true, true])
 })
 
 test('按候选切歌后展开队列先读到新版，锚点已删除仍按最后一次实际播放位置续播', async() => {
@@ -794,7 +842,7 @@ test('五万首连续屏蔽 9999 首，重复预览和自动切歌共享一个�
   assert.equal(playInfo.playIndex, 20000)
   assert.equal(sequence.value.ready, false)
   await player.playNext(true)
-  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate'])
+  assert.deepEqual(queries.map(q => q.type), ['track', 'candidate', 'summary'])
   assert.deepEqual(queries[1], {
     type: 'candidate', listId: 'default', revision: 'r1', rules: 'blocked', anchorId: '20000', direction: 'next', wrap: false,
   })
@@ -1033,7 +1081,7 @@ for (const action of ['真实曲尾', '手动下一首']) {
     assert.equal(state.isPlay.value, false)
     assert.deepEqual(records, ['a'])
     assert.deepEqual(loads, ['normal-a'])
-    assert.deepEqual(queries.slice(1).map(q => q.wrap), action === '真实曲尾' ? [false] : [false, true])
+    assert.deepEqual(queries.filter(q => q.type === 'candidate').map(q => q.wrap), action === '真实曲尾' ? [false] : [false, true])
   })
 }
 
@@ -1188,7 +1236,8 @@ test('大歌单顺序播放不读取整轮 ID，自动到尾保留当前曲、�
   await player.playNext(true)
   assert.equal(current(), '49999')
   assert.equal(playInfo.playerListId, 'default')
-  assert.equal(queries.length, 4)
+  assert.equal(queries.length, 5)
+  assert.deepEqual(queries.at(-1), { type: 'summary', listId: 'default', revision })
   await player.playNext()
   assert.equal(current(), '0')
   await player.playPrev()

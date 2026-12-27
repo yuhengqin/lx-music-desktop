@@ -1,6 +1,7 @@
 import { type UserDataManage } from '../../user'
 import { SnapshotDataManage, validateListSnapshot } from './snapshotDataManage'
 import { toMD5 } from '../../utils'
+import { LegacyFormat } from '@main/modules/sync/legacyListFormat'
 import { getLegacyTimes, getLocalListData, getSourceListOrders, withoutSourceSyncState } from '@main/modules/sync/listEvent'
 
 interface Snapshot {
@@ -11,6 +12,10 @@ interface Snapshot {
 }
 
 type SnapshotKeys = Required<Snapshot>
+
+// 仅向明确识别的旧桌面客户端发送带原始摘要保护的格式校正。
+const isLegacyDesktop = (info: Partial<LX.Sync.ServerKeyInfo>, list: LX.Sync.ListConfig) =>
+  info.isMobile === false && !!list.sourceListSync && !list.canonicalList
 
 const getLegacyKey = (data: LX.Sync.List.ListData) => toMD5(JSON.stringify(withoutSourceSyncState(data)))
 
@@ -147,7 +152,8 @@ export class ListManage {
     let sameMembership = false
     if (!exact && allowLegacyMembership) {
       const times = getLegacyTimes(socket)
-      if (!times && includeState) return false
+      const oldDesktop = socket.feature.list && isLegacyDesktop(socket.keyInfo, socket.feature.list)
+      if (!times && includeState && !oldDesktop) return false
       const snapshot = legacy?.data ?? await this.snapshotDataManage.getSnapshot(key)
       if (!snapshot) return false
       if (times) {
@@ -157,6 +163,18 @@ export class ListManage {
           return pair && list.locationUpdateTime === pair.local ? { ...list, locationUpdateTime: pair.remote } : list
         })
         exact = actual === toMD5(JSON.stringify({ ...data, userList }))
+      }
+      if (!exact && oldDesktop) {
+        // 旧客户端没有格式协商。只在旧格式下完整内容逐字节相同且双方版本未变时，条件写回规范快照。
+        const peer = await socket.remoteQueueList.list_sync_get_list_data()
+        validateListSnapshot(peer)
+        const format = new LegacyFormat()
+        format.replace(peer)
+        const bytes = JSON.stringify(peer)
+        if (!format.needed || toMD5(bytes) !== actual || JSON.stringify(format.project(snapshot)) !== bytes ||
+          await this.createSnapshot() !== key || this.confirmations.get(clientId) !== token) return false
+        await socket.remoteQueueList.list_sync_set_list_data(snapshot, actual)
+        exact = await socket.remoteQueueList.list_sync_get_md5(true) === expected
       }
       if (!exact && !includeState) {
         const remote = await socket.remoteQueueList.list_sync_get_list_data()

@@ -357,6 +357,7 @@ const captureSelection = () => {
 interface Adjacent {
   source: typeof sequence.value
   result: ReturnType<typeof ordinaryCandidate>
+  anchor?: LX.Playlist.PlaybackAnchor
   music?: LX.Player.PlayMusicInfo['musicInfo']
 }
 
@@ -365,9 +366,9 @@ const findAdjacent = async(next: boolean, automatic: boolean, valid: () => boole
   const request = adjacentQuery(next, automatic)
   if (request) {
     const source = sequence.value
-    const candidate = await readCandidate(request, queueRevision.value, valid)
+    const candidate = await readCandidate(request, queueRevision.value, valid, verify)
     if (!candidate || !valid() || source !== sequence.value || source.loading) return
-    if (candidate.status === 'found') return { source, result: { id: candidate.track.id }, music: candidate.track }
+    if (candidate.status === 'found') return { source, result: { id: candidate.track.id }, music: candidate.track, anchor: candidate.anchor }
     return { source, result: candidate.status === 'all_blocked' ? { stop: true } : { id: undefined, end: true } }
   }
   const loading = ensureSequence()
@@ -600,7 +601,7 @@ const selectAdjacent = async(next: boolean, automatic: boolean, usePreload: bool
       }
       exiting.value = null
       selectTrack(!!handoff, () => {
-        acceptCandidate(result, music)
+        acceptCandidate(result, music, adjacent.anchor)
         setPlayMusicInfo(playInfo.playerListId, music)
         handlePlay(undefined, handoff)
       })

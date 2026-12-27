@@ -8,9 +8,6 @@ interface SnapshotFragment {
   revision: string
   songsJson: string
   bytes: number
-  // 数字 ID 和缺省时长经 SQLite 冷读会变成字符串和 null。
-  // 这类片段须与 Y0 的原歌曲数组同时命中，弱引用不延长数组寿命。
-  hotList?: WeakRef<LX.Music.MusicInfo[]>
 }
 
 interface SnapshotCacheState {
@@ -43,13 +40,12 @@ const evict = (cache: SnapshotCacheState, budgetBytes: number) => {
 
 interface SnapshotRead {
   revision: string
-  hotList?: LX.Music.MusicInfo[]
   readSongs: () => LX.Music.MusicInfo[]
   stats: { hitLists: number, missLists: number }
   budgetBytes?: number
 }
 
-export const readListSongsJson = (listId: string, { revision, hotList, readSongs, stats, budgetBytes = DEFAULT_SNAPSHOT_CACHE_BUDGET }: SnapshotRead) => {
+export const readListSongsJson = (listId: string, { revision, readSongs, stats, budgetBytes = DEFAULT_SNAPSHOT_CACHE_BUDGET }: SnapshotRead) => {
   if (listId === LIST_IDS.TEMP) throw new Error('Temporary playlist cannot be included in a snapshot')
   if (!Number.isSafeInteger(budgetBytes) || budgetBytes < 0) throw new RangeError('Invalid snapshot cache budget')
   const db = getDB()
@@ -57,7 +53,7 @@ export const readListSongsJson = (listId: string, { revision, hotList, readSongs
   if (!cache) caches.set(db, cache = { lists: new Map(), bytes: 0 })
   if (cache.bytes > budgetBytes) evict(cache, budgetBytes)
   const cached = cache.lists.get(listId)
-  if (cached?.revision === revision && (!cached.hotList || (hotList && cached.hotList.deref() === hotList))) {
+  if (cached?.revision === revision) {
     cache.lists.delete(listId)
     cache.lists.set(listId, cached)
     stats.hitLists++
@@ -66,16 +62,14 @@ export const readListSongsJson = (listId: string, { revision, hotList, readSongs
   if (cached) remove(cache, listId, cached)
   stats.missLists++
   const songs = readSongs()
-  let hotOnly = false
   for (const song of songs) {
     if (!(typeof song.id === 'string' && song.id !== '') && !Number.isFinite(song.id)) throw new Error('Invalid list snapshot data: ' + listId)
-    if (typeof song.id !== 'string' || song.interval === undefined) hotOnly = true
   }
   const songsJson = JSON.stringify(songs)
   const bytes = Buffer.byteLength(songsJson, 'utf8')
-  if (bytes <= budgetBytes && (!hotOnly || hotList)) {
+  if (bytes <= budgetBytes) {
     evict(cache, budgetBytes - bytes)
-    cache.lists.set(listId, { revision, songsJson, bytes, hotList: hotOnly && hotList ? new WeakRef(hotList) : undefined })
+    cache.lists.set(listId, { revision, songsJson, bytes })
     cache.bytes += bytes
   }
   return songsJson

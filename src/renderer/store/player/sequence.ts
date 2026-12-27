@@ -7,7 +7,7 @@ import { isStalePlaylistError, queryPlaylist } from '@renderer/store/list/playli
 import { getList } from './action'
 
 type Music = LX.Player.PlayMusicInfo['musicInfo']
-export type Located = Pick<LX.Playlist.Success<'track'>, 'index' | 'revision' | 'track' | 'total'>
+export type Located = Pick<LX.Playlist.Success<'track'>, 'index' | 'revision' | 'track' | 'total' | 'anchor'>
 interface CachedCandidate {
   request: LX.Playlist.CandidateQuery
   queueRevision: number
@@ -52,6 +52,8 @@ const createSource = (listId: string | null) => ({
   revision: undefined as string | undefined,
   rules: dislikeInfo?.rules,
   total: 0,
+  anchor: undefined as LX.Playlist.PlaybackAnchor | undefined,
+  removedIndex: undefined as number | undefined,
   ids: [] as string[],
   positions: new Map<string, number>(),
   blocked: new Set<string>(),
@@ -92,6 +94,7 @@ export const resetSequence = (listId: string | null, located?: Located) => {
   if (located) {
     source.revision = located.revision
     source.total = located.total
+    source.anchor = located.anchor
     if (located.track) {
       source.hot.set(located.track.id, located.track)
       source.positions.set(located.track.id, located.index)
@@ -108,16 +111,18 @@ export const invalidateSequence = (reason: 'rules' | 'playlist' = 'rules') => {
     // 屏蔽只改变候选。保留定位结果，隔离仍在按旧规则展开的队列读取。
     sequence.value = { ...source, rules: dislikeInfo.rules, candidates: [], loading: undefined }
   } else if (local && (specialList(listId) || !allMusicList || allMusicList.has(listId))) resetSequence(listId)
-  else sequence.value = createSource(listId)
+  else sequence.value = { ...createSource(listId), anchor: source.anchor }
 }
 
 const loadIds = async(source: Source, listId: string) => {
   try {
     const { rules } = source
-    const result = await queryPlaylist({ type: 'ids', listId, rules })
+    const result = await queryPlaylist({ type: 'ids', listId, rules, ...(source.anchor && { anchor: source.anchor }) })
     if (source !== sequence.value || rules !== dislikeInfo.rules) return
     const next = createSource(listId)
     next.revision = result.revision
+    next.anchor = source.anchor
+    next.removedIndex = result.removedIndex
     if (source.revision === result.revision) next.hot = source.hot
     next.blocked = new Set(result.blockedIds)
     sequence.value = indexIds(next, result.ids)
@@ -155,13 +160,17 @@ export const readTrack = async(id: string): Promise<Music | undefined> => {
 }
 
 // 同一锚点只可能有两个方向、两种回绕条件。换锚点或队列版本后不再保留旧结果。
-export const readCandidate = async(request: LX.Playlist.CandidateQuery, queueRevision: number, valid: () => boolean) => {
+export const readCandidate = async(request: LX.Playlist.CandidateQuery, queueRevision: number, valid: () => boolean, verify: boolean) => {
   const source = sequence.value
   const { anchorId, direction, wrap, rules, revision } = request
   const matches = (entry: CachedCandidate) => entry.queueRevision === queueRevision &&
     entry.request.revision === revision && entry.request.anchorId === anchorId && entry.request.rules === rules
   const cached = source.candidates.find(entry => matches(entry) && entry.request.direction === direction && entry.request.wrap === wrap)
-  if (cached) return cached.result
+  if (cached) {
+    // 预览可复用，正式切歌时通知可能尚未送达。命中、到尾和停播都要核对提交版本。
+    if (verify) await queryPlaylist({ type: 'summary', listId: request.listId, revision })
+    return cached.result
+  }
   const result = await queryPlaylist(request)
   if (source !== sequence.value || !valid()) return
   if (result.status === 'anchor_missing') throw new Error('PLAYLIST_STALE')

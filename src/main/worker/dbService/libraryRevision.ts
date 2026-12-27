@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { LIST_IDS } from '@common/constants'
 import { getDB } from './db'
+import { storedId } from '@common/utils/playlistId'
 
 const Change = {
   Directory: 1,
@@ -12,6 +13,8 @@ const Change = {
   PlaylistIdentity: 16,
   // 更换 my_list 上的来源也会改变目录，单独保存来源快照则不会。
   SourceIdentity: 32,
+  // 单纯删除不会改变保留行的 (order, rowid)。插入、重排和重建后不能沿用原分界。
+  OrderRewrite: 64,
 } as const
 
 export interface PlaylistChanges {
@@ -62,9 +65,10 @@ const watchPlaylists = (db: Database.Database) => {
     mark('NEW.id', SourceState | SourceIdentity, { when: 'OLD.id IS NEW.id AND (OLD.source IS NOT NEW.source OR OLD.sourceListId IS NOT NEW.sourceListId)' }))
 
   for (const [table, flag] of [['my_list_source_sync', SourceState], ['my_list_music_info_order', MembershipOrOrder]] as const) {
-    watch(table, 'INSERT', mark('NEW.listId', flag))
+    const rewrite = flag === MembershipOrOrder ? flag | Change.OrderRewrite : flag
+    watch(table, 'INSERT', mark('NEW.listId', rewrite))
     watch(table, 'DELETE', mark('OLD.listId', flag))
-    watch(table, 'UPDATE', mark('NEW.listId', flag) + mark('OLD.listId', flag, { when: 'OLD.listId IS NOT NEW.listId' }))
+    watch(table, 'UPDATE', mark('NEW.listId', rewrite) + mark('OLD.listId', rewrite, { when: 'OLD.listId IS NOT NEW.listId' }))
   }
 
   const sameTrack = 'OLD.listId IS NEW.listId AND OLD.id IS NEW.id'
@@ -81,14 +85,15 @@ const observe = (db: Database.Database) => {
   const session = randomUUID() + '/'
   const dirty = db.prepare<[], PendingChange>('SELECT id, flags, trackId, insertions FROM temp.changed_playlists')
   const clear = db.prepare('DELETE FROM temp.changed_playlists')
-  const versions = new Map<string, { version: string, previous: string, changes: PlaylistChanges }>()
+  const versions = new Map<string, { version: string, previous: string, orderRevision: string, changes: PlaylistChanges }>()
   let sequence = 0
   const initial = session + sequence
   let library = initial
   let directory = initial
   let previousLibrary: string | undefined
   let libraryChanges = new Map<string, PlaylistChanges>()
-  const playlistRevision = (id: string) => versions.get(id)?.version ?? initial
+  const playlistRevision = (id: string) => versions.get(storedId(id))?.version ?? initial
+  const orderRevision = (id: string) => versions.get(storedId(id))?.orderRevision ?? initial
   const read = (listId?: string) => {
     const pending = dirty.all()
     if (pending.length) {
@@ -107,7 +112,8 @@ const observe = (db: Database.Database) => {
         }
         if (flags !== Change.Directory) {
           const previous = playlistRevision(id)
-          versions.set(id, { version, previous, changes })
+          const resetOrder = flags & (Change.OrderRewrite | Change.PlaylistIdentity)
+          versions.set(id, { version, previous, changes, orderRevision: resetOrder ? version : orderRevision(id) })
         }
         if (id !== LIST_IDS.TEMP) changed.set(id, changes)
       }
@@ -121,7 +127,7 @@ const observe = (db: Database.Database) => {
   }
   const changes = (id: string, before: string, after: string) => {
     if (read(id) !== after) return
-    const version = versions.get(id)
+    const version = versions.get(storedId(id))
     if (version && version.previous === before) return version.changes
   }
   const snapshotChanges = (before: string, after: string): ReadonlyMap<string, PlaylistChanges> | undefined => {
@@ -137,7 +143,7 @@ const observe = (db: Database.Database) => {
     library = session + ++sequence
     previousLibrary = undefined
   }
-  return { read, playlistRevision, directoryRevision, changes, snapshotChanges, bumpLibrary }
+  return { read, playlistRevision, orderRevision, directoryRevision, changes, snapshotChanges, bumpLibrary }
 }
 
 const connections = new WeakMap<Database.Database, ReturnType<typeof observe>>()
@@ -162,6 +168,8 @@ export const createRevisionReader = (database: typeof getDB) => {
   return { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, assertPlaylistRevision }
 }
 export const { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, assertPlaylistRevision } = createRevisionReader(getDB)
+// PlaylistOrder 已在同一轮同步读取中核对了歌单版本。
+export const getOrderRevision = (db: Database.Database, listId: string) => observer(db).orderRevision(listId)
 export const getDirectoryRevision = (db = getDB()) => observer(db).directoryRevision()
 export const bumpLibraryRevision = (db = getDB()) => {
   if (!db.inTransaction) observer(db).bumpLibrary()

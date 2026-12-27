@@ -251,7 +251,12 @@ async function measureCandidate(timing, request, expected) {
   }
   try {
     await timing.measure(() => queryPlaylist(request), result => {
-      assert.deepEqual(result, expected)
+      // 整单刚写入，排序版本与歌单版本一致。在计时外直接核对返回的单曲坐标。
+      const { listId } = request
+      const id = expected.track.id
+      const position = getDB().prepare('SELECT "order", rowid FROM my_list_music_info_order WHERE listId=? AND musicInfoId=?').get(listId, id)
+      assert.ok(position)
+      assert.deepEqual(result, { ...expected, anchor: { id, listId, orderRevision: expected.revision, ...position } })
       assert.deepEqual(batches, [64])
       assert.equal(order.ids, undefined)
       const returnedIds = (result.ids?.length ?? 0) + (result.blockedIds?.length ?? 0)

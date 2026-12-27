@@ -24,7 +24,12 @@ const validRequest = (query: PlaylistQuery) => {
       if (!Array.isArray(query.ids) || !validCount(query.ids.length)) return false
       for (const id of query.ids) if (!validId(id)) return false
       return true
-    case 'ids': return query.rules === undefined || typeof query.rules === 'string'
+    case 'ids': {
+      const { anchor } = query
+      return (query.rules === undefined || typeof query.rules === 'string') &&
+        (anchor === undefined || (anchor != null && anchor.listId === query.listId && validId(anchor.id) &&
+          validId(anchor.orderRevision) && Number.isSafeInteger(anchor.order) && Number.isSafeInteger(anchor.rowid)))
+    }
     case 'candidate':
       return validId(query.anchorId) && (query.direction === 'next' || query.direction === 'prev') &&
         typeof query.wrap === 'boolean' && (query.rules === undefined || typeof query.rules === 'string')
@@ -576,7 +581,8 @@ export const queryPlaylist = async(request: PlaylistQuery): Promise<LX.Playlist.
       const row = readTrack(db, listId, request.id)
       const index = order.indexOf(request.id)
       if (!!row !== (index !== -1)) throw new Error('PLAYLIST_INCONSISTENT')
-      return { type, revision, track: row ? parseTrack(row) : null, index, total: order.total }
+      const anchor = row && order.playbackAnchor(request.id)
+      return { type, revision, track: row ? parseTrack(row) : null, index, total: order.total, ...(anchor && { anchor }) }
     }
     case 'page': {
       const { offset, limit, cursor } = request
@@ -588,7 +594,8 @@ export const queryPlaylist = async(request: PlaylistQuery): Promise<LX.Playlist.
     case 'ids': {
       const { ids, blocked } = await readIds(order, request.rules)
       assertCurrent(order)
-      return { type, revision, ids: ids.slice(), blockedIds: blocked?.ids.slice() ?? [] }
+      const removedIndex = request.anchor && order.removedIndex(request.anchor)
+      return { type, revision, ids: ids.slice(), blockedIds: blocked?.ids.slice() ?? [], ...(removedIndex != null && { removedIndex }) }
     }
     case 'candidate': {
       const candidate = await findCandidate(order, request)
@@ -597,7 +604,8 @@ export const queryPlaylist = async(request: PlaylistQuery): Promise<LX.Playlist.
       if (typeof candidate === 'string') return { type, revision, status: candidate, track: null, index: -1, total }
       const row = readTrack(db, listId, candidate.id)
       if (!row) throw new Error('PLAYLIST_INCONSISTENT')
-      return { type, revision, status: 'found', track: parseTrack(row), index: candidate.index, total }
+      const anchor = order.playbackAnchor(candidate.id)
+      return { type, revision, status: 'found', track: parseTrack(row), index: candidate.index, total, ...(anchor && { anchor }) }
     }
     case 'search': {
       const { offset, limit, text } = request

@@ -5,6 +5,7 @@ import { buildUserListInfoFull, getLocalListData, setLocalListData } from '@main
 import { LIST_SYNC_CHANGED, SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { isSourceListSyncState, mergeMusicLists, mergeSourceListReplicas } from '@common/utils/listSync'
 import { toMD5 } from '../../../utils'
+import { storedListData } from '@common/utils/playlistId'
 // import { LIST_IDS } from '@common/constants'
 
 // type ListInfoType = LX.List.UserListInfoFull | LX.List.MyDefaultListInfoFull | LX.List.MyLoveListInfoFull
@@ -188,9 +189,10 @@ const overwriteList = (sourceListData: LX.Sync.List.ListData, targetListData: LX
 
 const handleMergeListData = async(socket: LX.Sync.Server.Socket, mode: LX.Sync.List.SyncMode): Promise<[LX.Sync.List.ListData, boolean, boolean, string, string]> => {
   if (mode == 'cancel') throw new Error('cancel')
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData(true)])
+  const [remote, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData(true)])
   const expectedLocal = listMD5(localListData)
-  const expectedRemote = listMD5(remoteListData)
+  const expectedRemote = listMD5(remote)
+  const remoteListData = storedListData(remote)
   console.log('handleMergeListData', 'remoteListData, localListData')
   let listData: LX.Sync.List.ListData
   let requiredUpdateLocalListData = true
@@ -269,11 +271,13 @@ const selectData = <T>(snapshot: T | null, local: T, remote: T): T => {
     // ? (snapshot == remote ? snapshot as T : remote)
     : local
 }
-const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, snapshot: LX.Sync.List.ListData) => {
+const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, original: LX.Sync.List.ListData) => {
   if (await checkListLatest(socket)) return
 
   const addMusicLocationType = getUserConfig(socket.userInfo.name)['list.addMusicLocationType']
-  const [remoteListData, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData(true)])
+  const [remote, localListData] = await Promise.all([getRemoteListData(socket), getLocalListData(true)])
+  const remoteListData = storedListData(remote)
+  const snapshot = storedListData(original)
   const newListData: LX.Sync.List.ListData = {
     defaultList: [],
     loveList: [],
@@ -340,7 +344,7 @@ const handleMergeListDataFromSnapshot = async(socket: LX.Sync.Server.Socket, sna
 
   newListData.userList = newUserList
   const key = await setLocalList(socket, newListData, listMD5(localListData))
-  const err = await setRemotelList(socket, newListData, key, listMD5(remoteListData)).catch(err => err)
+  const err = await setRemotelList(socket, newListData, key, listMD5(remote)).catch(err => err)
   await overwriteRemoteListData(socket, newListData, key, [socket.keyInfo.clientId])
   if (err) throw err
 }

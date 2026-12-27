@@ -845,10 +845,10 @@ test('Y0 内置歌单按冷读键序输出，目录补齐空字段时保留缓�
   reopenLibrary()
   check()
 
-  // 历史数字 ID 进入缓存时也只调整键序，不转换类型。
+  // 与 SQLite 的 TEXT 绑定保持一致，数字 ID 不与同名字符串冲突。
   lists.musicOverwrite('default', [{ ...input, id: 7 }])
   const data = lists.getListDataForSync(true)
-  assert.equal(data.defaultList[0].id, 7)
+  assert.equal(data.defaultList[0].id, '7.0')
   assert.equal(data.loveList[0].id, '7')
 })
 
@@ -896,7 +896,8 @@ class TestSnapshots {
   async updateDeviceSnapshotKey(id, key) { this.info.clients[id] = key }
 }
 const stubModule = (name, exports) => { require.cache[require.resolve(name)] = { exports, loaded: true } }
-stubModule('@main/modules/sync/server/modules/list/snapshotDataManage', { SnapshotDataManage: TestSnapshots })
+const snapshotsModule = '@main/modules/sync/server/modules/list/snapshotDataManage'
+stubModule(snapshotsModule, { ...require(snapshotsModule), SnapshotDataManage: TestSnapshots })
 const { ListManage } = require('@main/modules/sync/server/modules/list/manage')
 
 const setupListEvent = () => {
@@ -1862,3 +1863,195 @@ for (const sourceListSync of [false, true]) {
     assert.equal(await manager.getDeviceCurrentSnapshotKey('legacy'), key)
   })
 }
+
+test('旧端数字歌曲与同名字符串 ID 共存，删除意图重启后仍然生效', async t => {
+  const { handleRemoteListAction } = captureListActions(t)
+  lists.createUserLists(0, [info])
+  update(tracks('a', '7'))
+  await handleRemoteListAction({ action: 'list_music_add', data: {
+    id: info.id, musicInfos: [{ ...track('数字'), id: 7 }], addMusicLocationType: 'bottom',
+  } })
+  await global.lx.event_list.list_music_remove(info.id, ['a'])
+  reopenLibrary()
+  const saved = lists.getSourceListSyncState(info.id)
+  const result = update(tracks('a', '7'))
+  assert.deepEqual(trackIds(result.musicInfos), ['7', '7.0'])
+  assert.deepEqual(saved.localRemovedIds, ['a'])
+  assert.deepEqual(saved.appliedIds, ['7', '7.0'])
+  assert.deepEqual(saved.localAddedIds, ['7.0'])
+})
+
+test('数字歌单 ID 的追加和删除同时失效完整视图、客户端摘要与服务端片段', async t => {
+  const { handleRemoteListAction } = captureListActions(t)
+  const { getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
+  const data = { defaultList: [], loveList: [], userList: [{ id: 42, name: '旧歌单', list: tracks('a') }] }
+  await handleRemoteListAction({ action: 'list_data_overwrite', data })
+  const initial = lists.getVersionedListSnapshot({ includeJson: true })
+  const first = getPlaylistRevision(42)
+  await handleRemoteListAction({ action: 'list_music_add', data: { id: 42, musicInfos: tracks('b'), addMusicLocationType: 'bottom' } })
+  const check = expected => {
+    const full = lists.getListDataForSync(true)
+    const snapshot = lists.getVersionedListSnapshot({ includeJson: true })
+    assert.deepEqual(trackIds(JSON.parse(snapshot.fullJson).userList[0].list), expected)
+    assert.equal(snapshot.fullJson, JSON.stringify(full))
+    assert.equal(lists.getListDataMD5(true), digest(full))
+    return snapshot
+  }
+  const changed = check(['a', 'b'])
+  assert.notEqual(changed.key, initial.key)
+  assert.notEqual(getPlaylistRevision(42), first)
+  await handleRemoteListAction({ action: 'list_music_remove', data: { listId: 42, ids: ['a'] } })
+  const last = check(['b'])
+  lists.trimMusicLists(null, null)
+  lists.trimSnapshotCache()
+  assert.equal(check(['b']).fullJson, last.fullJson)
+  reopenLibrary()
+  assert.equal(check(['b']).fullJson, last.fullJson)
+})
+
+test('历史数字歌曲和未写时长的热读、清缓存和重开库快照逐字节一致', () => {
+  const song = { ...track('数字'), id: 7, interval: undefined }
+  lists.musicOverwrite('default', [song, track('7')])
+  const read = () => lists.getVersionedListSnapshot({ includeJson: true, includeLegacy: true })
+  const hot = read()
+  lists.trimMusicLists(null, null)
+  lists.trimSnapshotCache()
+  const cold = read()
+  assert.equal(hot.fullJson, cold.fullJson)
+  assert.equal(hot.legacyJson, cold.legacyJson)
+  assert.equal(hot.key, cold.key)
+  assert.equal(song.id, 7)
+  assert.equal(song.interval, undefined)
+  reopenLibrary()
+  assert.equal(read().fullJson, hot.fullJson)
+  lists.listDataOverwrite(lists.getListDataForSync(true), hot.key)
+})
+
+for (const listBackupSync of [false, true]) {
+  test('旧桌面服务端 ' + (listBackupSync ? 'v0.0.12' : 'v0.0.11') + ' 缺省来源和歌曲键序经清缓存后仍按实值确认，拒绝过期覆盖', async t => {
+    setupListEvent()
+    t.after(() => { delete global.lx })
+    stubModule('@main/modules/winMain', {})
+    stubModule('@main/modules/sync/log', { info() {} })
+    const { getEnabledFeatures } = require('@main/modules/sync/client/sync/handler').default
+    const client = require('@main/modules/sync/client/modules/list/handler').default
+    const socket = { moduleReadys: { list: true } }
+    await getEnabledFeatures(socket, 'desktop-app', { list: 1, sourceListSync: 1, ...(listBackupSync && { listBackupSync: 1 }) })
+    const first = { name: 'a', ...track('a') }
+    const old = { defaultList: [first], loveList: [], userList: [{ id: 'local', name: '旧歌单', locationUpdateTime: null, list: [first] }] }
+    await client.list_sync_set_list_data(socket, structuredClone(old), lists.getListDataMD5(true))
+    lists.trimMusicLists(null, null)
+    lists.trimSnapshotCache()
+    assert.equal(await client.list_sync_get_md5(socket, true), digest(old))
+    assert.equal(JSON.stringify(await client.list_sync_get_list_data(socket)), JSON.stringify(old))
+    assert.notEqual(lists.getListDataMD5(true), digest(old))
+    const modern = {}
+    await getEnabledFeatures(modern, 'desktop-app', require('@main/modules/sync/server/modules').featureVersion)
+    assert.equal(await client.list_sync_get_md5(modern, true), lists.getListDataMD5(true))
+
+    const extra = { singer: 'artist', ...track('b') }
+    await client.onListSyncAction(socket, { action: 'list_music_add', data: { id: 'local', musicInfos: [extra], addMusicLocationType: 'bottom' } })
+    old.userList[0].list.push(extra)
+    lists.trimMusicLists(null, null)
+    assert.equal(await client.list_sync_get_md5(socket, true), digest(old))
+    const expected = digest(old)
+    await client.list_sync_set_list_data(socket, structuredClone(old), expected)
+    lists.musicsUpdate([{ id: 'local', musicInfo: { ...first, name: '改名' } }])
+    assert.notEqual(await client.list_sync_get_md5(socket, true), expected)
+    await assert.rejects(client.list_sync_set_list_data(socket, old, expected), /list changed during sync/)
+    assert.equal(lists.getListMusics('local')[0].name, '改名')
+    const latest = await client.list_sync_get_md5(socket, true)
+    const write = global.lx.worker.dbService.listDataOverwrite
+    t.mock.method(global.lx.worker.dbService, 'listDataOverwrite', (...args) => {
+      lists.musicsAdd('local', tracks('racing'), 'bottom')
+      return write(...args)
+    }, { times: 1 })
+    await assert.rejects(client.list_sync_set_list_data(socket, old, latest), /list changed during sync/)
+    assert.deepEqual(trackIds(lists.getListMusics('local')), ['a', 'b', 'racing'])
+  })
+}
+
+test('数字来源歌单的远端清空和增删仅作用于对端确认的 ID，缓存和冷读一致', async t => {
+  const { handleRemoteListAction } = captureListActions(t)
+  const notices = []
+  global.lx.event_list.on('list_data_overwrite', data => notices.push(['init', data.userList[0].id]))
+  global.lx.event_list.on('list_music_remove', (id, ids) => notices.push(['remove', id, ids]))
+  global.lx.event_list.on('list_music_add', (id, songs) => notices.push(['add', id, trackIds(songs)]))
+  const data = { defaultList: [], loveList: [], userList: [{ ...info, id: 42, list: tracks('a', 'b') }] }
+  await handleRemoteListAction({ action: 'list_data_overwrite', data })
+  const edit = { listId: 42, source: 'kw', sourceListId: '42', addedIds: [], removedIds: ['a'] }
+  await handleRemoteListAction({ action: 'list_music_clear', data: [42], sourceEdits: [edit] })
+  assert.deepEqual(trackIds(lists.getListMusics(42)), ['b'])
+  const added = { ...track('seven'), id: 7 }
+  await handleRemoteListAction({ action: 'list_music_add', data: { id: 42, musicInfos: [added], addMusicLocationType: 'bottom' },
+    sourceEdits: [{ ...edit, addedIds: [7], removedIds: [] }] })
+  assert.deepEqual(trackIds(lists.getListMusics(42)), ['b', '7.0'])
+  await handleRemoteListAction({ action: 'list_music_clear', data: [42], sourceEdits: [{ ...edit, removedIds: [7] }] })
+  assert.deepEqual(trackIds(lists.getListMusics(42)), ['b'])
+  assert.deepEqual(notices, [
+    ['init', '42.0'], ['remove', '42.0', ['a']], ['add', '42.0', ['7.0']], ['remove', '42.0', ['7.0']],
+  ])
+  const current = lists.getListDataMD5(true)
+  reopenLibrary()
+  assert.deepEqual(trackIds(lists.getListMusics(42)), ['b'])
+  assert.equal(lists.getListDataMD5(true), current)
+})
+
+test('旧服务端数字 ID 只在对应连接还原，清缓存与字符串同名曲不串用', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const socket = { moduleReadys: { list: true } }
+  await require('@main/modules/sync/client/sync/handler').default.getEnabledFeatures(socket, 'desktop-app', { list: 1, sourceListSync: 1 })
+  const old = { defaultList: [], loveList: [], userList: [{ id: 42, name: 'local', locationUpdateTime: null, list: [{ ...track('历史'), id: 7 }, track('7')] }] }
+  await client.list_sync_set_list_data(socket, structuredClone(old), lists.getListDataMD5(true))
+  lists.trimMusicLists(null, null)
+  assert.equal(await client.list_sync_get_md5(socket, true), digest(old))
+  assert.equal(JSON.stringify(await client.list_sync_get_list_data(socket)), JSON.stringify(old))
+  await client.onListSyncAction(socket, { action: 'list_music_remove', data: { listId: 42, ids: [7] } })
+  old.userList[0].list.shift()
+  assert.equal(await client.list_sync_get_md5(socket, true), digest(old))
+  assert.deepEqual(lists.getListMusics(42), tracks('7'))
+})
+
+test('旧客户端仅有格式差异时按原摘要对齐，实际字段变化和竞态不能覆盖或确认', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  const manager = new ListManage({})
+  const key = await manager.createSnapshot()
+  const local = lists.getListDataForSync(true)
+  const old = structuredClone(local)
+  const first = old.userList[0].list[0]
+  old.userList[0].list[0] = { name: first.name, ...first }
+  let peer = structuredClone(old)
+  let writes = 0
+  const socket = {
+    keyInfo: { clientId: 'legacy-format', isMobile: false },
+    feature: { list: { sourceListSync: true } },
+    remoteQueueList: {
+      async list_sync_get_md5() { return digest(peer) },
+      async list_sync_get_list_data() { return structuredClone(peer) },
+      async list_sync_set_list_data(data, expected) {
+        writes++
+        assert.equal(expected, digest(old))
+        if (writes === 1) peer.userList[0].name = '并发改名'
+        if (expected !== digest(peer)) throw new Error('list changed during sync')
+        peer = structuredClone(data)
+      },
+    },
+  }
+  peer.userList[0].list[0].meta.albumName = '另一发行'
+  assert.equal(await manager.confirmDeviceSnapshot(socket, key), false)
+  assert.equal(writes, 0)
+  peer = structuredClone(old)
+  await assert.rejects(manager.confirmDeviceSnapshot(socket, key), /list changed during sync/)
+  assert.equal(peer.userList[0].name, '并发改名')
+  assert.notEqual(await manager.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId), key)
+  peer = structuredClone(old)
+  assert.equal(await manager.confirmDeviceSnapshot(socket, key), true)
+  assert.equal(await manager.getDeviceCurrentSnapshotKey(socket.keyInfo.clientId), key)
+  assert.equal(JSON.stringify(peer), JSON.stringify(local))
+  assert.equal(writes, 2)
+})

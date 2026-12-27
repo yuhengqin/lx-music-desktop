@@ -14,7 +14,7 @@ import { pendingTempList } from '@renderer/core/player/listPlayback'
 const locateAnchor = async(listId: string, id: string, valid: () => boolean) => {
   const source = sequence.value
   // 失效后的 total 为 0，index 查询也不含总数。按同一版本的位置和总数决定是否补齐顺序。
-  const { index, revision, total } = await queryPlaylist({ type: 'track', listId, id })
+  const { index, revision, total, anchor } = await queryPlaylist({ type: 'track', listId, id })
   if (!valid() || source !== sequence.value) return
   if (index < 0) {
     source.positions.delete(id)
@@ -32,6 +32,7 @@ const locateAnchor = async(listId: string, id: string, valid: () => boolean) => 
   }
   source.revision = revision
   source.total = total
+  source.anchor = anchor
   source.positions.set(id, index)
   refreshSourceOrder(id, ids)
 }

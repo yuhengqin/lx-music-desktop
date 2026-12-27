@@ -1,4 +1,4 @@
-// 构建应用后执行。可传入旧版 dist 目录，例如 node tests/source-list-device-sync.electron.cjs /tmp/old/dist /tmp/previous/dist。
+// 构建应用后执行。可传入旧版 dist 目录，按顺序传入 v0.0.10、v0.0.11、v0.0.12 的 dist。
 // 每套实例使用独立应用数据，仅通过回环 TCP 转发真实 HTTP 认证与 WebSocket 同步流量。
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -181,6 +181,12 @@ async function runInstance() {
     async createLocalList() {
       await events.list_create(-1, [{ id: 'local', name: '测试本地歌单', source: undefined, sourceListId: undefined, locationUpdateTime: null }])
     },
+    async addNonCanonical(id) {
+      const { name, singer, source, interval, meta } = track(String(id))
+      await events.list_music_add('local', [{ name, singer, interval, source, id, meta }], 'bottom')
+    },
+    async removeLocalSong(id) { await events.list_music_remove('local', [id]) },
+    async trimSongs() { await database.trimPlaylistCaches(null, null, null) },
     async moveOtherList() { await events.list_update_position(1, [listInfo.id]) },
     async renameLocalList(name) {
       const info = (await database.getAllUserList()).find(item => item.id === 'local')
@@ -412,7 +418,7 @@ async function checkPositionSync(label, link, server, client, originalIds, full)
   }
   await checkPosition(0, client)
   await checkPosition(1, server)
-  if (server.revision === 'new' && client.revision !== 'new') {
+  if (server.revision === 'new' && (client.revision === 'release' || client.revision === 'previous')) {
     const name = '旧客户端回读后改名-' + label
     await client.call('renameAfterPositionRead', name)
     await server.call('moveList', 0)
@@ -502,7 +508,7 @@ async function overlapping(link, server, client, left, right) {
 
 async function run() {
   const current = path.join(__dirname, '../dist')
-  const [legacy, previous] = process.argv.slice(2).map(dir => path.resolve(dir))
+  const [legacy, previous, v12] = process.argv.slice(2).map(dir => path.resolve(dir))
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-device-sync-'))
   console.log(`测试目录 ${root}`)
   const processes = []
@@ -634,7 +640,11 @@ async function run() {
     await server.exit()
     await link.close()
     if (legacy) await mixed(root, current, legacy, 'release', processes, relays)
-    if (previous) await mixed(root, current, previous, 'previous', processes, relays)
+    for (const [dir, revision] of [[previous, 'previous'], [v12, 'v12']]) {
+      if (!dir) continue
+      for (const modernHost of [true, false]) await legacySnapshot(root, current, dir, revision, processes, relays, modernHost)
+      await mixed(root, current, dir, revision, processes, relays)
+    }
     success = true
   } finally {
     for (const link of relays.reverse()) await link.close().catch(() => {})
@@ -642,6 +652,59 @@ async function run() {
     if (success) fs.rmSync(root, { recursive: true, force: true })
     else console.error(`保留隔离测试日志 ${root}`)
   }
+}
+
+// 首次握手前在旧端创建缺省来源的歌单。必须等到设备基线落盘，短暂在线不足以证明同步成功。
+async function legacySnapshot(root, current, older, revision, processes, relays, modernHost) {
+  const port = await freePort()
+  const link = await relay(port)
+  relays.push(link)
+  const label = revision + (modernHost ? '-old-client' : '-old-server')
+  const old = await instance(root, label + '-old', older, revision)
+  processes.push(old)
+  const modern = await instance(root, label + '-new', current, 'new')
+  processes.push(modern)
+  const [server, client] = modernHost ? [modern, old] : [old, modern]
+  await old.call('createLocalList')
+  await old.call('addNonCanonical', 'a')
+  const code = await server.call('startServer', port)
+  await client.call('connect', link.port, code)
+  const confirmed = async expected => {
+    const stored = expected.map(id => typeof id === 'number' ? id.toFixed(1) : id)
+    await waitFor(label + ' 核对摘要与基线 ' + expected.join(','), async() => {
+      const { server: status } = await server.call('status')
+      if (!status.count || !same(await client.call('localSongs'), stored) || !same(await server.call('localSongs'), modernHost ? stored : expected)) return false
+      const file = path.join(server.dir, 'LxDatas/sync/server/list/snapshotInfo.json')
+      if (!fs.existsSync(file)) return false
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8')).clients[status.clientIds[0]]
+      return saved?.snapshotKey === digest(await server.call('fullData'))
+    })
+  }
+  await confirmed(['a'])
+  await modern.call('trimSongs')
+  await old.call('addNonCanonical', 'b')
+  await confirmed(['a', 'b'])
+  await client.call('editLocalList', true)
+  await confirmed(['a', 'b', 'X'])
+  await disconnected(server, client)
+  await client.call('editLocalList', false)
+  await client.call('connect', link.port)
+  await connected(server, client)
+  await confirmed(['a', 'b'])
+  assert.deepEqual(await server.call('localSongs'), ['a', 'b'])
+  await old.call('addNonCanonical', 7)
+  await confirmed(['a', 'b', 7])
+  await modern.call('trimSongs')
+  await old.call('addNonCanonical', '7')
+  await confirmed(['a', 'b', 7, '7'])
+  await modern.call('removeLocalSong', '7.0')
+  await confirmed(['a', 'b', '7'])
+  await disconnected(server, client)
+  await server.call('stopServer')
+  await client.exit()
+  await server.exit()
+  await link.close()
+  console.log('PASS', label, '缺省来源、歌曲键序、数字 ID、清缓存、双向追加与离线删除重连')
 }
 
 async function mixed(root, current, older, revision, processes, relays) {
@@ -665,7 +728,7 @@ async function mixed(root, current, older, revision, processes, relays) {
     const [modernData, oldData] = await Promise.all([modern.call('legacyData'), old.call('legacyData')])
     assert.ok(modernData.userList.every(list => !Object.hasOwn(list, 'sourceSyncState')))
     assert.equal(JSON.stringify(modernData), JSON.stringify(oldData), label + ' 初始同步的旧版协议字节')
-    if (revision === 'previous') assert.equal(digest(await modern.call('fullData')), digest(await old.call('fullData')), label + ' 来源状态摘要')
+    if (revision !== 'release') assert.equal(digest(await modern.call('fullData')), digest(await old.call('fullData')), label + ' 来源状态摘要')
     await checkPositionSync(label, link, server, client, ['a', 'b', 'c'], false)
     await overlapping(link, modern, old,
       [['update', ['a', 'c', 'cloud']]],
@@ -681,7 +744,7 @@ async function mixed(root, current, older, revision, processes, relays) {
     await converged(`${label} 离线编辑后重连`, server, client, ['cloud', 'legacy-add', 'modern-offline', 'legacy-offline'], false)
     await modern.call('update', ['a', 'b', 'c', 'cloud-next'])
     await converged(`${label} 重连后再次合并来源`, server, client, ['b', 'cloud-next', 'legacy-add', 'modern-offline', 'legacy-offline'], false)
-    if (revision === 'previous') {
+    if (revision !== 'release') {
       await overlapping(link, modern, old, [['add', ['during-legacy-merge']]], [['update', ['b', 'cloud-legacy']]])
       await waitFor(`${label} 旧版来源合并与新版新增交错`, async() => {
         const [a, b] = await Promise.all([server.call('state'), client.call('state')])

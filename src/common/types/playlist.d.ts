@@ -29,6 +29,15 @@ declare namespace LX.Playlist {
     revision: string
   }
 
+  // 仅用于删除后换算原曲的分界位置，不能当作分页游标。
+  interface PlaybackAnchor {
+    id: string
+    listId: string
+    orderRevision: string
+    order: number
+    rowid: number
+  }
+
   interface Request {
     listId: string
     revision?: string
@@ -38,7 +47,7 @@ declare namespace LX.Playlist {
     | { type: 'summary' }
     | { type: 'prepareSearch' }
     | { type: 'page', offset: number, limit: number, cursor?: Cursor }
-    | { type: 'ids', rules?: string }
+    | { type: 'ids', rules?: string, anchor?: PlaybackAnchor }
     | { type: 'candidate', anchorId: string, direction: 'next' | 'prev', wrap: boolean, rules?: string }
     | { type: 'track', id: string }
     | { type: 'tracks', ids: string[] }
@@ -59,11 +68,11 @@ declare namespace LX.Playlist {
     summary: { total: number }
     prepareSearch: { indexed: number }
     page: Page
-    ids: { ids: string[], blockedIds: string[] }
+    ids: { ids: string[], blockedIds: string[], removedIndex?: number }
     candidate:
-    | { status: 'found', track: LX.Music.MusicInfo, index: number, total: number }
+    | { status: 'found', track: LX.Music.MusicInfo, index: number, total: number, anchor?: PlaybackAnchor }
     | { status: 'end' | 'all_blocked' | 'anchor_missing', track: null, index: -1, total: number }
-    track: { track: LX.Music.MusicInfo | null, index: number, total: number }
+    track: { track: LX.Music.MusicInfo | null, index: number, total: number, anchor?: PlaybackAnchor }
     tracks: { tracks: Array<LX.Music.MusicInfo | null> }
     index: { index: number }
     search: Page & { indices: number[] }

@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 import type { SearchListMusicField } from '@common/utils/playlistSearch'
-import { hasVerifiedOrder } from '../../libraryRevision'
+import { getOrderRevision, hasVerifiedOrder } from '../../libraryRevision'
 import { prepareStatement } from '../../statementCache'
 import { createLegacyMusicIdsStatement, createMusicOrderCountStatement } from '../list/statements'
 
@@ -125,10 +125,24 @@ export class PlaylistOrder {
     // 冷启动恢复单曲时只数排序索引中的前驱，不先物化整单 ID。
     const anchor = this.coordinate(id)
     if (!anchor) return
-    const index = this.positions?.get(id) ?? prepareStatement<[string, number, number], number>(this.db, `
+    return { ...anchor, index: this.positions?.get(id) ?? this.countBefore(anchor) }
+  }
+
+  private countBefore(anchor: Anchor) {
+    return prepareStatement<[string, number, number], number>(this.db, `
       SELECT count(*) FROM my_list_music_info_order WHERE listId=? AND ("order", rowid) < (?, ?)
     `).pluck().get(this.listId, anchor.order, anchor.rowid)!
-    return { ...anchor, index }
+  }
+
+  playbackAnchor(id: string) {
+    if (this.legacy || this.total <= 500) return
+    const position = this.coordinate(id)
+    if (position) return { id, listId: this.listId, orderRevision: getOrderRevision(this.db, this.listId), ...position }
+  }
+
+  removedIndex(anchor: LX.Playlist.PlaybackAnchor) {
+    if (this.legacy || this.positions?.has(anchor.id) === true || anchor.orderRevision !== getOrderRevision(this.db, this.listId)) return
+    return this.countBefore(anchor)
   }
 
   private anchorAt(offset: number) {

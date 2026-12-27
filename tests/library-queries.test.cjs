@@ -1135,3 +1135,18 @@ test('S3 短首块后单曲变长超出预算，缺块继续读尾部，字段�
   assert.equal((await query('prepareSearch')).indexed, 1025)
   assert.deepEqual((await search('新')).indices, [513])
 })
+
+test('续播分界按排序值和 rowid 计算，重排后旧分界失效', async() => {
+  const tracks = sample(504)
+  insert('list', tracks, tracks.map(() => 1))
+  const { anchor } = await candidate('track-2')
+  assert.equal(anchor.id, 'track-3')
+  const lists = require('@main/worker/dbService/modules/list')
+  lists.musicsRemove('list', ['track-1', 'track-3', 'track-4'])
+  const result = await query('ids', { anchor })
+  assert.equal(result.removedIndex, 2)
+  assert.equal(result.ids[result.removedIndex], 'track-5')
+  await assert.rejects(query('ids', { anchor: { ...anchor, listId: 'love' } }), /PLAYLIST_INVALID_QUERY/)
+  db.exec('UPDATE my_list_music_info_order SET "order" = 8 WHERE musicInfoId = \'track-0\'')
+  assert.equal((await query('ids', { anchor })).removedIndex, undefined)
+})

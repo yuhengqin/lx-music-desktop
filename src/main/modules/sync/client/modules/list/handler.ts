@@ -11,6 +11,7 @@ import { LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { toMD5 } from '@common/utils/nodejs'
 import { removeSelectModeListener, sendCloseSelectMode, sendSelectMode } from '@main/modules/winMain'
 import log from '@main/modules/sync/log'
+import { legacyFormat } from '@main/modules/sync/legacyListFormat'
 import { registerEvent, unregisterEvent } from './localEvent'
 
 const logInfo = (eventName: string, success = false) => {
@@ -47,6 +48,7 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
       action = { ...action, data: action.data.map(list => ({ ...list, locationUpdateTime: list.locationUpdateTime ?? times.get(list.id) ?? null })) }
     }
     const resolved = await handleRemoteListAction(action, true)
+    if (resolved) legacyFormat(socket)?.apply(resolved, !!socket.listBackupSync)
     if (resolved?.action === 'list_music_overwrite') return resolved.data.backupList
     if (resolved?.action === 'list_update_position' && action.action === 'list_update_position') {
       if (action.data.locationUpdateTime === undefined) await updateLegacyListPosition(socket, resolved.data)
@@ -61,6 +63,8 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
 
   async list_sync_get_md5(socket, includeSourceSyncState = false) {
     logInfo('list:sync:list_sync_get_md5')
+    const format = legacyFormat(socket)
+    if (format?.needed) return toMD5(JSON.stringify(format.project(await getLocalListData(includeSourceSyncState))))
     const db = global.lx.worker.dbService
     if (typeof db.getListDataMD5 === 'function') return db.getListDataMD5(includeSourceSyncState)
     return toMD5(JSON.stringify(await getLocalListData(includeSourceSyncState)))
@@ -76,7 +80,8 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
     const refresh = getLegacyPositionSync(socket)
     // 已落库的编辑会随本次读取进入合并，不再重复发送。旧端合并不会采用新的移动时间，仍需交付移动操作。
     if (refresh) refresh.pending = refresh.pending.filter(action => action.action === 'list_update_position')
-    const data = await getLocalListData(true)
+    const local = await getLocalListData(true)
+    const data = legacyFormat(socket)?.project(local) ?? local
     // 无条件写入的旧服务端只在明确的导入冲突重选流程内，使用它刚读取的本地版本。
     if (refresh?.backupConflict) refresh.expected = toMD5(JSON.stringify(data))
     return data
@@ -87,7 +92,15 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
     const refresh = getLegacyPositionSync(socket)
     if (refresh?.backupConflict) expectedMD5 = refresh.expected
     if (refresh && !expectedMD5) throw new Error(LIST_SYNC_CHANGED)
+    const format = legacyFormat(socket)
+    if (format?.needed && expectedMD5 !== undefined) {
+      // 旧端按它读到的字节做条件写入。用同一份本机数据换算规范键，Worker 提交前仍须再次核验。
+      const local = await getLocalListData(true)
+      if (toMD5(JSON.stringify(format.project(local))) !== expectedMD5) throw new Error(LIST_SYNC_CHANGED)
+      expectedMD5 = toMD5(JSON.stringify(local))
+    }
     await setLocalListData(data, expectedMD5)
+    format?.replace(data)
   },
 
   async list_sync_finished(socket) {

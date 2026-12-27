@@ -170,10 +170,14 @@ const buildOrder = () => {
     const previous = ordered.includes(anchor) ? ordered : path.includes(anchor) ? path : ordinary.sourceOrder
     const index = previous.indexOf(anchor)
     if (index >= 0) split = new Set(previous.slice(0, index).filter(id => positions.has(id))).size
-    else if (!random && !path.length && source.blocked.size) {
+    else if (!random && !path.length) {
       // 分页播放时还没有旧顺序。原下标包含屏蔽项，需换算成可播队列的位置。
-      for (let i = 0; i < ordinary.originalIndex && i < ordered.length; i++) {
-        if (positions.has(ordered[i])) split++
+      const boundary = source.anchor?.id === anchor ? source.removedIndex ?? ordinary.originalIndex : ordinary.originalIndex
+      split = Math.max(0, Math.min(boundary, ordered.length))
+      if (source.blocked.size) {
+        for (let i = 0; i < boundary && i < ordered.length; i++) {
+          if (!positions.has(ordered[i])) split--
+        }
       }
     } else split = Math.max(0, ordinary.originalIndex)
   }
@@ -262,8 +266,9 @@ export const syncQueuePosition = () => {
   queueRevision.value++
 }
 
-export const acceptCandidate = ({ round, rewind }: ReturnType<typeof ordinaryCandidate>, music: Music) => {
+export const acceptCandidate = ({ round, rewind }: ReturnType<typeof ordinaryCandidate>, music: Music, anchor?: LX.Playlist.PlaybackAnchor) => {
   if (!sequence.value.ready) {
+    sequence.value.anchor = anchor
     jumpOrdinary(music)
     return
   }
