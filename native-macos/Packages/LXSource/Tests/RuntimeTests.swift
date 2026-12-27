@@ -38,7 +38,8 @@ func runtimePresence() throws {
           : "object,object,function,function,function"
         engine.check("return \(browser).join(',') === '\(expected)'")
         engine.check("""
-            return ['Buffer','require','process','ObjC','FileManager','NSFileManager','URLSession','lx',
+            return lx === globalThis.lx && Object.keys(lx).join() === 'utils' &&
+              ['Buffer','require','process','ObjC','FileManager','NSFileManager','URLSession','utility',
                 'navigator','WebTransport','EventSource','Worker','importScripts','localStorage','location',
                 'AsyncLocalStorage','AsyncContext','requestId','signal','schedule','canonicalHost','random']
               .every(k => !(k in globalThis))

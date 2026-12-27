@@ -54,9 +54,10 @@ func isolation() throws {
     #expect(engine.run("typeof setTimeout === 'function'") == .json(Data("true".utf8)))
     for name in ["require", "process", "Buffer", "window", "document", "fetch", "XMLHttpRequest",
                  "WebSocket", "FileManager", "URLSession", "ObjC", "NSFileManager", "NSProcessInfo",
-                 "SecItemCopyMatching", "LXLibrary", "accountScope", "lx"] {
+                 "SecItemCopyMatching", "LXLibrary", "accountScope", "utility"] {
         #expect(engine.run("typeof \(name) === 'undefined'") == .json(Data("true".utf8)))
     }
+    engine.check("return Object.keys(lx).join() === 'utils' && typeof lx.request === 'undefined'")
     for text in ["require('fs').readFileSync(\(path))", "FileManager.default.contents(\(path))",
                  "process.env.LX_SOURCE_PROBE", "ObjC.import('Foundation')", "SecItemCopyMatching({})",
                  "document.createElement('a')", "new XMLHttpRequest()", "Function('return process')()"] {
