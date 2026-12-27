@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3'
 import { LIST_IDS } from '@common/constants'
 import { getDB } from '../../db'
 
-export const DEFAULT_SNAPSHOT_CACHE_BUDGET = 8 * 1024 * 1024
+export const DEFAULT_SNAPSHOT_CACHE_BUDGET = 16 * 1024 * 1024
 
 interface SnapshotFragment {
   revision: string

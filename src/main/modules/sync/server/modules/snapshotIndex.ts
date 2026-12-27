@@ -15,7 +15,7 @@ const getFileRevision = async(file: string) => {
   }
 }
 
-const replaceFile = async(file: string, data: string, canConfirm?: ConfirmSnapshot) => {
+const replaceFile = async(file: string, data: string | Uint8Array, canConfirm?: ConfirmSnapshot) => {
   const tmp = `${file}.${randomUUID()}.tmp`
   try {
     await fs.promises.writeFile(tmp, data, { flag: 'wx', mode: 0o600 })
@@ -87,7 +87,7 @@ export abstract class SnapshotIndex {
     if (this.snapshotInfo.latest === key) return getFileRevision(path.join(this.snapshotDir, 'snapshot_' + key))
   }
 
-  saveSnapshot = async(key: string, data: string, trackFile = false) => {
+  saveSnapshot = async(key: string, data: string | Uint8Array, trackFile = false) => {
     let fileRevision: string | undefined
     // 上一次设备确认可能刚回收了此版本，必须在同一队列内判断能否复用。
     await this.commit(async next => {
@@ -97,7 +97,8 @@ export abstract class SnapshotIndex {
       let reusable = false
       if (next.latest === key || index !== -1) {
         try {
-          reusable = (await fs.promises.readFile(file)).equals(Buffer.from(data))
+          const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+          reusable = (await fs.promises.readFile(file)).equals(bytes)
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
         }

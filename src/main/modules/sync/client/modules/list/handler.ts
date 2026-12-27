@@ -61,6 +61,8 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
 
   async list_sync_get_md5(socket, includeSourceSyncState = false) {
     logInfo('list:sync:list_sync_get_md5')
+    const db = global.lx.worker.dbService
+    if (typeof db.getListDataMD5 === 'function') return db.getListDataMD5(includeSourceSyncState)
     return toMD5(JSON.stringify(await getLocalListData(includeSourceSyncState)))
   },
 

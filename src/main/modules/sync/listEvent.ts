@@ -31,27 +31,25 @@ export const withLegacySourceMerge = (data: LX.List.ListActionMusicOverwrite, ba
   }
 }
 
-// 顺序以服务端提交后的实际列表为准，附加在原同步操作上，兼容忽略此字段的旧客户端。
-export const getSourceListOrders = (action: LX.Sync.List.ActionList, data: LX.Sync.List.ListData): LX.List.SourceListOrder[] => {
-  let ids: string[]
+export const getAffectedSourceListIds = (action: LX.Sync.List.ActionList): string[] => {
   switch (action.action) {
     case 'list_music_add':
-      ids = [action.data.id]
-      break
+      return [action.data.id]
     case 'list_music_move':
-      ids = [action.data.fromId, action.data.toId]
-      break
+      return [action.data.fromId, action.data.toId]
     case 'list_music_remove':
     case 'list_music_update_position':
     case 'list_music_overwrite':
-      ids = [action.data.listId]
-      break
+      return [action.data.listId]
     case 'list_music_clear':
-      ids = action.data
-      break
+      return action.data
     default: return []
   }
-  const affected = new Set(ids)
+}
+
+// 顺序以服务端提交后的实际列表为准，附加在原同步操作上，兼容忽略此字段的旧客户端。
+export const getSourceListOrders = (action: LX.Sync.List.ActionList | string[], data: LX.Sync.List.ListData): LX.List.SourceListOrder[] => {
+  const affected = new Set(Array.isArray(action) ? action : getAffectedSourceListIds(action))
   const orders: LX.List.SourceListOrder[] = []
   for (const list of data.userList) {
     if (!affected.has(list.id) || !list.source || !list.sourceListId) continue

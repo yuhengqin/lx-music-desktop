@@ -4,6 +4,7 @@ import { list, lyric, music_url, music_other_source, download, dislike_list, rec
 import { getLibraryRevision } from './libraryRevision'
 import { cancelPlaylistPrepare, queryPlaylist, trimPlaylistIndexes } from './modules/playlistQueries'
 
+export { getListDataMD5, getVersionedSourceListOrders } from './modules/list'
 
 const common = {
   init,

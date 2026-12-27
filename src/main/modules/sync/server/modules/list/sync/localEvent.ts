@@ -1,24 +1,41 @@
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
-import { getListSyncActionsForPeer, sendListSyncAction, getSourceListOrders, registerListActionEvent, withSourceListOrders } from '../../../../listEvent'
+import { getAffectedSourceListIds, getListSyncActionsForPeer, sendListSyncAction, registerListActionEvent, withSourceListOrders } from '../../../../listEvent'
 import { getUserSpace } from '../../../user'
 import type { ListManage } from '../manage'
 
 let unregisterLocalListAction: (() => void) | null
 const pendingWrites = new WeakMap<LX.Sync.Server.Socket, Promise<void>>()
 
-export const sendListActions = (client: LX.Sync.Server.Socket, actions: LX.Sync.List.ActionList[], listManage: ListManage, key: string) => {
-  // 等上一批完成，避免导入期间的新编辑抢在对应歌单补建之前送达。
-  const previous = pendingWrites.get(client) ?? Promise.resolve()
-  const write = previous.then(async() => {
-    if (!client.moduleReadys.list) return
+export const supportsSourceOrders = (client: LX.Sync.Server.Socket) => !!(client.feature.list && client.feature.list.sourceListSync)
+
+export const prepareListSnapshot = async(listManage: ListManage, batch: LX.Sync.List.ActionList[]) => {
+  const ids = [...new Set(batch.flatMap(getAffectedSourceListIds))]
+  for (let attempt = 0; attempt <= 2; attempt++) {
+    const snapshot = await listManage.ensureSnapshot()
+    const orders = ids.length ? await listManage.getOrdersForSnapshot(snapshot, ids) : []
+    if (orders) return { key: snapshot.key, orders }
+  }
+  throw new Error('歌单快照与来源顺序版本连续不一致')
+}
+
+export const sendListActions = (
+  client: LX.Sync.Server.Socket, listManage: ListManage, snapshot: ReturnType<typeof prepareListSnapshot>,
+  actions: (orders: LX.List.SourceListOrder[]) => LX.Sync.List.ActionList[],
+) => {
+  // 补查顺序可能重试，先按提交次序占用各设备的发送队列。
+  const previous = pendingWrites.get(client)
+  const write = Promise.all([previous, snapshot]).then(async([, { key, orders }]) => {
     let metadataChanged = false
-    for (const item of actions) {
+    for (const item of actions(orders)) {
+      if (!client.moduleReadys.list) return
       if (await sendListSyncAction(client, item)) metadataChanged = true
     }
+    if (!client.moduleReadys.list) return
     // 导入或校时时采纳了对端名称、位置或时间，发送前的快照已过期。
     const current = metadataChanged ? await listManage.createSnapshot() : key
     await listManage.confirmDeviceSnapshot(client, current)
   }).catch(err => {
+    if (!client.moduleReadys.list) return
     client.moduleReadys.list = false
     client.close(SYNC_CLOSE_CODE.failed)
     console.log(err.message)
@@ -28,20 +45,19 @@ export const sendListActions = (client: LX.Sync.Server.Socket, actions: LX.Sync.
   pendingWrites.set(client, write)
 }
 
-const broadcastListActions = async(wss: LX.Sync.Server.SocketServer, batch: LX.Sync.List.ActionList[]) => {
-  const userSpace = getUserSpace()
-  let snapshot: Awaited<ReturnType<typeof userSpace.listManage.createSnapshotWithData>> | undefined
-  for (const client of wss.clients) {
-    if (!client.moduleReadys?.list) continue
-    // eslint-disable-next-line require-atomic-updates
-    snapshot ??= await userSpace.listManage.createSnapshotWithData()
-    const { key, data } = snapshot
-    const capable = !!(client.feature.list && client.feature.list.sourceListSync)
-    const actions = batch.flatMap(action => {
+const broadcastListActions = (wss: LX.Sync.Server.SocketServer, batch: LX.Sync.List.ActionList[]) => {
+  const clients = [...wss.clients].filter(client => client.moduleReadys?.list)
+  if (!clients.length) return
+  const { listManage } = getUserSpace()
+  const snapshot = prepareListSnapshot(listManage, clients.some(supportsSourceOrders) ? batch : [])
+  for (const client of clients) {
+    const capable = supportsSourceOrders(client)
+    sendListActions(client, listManage, snapshot, orders => batch.flatMap(action => {
       const compatible = getListSyncActionsForPeer(action, capable)
-      return capable ? withSourceListOrders(compatible, getSourceListOrders(action, data)) : compatible
-    })
-    sendListActions(client, actions, userSpace.listManage, key)
+      if (!capable || !orders.length) return compatible
+      const affected = new Set(getAffectedSourceListIds(action))
+      return withSourceListOrders(compatible, orders.filter(order => affected.has(order.listId)))
+    }))
   }
 }
 
@@ -51,15 +67,7 @@ export const registerEvent = (wss: LX.Sync.Server.SocketServer) => {
   const pending: LX.Sync.List.ActionList[] = []
   const flush = () => {
     if (!pending.length) return
-    void broadcastListActions(wss, pending.splice(0)).catch(error => {
-      console.error('歌单同步快照保存失败', error)
-      for (const client of wss.clients) {
-        if (client.moduleReadys?.list) {
-          client.moduleReadys.list = false
-          client.close(SYNC_CLOSE_CODE.failed)
-        }
-      }
-    })
+    broadcastListActions(wss, pending.splice(0))
   }
   const unregister = registerListActionEvent(action => {
     // 单独发出的增量也要送达，不能等下一次变更。

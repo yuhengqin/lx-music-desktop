@@ -904,6 +904,72 @@ const setupListEvent = () => {
   global.lx = { worker: { dbService: { ...lists } }, event_list: new Event(), appSetting: { 'list.addMusicLocationType': 'bottom' } }
 }
 
+test('Y2 客户端两种摘要均取自本机 Worker，只有旧接口需要完整歌曲', async t => {
+  const { LIST_SYNC_CHANGED } = require('@common/constants_sync')
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const service = global.lx.worker.dbService
+  lists.createUserLists(0, [info])
+  update(tracks('a', 'b'))
+  const full = digest(lists.getListDataForSync(true))
+  const legacy = digest(lists.getListDataForSync(false))
+  assert.notEqual(full, legacy)
+  assert.equal(lists.getListDataMD5(true), full)
+  assert.equal(lists.getListDataMD5(false), legacy)
+  const reads = t.mock.method(service, 'getListDataForSync')
+  const orders = t.mock.method(service, 'getVersionedSourceListOrders')
+  const md5 = t.mock.method(service, 'getListDataMD5')
+  assert.equal(await client.list_sync_get_md5({}), legacy)
+  assert.equal(await client.list_sync_get_md5({}, true), full)
+  assert.deepEqual(md5.mock.calls.map(call => call.arguments), [[false], [true]])
+  assert.equal(reads.mock.callCount(), 0)
+  assert.equal(orders.mock.callCount(), 0)
+  lists.musicsRemove(info.id, ['b'])
+  assert.notEqual(await client.list_sync_get_md5({}, true), full)
+  assert.throws(() => lists.listDataOverwrite(lists.getListDataForSync(true), full), { message: LIST_SYNC_CHANGED })
+  delete service.getListDataMD5
+  for (const include of [false, true]) assert.equal(await client.list_sync_get_md5({}, include), lists.getListDataMD5(include))
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments), [[false], [true]])
+})
+
+test('Y2 来源顺序仅查本版已选来源，去重并跳过普通歌单、删除项和内置列表', t => {
+  const { getLibraryRevision } = require('@main/worker/dbService/libraryRevision')
+  const helper = require('@main/worker/dbService/modules/list/dbHelper')
+  const local = { id: 'local', name: '普通', locationUpdateTime: null }
+  lists.createUserLists(0, [info, local, { ...info, id: 'deleted' }])
+  lists.removeUserLists(['deleted'])
+  update(tracks('a', 'b', 'c'))
+  lists.musicsPositionUpdate(info.id, 0, ['c'])
+  lists.trimMusicLists(null, null)
+  const revision = getLibraryRevision()
+  const songs = t.mock.method(helper, 'queryMusicInfoByListId')
+  const states = t.mock.method(helper, 'querySourceListSyncState')
+  const ids = [info.id, 'local', info.id, 'deleted', 'default', 'love', legacyInfo.id]
+  assert.deepEqual(lists.getVersionedSourceListOrders(revision, ids), { revision, orders: [
+    { listId: info.id, source: 'kw', sourceListId: '42', ids: ['c', 'a', 'b'], preserveLocalOrder: true },
+    { listId: legacyInfo.id, source: 'kw', sourceListId: '42', ids: ['legacy', 'a'], preserveLocalOrder: false },
+  ] })
+  assert.deepEqual(states.mock.calls.map(call => call.arguments[0]), [info.id, legacyInfo.id])
+  assert.equal(songs.mock.callCount(), 0)
+  assert.deepEqual(lists.getVersionedSourceListOrders(revision, ['deleted', 'local']), { revision, orders: [] })
+  db.prepare('DELETE FROM my_list_music_info_order WHERE listId = ? AND musicInfoId = ?').run(info.id, 'b')
+  assert.equal(lists.getVersionedSourceListOrders(revision, ids), null)
+  assert.equal(states.mock.callCount(), 2)
+  const next = getLibraryRevision()
+  assert.deepEqual(lists.getVersionedSourceListOrders(next, [info.id]).orders[0].ids, ['b', 'c', 'a'])
+  assert.equal(songs.mock.callCount(), 0)
+  const query = helper.querySourceListSyncState
+  t.mock.method(helper, 'querySourceListSyncState', listId => {
+    db.prepare('UPDATE my_list SET name = ? WHERE id = ?').run('补查中提交', listId)
+    return query(listId)
+  }, { times: 1 })
+  assert.equal(lists.getVersionedSourceListOrders(next, [info.id]), null)
+  assert.notEqual(getLibraryRevision(), next)
+})
+
 test('L2 首次重复添加保留歌曲字段顺序、同步字节和条件写入基线', t => {
   const { getLibraryRevision, getPlaylistRevision } = require('@main/worker/dbService/libraryRevision')
   const { id } = info
@@ -1656,9 +1722,10 @@ test('实时同步快照写入失败时停止就绪连接，未启用该模块�
   const original = require.cache[userModule]
   const previous = global.lx
   const closed = []
-  const client = ready => ({ moduleReadys: { list: ready }, close: code => closed.push([ready, code]) })
+  const client = ready => ({ moduleReadys: { list: ready }, feature: { list: {} }, close: code => closed.push([ready, code]) })
+  const ensureSnapshot = t.mock.fn(async() => { throw new Error('disk full') })
   require.cache[userModule] = { loaded: true, exports: { getUserSpace: () => ({
-    listManage: { async createSnapshotWithData() { throw new Error('disk full') } },
+    listManage: { ensureSnapshot },
   }) } }
   const local = require('@main/modules/sync/server/modules/list/sync/localEvent')
   global.lx = { event_list: new EventEmitter() }
@@ -1668,10 +1735,11 @@ test('实时同步快照写入失败时停止就绪连接，未启用该模块�
     if (original) require.cache[userModule] = original
     else delete require.cache[userModule]
   })
-  t.mock.method(console, 'error', () => {})
+  t.mock.method(console, 'log', () => {})
   local.registerEvent({ clients: new Set([client(true), client(false), client(true)]) })
   global.lx.event_list.emit('list_update_position', 0, ['list'], false, 123)
   await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ensureSnapshot.mock.callCount(), 1)
   assert.deepEqual(closed, [[true, 4100], [true, 4100]])
 })
 

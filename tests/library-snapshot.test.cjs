@@ -45,6 +45,9 @@ function setup(t) {
       assert.equal(include, true)
       return structuredClone(current)
     }),
+    getVersionedSourceListOrders: t.mock.fn(async(revision, ids) => revision !== current.revision ? null : {
+      revision, orders: listEvent.getSourceListOrders(ids, current.data),
+    }),
     getListDataForSync: t.mock.fn(async include => {
       assert.equal(include, true)
       return structuredClone(current.data)
@@ -73,6 +76,216 @@ function peer(t, clientId, sourceListSync, remote) {
     },
   }
 }
+
+const orderA = { listId: 'A', source: 'kw', sourceListId: '42', ids: ['a', 'b'], preserveLocalOrder: false }
+const orderB = { listId: 'B', source: 'wy', sourceListId: '87', ids: ['d', 'c'], preserveLocalOrder: true }
+const snapshotRequest = { includeBytes: true, includeJson: false, includeLegacy: false }
+
+function setupY2(t) {
+  const fixture = setup(t)
+  const { current, db } = fixture
+  current.data.userList = [orderA, orderB].map(({ listId, source, sourceListId, ids, preserveLocalOrder }) => ({
+    id: listId, name: listId, source, sourceListId, locationUpdateTime: 100, list: ids.map(id => ({ id })),
+    sourceSyncState: { source, sourceListId, updatedAt: 1, remoteIds: ids, appliedIds: ids, localAddedIds: [], localRemovedIds: [], preserveLocalOrder },
+  }))
+  current.data.userList.push({ id: 'local', name: '普通', list: [] })
+  db.getVersionedListSnapshot = t.mock.fn(async options => {
+    assert.deepEqual(options, snapshotRequest)
+    const { revision, data } = current
+    return { revision, key: digest(data), legacyKey: legacyDigest(data), fullBytes: new TextEncoder().encode(JSON.stringify(data)) }
+  })
+  return fixture
+}
+
+function pauseOnce(t, object, name) {
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const run = object[name]
+  t.mock.method(object, name, async(...args) => {
+    entered.resolve(args)
+    await resume.promise
+    return run(...args)
+  }, { times: 1 })
+  return { entered: entered.promise, resume: resume.resolve }
+}
+
+function confirmations(t, clients, count) {
+  const done = Promise.withResolvers()
+  const results = []
+  const confirm = listManage.confirmDeviceSnapshot
+  t.mock.method(listManage, 'confirmDeviceSnapshot', async(socket, key) => {
+    const ok = await confirm(socket, key)
+    results.push([socket.keyInfo.clientId, key, ok])
+    if (results.length === count) done.resolve(results)
+    return ok
+  })
+  for (const client of clients) client.close = code => done.reject(new Error('意外断开 ' + code))
+  return done.promise
+}
+
+function broadcastRemoval(listId) {
+  global.lx.event_list.emit('list_music_remove', listId, ['gone'])
+  global.lx.event_list.emit('list_changed')
+}
+
+for (const sequence of ['AB', 'BA']) {
+  test('Y2 同版并发广播 ' + sequence + ' 共享一次保存，两个设备只取得各自的来源顺序', async t => {
+    const { db, current, saves, storage } = setupY2(t)
+    const fileReads = t.mock.method(storage, 'getSnapshot')
+    const sockets = [...sequence].map(id => peer(t, id, true, current.data))
+    const done = confirmations(t, sockets, 2)
+    const clients = new Set([sockets[0]])
+    server.registerEvent({ clients })
+    const gate = pauseOnce(t, storage, 'saveSnapshot')
+    broadcastRemoval(sequence[0])
+    await gate.entered
+    clients.clear()
+    clients.add(sockets[1])
+    broadcastRemoval(sequence[1])
+    await nextTurn()
+    gate.resume()
+    const key = digest(current.data)
+    assert.deepEqual((await done).sort(), [['A', key, true], ['B', key, true]])
+    for (const socket of sockets) {
+      const id = socket.keyInfo.clientId
+      assert.deepEqual(socket.remoteQueueList.onListSyncAction.mock.calls.map(call => call.arguments[0]), [{
+        action: 'list_music_remove', data: { listId: id, ids: ['gone'] }, sourceOrders: [id === 'A' ? orderA : orderB],
+      }])
+      assert.equal(await listManage.getDeviceCurrentSnapshotKey(id), key)
+    }
+    assert.deepEqual(db.getVersionedSourceListOrders.mock.calls.map(call => call.arguments), [...sequence].map(id => [current.revision, [id]]))
+    assert.deepEqual(db.getVersionedListSnapshot.mock.calls.map(call => call.arguments[0]), [snapshotRequest])
+    assert.equal(saves.mock.callCount(), 1)
+    assert.equal(fileReads.mock.callCount(), 0)
+    assert.equal(db.getVersionedListData.mock.callCount(), 0)
+  })
+}
+
+test('Y2 先保存快照，再取 A、A+B 和跨单移动，只补查未覆盖的 ID', async t => {
+  const { db, current, storage, saves } = setupY2(t)
+  const reads = t.mock.method(storage, 'getSnapshot')
+  const snapshot = await listManage.ensureSnapshot()
+  const key = digest(current.data)
+  assert.deepEqual(snapshot, { revision: current.revision, key, legacyKey: legacyDigest(current.data), fileRevision: await storage.getSnapshotFileRevision(key) })
+  assert.equal(db.getVersionedSourceListOrders.mock.callCount(), 0)
+  assert.equal(db.getListDataForSync.mock.callCount(), 0)
+  assert.equal(db.getVersionedListData.mock.callCount(), 0)
+  const result = await db.getVersionedListSnapshot.mock.calls[0].result
+  assert.deepEqual(result, { revision: current.revision, key, legacyKey: snapshot.legacyKey, fullBytes: new TextEncoder().encode(JSON.stringify(current.data)) })
+  assert.equal(saves.mock.calls[0].arguments[1], result.fullBytes)
+  const add = { action: 'list_music_add', data: { id: 'A' } }
+  const clear = { action: 'list_music_clear', data: ['B', 'A', 'local', 'gone', 'B'] }
+  const move = { action: 'list_music_move', data: { fromId: 'A', toId: 'B' } }
+  assert.deepEqual(await server.prepareListSnapshot(listManage, [add]), { key, orders: [orderA] })
+  assert.deepEqual(await server.prepareListSnapshot(listManage, [add, clear]), { key, orders: [orderA, orderB] })
+  assert.deepEqual(await server.prepareListSnapshot(listManage, [move]), { key, orders: [orderA, orderB] })
+  assert.deepEqual(await listManage.getOrdersForSnapshot(snapshot, ['local', 'gone']), [])
+  assert.deepEqual(db.getVersionedSourceListOrders.mock.calls.map(call => call.arguments), [
+    [current.revision, ['A']], [current.revision, ['B', 'local', 'gone']],
+  ])
+  assert.equal(saves.mock.callCount(), 1)
+  assert.equal(db.getVersionedListSnapshot.mock.callCount(), 1)
+  assert.equal(reads.mock.callCount(), 0)
+  delete db.getVersionedSourceListOrders
+  assert.deepEqual(await server.prepareListSnapshot(listManage, [move]), { key, orders: [orderA, orderB] })
+  assert.equal(reads.mock.callCount(), 1)
+})
+
+test('Y2 旧桩只返回 fullJson 时仍一次取回并保存原文', async t => {
+  const { current, db, saves } = setupY2(t)
+  const fullJson = JSON.stringify(current.data)
+  const key = digest(current.data)
+  db.getVersionedListSnapshot.mock.mockImplementation(async() => ({
+    revision: current.revision, key, legacyKey: legacyDigest(current.data), fullJson,
+  }))
+  assert.equal((await listManage.ensureSnapshot()).key, key)
+  assert.deepEqual(db.getVersionedListSnapshot.mock.calls.map(call => call.arguments[0]), [snapshotRequest])
+  assert.deepEqual(saves.mock.calls.map(call => call.arguments), [[key, fullJson, true]])
+})
+
+test('Y2 顺序补查前换版，重取同版键和顺序，迟到的旧确认不能推进基线或打乱后续批次', async t => {
+  const { current, db, saves } = setupY2(t)
+  const first = digest(current.data)
+  const socket = peer(t, 'modern', true, current.data)
+  const done = confirmations(t, [socket], 2)
+  const gate = pauseOnce(t, db, 'getVersionedSourceListOrders')
+  server.registerEvent({ clients: [socket] })
+  broadcastRemoval('A')
+  assert.deepEqual(await gate.entered, ['session/1', ['A']])
+  assert.equal(saves.mock.callCount(), 1)
+  const reply = Promise.withResolvers()
+  const late = peer(t, 'late', true, current.data)
+  late.remoteQueueList.list_sync_get_md5 = () => reply.promise
+  const previous = listManage.confirmDeviceSnapshot(late, first)
+  current.revision = 'session/2'
+  current.data.userList[0].list.reverse()
+  current.data.userList[0].sourceSyncState.preserveLocalOrder = true
+  const key = digest(current.data)
+  assert.notEqual(key, first)
+  const next = pauseOnce(t, listManage, 'getOrdersForSnapshot')
+  broadcastRemoval('B')
+  const [updated] = await next.entered
+  assert.equal(updated.key, key)
+  next.resume()
+  await nextTurn()
+  assert.equal(socket.remoteQueueList.onListSyncAction.mock.callCount(), 0)
+  gate.resume()
+  assert.deepEqual(await done, [['modern', key, true], ['modern', key, true]])
+  reply.resolve(first)
+  assert.equal(await previous, false)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('late'), undefined)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('modern'), key)
+  assert.equal(saves.mock.callCount(), 2)
+  assert.deepEqual(socket.remoteQueueList.onListSyncAction.mock.calls.map(call => call.arguments[0].sourceOrders), [
+    [{ ...orderA, ids: ['b', 'a'], preserveLocalOrder: true }], [orderB],
+  ])
+})
+
+test('Y2 连续三次补查换版，停止发送并保留上次共同基线', async t => {
+  const { current, db } = setupY2(t)
+  const socket = peer(t, 'modern', true, current.data)
+  const previous = await listManage.createSnapshot()
+  await listManage.updateDeviceSnapshotKey('modern', previous)
+  current.revision = 'session/2'
+  current.data.userList[0].name = '新名称'
+  db.getVersionedSourceListOrders.mock.mockImplementation(async() => null)
+  const closed = Promise.withResolvers()
+  socket.close = closed.resolve
+  const log = t.mock.method(console, 'log', () => {})
+  server.registerEvent({ clients: [socket] })
+  broadcastRemoval('A')
+  assert.equal(await closed.promise, 4100)
+  assert.match(log.mock.calls.at(-1).arguments[0], /版本连续不一致/)
+  assert.equal(db.getVersionedSourceListOrders.mock.callCount(), 3)
+  assert.equal(socket.remoteQueueList.onListSyncAction.mock.callCount(), 0)
+  assert.equal(socket.remoteQueueList.list_sync_get_md5.mock.callCount(), 0)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('modern'), previous)
+})
+
+test('Y2 新旧设备并发，保存时单方取消不影响其余设备的格式和确认', async t => {
+  const { current, db, storage, saves } = setupY2(t)
+  const modern = peer(t, 'modern', true, current.data)
+  const legacy = peer(t, 'legacy', false, listEvent.withoutSourceSyncState(current.data))
+  const cancelled = peer(t, 'cancelled', true, current.data)
+  const clients = [cancelled, modern, legacy]
+  const done = confirmations(t, clients, 2)
+  const gate = pauseOnce(t, storage, 'saveSnapshot')
+  server.registerEvent({ clients })
+  global.lx.event_list.emit('list_music_move', 'A', 'B', [{ id: 'b' }], 'bottom')
+  global.lx.event_list.emit('list_changed')
+  await gate.entered
+  cancelled.moduleReadys.list = false
+  gate.resume()
+  const key = digest(current.data)
+  assert.deepEqual((await done).sort(), [['legacy', key, true], ['modern', key, true]])
+  assert.equal(saves.mock.callCount(), 1)
+  assert.deepEqual(db.getVersionedSourceListOrders.mock.calls.map(call => call.arguments), [[current.revision, ['A', 'B']]])
+  const action = { action: 'list_music_move', data: { fromId: 'A', toId: 'B', musicInfos: [{ id: 'b' }], addMusicLocationType: 'bottom' } }
+  assert.deepEqual(modern.remoteQueueList.onListSyncAction.mock.calls[0].arguments, [{ ...action, sourceOrders: [orderA, orderB] }])
+  assert.deepEqual(legacy.remoteQueueList.onListSyncAction.mock.calls[0].arguments, [action])
+  assert.equal(cancelled.remoteQueueList.onListSyncAction.mock.callCount(), 0)
+  assert.equal(await listManage.getDeviceCurrentSnapshotKey('cancelled'), undefined)
+})
 
 test('历史快照按原字节和原键读取，新建快照不改写已确认的共同基线', async t => {
   const { current, storage, file, user } = setup(t)
@@ -126,11 +339,13 @@ test('同一批广播的 8 台新旧设备分别确认，整库快照和旧版�
   broadcast()
   await nextTurn()
   assert.equal(db.getLibraryRevision.mock.callCount(), 0)
+  assert.equal(db.getVersionedSourceListOrders.mock.callCount(), 0)
   assert.equal(saves.mock.callCount(), 0)
   for (const socket of clients) socket.moduleReadys.list = true
   broadcast()
   await done.promise
   assert.ok(results.every(Boolean))
+  assert.deepEqual(db.getVersionedSourceListOrders.mock.calls.map(call => call.arguments), [[current.revision, ['source']]])
   const reopened = new ListManage(user)
   for (const socket of clients) {
     assert.equal(socket.remoteQueueList.onListSyncAction.mock.callCount(), 1)
@@ -383,6 +598,8 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
   require('@main/worker/dbService')
   const service = global.lx.worker.dbService
   const reads = t.mock.method(service, 'getVersionedListData')
+  const snapshots = t.mock.method(service, 'getVersionedListSnapshot')
+  const requests = () => snapshots.mock.calls.map(call => call.arguments[0])
   const info = { id: 'list', name: '歌单', source: null, sourceListId: null, locationUpdateTime: null }
   service.createUserLists(0, [info])
   const original = service.getListDataForSync(true)
@@ -393,13 +610,15 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     throw new Error('rollback')
   }), /rollback/)
   assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, original), key), true)
-  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(reads.mock.callCount(), 0)
+  assert.deepEqual(requests(), [snapshotRequest])
   service.updateUserLists([{ ...info, name: '已改名' }])
   assert.equal(await listManage.confirmDeviceSnapshot(peer(t, 'peer', true, original), key), false)
   const updated = await listManage.createSnapshot()
   assert.notEqual(updated, key)
   assert.equal(updated, digest(service.getListDataForSync(true)))
-  assert.equal(reads.mock.callCount(), 2)
+  assert.equal(reads.mock.callCount(), 0)
+  assert.deepEqual(requests(), [snapshotRequest, snapshotRequest])
   assert.equal(saves.mock.callCount(), 2)
   assert.deepEqual(await new ListManage(user).getDeviceSnapshot('peer'), original)
 
@@ -418,6 +637,7 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     legacy.userList[legacy.userList.length - 1] = { id: local.id, name: local.name, source: null, sourceListId: null, locationUpdateTime: null, list: [] }
     assert.equal(JSON.stringify(before.data), JSON.stringify(legacy))
     const previousReads = reads.mock.callCount()
+    const previousRequests = requests()
     service.updateUserLists([{ ...local }])
     const same = service.getVersionedListData(true)
     assert.deepEqual(service.getAllUserList().at(-1), { ...local, source: null, sourceListId: null })
@@ -428,7 +648,8 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     assert.equal(getLibraryChanges(previous, same.revision), undefined)
     assert.equal(JSON.stringify(same.data), JSON.stringify(legacy))
     const normalized = await listManage.createSnapshotWithData()
-    assert.equal(reads.mock.callCount(), previousReads + 2)
+    assert.equal(reads.mock.callCount(), previousReads + 1) // 只有上面的显式对照读取。
+    assert.deepEqual(requests(), [...previousRequests, snapshotRequest])
     assert.equal(normalized.key, first.key)
     assert.equal(normalized.key, digest(legacy))
     assert.equal(JSON.stringify(normalized.data), JSON.stringify(legacy))
@@ -459,6 +680,7 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     service.createUserLists(-1, [local])
     const before = await listManage.createSnapshotWithData()
     const previousReads = reads.mock.callCount()
+    const previousRequests = requests()
     assert.deepEqual(service.getAllUserList().at(-1), local)
     const directory = getDirectoryRevision(db)
     const playlist = getPlaylistRevision(local.id)
@@ -470,7 +692,8 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     assert.equal(getDirectoryRevision(db), directory)
     assert.equal(getPlaylistRevision(local.id), playlist)
     const saved = await listManage.createSnapshotWithData()
-    assert.equal(reads.mock.callCount(), previousReads + 1)
+    assert.equal(reads.mock.callCount(), previousReads)
+    assert.deepEqual(requests(), [...previousRequests, snapshotRequest])
     assert.equal(JSON.stringify(saved.data), JSON.stringify(before.data))
     assert.equal(saved.key, before.key)
     assert.equal(saved.key, digest(restored))
@@ -560,6 +783,7 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
   })
 
   await t.test('Y1 Worker 的完整和旧版 JSON、摘要与 Y0 一致，临时歌单不参与取数或换版', () => {
+    service.trimSnapshotCache() // 隔离前面服务端快照已预热的其他歌单。
     const song = {
       name: '曲目"一"\n', singer: '歌手', interval: null, source: 'kw', id: '7',
       meta: { songId: 7, nested: { z: ['7', null, 7], a: { absent: undefined, empty: null } } },
@@ -602,6 +826,14 @@ test('数据库实际版本接口只为成功提交的变更重建快照，重�
     assert.deepEqual(service.getVersionedListSnapshot(), hot)
     assert.deepEqual(service.getVersionedListSnapshot({ includeLegacy: true }), hot)
     assert.deepEqual(service.getVersionedListSnapshot({ includeJson: true }), { ...hot, fullJson })
+    const fullBytes = new TextEncoder().encode(fullJson)
+    const bytesOnly = service.getVersionedListSnapshot({ includeBytes: true })
+    assert.deepEqual(bytesOnly, { ...hot, fullBytes })
+    assert.equal(bytesOnly.fullBytes.buffer.byteLength, fullBytes.byteLength)
+    bytesOnly.fullBytes.fill(0)
+    const both = service.getVersionedListSnapshot({ includeBytes: true, includeJson: true, includeLegacy: true })
+    assert.deepEqual(both, { ...hot, fullJson, legacyJson, fullBytes })
+    assert.notEqual(both.fullBytes.buffer, bytesOnly.fullBytes.buffer)
     assert.deepEqual(check(), { ...hot, fullJson, legacyJson })
 
     service.trimMusicLists(null, null)

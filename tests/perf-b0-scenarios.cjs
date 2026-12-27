@@ -1,7 +1,7 @@
 // 独立数据库 Worker。仅传回统计，夹具、正确性对照和复位均在计时区间外。
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const { parentPort, workerData: { tmpDir, full, l1, q1, s3, y1 } } = require('node:worker_threads')
+const { Worker, parentPort, workerData: { tmpDir, full, l1, q1, s3, y1, y2, y2Database } } = require('node:worker_threads')
 const { serialize } = require('node:v8')
 const { init, getDB, close } = require('@main/worker/dbService/db')
 const { DB_VERSION } = require('@main/worker/dbService/tables')
@@ -555,6 +555,170 @@ async function snapshotScenarios() {
   }
 }
 
+// B0 的父线程收集结果，这里另开数据库线程，让 ListManage 走真实的 Comlink 传输和文件提交。
+function exposeY2Database() {
+  const Comlink = require('comlink')
+  const nodeEndpoint = require('comlink/dist/umd/node-adapter')
+  let layout
+  const exposeWorker = api => Comlink.expose({
+    ...api,
+    setupLayout() {
+      assert.equal(init(tmpDir), false)
+      layout = loadSnapshotLayout(10)
+      lists.trimMusicLists(null, null)
+      return api.getVersionedListSnapshot({ includeJson: false, includeLegacy: false }).stats
+    },
+    changeOne(index) {
+      const { info, song } = layout
+      const before = getLibraryRevision()
+      lists.musicsUpdate([{ id: info.id, musicInfo: { ...song, name: 'Y2-' + index } }])
+      const revision = getLibraryRevision()
+      assert.notEqual(revision, before)
+      return revision
+    },
+    close,
+  }, nodeEndpoint(parentPort))
+  require.cache[require.resolve('@main/worker/utils/worker')] = { exports: { exposeWorker }, loaded: true }
+  require('@main/worker/dbService')
+}
+
+async function compareSnapshots(db) {
+  const path = require('node:path')
+  require.cache[require.resolve('@main/modules/sync/log')] = { exports: { info() {}, warn() {}, error() {} }, loaded: true }
+  const { ListManage } = require('@main/modules/sync/server/modules/list/manage')
+  global.lx = { appSetting: { 'sync.server.maxSsnapshotNum': 1 }, worker: {} }
+  const warm = await db.setupLayout()
+  assert.equal(warm.cachedLists, 10)
+  assert.equal(warm.readSongRows, 50000)
+  const createCase = (name, methods) => {
+    const manager = new ListManage({ userName: name, userDir: path.join(tmpDir, name) })
+    const replies = []
+    const service = Object.fromEntries(['getLibraryRevision', ...methods].map(method => [method, async(...args) => {
+      const value = await db[method](...args)
+      replies.push(value)
+      return value
+    }]))
+    const saves = []
+    const save = manager.snapshotDataManage.saveSnapshot
+    manager.snapshotDataManage.saveSnapshot = async(...args) => {
+      const start = performance.now()
+      const file = await save(...args)
+      saves.push(performance.now() - start)
+      return file
+    }
+    return { manager, service, replies, saves, ready: group(name), bytes: [] }
+  }
+  const old = createCase('getVersionedListData', ['getVersionedListData'])
+  const current = createCase('ensureSnapshot', ['getVersionedListSnapshot', 'getVersionedSourceListOrders'])
+  const modern = group('client-full-md5')
+  const legacy = group('client-legacy-md5')
+  for (let i = 0; i < samples; i++) {
+    const revision = await db.changeOne(i)
+    for (const entry of i % 2 ? [current, old] : [old, current]) {
+      global.lx.worker.dbService = entry.service
+      await db.trimMusicLists(null, null)
+      await entry.ready.measure(() => entry.manager.ensureSnapshot(), snapshot => {
+        assert.equal(snapshot.revision, revision)
+        assert.ok(snapshot.fileRevision)
+        assert.equal(entry.saves.length, i + 1)
+        entry.snapshot = snapshot
+        // 在计时结束后统计所有返回值，包含版本和摘要，不含 Comlink 信封。
+        entry.bytes.push(entry.replies.reduce((total, value) => total + serialize(value).byteLength, 0))
+        entry.fullSongObjects = entry.replies.reduce((total, { data }) => data
+          ? total + data.defaultList.length + data.loveList.length + data.userList.reduce((n, list) => n + list.list.length, 0)
+          : total, 0)
+        assert.equal(entry.fullSongObjects, entry === old ? 50000 : 0)
+        if (entry === current) {
+          const snapshots = entry.replies.filter(value => value.stats)
+          assert.equal(snapshots.length, 1)
+          const { fullBytes, fullJson, stats } = snapshots[0]
+          assert.ok(fullBytes instanceof Uint8Array)
+          assert.equal(fullJson, undefined)
+          assert.equal(stats.hitLists, 9)
+          assert.equal(stats.missLists, 1)
+          assert.equal(stats.readSongRows, 5000)
+          entry.fragmentStats = [stats]
+        }
+        entry.replies.length = 0
+      })
+    }
+    assert.equal(current.snapshot.key, old.snapshot.key)
+    assert.equal(current.snapshot.legacyKey, old.snapshot.legacyKey)
+    for (const [timer, include, expected] of [[modern, true, old.snapshot.key], [legacy, false, old.snapshot.legacyKey]]) {
+      await timer.measure(() => db.getListDataMD5(include), value => {
+        assert.equal(value, expected)
+        timer.v8Bytes = serialize(value).byteLength
+      })
+    }
+  }
+
+  // 每组只提交一次。用独立读取的两种摘要模拟设备回复，确认时间不含外网和设备计算。
+  const devices = {}
+  global.lx.worker.dbService = current.service
+  for (const count of [1, 2, 8]) {
+    const revision = await db.changeOne('devices-' + count)
+    const key = await db.getListDataMD5(true)
+    const legacyKey = await db.getListDataMD5(false)
+    const before = current.saves.length
+    current.replies.length = 0
+    const start = performance.now()
+    const snapshots = await Promise.all(Array.from({ length: count }, () => current.manager.ensureSnapshot()))
+    const ready = performance.now()
+    await Promise.all(snapshots.map(async(snapshot, i) => {
+      assert.equal(snapshot.revision, revision)
+      assert.equal(snapshot.key, key)
+      assert.equal(snapshot.legacyKey, legacyKey)
+      const sourceListSync = i % 2 === 0
+      const peer = {
+        keyInfo: { clientId: 'device-' + i }, feature: { list: { sourceListSync } },
+        remoteQueueList: { list_sync_get_md5: async(include = false) => {
+          assert.equal(include, sourceListSync)
+          return include ? key : legacyKey
+        } },
+      }
+      assert.equal(await current.manager.confirmDeviceSnapshot(peer, key), true)
+    }))
+    const confirmed = performance.now()
+    const generated = current.replies.filter(value => value.fullBytes instanceof Uint8Array).length
+    assert.equal(generated, 1)
+    assert.equal(current.saves.length - before, 1)
+    devices[count] = {
+      modern: Math.ceil(count / 2), legacy: Math.floor(count / 2), generated,
+      readyMs: ready - start, confirmationMs: confirmed - ready, totalMs: confirmed - start,
+    }
+  }
+  const describe = entry => ({
+    ...entry.ready.stats(), save: b0Statistics(entry.saves.slice(0, samples)),
+    v8Bytes: Math.round(entry.bytes.reduce((a, b) => a + b, 0) / samples),
+    fullSongObjects: entry.fullSongObjects, fragmentStats: entry.fragmentStats,
+  })
+  const digest = timer => ({ ...timer.stats(), v8Bytes: timer.v8Bytes, fullSongObjects: 0 })
+  return {
+    layout: '10x5000', changedLists: 1, warm,
+    cacheState: '默认片段预算，预热后每次清空完整歌曲数组。v8Bytes 是每轮返回值序列化字节数均值。',
+    getVersionedListData: describe(old), ensureSnapshot: describe(current),
+    clientMD5: { withSourceState: digest(modern), withoutSourceState: digest(legacy) },
+    devices, confirmationMode: '同版独立摘要模拟设备回复，不含网络与对端计算',
+  }
+}
+
+async function y2Scenarios() {
+  const worker = new Worker(__filename, { workerData: { tmpDir, y2Database: true }, stdout: true })
+  worker.stdout.resume()
+  const db = require('comlink').wrap(require('comlink/dist/umd/node-adapter')(worker))
+  const failed = new Promise((resolve, reject) => {
+    worker.once('error', reject)
+    worker.once('exit', code => reject(new Error('Y2 database worker exited: ' + code)))
+  })
+  try {
+    const result = await Promise.race([compareSnapshots(db), failed])
+    await Promise.race([db.close(), failed])
+    return result
+  } finally {
+    await worker.terminate()
+  }
+}
+
 // 只在独立 L1 Worker 的同步写入期间观察真实调用。保留内部事务、SQL 和版本观察器。
 function withWriteProfiler(run) {
   const sync = require('@common/utils/listSync')
@@ -894,6 +1058,10 @@ function l1Writes(measure) {
 }
 
 async function run() {
+  // 现有 B0 启动器只传递已知开关，Worker 的 process.argv 不含父进程脚本参数。
+  if (y2 ?? process.report.getReport().header.commandLine.includes('--y2')) {
+    return { profile: full ? 'full' : 'quick', dbVersion: DB_VERSION, samples, y2: await y2Scenarios() }
+  }
   assert.equal(init(tmpDir), false)
   const report = { profile: full ? 'full' : 'quick', dbVersion: DB_VERSION, samples, search: {}, ids: {}, writes: {}, sync: {} }
   if (y1) return { profile: report.profile, dbVersion: DB_VERSION, samples, y1: await snapshotScenarios() }
@@ -931,4 +1099,5 @@ async function run() {
   return report
 }
 
-run().finally(close).then(result => parentPort.postMessage(result))
+if (y2Database) exposeY2Database()
+else run().finally(close).then(result => parentPort.postMessage(result))

@@ -33,6 +33,7 @@ test.beforeEach(() => {
   for (const schema of tables.values()) db.exec(schema)
   delete require.cache[require.resolve('@main/worker/dbService/modules/list')]
   service = { ...require('@main/worker/dbService/modules/list'), ...require('@main/worker/dbService/modules/dislike_list') }
+  service.getLibraryRevision = require('@main/worker/dbService/libraryRevision').getLibraryRevision
   global.lx = {
     appSetting: { 'sync.server.maxSsnapshotNum': 2, 'list.addMusicLocationType': 'bottom' },
     worker: { dbService: service },
@@ -117,6 +118,73 @@ for (const [name, Manager, data, change] of [
 }
 
 const digest = data => toMD5(JSON.stringify(data))
+
+test('Y2 重开后复用已校验文件，同长度损坏时从 Worker 原文恢复再确认', async t => {
+  service.listDataOverwrite(listData('a'))
+  const saved = await new ListManage(user).ensureSnapshot()
+  const manager = new ListManage(user)
+  const storage = manager.snapshotDataManage
+  const saves = t.mock.method(storage, 'saveSnapshot')
+  const reads = t.mock.method(service, 'getVersionedListSnapshot')
+  const writes = t.mock.method(fs.promises, 'writeFile')
+  const request = { includeBytes: true, includeJson: false, includeLegacy: false }
+  const args = [saved.key, new TextEncoder().encode(JSON.stringify(listData('a'))), true]
+  assert.deepEqual(await manager.ensureSnapshot(), saved)
+  assert.deepEqual(saves.mock.calls.map(call => call.arguments), [args])
+  assert.equal(writes.mock.callCount(), 0)
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments[0]), [request])
+  const file = path.join(storage.snapshotDir, 'snapshot_' + saved.key)
+  fs.writeFileSync(file, JSON.stringify(listData('b')))
+  const repaired = await manager.ensureSnapshot()
+  assert.equal(repaired.key, saved.key)
+  assert.notEqual(repaired.fileRevision, saved.fileRevision)
+  assert.deepEqual(saves.mock.calls.map(call => call.arguments), [args, args])
+  assert.equal(writes.mock.callCount(), 1)
+  assert.equal(writes.mock.calls[0].arguments[1], saves.mock.calls[1].arguments[1])
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments[0]), [request, request])
+  assert.equal(await manager.confirmDeviceSnapshot(listPeer('a'), saved.key), true)
+  assert.deepEqual(await new ListManage(user).getDeviceSnapshot('peer'), listData('a'))
+})
+
+test('Y2 新旧端共享写盘失败，不发布新键或顺序，恢复后重新保存', async t => {
+  const { prepareListSnapshot } = require('@main/modules/sync/server/modules/list/sync/localEvent')
+  const manager = new ListManage(user)
+  const storage = manager.snapshotDataManage
+  service.listDataOverwrite(listData('old'))
+  const old = await manager.createSnapshot()
+  for (const id of ['modern', 'legacy']) await manager.updateDeviceSnapshotKey(id, old)
+  service.listDataOverwrite(listData('new'))
+  const orders = t.mock.method(service, 'getVersionedSourceListOrders')
+  const saves = t.mock.method(storage, 'saveSnapshot')
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const { rename } = fs.promises
+  const fail = t.mock.method(fs.promises, 'rename', async(src, dest) => {
+    if (dest !== storage.snapshotInfoFilePath) return rename(src, dest)
+    entered.resolve()
+    await resume.promise
+    throw new Error('index unavailable')
+  })
+  const actions = [{ action: 'list_music_remove', data: { listId: 'default', ids: ['old'] } }]
+  const modern = prepareListSnapshot(manager, actions)
+  await entered.promise
+  const pending = Promise.allSettled([modern, prepareListSnapshot(manager, [])])
+  await nextTurn()
+  resume.resolve()
+  for (const result of await pending) {
+    assert.equal(result.status, 'rejected')
+    assert.match(result.reason.message, /index unavailable/)
+  }
+  assert.equal(orders.mock.callCount(), 0)
+  assert.equal(saves.mock.callCount(), 1)
+  const reopened = new ListManage(user)
+  assert.equal((await reopened.snapshotDataManage.getSnapshotInfo()).latest, old)
+  for (const id of ['modern', 'legacy']) assert.deepEqual(await reopened.getDeviceSnapshot(id), listData('old'))
+  fail.mock.restore()
+  assert.deepEqual(await prepareListSnapshot(manager, actions), { key: digest(listData('new')), orders: [] })
+  assert.equal(saves.mock.callCount(), 2)
+  assert.equal(orders.mock.callCount(), 1)
+})
 
 function checkFragments(budgetBytes) {
   const snapshot = service.getVersionedListSnapshot({ includeJson: true, includeLegacy: true, budgetBytes })
@@ -297,6 +365,58 @@ async function assertMerged(socket, ...ids) {
   assert.equal(await listManage.getDeviceCurrentSnapshotKey('peer'), digest(merged))
   assert.equal(socket.finished, 1)
   assert.equal(socket.moduleReadys.list, true)
+}
+
+for (const [sender, receiver] of [[false, false], [true, false], [false, true]]) {
+  test(`Y2 对端写入按提交结果补查顺序，发送方来源能力 ${sender}，接收方 ${receiver}`, async t => {
+    const handler = require('@main/modules/sync/server/modules/list/sync/handler').default
+    const socket = listPeer()
+    const other = { ...socket, keyInfo: { clientId: 'other' }, moduleReadys: {}, feature: {} }
+    const confirmed = []
+    const done = Promise.withResolvers()
+    const confirm = listManage.confirmDeviceSnapshot
+    t.mock.method(listManage, 'confirmDeviceSnapshot', async(client, key) => {
+      const ok = await confirm(client, key)
+      confirmed.push([client.keyInfo.clientId, key, ok])
+      if (confirmed.length === 2) done.resolve()
+      return ok
+    })
+    for (const [client, capable] of [[socket, sender], [other, receiver]]) {
+      client.feature.list = { sourceListSync: capable }
+      client.moduleReadys.list = true
+      client.close = code => done.reject(new Error('意外断开 ' + code))
+      client.remoteQueueList = {
+        onListSyncAction: t.mock.fn(async() => {}),
+        list_sync_get_md5: async(include = false) => service.getListDataMD5(include),
+      }
+    }
+    socket.broadcast = visit => {
+      visit(socket)
+      visit(other)
+      visit({ ...other, feature: { list: { sourceListSync: true } }, userInfo: { name: 'another' } })
+    }
+    const info = { id: 'source', name: '来源', source: 'kw', sourceListId: '42', locationUpdateTime: null }
+    service.listDataOverwrite({ ...listData(), userList: [{ ...info, list: [track('a'), track('b'), track('c')] }] })
+    const query = service.getVersionedSourceListOrders
+    const orders = t.mock.method(service, 'getVersionedSourceListOrders', (revision, ids) => {
+      if (!orders.mock.callCount()) service.musicsPositionUpdate(info.id, 0, ['c'])
+      return query(revision, ids)
+    })
+    const action = { action: 'list_music_remove', data: { listId: info.id, ids: ['b'] } }
+    await handler.onListSyncAction(socket, action)
+    await done.promise
+    const key = service.getListDataMD5(true)
+    assert.deepEqual(confirmed.sort(), [['other', key, true], ['peer', key, true]])
+    assert.equal(orders.mock.callCount(), sender || receiver ? 2 : 0)
+    const expected = [{ listId: info.id, source: 'kw', sourceListId: '42', ids: ['c', 'a'], preserveLocalOrder: true }]
+    if (sender || receiver) {
+      assert.notEqual(orders.mock.calls[0].arguments[0], service.getLibraryRevision())
+      assert.deepEqual(orders.mock.calls[1].arguments, [service.getLibraryRevision(), [info.id]])
+    }
+    const echo = { action: 'list_music_update_position', data: { listId: info.id, position: 0, ids: [] }, sourceOrders: expected }
+    assert.deepEqual(socket.remoteQueueList.onListSyncAction.mock.calls.map(call => call.arguments[0]), sender ? [echo] : [])
+    assert.deepEqual(other.remoteQueueList.onListSyncAction.mock.calls.map(call => call.arguments[0]), [receiver ? { ...action, sourceOrders: expected } : action])
+  })
 }
 
 for (const [reason, damage, kept] of [

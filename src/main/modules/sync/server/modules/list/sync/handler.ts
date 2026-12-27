@@ -4,8 +4,8 @@
 // import { SYNC_CLOSE_CODE } from '@/constants'
 // import { SYNC_CLOSE_CODE } from '@common/constants_sync'
 import { getUserSpace } from '@main/modules/sync/server/user'
-import { getListSyncActionsForPeer, getSourceListOrders, handleRemoteListAction, updateLegacyListPosition, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
-import { sendListActions } from './localEvent'
+import { getListSyncActionsForPeer, handleRemoteListAction, updateLegacyListPosition, withLegacySourceMerge, withSourceListOrders } from '@main/modules/sync/listEvent'
+import { prepareListSnapshot, sendListActions, supportsSourceOrders } from './localEvent'
 import { restoreSourceListState } from '@common/utils/listSync'
 import { randomUUID } from 'node:crypto'
 // import { encryptMsg } from '@/utils/tools'
@@ -152,7 +152,7 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
   async onListSyncAction(socket, action) {
     if (!socket.moduleReadys.list) return
     const userSpace = getUserSpace(socket.userInfo.name)
-    const capable = !!(socket.feature.list && socket.feature.list.sourceListSync)
+    const capable = supportsSourceOrders(socket)
     let legacySourceUpdate: LX.List.ListActionMusicOverwrite | undefined
     if (!capable && action.action === 'list_music_overwrite' && !action.data.sourceMerge && !action.data.backupList) {
       const overwrite = action.data
@@ -181,8 +181,6 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
       await socket.remoteQueueList.list_sync_backup_reply(action.data.backupList, resolved.data.backupList)
     }
     if (legacyPositions && resolved.action === 'list_update_position') await updateLegacyListPosition(socket, resolved.data, legacyPositions)
-    const { key, data } = await userSpace.listManage.createSnapshotWithData()
-    const orders = getSourceListOrders(resolved, data)
     const currentUserName = socket.userInfo.name
     const currentId = socket.keyInfo.clientId
     const isSourceUpdate = (resolved.action === 'list_music_overwrite' && !!resolved.data.sourceMerge) || !!resolved.sourceEdits?.length
@@ -195,13 +193,19 @@ const handler: LX.Sync.ServerSyncHandlerListActions<LX.Sync.Server.Socket> = {
       // 老设备已应用自己发来的完整列表，只补发合并结果与它的实际差异。
       echo = getListSyncActionsForPeer({ ...resolved, data: { ...resolved.data, sourceMerge: { ...resolved.data.sourceMerge, ids: legacySourceUpdate.musicInfos.map(music => music.id), mode: 'merge' } } }, false)
     }
-    sendListActions(socket, capable ? withSourceListOrders(echo, orders) : echo, userSpace.listManage, key)
-    socket.broadcast((client) => {
-      if (client.keyInfo.clientId == currentId || !client.moduleReadys?.list || client.userInfo.name != currentUserName) return
-      const capable = !!(client.feature.list && client.feature.list.sourceListSync)
-      const actions = getListSyncActionsForPeer(resolved, capable)
-      sendListActions(client, capable ? withSourceListOrders(actions, orders) : actions, userSpace.listManage, key)
+    const clients: LX.Sync.Server.Socket[] = []
+    socket.broadcast(client => {
+      if (client.keyInfo.clientId !== currentId && client.moduleReadys?.list && client.userInfo.name === currentUserName) clients.push(client)
     })
+    // 支持来源同步的发送方也可能只需回显顺序，空增量由 withSourceListOrders 补齐。
+    const snapshot = prepareListSnapshot(userSpace.listManage, capable || clients.some(supportsSourceOrders) ? [resolved] : [])
+    sendListActions(socket, userSpace.listManage, snapshot, orders => capable ? withSourceListOrders(echo, orders) : echo)
+    for (const client of clients) {
+      const capable = supportsSourceOrders(client)
+      const actions = getListSyncActionsForPeer(resolved, capable)
+      sendListActions(client, userSpace.listManage, snapshot, orders => capable ? withSourceListOrders(actions, orders) : actions)
+    }
+    await snapshot
     if (resolved.action === 'list_update_position') return resolved.data.locationUpdateTime
   },
 }

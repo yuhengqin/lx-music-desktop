@@ -1,14 +1,16 @@
 import { type UserDataManage } from '../../user'
 import { SnapshotDataManage, validateListSnapshot } from './snapshotDataManage'
 import { toMD5 } from '../../utils'
-import { getLegacyTimes, getLocalListData, withoutSourceSyncState } from '@main/modules/sync/listEvent'
+import { getLegacyTimes, getLocalListData, getSourceListOrders, withoutSourceSyncState } from '@main/modules/sync/listEvent'
 
-interface SnapshotKeys {
-  revision: string
-  fileRevision: string
+interface Snapshot {
+  revision?: string
+  fileRevision?: string
   key: string
-  legacyKey: string
+  legacyKey?: string
 }
+
+type SnapshotKeys = Required<Snapshot>
 
 const getLegacyKey = (data: LX.Sync.List.ListData) => toMD5(JSON.stringify(withoutSourceSyncState(data)))
 
@@ -25,8 +27,9 @@ const getLegacySourceMembershipKey = (data: LX.Sync.List.ListData) => {
 export class ListManage {
   snapshotDataManage: SnapshotDataManage
   private snapshotQueue: Promise<void> = Promise.resolve()
-  private pending?: { revision: string, task: Promise<{ key: string, data: LX.Sync.List.ListData }> }
+  private pending?: { revision: string, task: Promise<Snapshot> }
   private cached?: SnapshotKeys
+  private readonly sourceOrders = new WeakMap<Snapshot, Map<string, LX.List.SourceListOrder | null>>()
   private readonly confirmations = new Map<string, symbol>()
 
   constructor(userDataManage: UserDataManage) {
@@ -35,7 +38,8 @@ export class ListManage {
 
   private readonly getRevision = async() => {
     const db = global.lx.worker.dbService
-    if (typeof db.getLibraryRevision === 'function' && typeof db.getVersionedListData === 'function' &&
+    if (typeof db.getLibraryRevision === 'function' &&
+      (typeof db.getVersionedListSnapshot === 'function' || typeof db.getVersionedListData === 'function') &&
       typeof this.snapshotDataManage.getSnapshotFileRevision === 'function') return db.getLibraryRevision()
   }
 
@@ -44,47 +48,89 @@ export class ListManage {
       await this.getRevision() === snapshot.revision && this.cached === snapshot
   }
 
-  private readonly saveCurrentSnapshot = async(requested?: string) => {
+  private readonly saveCurrentSnapshot = async(requested?: string, onData?: (data: LX.Sync.List.ListData) => void): Promise<Snapshot> => {
     const cached = this.cached
-    if (cached && cached.revision === requested && await this.snapshotDataManage.getSnapshotFileRevision(cached.key) === cached.fileRevision) {
-      // 完整数据只在请求进行时共享，之后的广播从已校验的快照重新读取。
-      const data = await this.snapshotDataManage.getSnapshot(cached.key)
-      if (data && await this.getRevision() === cached.revision) return { key: cached.key, data }
+    if (cached && cached.revision === requested && await this.isCurrent(cached)) return cached
+    // 排队期间可能已提交编辑，摘要、完整内容均以 Worker 实际读取的版本为准。
+    const db = global.lx.worker.dbService
+    if (requested !== undefined && typeof db.getVersionedListSnapshot === 'function') {
+      const { revision, key, legacyKey, fullBytes, fullJson } = await db.getVersionedListSnapshot({ includeBytes: true, includeJson: false, includeLegacy: false })
+      const payload = fullBytes ?? fullJson
+      if (payload === undefined) throw new Error('Missing list snapshot JSON')
+      const fileRevision = await this.snapshotDataManage.saveSnapshot(key, payload, true)
+      if (fileRevision === undefined) throw new Error('Missing snapshot after save')
+      this.cached = { revision, key, legacyKey, fileRevision }
+      return this.cached
     }
-    // 请求时的版本只用于合并在途读取。排队期间可能已提交编辑，必须以实际读取视图为准。
+
     const { data, revision } = requested === undefined
       ? { data: await this.getListData(), revision: undefined }
-      : await global.lx.worker.dbService.getVersionedListData(true)
-    // 旧端命中摘要时不会再解析文件，生成时须先通过与磁盘读取相同的结构检查。
+      : await db.getVersionedListData(true)
     if (revision !== undefined) validateListSnapshot(data)
     const listData = JSON.stringify(data)
     const key = toMD5(listData)
-    // 两个键分别对应同一读取视图中包含来源状态的完整 JSON 和旧版字段顺序的 JSON。
     const keys = revision !== undefined ? { revision, key, legacyKey: getLegacyKey(data) } : undefined
     const fileRevision = await this.snapshotDataManage.saveSnapshot(key, listData, revision !== undefined)
     this.cached = keys && fileRevision !== undefined ? { ...keys, fileRevision } : undefined
-    return { key, data }
+    // 旧接口已经返回了整库时，仅交给发起读取的兼容调用方，不写入共享任务结果。
+    onData?.(data)
+    return this.cached ?? { key }
   }
 
-  createSnapshotWithData = async() => {
-    const revision = await this.getRevision()
+  private readonly queueSnapshot = async(revision?: string, onData?: (data: LX.Sync.List.ListData) => void) => {
     if (revision !== undefined && this.pending?.revision === revision) return this.pending.task
-    // 前一批真正读取时可能已包含后续编辑。排队的广播开始执行时重新核对版本。
     const queued = this.pending != null
-    const task = this.snapshotQueue.then(async() => this.saveCurrentSnapshot(queued ? await this.getRevision() : revision))
+    const task = this.snapshotQueue.then(async() => this.saveCurrentSnapshot(queued ? await this.getRevision() : revision, onData))
     if (revision !== undefined) this.pending = { revision, task }
     const release = () => {
       if (this.pending?.task === task) this.pending = undefined
     }
-    // 队尾也不能持有成功任务返回的整库对象。
     this.snapshotQueue = task.then(release, release)
     return task
+  }
+
+  ensureSnapshot = async(): Promise<Snapshot> => {
+    const revision = await this.getRevision()
+    if (revision === undefined) return { key: (await this.createSnapshotWithData()).key }
+    return this.queueSnapshot(revision)
+  }
+
+  createSnapshotWithData = async() => {
+    let data: LX.Sync.List.ListData | undefined
+    const { key } = await this.queueSnapshot(await this.getRevision(), value => { data = value })
+    const snapshot = data ?? await this.snapshotDataManage.getSnapshot(key)
+    if (!snapshot) throw new Error('Invalid list snapshot')
+    return { key, data: snapshot }
   }
 
   createSnapshot = async() => {
     const cached = this.cached
     if (cached && await this.isCurrent(cached)) return cached.key
-    return (await this.createSnapshotWithData()).key
+    return (await this.ensureSnapshot()).key
+  }
+
+  getOrdersForSnapshot = async(snapshot: Snapshot, listIds: string[]) => {
+    const ids = [...new Set(listIds)]
+    if (!ids.length) return []
+    const { revision, key } = snapshot
+    const db = global.lx.worker.dbService
+    if (revision === undefined || typeof db.getVersionedSourceListOrders !== 'function') {
+      const data = await this.snapshotDataManage.getSnapshot(key)
+      if (!data) throw new Error('Invalid list snapshot')
+      return getSourceListOrders(ids, data)
+    }
+
+    // 同一快照的迟到请求仅补查缺项。换版后在途请求仍写入自己的缓存。
+    let cache = this.sourceOrders.get(snapshot)
+    if (!cache) this.sourceOrders.set(snapshot, cache = new Map())
+    const missing = ids.filter(id => !cache.has(id))
+    if (missing.length) {
+      const result = await db.getVersionedSourceListOrders(revision, missing)
+      if (result?.revision !== revision) return null
+      for (const id of missing) cache.set(id, null)
+      for (const order of result.orders) cache.set(order.listId, order)
+    }
+    return ids.flatMap(id => cache.get(id) ?? [])
   }
 
   /** 只有设备的实际数据与快照一致时才更新共同基线，迟到的确认不能回退基线。 */

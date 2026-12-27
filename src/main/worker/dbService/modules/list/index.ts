@@ -530,10 +530,17 @@ export const getListDataForSync = (includeSourceSyncState: boolean): LX.Sync.Lis
 
 const snapshotKey = (json: string) => createHash('md5').update(json, 'utf8').digest('hex')
 
-export const getVersionedListSnapshot = ({ budgetBytes, includeLegacy, includeJson }: {
+const snapshotBytes = (json: string) => {
+  const bytes = Buffer.from(json, 'utf8')
+  // 小快照可能共用 Buffer 池。只在这种情况下复制，避免跨线程带上池中其他数据。
+  return bytes.byteLength === bytes.buffer.byteLength ? new Uint8Array(bytes.buffer) : new Uint8Array(bytes)
+}
+
+export const getVersionedListSnapshot = ({ budgetBytes, includeLegacy, includeJson, includeBytes }: {
   budgetBytes?: number
   includeLegacy?: boolean
   includeJson?: boolean
+  includeBytes?: boolean
 } = {}) => {
   const revision = getLibraryRevision()
   const stats = { hitLists: 0, missLists: 0, readSongRows: 0 }
@@ -548,6 +555,9 @@ export const getVersionedListSnapshot = ({ budgetBytes, includeLegacy, includeJs
   const legacy: string[] = []
   let full: string[] | undefined
   for (const list of getAllUserList()) {
+    if (typeof list.name !== 'string' || (!(typeof list.id === 'string' && list.id !== '') && !Number.isFinite(list.id))) {
+      throw new Error('Invalid list snapshot data')
+    }
     const { list: _, sourceSyncState, ...info } = buildSnapshotUserList(list, [], true)
     // 目录字段由完整路径确定顺序。只替换结尾的右括号，歌曲片段不再解析或转义。
     const entry = `${JSON.stringify(info).slice(0, -1)},"list":${songsJson(list.id)}`
@@ -568,8 +578,39 @@ export const getVersionedListSnapshot = ({ budgetBytes, includeLegacy, includeJs
     key,
     legacyKey,
     ...(includeJson ? { fullJson, ...(includeLegacy ? { legacyJson } : {}) } : {}),
+    ...(includeBytes ? { fullBytes: snapshotBytes(fullJson) } : {}),
     stats: { ...stats, ...getSnapshotCacheStats() },
   }
+}
+
+export const getListDataMD5 = (includeSourceSyncState: boolean): string => {
+  const { key, legacyKey } = getVersionedListSnapshot({ includeJson: false, includeLegacy: false })
+  return includeSourceSyncState ? key : legacyKey
+}
+
+const getListMusicIds = (listId: string) => {
+  // 热读保留数字 ID。未核实过排序的旧库沿用完整读取的左连接和去重规则。
+  const revision = getPlaylistRevision(listId)
+  const cached = getCachedMusics(listId, revision)
+  if (cached) return cached.map(song => song.id)
+  return hasVerifiedOrder(getDB(), listId, revision) ? queryMusicIds(listId) : legacyMusicIds(listId)
+}
+
+export const getVersionedSourceListOrders = (revision: string, listIds: string[]): { revision: string, orders: LX.List.SourceListOrder[] } | null => {
+  if (getLibraryRevision() !== revision) return null
+  const affected = new Set(listIds)
+  const orders: LX.List.SourceListOrder[] = []
+  for (const list of getUserLists()) {
+    if (!affected.has(list.id) || !list.source || !list.sourceListId) continue
+    orders.push({
+      listId: list.id,
+      source: list.source,
+      sourceListId: list.sourceListId,
+      ids: getListMusicIds(list.id),
+      preserveLocalOrder: !!readSourceListSyncState(list)?.preserveLocalOrder,
+    })
+  }
+  return getLibraryRevision() === revision ? { revision, orders } : null
 }
 
 const matchesSourceEdit = (edit: LX.List.SourceListManualEdit, transaction?: MusicEdit) => {
