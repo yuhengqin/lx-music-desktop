@@ -569,6 +569,81 @@ const usePlaylistDB = t => {
   return lists
 }
 
+// 查询已在 Worker 完成，只延迟第一条匹配的 IPC 回复，期间不发歌单变更通知。
+const holdPlaylistReply = type => {
+  const read = intercept
+  const reply = Promise.withResolvers()
+  const captured = Promise.withResolvers()
+  intercept = async req => {
+    const result = await read(req)
+    if (req.type === type) {
+      intercept = read
+      captured.resolve(result)
+      await reply.promise
+    }
+    return result
+  }
+  return { captured: captured.promise, release: reply.resolve }
+}
+
+for (const byId of [true, false]) {
+  test('再次按' + (byId ? ' ID ' : '下标') + '点播不能复用删除前的定位回复', async t => {
+    const lists = usePlaylistDB(t)
+    lists.musicOverwrite('default', ids.map(song))
+    const { captured, release } = holdPlaylistReply(byId ? 'track' : 'page')
+    const click = () => player.playStoredTrack('default', byId ? 'b' : 1)
+    const first = click()
+    await captured
+    lists.musicsRemove('default', ['b'])
+    const second = click()
+    await flush()
+    release()
+    assert.deepEqual(await Promise.all([first, second]), [false, !byId])
+    await flush()
+    assert.deepEqual(loads, byId ? [] : ['normal-c'])
+  })
+}
+
+test('已展开歌单的预览仍在读下一首时，切歌不能消费删除前的单曲回复', async t => {
+  const lists = usePlaylistDB(t)
+  lists.musicOverwrite('default', ids.map(song))
+  await player.playListById('default', 'a')
+  await ensureSequence()
+  const { captured, release } = holdPlaylistReply('track')
+  const pending = preview()
+  assert.equal((await captured).track.id, 'b')
+  lists.musicsRemove('default', ['b'])
+  const ended = player.playNext(true, { naturalEnd: true })
+  await flush()
+  release()
+  await Promise.all([ended, pending])
+  await flush()
+  assert.deepEqual(loads, ['normal-a', 'normal-c'])
+})
+
+for (const kind of ['found', 'all_blocked', 'end']) {
+  test('曲尾遇到仍在途的 ' + kind + ' 预览，通知迟到也按最新提交续播', async t => {
+    const lists = usePlaylistDB(t)
+    ids = orderedIds(502)
+    lists.musicOverwrite('default', ids.map(song))
+    await player.playListById('default', kind === 'end' ? 'd' : 'a')
+    if (kind === 'all_blocked') blockAll()
+    const { captured, release } = holdPlaylistReply('candidate')
+    const pending = preview()
+    assert.equal((await captured).status, kind)
+    if (kind === 'found') lists.musicsRemove('default', ['b'])
+    else lists.musicsAdd('default', [song('e')], 'bottom')
+    const ended = player.playNext(true, { naturalEnd: true })
+    await flush()
+    release()
+    await Promise.all([ended, pending])
+    await flush()
+    const target = kind === 'found' ? 'c' : 'e'
+    assert.equal(current(), target)
+    assert.deepEqual(loads, [kind === 'end' ? 'normal-d' : 'normal-a', 'normal-' + target])
+  })
+}
+
 test('小歌单直接点播后未展开队列，删除当前曲与前序曲仍播放第一个存活后继', async t => {
   const lists = usePlaylistDB(t)
   lists.musicOverwrite('default', ids.map(song))

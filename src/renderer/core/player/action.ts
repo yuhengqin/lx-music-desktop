@@ -381,7 +381,7 @@ const findAdjacent = async(next: boolean, automatic: boolean, valid: () => boole
   const id = result.id ?? (checkVersion && !result.item ? originalMusicId() : null)
   if (!id || (!result.id && !source.positions.has(id))) {
     if (checkVersion && !result.item && source.listId && source.revision) {
-      await queryPlaylist({ type: 'summary', listId: source.listId, revision: source.revision })
+      await queryPlaylist({ type: 'summary', listId: source.listId, revision: source.revision }, true)
     }
     return { source, result }
   }

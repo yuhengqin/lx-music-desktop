@@ -35,16 +35,16 @@ export const locateTrack = async(listId: string, target: number | string, valid:
     if (!Number.isSafeInteger(target) || target < 0) return
     // 越界回查末行前歌单可能增长或缩短，换版后从原下标重新定位。
     const page = await retryStale(valid, async() => {
-      const result = await queryPlaylist({ type: 'page', listId, offset: target, limit: 1 })
+      const result = await queryPlaylist({ type: 'page', listId, offset: target, limit: 1 }, true)
       if (!clamp || !result.total || target < result.total || !valid()) return result
-      return queryPlaylist({ type: 'page', listId, offset: result.total - 1, limit: 1, revision: result.revision })
+      return queryPlaylist({ type: 'page', listId, offset: result.total - 1, limit: 1, revision: result.revision }, true)
     })
     if (!valid() || !page?.rows.length) return
     id = page.rows[0].id
     revision = page.revision
   } else id = target
   // 已经选中 ID，重排后也不能播放占据原下标的另一首。
-  return retryStale(valid, async retry => queryPlaylist({ type: 'track', listId, id, revision: retry ? undefined : revision }))
+  return retryStale(valid, async retry => queryPlaylist({ type: 'track', listId, id, revision: retry ? undefined : revision }, true))
 }
 
 const createSource = (listId: string | null) => ({
@@ -153,7 +153,7 @@ export const readTrack = async(id: string, verify = false): Promise<Music | unde
   // 正式选曲一律按版本读库，不能把预览缓存当作当前成员证明。
   const cached = verify && !source.local ? undefined : cachedTrack(id)
   if (cached || !source.listId || !source.revision || !source.positions.has(id)) return cached
-  const { track } = await queryPlaylist({ type: 'track', listId: source.listId, revision: source.revision, id })
+  const { track } = await queryPlaylist({ type: 'track', listId: source.listId, revision: source.revision, id }, verify)
   if (sequence.value !== source || !track || track.id !== id) return
   if (!source.hot.has(id) && source.hot.size >= 4) source.hot.delete(source.hot.keys().next().value!)
   source.hot.set(id, track)
@@ -169,10 +169,10 @@ export const readCandidate = async(request: LX.Playlist.CandidateQuery, queueRev
   const cached = source.candidates.find(entry => matches(entry) && entry.request.direction === direction && entry.request.wrap === wrap)
   if (cached) {
     // 预览可复用，正式切歌时通知可能尚未送达。命中、到尾和停播都要核对提交版本。
-    if (verify) await queryPlaylist({ type: 'summary', listId: request.listId, revision })
+    if (verify) await queryPlaylist({ type: 'summary', listId: request.listId, revision }, true)
     return cached.result
   }
-  const result = await queryPlaylist(request)
+  const result = await queryPlaylist(request, verify)
   if (source !== sequence.value || !valid()) return
   if (result.status === 'anchor_missing') throw new Error('PLAYLIST_STALE')
   if (result.status === 'found') {

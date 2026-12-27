@@ -683,6 +683,36 @@ async function q2Blocked({ js, wait, dir, size }) {
   await js(`require('electron').ipcRenderer.invoke('player_list_music_remove', { listId: 'default', ids: ${JSON.stringify([files[0], files[2]])} })`)
   await wait('resumed.length >= 4')
   assert.deepEqual(await js('resumed'), [files[2], files[0], files[2], files[3]], '批量删除后不能跳过首个存活后继')
+  // 曲尾到达时旧预览仍在传输。正式推进不能等待或消费这个已被删除的候选。
+  await js(`require('electron').ipcRenderer.invoke('player_list_music_add', {
+    id: 'default', musicInfos: ${JSON.stringify(small.slice(0, 3))}, addMusicLocationType: 'top'
+  })`)
+  await wait('document.querySelector("#my-list .list-item")?.innerText.includes("曲目 0")')
+  await play(0)
+  await js(`(() => {
+    resumed.length = 0
+    const ipc = require('electron').ipcRenderer
+    const invoke = ipc.invoke
+    window.previewReply = Promise.withResolvers()
+    ipc.invoke = async function(name, ...args) {
+      const result = await invoke.call(this, name, ...args)
+      if (name === 'player_list_query' && args[0].type === 'candidate') {
+        ipc.invoke = invoke
+        window.previewTarget = result.track.id
+        await previewReply.promise
+      }
+      return result
+    }
+    stageAudio(0).currentTime = stageAudio(0).duration - 7
+  })()`)
+  await wait('window.previewTarget')
+  assert.equal(await js('previewTarget'), files[1])
+  await db.musicsRemove('default', [files[1]])
+  await js('stageAudio(0).currentTime = stageAudio(0).duration - 0.2')
+  await wait('resumed.length && stageAudio(2)?.currentTime > 0')
+  await js('previewReply.resolve()')
+  await delay(100)
+  assert.deepEqual(await js('resumed'), [files[2]], '仍在途的旧预览不能抢播')
   // 直接点播未展开的小歌单，移除当前曲和前一首。
   const reset = async() => {
     await js(`require('electron').ipcRenderer.invoke('player_list_music_overwrite', { listId: 'default', musicInfos: ${JSON.stringify(small)} })`)
