@@ -1072,8 +1072,12 @@ export const listDataOverwrite = (myListData: MakeOptional<LX.List.ListDataFull,
   musicLists.clear()
   musicListRevisions.clear()
   rememberOrderedPlaylists([LIST_IDS.DEFAULT, LIST_IDS.LOVE, LIST_IDS.TEMP, ...dbLists.map(list => list.id)], getDB())
+  // 同一次覆盖里只有第二次及以后引用相同数组的歌单需要复制，独立数组继续直接入缓存。
+  const cachedArrays = new Set<LX.Music.MusicInfo[]>()
   const cacheList = (id: string, songs: LX.Music.MusicInfo[]) => {
-    if (songs.length <= DB_TRACK_CACHE_LIMIT) setDBMusicList(id, songs.slice())
+    if (songs.length > DB_TRACK_CACHE_LIMIT) return
+    setDBMusicList(id, cachedArrays.has(songs) ? songs.slice() : songs)
+    cachedArrays.add(songs)
   }
   cacheList(LIST_IDS.DEFAULT, listData.defaultList)
   cacheList(LIST_IDS.LOVE, listData.loveList)
