@@ -68,6 +68,36 @@ test('旧预加载迟到，内存和 SQLite 均拒绝覆盖先完成的正式刷
   assert.equal(urls.getMusicUrlCache(key('track')).url, 'new')
 })
 
+// 分别阻塞请求到达主进程和 SQLite 已提交后的回复，保留真实的写入判定。
+function delayFirstSave(t, delayReply) {
+  const gate = Promise.withResolvers()
+  const save = ipc.saveMusicUrlCache
+  t.mock.method(ipc, 'saveMusicUrlCache', async value => {
+    if (!delayReply) await gate.promise
+    const accepted = await save(value)
+    if (delayReply) await gate.promise
+    return accepted
+  }, { times: 1 })
+  return gate.resolve
+}
+
+for (const delayReply of [false, true]) {
+  test('P2b 新地址先确认，' + (delayReply ? '旧写成功回复' : '旧写请求') + '迟到不覆盖内存和 SQLite', async t => {
+    const release = delayFirstSave(t, delayReply)
+    const reads = t.mock.method(ipc, 'getMusicUrlCache')
+    const old = writeUrlCache(entry(nextUrlRequestSeq(), 'old'))
+    await flush()
+    assert.equal(urls.getMusicUrlCache(key('track'))?.url ?? null, delayReply ? 'old' : null)
+    assert.equal(await writeUrlCache(entry(nextUrlRequestSeq(), 'new')), true)
+    assert.equal(await readUrlCache(key('track')), 'new')
+    release()
+    assert.equal(await old, false)
+    assert.equal(await readUrlCache(key('track')), 'new')
+    assert.equal(reads.mock.callCount(), 0)
+    assert.equal(urls.getMusicUrlCache(key('track')).url, 'new')
+  })
+}
+
 for (const inTransit of [false, true]) {
   test('写入和清理回复均未消费时，' + (inTransit ? '已发出的旧写入' : '迟到的旧解析') + '不能恢复已清理的地址', async t => {
     const delayedWrite = Promise.withResolvers()
@@ -123,6 +153,34 @@ test('清理覆盖尚未落库的最后一个请求，重开窗口可从序号 1
   const clear = handles.get('winMain_clear_music_url')
   await assert.rejects(clear({ sender: previous, senderFrame: previous.mainFrame }, last))
   assert.equal(urls.getMusicUrlCache(key('track')).url, 'fresh')
+})
+
+test('P2b 清缓存后重建窗口，旧回复和旧窗口写入不能恢复已清条目或污染新会话，重开磁盘库仍有效', async t => {
+  const release = delayFirstSave(t, true)
+  const old = writeUrlCache(entry(nextUrlRequestSeq(), 'old'))
+  await flush()
+  assert.equal(urls.getMusicUrlCache(key('track')).url, 'old')
+  await ipc.clearMusicUrl()
+  assert.equal(urls.musicUrlCount(), 0)
+  release()
+  assert.equal(await old, false)
+  assert.equal(await readUrlCache(key('track')), null)
+
+  const previous = sender
+  sender = { id: previous.id + 1, mainFrame: {} }
+  t.after(() => { sender = previous })
+  const fresh = { ...entry(1, 'fresh'), musicId: 'current' }
+  assert.equal(await ipc.saveMusicUrlCache(fresh), true)
+  const save = handles.get('winMain_save_music_url_cache')
+  const stale = { sender: previous, senderFrame: previous.mainFrame }
+  assert.equal(await save(stale, entry(nextUrlRequestSeq(), 'late')), false)
+  assert.equal(await save(stale, { ...fresh, requestSeq: nextUrlRequestSeq(), url: 'late' }), false)
+
+  assert.equal(init(dir), true)
+  bumpProviderRevision(fresh.providerId, fresh.providerRevision)
+  assert.equal(urls.musicUrlCount(), 1)
+  assert.equal(await readUrlCache(key('track')), null)
+  assert.equal(await readUrlCache(key('current')), 'fresh')
 })
 
 test('显式写入的序号也计入清理范围，后续解析继续使用新序号', async() => {

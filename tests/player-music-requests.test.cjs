@@ -83,10 +83,10 @@ require('@renderer/core/useApp/usePlayer/usePlayEvent').default()
 require('@renderer/core/useApp/usePlayer/usePlayerEvent').default()
 require('@renderer/store/player/recentPlays').useRecentPlays()
 const support = { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
-const ready = () => apiStatus({
+const ready = scriptRevision => apiStatus({
   params: {
     status: true,
-    apiInfo: { id: appSetting['common.apiSource'], sources: { wy: support, kg: support } },
+    apiInfo: { id: appSetting['common.apiSource'], scriptRevision, sources: { wy: support, kg: support } },
   },
 })
 const changeSource = async(id, reply = true) => {
@@ -546,15 +546,19 @@ test('P2 跨平台手选既定发行和音质，缓存命中不请求默认平�
 
 for (const mode of ['成功', '拒绝', '异常', '切源', '暂停']) {
   test('P2 首源已准备，缓存保存应答前不装载，' + mode, async t => {
-    traceSelection(t, 16)
+    const events = traceSelection(t, 16)
     const gate = Promise.withResolvers()
     const error = t.mock.method(console, 'error', () => {})
     const saves = t.mock.method(ipc, 'saveMusicUrlCache', () => gate.promise, { times: 1 })
     const requests = t.mock.method(ipc, 'sendUserApiRequest')
     useOnlinePlay({ list: songs }, assert.fail).actions.play(0)
     await flush()
+    const attempt = state.attempts.current
     assert.equal(saves.mock.callCount(), 1)
+    assert.equal(saves.mock.calls[0].arguments[0].url, 'user_api_old')
     assert.deepEqual(loaded, [])
+    assert.deepEqual(records, [])
+    assert.equal(await urlCache.readUrlCache(currentKey()), null)
     if (mode === '切源') await changeSource('user_api_new')
     if (mode === '暂停') player.pause()
     if (mode === '异常') gate.reject(Error('cache unavailable'))
@@ -562,12 +566,130 @@ for (const mode of ['成功', '拒绝', '异常', '切源', '暂停']) {
     await flush()
     assert.equal(error.mock.callCount(), Number(mode === '异常'))
     assert.equal(requests.mock.callCount(), mode === '切源' ? 2 : 1)
+    assert.equal(state.playMusicInfo.musicInfo.id, 'A')
+    if (mode !== '切源') assert.equal(state.attempts.current, attempt)
     assert.deepEqual(loaded, mode === '暂停' ? [] : [appSetting['common.apiSource']])
     if (mode === '暂停') assert.deepEqual(records, [])
     else confirmPlayback('A')
+    assert.deepEqual(events.filter(e => e.name === 'playbackStarted').map(e => e.attempt), mode === '暂停' ? [] : [state.attempts.current])
+    if (mode === '成功') assert.equal(await urlCache.readUrlCache(currentKey()), 'user_api_old')
     if (['拒绝', '异常', '暂停'].includes(mode)) assert.equal(await urlCache.readUrlCache(currentKey()), null)
   })
 }
+
+async function startPlaylistSave(t) {
+  const saving = Promise.withResolvers()
+  const error = t.mock.method(console, 'error', () => {})
+  const saves = t.mock.method(ipc, 'saveMusicUrlCache')
+  saves.mock.mockImplementationOnce(() => saving.promise)
+  player.playList('list', 0)
+  await flush()
+  assert.deepEqual(saves.mock.calls.map(c => c.arguments[0].url), ['user_api_old'])
+  assert.deepEqual(loaded, [])
+  assert.deepEqual(records, [])
+  return {
+    attempt: state.attempts.current,
+    saves,
+    async reply(result) {
+      if (result === '异常') saving.reject(Error('cache unavailable'))
+      else saving.resolve(result === '成功')
+      await flush()
+      assert.equal(error.mock.callCount(), Number(result === '异常'))
+    },
+  }
+}
+
+for (const reply of ['成功', '拒绝', '异常']) {
+  test('P2b 开启自动跳过，歌单地址保存' + reply + '，原曲只取址并装载一次', async t => {
+    const autoSkip = appSetting['player.autoSkipOnError']
+    appSetting['player.autoSkipOnError'] = true
+    t.after(() => { appSetting['player.autoSkipOnError'] = autoSkip })
+    const requests = t.mock.method(ipc, 'sendUserApiRequest')
+    const pending = await startPlaylistSave(t)
+    assert.equal(await urlCache.readUrlCache(currentKey()), null)
+    await pending.reply(reply)
+    // 在媒体报 playing 前走完错误跳歌的等待期，避免起播清掉误设的定时器。
+    t.mock.timers.tick(5000)
+    await flush()
+    assert.equal(requests.mock.callCount(), 1)
+    assert.equal(pending.saves.mock.callCount(), 1)
+    assert.equal(state.attempts.current, pending.attempt)
+    assert.equal(state.playMusicInfo.musicInfo.id, 'A')
+    assert.deepEqual(loaded, ['user_api_old'])
+    assert.equal(await urlCache.readUrlCache(currentKey()), reply === '成功' ? 'user_api_old' : null)
+    confirmPlayback('A')
+  })
+
+  test('P2b 歌单取址保存中切源，旧保存' + reply + '，等新音源就绪后只装载并起播一次', async t => {
+    const events = traceSelection(t, 19)
+    const pending = await startPlaylistSave(t)
+    await changeSource('user_api_new', false)
+    await pending.reply(reply)
+    assert.deepEqual(loaded, [])
+    assert.deepEqual(records, [])
+    ready()
+    await flush()
+    assert.deepEqual(pending.saves.mock.calls.map(c => c.arguments[0].url), ['user_api_old', 'user_api_new'])
+    assert.deepEqual(loaded, ['user_api_new'])
+    assert.notEqual(state.attempts.current, pending.attempt)
+    playing(pending.attempt)
+    confirmPlayback('A')
+    assert.deepEqual(events.filter(e => e.name === 'playbackStarted').map(e => e.attempt), [state.attempts.current])
+    assert.equal(await urlCache.readUrlCache(currentKey()), 'user_api_new')
+  })
+}
+
+test('P2b 保存中 A→B→同一脚本 A，旧尝试取消，只有重取的地址能起播', async t => {
+  const events = traceSelection(t, 20)
+  const original = currentKey()
+  const saving = Promise.withResolvers()
+  const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise, { times: 1 })
+  t.mock.method(ipc, 'sendUserApiRequest', async() => ({ data: { url: 'first-A' } }), { times: 1 })
+  player.playList('list', 0)
+  await flush()
+  const first = state.attempts.current
+  assert.equal(save.mock.calls[0].arguments[0].url, 'first-A')
+  await changeSource('user_api_new')
+  await changeSource('user_api_old', false)
+  ready(original.providerRevision)
+  assert.deepEqual(currentKey(), original)
+  assert.deepEqual(loaded, [])
+  saving.resolve(true)
+  await flush()
+  const current = state.attempts.current
+  assert.notEqual(current, first)
+  assert.deepEqual(events.filter(e => e.name === 'urlDone').map(e => [e.attempt, e.state]), [[first, 'cancelled'], [current, 'success']])
+  assert.deepEqual(loaded, ['user_api_old'])
+  assert.equal(await urlCache.readUrlCache(original), 'user_api_old')
+  playing(first)
+  confirmPlayback('A')
+})
+
+test('P2b 点播 A 保存未回复时改播 B，B 起播后迟到的 A 不抢播', async t => {
+  traceSelection(t, 21)
+  const keyA = currentKey()
+  const saving = Promise.withResolvers()
+  const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise, { times: 1 })
+  t.mock.method(ipc, 'sendUserApiRequest', async({ data }) => ({ data: { url: data.info.musicInfo.id } }))
+  const { actions } = useOnlinePlay({ list: songs }, assert.fail)
+  actions.play(0)
+  await flush()
+  const first = state.attempts.current
+  assert.equal(save.mock.calls[0].arguments[0].url, 'A')
+  assert.deepEqual(loaded, [])
+  actions.play(1)
+  await flush()
+  assert.deepEqual(loaded, ['B'])
+  confirmPlayback('B')
+  saving.resolve(true)
+  await flush()
+  playing(first)
+  assert.deepEqual(loaded, ['B'])
+  assert.deepEqual(records, ['B'])
+  assert.equal(state.playMusicInfo.musicInfo.id, 'B')
+  assert.equal(await urlCache.readUrlCache(keyA), null)
+  assert.equal(await urlCache.readUrlCache({ ...keyA, musicId: 'B' }), 'B')
+})
 
 test('P2 全部来源失败不装载、不记录，手选发行不越界搜索', async t => {
   traceSelection(t, 17)

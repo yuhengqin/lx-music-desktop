@@ -489,3 +489,9 @@ node tests/search-navigation.electron.cjs cold-search
   - 删除首曲：短 `26.73 → 17.75` / 长 `29.92 → 19.59`（**-34.5%**，重建 1 / 复用 97）。
   - 尾部追加：短 `21.84 → 12.87` / 长 `24.74 → 14.35`（**-42.0%**，重建 1 / 复用 97）。
   - 全部超过 ≥30% 采用目标。
+
+### 10.13 P2b　地址缓存异步持久化实验
+
+- **状态**：**放弃异步持久化，保留 P2 同步保存与切源边界**。
+- **决策依据**：P1 与 P2 两次 20 样本真实 Electron 生产构建实测中，正常负载 `urlCacheSaveWaitP50Ms` 仅 `0.3–0.9 ms`（`online` `0.9`、`single` `0.8`、`playlist` `0.5`、`manual` `0.5`、`fast` `0.3`、`slow` `0.8`、`interrupted` `1.5 ms`），远低于采用门槛（较 P2 降 ≥10% 或 ≥20 ms）。因此不修改生产保存时序、不放宽 `player-music-requests.test.cjs` 装载边界断言。
+- **变更与验证**：仅在 `tests/player-music-requests.test.cjs`、`tests/music-url-cache.test.cjs`、`tests/dual-instance-handoff.test.cjs` 新增 15 项回归用例，完整覆盖 5 组交错场景（延迟成功、保存 `false`/抛错、保存未回复切源及备用媒体接管、A→B→同脚本 A 迟到、暂停/换曲/旧写乱序/清缓存不中断播放/SQLite 重开与旧窗口隔离）；143/143 全部通过，未发现既有缺陷。

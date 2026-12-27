@@ -475,6 +475,72 @@ for (const change of ['完成', '自然结束', '暂停', '切歌', '切源']) {
   })
 }
 
+for (const reply of ['成功', '拒绝', '异常']) {
+  test('P2b 接管保存中的预载后切源，旧保存' + reply + '，旧地址不装载也不接管备用媒体', async t => {
+    const a = await start()
+    const saving = Promise.withResolvers()
+    const error = t.mock.method(console, 'error', () => {})
+    const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise, { times: 1 })
+    const standby = t.mock.method(media, 'prepareStandbyResource')
+    const activate = t.mock.method(media, 'activateStandbyResource')
+    const load = t.mock.method(media, 'setResource')
+    t.mock.method(api, 'getMusicUrl', (song, type) => ({
+      promise: Promise.resolve({ type, url: 'https://test/' + appSetting['common.apiSource'] + '/' + song.id }),
+    }))
+    a.fire('timeupdate')
+    await flush()
+    assert.equal(save.mock.calls[0].arguments[0].url, 'https://test/test/b')
+    assert.equal(latest(), a)
+    await player.playNext()
+    await flush()
+    assert.deepEqual(requests, ['a', 'b'])
+    assert.equal(a.src, '')
+    assert.equal(load.mock.callCount(), 0)
+    assert.deepEqual(starts, ['a'])
+    appSetting['common.apiSource'] = 'other'
+    bumpProviderRevision()
+    if (reply === '异常') saving.reject(Error('cache unavailable'))
+    else saving.resolve(reply === '成功')
+    await flush()
+    assert.equal(error.mock.callCount(), Number(reply === '异常'))
+    assert.equal(standby.mock.callCount(), 0)
+    assert.equal(activate.mock.callCount(), 0)
+    assert.deepEqual(load.mock.calls.map(c => c.arguments[0]), ['https://test/other/b'])
+    assert.deepEqual(requests, ['a', 'b', 'b'])
+    const b = latest()
+    assert.equal(b.src, 'https://test/other/b')
+    a.fire('playing')
+    assert.deepEqual(starts, ['a'])
+    b.fire('playing')
+    b.fire('playing')
+    assert.deepEqual(starts, ['a', 'b'])
+  })
+}
+
+test('P2b 清缓存不打断已起播的当前曲，清理前的预载保存回复不能装载备用媒体', async t => {
+  const { clearUrlCache, readUrlCache } = require('@renderer/core/music/urlCache')
+  const a = await start()
+  const current = { ...getCurrentUrlProvider(), musicId: 'a', source: 'wy', quality: '128k' }
+  assert.equal(await readUrlCache(current), 'https://test/a')
+  const before = [...a.calls]
+  const attempt = media.activeResourceAttemptId
+  const saving = Promise.withResolvers()
+  const save = t.mock.method(ipc, 'saveMusicUrlCache', () => saving.promise)
+  a.fire('timeupdate')
+  await flush()
+  assert.equal(save.mock.calls[0].arguments[0].musicId, 'b')
+  clearUrlCache()
+  saving.resolve(true)
+  await flush()
+  assert.equal(await readUrlCache(current), null)
+  assert.equal(await readUrlCache({ ...current, musicId: 'b' }), null)
+  assert.equal(latest(), a)
+  assert.equal(media.activeResourceAttemptId, attempt)
+  assert.equal(a.src, 'https://test/a')
+  assert.deepEqual(a.calls, before)
+  assert.deepEqual(starts, ['a'])
+})
+
 for (const mode of ['降档', '聚合换源降档', '模糊换源降档', '手动换源', '备用缓存', '首源缓存', '保存拒绝', '保存异常']) {
   test('P2 预载' + mode + '按实际键交接，不回读有效期，起播仍属于原曲', async t => {
     const a = await start()
