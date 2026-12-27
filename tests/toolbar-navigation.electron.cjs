@@ -299,6 +299,9 @@ if (!process.versions.electron) {
       await wait(`(() => {
         const target = ${expr}
         if (!target) return false
+        // 右键菜单展开时已经能命中，但缩放和位移会让发送鼠标事件时的坐标落在其他行。
+        const menu = target.closest('[role="toolbar"][aria-hidden="false"]')
+        if (menu && (getComputedStyle(menu).opacity !== '1' || menu.getAnimations().some(animation => animation.playState === 'running'))) return false
         const rect = target.getBoundingClientRect()
         const x = Math.round(rect.x + rect.width / 2)
         const y = Math.round(rect.y + rect.height / 2)
