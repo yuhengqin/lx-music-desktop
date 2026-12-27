@@ -14,10 +14,7 @@ export const registerEvent = (socket: LX.Sync.Client.Socket) => {
   unregisterLocalListAction = registerListActionEvent((action) => {
     if (!socket.moduleReadys?.list) return
     const format = legacyFormat(socket)
-    if (format) {
-      action = format.outgoing(action)
-      format.apply(action, !!socket.listBackupSync)
-    }
+    if (format) action = format.outgoing(action, !!socket.listBackupSync)
     const actions = getListSyncActionsForPeer(action, !!socket.sourceListSync)
     void Promise.all(actions.map(async item => sendListSyncAction(socket, item))).catch(err => {
       // TODO send status

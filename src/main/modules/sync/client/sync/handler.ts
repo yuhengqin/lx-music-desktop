@@ -13,7 +13,7 @@ const handler: Omit<LX.Sync.ClientSyncHandlerActions<LX.Sync.Client.Socket>, 'fi
     socket.sourceListSync = featureVersion.sourceListSync === supportedFeatures.sourceListSync
     socket.listBackupSync = featureVersion.listBackupSync === supportedFeatures.listBackupSync
     const canonicalList = supportedFeatures.canonicalList === 1
-    await setLegacyFormat(socket, serverType === 'desktop-app' && socket.sourceListSync && !canonicalList)
+    await setLegacyFormat(socket, serverType === 'desktop-app' && supportedFeatures.list === featureVersion.list && !canonicalList)
     if (featureVersion.list == supportedFeatures.list) {
       features.list = { skipSnapshot: false, sourceListSync: socket.sourceListSync, listBackupSync: socket.listBackupSync, ...(canonicalList && { canonicalList }) }
     }

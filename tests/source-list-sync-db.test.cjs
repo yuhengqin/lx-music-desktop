@@ -2312,3 +2312,154 @@ test('同一歌曲对象写入两张歌单，更新一张后另一张的热读�
   reopenLibrary()
   assert.equal(lists.getVersionedListSnapshot({ includeJson: true }).fullJson, snapshot.fullJson)
 })
+
+test('旧端数字歌单迟到的空时间改名保留本地移动时间', async t => {
+  setupListEvent()
+  t.after(() => { delete global.lx })
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const socket = { moduleReadys: { list: true }, sourceListSync: false }
+  lists.createUserLists(0, [{ ...info, id: 42 }])
+  const original = lists.getAllUserList()[0]
+  await global.lx.event_list.list_update_position(0, [original.id], false, 1200)
+  await client.onListSyncAction(socket, { action: 'list_update', data: [{ ...original, id: 42, name: '新名' }] })
+  assert.deepEqual(lists.getAllUserList()[0], { ...original, name: '新名', locationUpdateTime: 1200 })
+})
+
+test('旧端查询上一次摘要时，尚未送达的新增不能记为数字歌单共同成员', async t => {
+  setupListEvent()
+  stubModule('@main/modules/winMain', {})
+  stubModule('@main/modules/sync/log', { info() {} })
+  const { getEnabledFeatures } = require('@main/modules/sync/client/sync/handler').default
+  const client = require('@main/modules/sync/client/modules/list/handler').default
+  const { legacyFormat, LegacyFormat } = require('@main/modules/sync/legacyListFormat')
+  const { unregisterEvent } = require('@main/modules/sync/client/modules/list/localEvent')
+  const sent = Promise.withResolvers()
+  const ack = Promise.withResolvers()
+  const socket = {
+    moduleReadys: { list: false }, onClose() {},
+    remoteQueueList: { onListSyncAction() { sent.resolve(); return ack.promise } },
+  }
+  t.after(() => { ack.resolve(); unregisterEvent(); delete global.lx })
+  await getEnabledFeatures(socket, 'desktop-app', { list: 1, sourceListSync: 1, listBackupSync: 1 })
+  const initial = { defaultList: [], loveList: [], userList: [{ id: 42, name: 'local', source: null, sourceListId: null, locationUpdateTime: null, list: tracks('a', 'c') }] }
+  await client.list_sync_set_list_data(socket, structuredClone(initial), lists.getListDataMD5(true))
+  await client.list_sync_finished(socket)
+  await global.lx.event_list.list_music_add('42.0', tracks('x'), 'bottom')
+  await sent.promise
+  await client.list_sync_get_md5(socket, true)
+  const local = lists.getListDataForSync(true)
+  const incoming = { ...initial, userList: [{ ...initial.userList[0], id: '42.0', list: tracks('a', 'y') }] }
+  const reconnect = () => {
+    const fresh = new LegacyFormat()
+    fresh.restore(JSON.parse(legacyFormat(socket).aliases()))
+    fresh.checkSnapshot()
+    fresh.readForMerge(local)
+    return fresh.coldEdits(local, incoming)
+  }
+  assert.deepEqual(trackIds(reconnect().replacements.get('42.0')?.list ?? []), ['a', 'y', 'x'])
+  ack.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reconnect().replacements.size, 0, '已送达后对端删除的成员不复活')
+})
+
+test('数字目录的成员指纹只用于共同基线，旧配对缺少指纹时保留两端现有歌曲', () => {
+  const { LegacyFormat } = require('@main/modules/sync/legacyListFormat')
+  const file = '/local/private/path.flac'
+  const data = (id, ...ids) => ({ defaultList: [], loveList: [], userList: [{ id, name: 'local', list: tracks(...ids) }] })
+  const format = new LegacyFormat('client')
+  format.replace(data(42, 'a', file, 'c'))
+  const local = data('42.0', 'a', 'c', 'x')
+  const remote = data('42.0', 'a', file, 'y')
+  format.readForMerge(local)
+  assert.deepEqual(format.coldEdits(local, remote), { replacements: new Map(), removals: undefined, readds: undefined })
+  format.checkSnapshot()
+  format.readForMerge(local)
+  const { replacements, removals } = format.coldEdits(local, remote)
+  assert.deepEqual(trackIds(replacements.get('42.0').list), ['a', file, 'y', 'x'])
+  assert.equal(removals[0][1].length, 1)
+  format.removals = removals
+  const saved = format.aliases()
+  assert.equal(saved.includes(file), false)
+  const restored = new LegacyFormat('client')
+  restored.restore(JSON.parse(saved))
+  restored.checkSnapshot()
+  restored.readForMerge(data('42.0', 'a', 'x'))
+  assert.deepEqual(restored.removals, removals)
+  const old = new LegacyFormat('client')
+  old.restore({ lists: [42], songs: [] })
+  old.checkSnapshot()
+  old.readForMerge(local)
+  const merged = old.coldEdits(local, remote)
+  assert.deepEqual(trackIds(merged.replacements.get('42.0').list), ['a', file, 'y', 'c', 'x'])
+  assert.equal(merged.removals, undefined)
+})
+
+test('仅旧服务端的普通在线删除同时发送数字和冷读键，不扩大来源编辑和反向同步', () => {
+  const { LegacyFormat } = require('@main/modules/sync/legacyListFormat')
+  const format = new LegacyFormat('client')
+  format.replace({ defaultList: [{ ...track('numeric'), id: 7 }, track('7')], loveList: [], userList: [] })
+  const message = { action: 'list_music_remove', data: { listId: 'default', ids: ['7.0'] } }
+  assert.deepEqual(format.outgoing(message, true).data.ids, [7, '7.0'])
+  assert.deepEqual(format.outgoing(message).data.ids, [7])
+  const edit = { listId: 'default', addedIds: [], removedIds: ['7.0'] }
+  const source = format.outgoing({ ...message, sourceEdits: [edit] }, true)
+  assert.deepEqual(source.data.ids, [7])
+  assert.deepEqual(source.sourceEdits[0].removedIds, [7])
+  assert.deepEqual(message.data.ids, ['7.0'])
+})
+
+for (const scenario of ['确认中断', '重放换版', '已重新加入', '已重置', '无共同快照']) {
+  test('数字来源歌单加回已共同删除的歌曲，' + scenario, async t => {
+    setupListEvent()
+    t.after(() => { delete global.lx })
+    const { LegacyFormat } = require('@main/modules/sync/legacyListFormat')
+    const service = global.lx.worker.dbService
+    service.queryPlaylist = require('@main/worker/dbService/modules/playlistQueries').queryPlaylist
+    const snapshot = {
+      source: 'kw', sourceListId: '42', updatedAt: 123, remoteIds: ['a', 'b', 'c'], appliedIds: ['a'],
+      localAddedIds: [], localRemovedIds: ['b', 'c'], preserveLocalOrder: false,
+    }
+    const data = (id, state) => ({ defaultList: [], loveList: [], userList: [
+      { ...info, id, list: tracks(...state.appliedIds), sourceSyncState: state },
+    ] })
+    const initial = new LegacyFormat('client')
+    initial.replace(data(42, snapshot))
+    const pair = new LegacyFormat('client')
+    pair.restore(JSON.parse(initial.aliases()))
+    const add = (id, other) => data('42.0', { ...snapshot, appliedIds: ['a', id], localAddedIds: [id], localRemovedIds: [other] })
+    const local = add('b', 'c')
+    const remote = add('c', 'b')
+    pair.checkSnapshot()
+    pair.readForMerge(local)
+    const edits = pair.coldEdits(local, remote)
+    const result = { ...remote, userList: [...edits.replacements.values()] }
+    assert.deepEqual(trackIds(result.userList[0].list), ['a', 'c'])
+    pair.readds = edits.readds
+    pair.replace(result)
+    lists.listDataOverwrite(result)
+    const next = new LegacyFormat('client')
+    next.restore(JSON.parse(pair.aliases()))
+    if (scenario !== '无共同快照') next.checkSnapshot()
+    next.readForMerge(result)
+    if (scenario === '已重置') lists.listDataOverwrite(data('42.0', { ...remote.userList[0].sourceSyncState, resetId: 'new' }))
+    if (scenario === '已重新加入') lists.musicsAdd('42.0', [{ ...track('b'), name: 'new' }], 'bottom')
+    if (scenario === '重放换版') {
+      const write = global.lx.event_list.list_music_overwrite.bind(global.lx.event_list)
+      t.mock.method(global.lx.event_list, 'list_music_overwrite', async(...args) => {
+        lists.musicsAdd('42.0', tracks('x'), 'bottom')
+        await write(...args)
+      }, { times: 1 })
+      await assert.rejects(next.replaySourceAdds(), /list changed during sync/)
+      assert.equal(next.readds.length, 1)
+    }
+    await next.replaySourceAdds()
+    const { musicInfos, sourceSyncState } = lists.getSourceListData('42.0')
+    const skip = scenario === '已重置' || scenario === '无共同快照'
+    assert.deepEqual(trackIds(musicInfos), skip ? ['a', 'c'] : scenario === '重放换版' ? ['a', 'c', 'x', 'b'] : ['a', 'c', 'b'])
+    assert.deepEqual(sourceSyncState.localRemovedIds, skip ? ['b'] : [])
+    if (scenario === '已重新加入') assert.equal(musicInfos.at(-1).name, 'new')
+    assert.equal(next.aliases(), undefined)
+  })
+}

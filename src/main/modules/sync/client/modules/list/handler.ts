@@ -9,6 +9,7 @@ import {
   withLegacySourceMerge,
 } from '@main/modules/sync/listEvent'
 import { LIST_SYNC_CHANGED } from '@common/constants_sync'
+import { storedId } from '@common/utils/playlistId'
 import { toMD5 } from '@common/utils/nodejs'
 import { removeSelectModeListener, sendCloseSelectMode, sendSelectMode } from '@main/modules/winMain'
 import log from '@main/modules/sync/log'
@@ -46,10 +47,15 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
     if (!socket.sourceListSync && action.action === 'list_update' && action.data.some(list => list.locationUpdateTime == null)) {
       // 旧服务端可能先改名再处理本次移动，改名时的空时间不能清掉已经落库的移动时间。
       const times = new Map((await global.lx.worker.dbService.getAllUserList()).map(list => [list.id, list.locationUpdateTime]))
-      action = { ...action, data: action.data.map(list => ({ ...list, locationUpdateTime: list.locationUpdateTime ?? times.get(list.id) ?? null })) }
+      action = { ...action, data: action.data.map(list => ({ ...list, locationUpdateTime: list.locationUpdateTime ?? times.get(storedId(list.id)) ?? null })) }
     }
     const resolved = await handleRemoteListAction(action, true)
-    if (resolved) legacyFormat(socket)?.apply(resolved, !!socket.listBackupSync)
+    const format = legacyFormat(socket)
+    if (resolved && format) {
+      format.apply(resolved, !!socket.listBackupSync)
+      // v0.0.10 收到增量后不再查询摘要。
+      if (!socket.sourceListSync) await saveLegacyIds(format)
+    }
     if (resolved?.action === 'list_music_overwrite') return resolved.data.backupList
     if (resolved?.action === 'list_update_position' && action.action === 'list_update_position') {
       if (action.data.locationUpdateTime === undefined) await updateLegacyListPosition(socket, resolved.data)
@@ -66,7 +72,7 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
     logInfo('list:sync:list_sync_get_md5')
     const format = legacyFormat(socket)
     if (format) {
-      if (socket.listBackupSync && includeSourceSyncState && !socket.moduleReadys?.list) format.checkSnapshot()
+      if ((includeSourceSyncState || !socket.sourceListSync) && !socket.moduleReadys?.list) format.checkSnapshot()
       const digest = format.needed ? toMD5(JSON.stringify(format.project(await getLocalListData(includeSourceSyncState)))) : undefined
       await saveLegacyIds(format)
       // v0.0.12 淘汰歌曲缓存后会按 SQLite 的字段顺序重新计算摘要，但不通知客户端确认失败。
@@ -93,30 +99,42 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
     if (refresh) refresh.pending = refresh.pending.filter(action => action.action === 'list_update_position')
     const local = await getLocalListData(true)
     const format = legacyFormat(socket)
-    if (socket.listBackupSync && !socket.moduleReadys?.list) format?.readForMerge(local)
+    if (!socket.moduleReadys?.list) format?.readForMerge(local)
     const data = format?.project(local) ?? local
-    // 无条件写入的旧服务端只在明确的导入冲突重选流程内，使用它刚读取的本地版本。
-    if (refresh?.backupConflict) refresh.expected = toMD5(JSON.stringify(data))
+    if (refresh && (refresh.backupConflict || !socket.sourceListSync)) refresh.expected = toMD5(JSON.stringify(data))
+    else if (!socket.sourceListSync && format?.merging && format.needed) format.expected = toMD5(JSON.stringify(data))
     return data
   },
 
   async list_sync_set_list_data(socket, data, expectedMD5) {
     logInfo('list:sync:list_sync_set_list_data')
     const refresh = getLegacyPositionSync(socket)
-    if (refresh?.backupConflict) expectedMD5 = refresh.expected
-    if (refresh && !expectedMD5) throw new Error(LIST_SYNC_CHANGED)
     const format = legacyFormat(socket)
+    if (refresh && (refresh.backupConflict || !socket.sourceListSync)) expectedMD5 = refresh.expected
+    if (refresh && !expectedMD5) throw new Error(LIST_SYNC_CHANGED)
+    if (!socket.sourceListSync && format?.expected) {
+      expectedMD5 = format.expected
+      format.expected = undefined
+    }
+    const previous = format && { removals: format.removals, readds: format.readds }
     let staged = false
+    let retry = false
     if (format?.needed && expectedMD5 !== undefined) {
       // 旧端按它读到的字节做条件写入。用同一份本机数据换算规范键，Worker 提交前仍须再次核验。
       const local = await getLocalListData(true)
       if (toMD5(JSON.stringify(format.project(local))) !== expectedMD5) throw new Error(LIST_SYNC_CHANGED)
       expectedMD5 = toMD5(JSON.stringify(local))
-      if (socket.listBackupSync && !socket.moduleReadys?.list) {
-        const removals = format.coldRemovals(local, data)
-        if (removals) {
-          // 先记下已删除的成员，进程在写库和确认之间退出也能在重连时继续。
-          format.removals = removals
+      if (!socket.moduleReadys?.list) {
+        const { replacements, removals, readds } = format.coldEdits(local, data)
+        if (replacements.size) {
+          // 旧端已忽略整个数字目录。保住本机新增，用文本键让它重新合并后再确认。
+          data = { ...data, userList: data.userList.map(list => replacements.get(list.id) ?? list) }
+          retry = true
+        }
+        if (removals || readds) {
+          // 进程在写库和确认之间退出时，重连仍有足够信息恢复离线编辑。
+          if (removals) format.removals = removals
+          if (readds) format.readds = readds
           await saveLegacyIds(format)
           staged = true
         }
@@ -126,25 +144,35 @@ const handler: LX.Sync.ClientSyncHandlerListActions<LX.Sync.Client.Socket> = {
       await setLocalListData(data, expectedMD5)
     } catch (err) {
       if (staged && format && String(err).includes(LIST_SYNC_CHANGED)) {
-        format.removals = []
+        Object.assign(format, previous)
         await saveLegacyIds(format)
       }
       throw err
     }
     if (format) {
+      if (!format.merging) {
+        format.removals = []
+        format.readds = []
+      }
       format.replace(data)
       await saveLegacyIds(format)
+    }
+    if (retry && format) {
+      if (socket.sourceListSync) throw new Error(LIST_SYNC_CHANGED)
+      format.needsRefresh = true
     }
   },
 
   async list_sync_finished(socket) {
     logInfo('list:sync:finished')
     const format = legacyFormat(socket)
-    if (socket.listBackupSync && !socket.moduleReadys?.list && format?.removals.length) {
-      // 旧服务端此时已确认文本键基线。重放离线删除，让它以新基线走原有的有限重试。
+    if (!socket.moduleReadys?.list && format && (format.removals.length || format.readds.length)) {
+      // 旧服务端此时已确认文本键基线。重放离线编辑，用新基线再合并一次。
       await format.replayRemovals()
+      await format.replaySourceAdds()
       await saveLegacyIds(format)
-      throw new Error(LIST_SYNC_CHANGED)
+      if (socket.sourceListSync) throw new Error(LIST_SYNC_CHANGED)
+      format.needsRefresh = true
     }
     const refresh = getLegacyPositionSync(socket)
     if (refresh) {

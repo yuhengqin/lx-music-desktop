@@ -1,3 +1,4 @@
+import { legacyFormat, saveLegacyIds } from './legacyListFormat'
 import { LIST_IDS } from '@common/constants'
 import { storedId, storedEdit, storedSong, storedSongs, storedListInfo } from '@common/utils/playlistId'
 import { SYNC_CLOSE_CODE } from '@common/constants_sync'
@@ -181,7 +182,7 @@ const getPositionState = (socket: LX.Sync.Client.Socket) => {
 }
 
 export const requestLegacyRefresh = (socket: LX.Sync.Client.Socket) => {
-  if (!socket.isReady || !socket.moduleReadys.list || !socket.sourceListSync) return
+  if (!socket.isReady || !socket.moduleReadys.list) return
   const state = getPositionState(socket)
   state.requested = true
   refreshLegacyPosition(socket, state)
@@ -201,7 +202,7 @@ export const updateLegacyListPosition = async(socket: ListSocket, move: LX.List.
   if (locationUpdateTime === undefined || !socket.moduleReadys.list) return
   if (!('feature' in socket)) {
     // 只有支持条件合并的旧服务端才能主动校时，其他旧端在正常重连时对齐。
-    requestLegacyRefresh(socket)
+    if (socket.sourceListSync) requestLegacyRefresh(socket)
     return
   }
   const peer = knownPeer ?? (await socket.remoteQueueList.list_sync_get_list_data()).userList
@@ -275,6 +276,18 @@ export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List
   }
   if (state) state.sending++
   try {
+    const deliver = async() => {
+      const reply = await socket.remoteQueueList.onListSyncAction(message)
+      if (!('feature' in socket)) {
+        // 收到增量回执后才能更新配对记录。上一条操作的摘要请求可能在本次发送前到达。
+        const format = legacyFormat(socket)
+        if (format) {
+          format.apply(message, !!socket.listBackupSync)
+          await saveLegacyIds(format)
+        }
+      }
+      return reply
+    }
     const previous = legacyBackupWrites.get(socket)
     const backupList = action.action === 'list_music_overwrite' ? action.data.backupList : undefined
     const capable = 'feature' in socket ? socket.feature.list && socket.feature.list.listBackupSync : socket.listBackupSync
@@ -282,7 +295,7 @@ export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List
       // 后续编辑不能插到旧端的建单与歌曲覆盖之间。
       const write = (previous ?? Promise.resolve()).then(async() => {
         const existing = await ensureLegacyBackupList(socket, backupList)
-        await socket.remoteQueueList.onListSyncAction(message)
+        await deliver()
         if (backupList.created && existing && !existing.info.source) return global.lx.event_list.list_backup_reply(backupList, existing)
       })
       legacyBackupWrites.set(socket, write)
@@ -293,7 +306,7 @@ export const sendListSyncAction = async(socket: ListSocket, action: LX.Sync.List
       }
     }
     if (previous) await previous
-    const reply = await socket.remoteQueueList.onListSyncAction(message)
+    const reply = await deliver()
     if (action.action === 'list_update_position' && reply == null) return await updateLegacyListPosition(socket, action.data)
     if (backupList?.created && reply && typeof reply === 'object' && !reply.created && !reply.info.source) {
       return await global.lx.event_list.list_backup_reply(backupList, reply)

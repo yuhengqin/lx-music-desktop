@@ -187,6 +187,23 @@ async function runInstance() {
     },
     async addNumeric() { await events.list_music_add('local', [{ ...track('numeric'), id: 7 }], 'bottom') },
     async evictSongs() { for (let i = 0; i < 16; i++) await database.getListMusics('extra' + i) },
+    async seedNumericList() {
+      await events.list_create(-1, [{ ...backupItem(42), name: '数字歌单' }])
+      await events.list_music_add(42, tracks(['a', 'b', 'c']), 'bottom')
+    },
+    async editNumericList(remove, add) {
+      if (remove) await events.list_music_remove('42.0', [remove])
+      await events.list_music_add('42.0', tracks([add]), 'bottom')
+    },
+    async seedRemovedSource() {
+      const sourceSyncState = {
+        source: 'kw', sourceListId: '42', updatedAt: 123, remoteIds: ['a', 'b', 'd'], appliedIds: ['a'],
+        localAddedIds: [], localRemovedIds: ['b', 'd'], preserveLocalOrder: false,
+      }
+      await events.list_data_overwrite({
+        defaultList: [], loveList: [], userList: [{ ...listInfo, id: 42, list: tracks(['a']), sourceSyncState }],
+      })
+    },
     async seedNumericSource() {
       await events.list_create(-1, [{ ...listInfo, id: 42 }])
       await events.list_music_overwrite(42, [track('a')])
@@ -653,12 +670,17 @@ async function run() {
     await server.exit()
     await link.close()
     if (legacy) {
+      await numericLegacyServer(root, current, legacy, processes, relays)
+      await numericDirectory(root, current, legacy, 'release', processes, relays)
+      await numericDirectory(root, current, legacy, 'release', processes, relays, true)
       await numericLegacyClient(root, current, legacy, processes, relays)
       await legacyLocalDeletion(root, current, legacy, processes, relays)
       await mixed(root, current, legacy, 'release', processes, relays)
     }
     for (const [dir, revision] of [[previous, 'previous'], [v12, 'v12']]) {
       if (!dir) continue
+      await numericDirectory(root, current, dir, revision, processes, relays)
+      await numericDirectory(root, current, dir, revision, processes, relays, true)
       for (const modernHost of [true, false]) await legacySnapshot(root, current, dir, revision, processes, relays, modernHost)
       await mixed(root, current, dir, revision, processes, relays)
     }
@@ -810,6 +832,17 @@ async function legacySnapshot(root, current, older, revision, processes, relays,
     await connected(server, client)
     await confirmed(['a', 'b', '7'])
     if (evict) {
+      await old.call('addNumeric')
+      await confirmed(['a', 'b', '7', 7])
+      await old.call('evictSongs')
+      assert.deepEqual(await old.call('localSongs'), ['a', 'b', '7', '7.0'])
+      await client.call('removeLocalSong', '7.0')
+      await confirmed(['a', 'b', '7'])
+      await disconnected(server, client)
+      await old.call('evictSongs')
+      await client.call('connect', link.port)
+      await confirmed(['a', 'b', '7'])
+      console.log('PASS v0.0.12 旧服务端在线冷读后删除数字成员，重连仍保留同名字符串')
       // 这次由新版客户端离线删除，旧服务端淘汰热缓存后只认识 SQLite 的文本键。
       await old.call('addNumeric')
       await confirmed(['a', 'b', '7', 7])
@@ -910,4 +943,98 @@ async function mixed(root, current, older, revision, processes, relays) {
     await server.exit()
     await link.close()
   }
+}
+
+async function numericLegacyServer(root, current, legacy, processes, relays) {
+  const port = await freePort()
+  const link = await relay(port)
+  relays.push(link)
+  const server = await instance(root, 'v10-number-server', legacy, 'release')
+  const client = await instance(root, 'v10-number-client', current, 'new')
+  processes.push(server, client)
+  await server.call('createLocalList')
+  await server.call('addNonCanonical', '7')
+  await server.call('addNumeric')
+  const code = await server.call('startServer', port)
+  await client.call('connect', link.port, code)
+  await connected(server, client)
+  assert.deepEqual(await client.call('localSongs'), ['7', '7.0'])
+  await disconnected(server, client)
+  await server.call('removeLocalSong', 7)
+  await client.call('connect', link.port)
+  await connected(server, client)
+  for (const peer of [server, client]) assert.deepEqual(await peer.call('localSongs'), ['7'])
+  await disconnected(server, client)
+  await server.call('stopServer')
+  await client.exit()
+  await server.exit()
+  await link.close()
+  console.log('PASS v0.0.10 旧服务端离线删除数字歌曲，保留同名字符串')
+}
+
+async function numericDirectory(root, current, older, revision, processes, relays, source = false) {
+  const port = await freePort()
+  const link = await relay(port)
+  relays.push(link)
+  const label = revision + (source ? '-number-source' : '-number-directory')
+  let server, client
+  const start = async() => {
+    server = await instance(root, label + '-server', older, revision)
+    processes.push(server)
+    client = await instance(root, label + '-client', current, 'new')
+    processes.push(client)
+  }
+  const stop = async() => {
+    await disconnected(server, client)
+    await server.call('stopServer')
+    await client.exit()
+    await server.exit()
+  }
+  const check = async(expected, key) => {
+    await connected(server, client)
+    await waitFor(label + ' 真实共同快照', async() => {
+      const { server: status } = await server.call('status')
+      const file = path.join(server.dir, 'LxDatas/sync/server/list/snapshotInfo.json')
+      if (!fs.existsSync(file)) return false
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8')).clients[status.clientIds[0]]
+      const data = await server.call(revision === 'release' ? 'legacyData' : 'fullData')
+      const members = data.userList[0].list.map(song => song.id)
+      return saved?.snapshotKey === digest(data) && same(sorted(members), sorted(expected)) ? true : members
+    })
+    if (source && revision !== 'release') {
+      const state = async peer => (await peer.call('fullData')).userList[0].sourceSyncState
+      assert.deepEqual(await state(client), await state(server))
+      if (key === '42.0') assert.deepEqual((await state(client)).localRemovedIds, [])
+    }
+    for (const peer of [server, client]) {
+      const { id, ids } = await peer.call('numericSource')
+      assert.equal(id, peer === server ? key : '42.0')
+      assert.deepEqual(sorted(ids), sorted(expected), label)
+    }
+  }
+  await start()
+  const readd = source && revision !== 'release'
+  await server.call(readd ? 'seedRemovedSource' : source ? 'seedNumericSource' : 'seedNumericList')
+  if (readd) assert.deepEqual((await server.call('fullData')).userList[0].sourceSyncState.localRemovedIds, ['b', 'd'])
+  const code = await server.call('startServer', port)
+  await client.call('connect', link.port, code)
+  await check(source ? ['a'] : ['a', 'b', 'c'], 42)
+  await stop()
+  await start()
+  await client.call('editNumericList', source ? null : 'b', 'x')
+  await server.call('editNumericList', source ? null : 'c', 'y')
+  if (readd) {
+    await client.call('editNumericList', null, 'b')
+    await server.call('editNumericList', null, 'd')
+  }
+  const expected = readd ? ['a', 'b', 'd', 'x', 'y'] : ['a', 'x', 'y']
+  await server.call('startServer', port)
+  await client.call('connect', link.port)
+  await check(expected, '42.0')
+  await disconnected(server, client)
+  await client.call('connect', link.port)
+  await check(expected, '42.0')
+  await stop()
+  await link.close()
+  console.log('PASS', label, source ? '数字来源歌单双方重启后保留并发编辑，重连快照一致' : '数字目录双方重启后保留离线增删，重连快照一致')
 }

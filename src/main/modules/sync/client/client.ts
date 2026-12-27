@@ -1,6 +1,8 @@
 import WebSocket from 'ws'
 import { encryptMsg, decryptMsg } from './utils'
 import { callObj } from './sync'
+import { legacyFormat } from '../legacyListFormat'
+import { requestLegacyRefresh } from '../listEvent'
 // import { action as commonAction } from '@root/store/modules/common'
 // import { getStore } from '@root/store'
 // import registerSyncListHandler from './syncList'
@@ -168,6 +170,12 @@ export const connect = (urlInfo: LX.Sync.Client.UrlInfo, keyInfo: LX.Sync.Client
       finished() {
         log.info('sync list success')
         client!.isReady = true
+        // v0.0.10 在完成首次同步后才接收复核。只在本次数字键切换补回离线编辑时再合并一次。
+        const format = legacyFormat(client!)
+        if (format?.needsRefresh) {
+          format.needsRefresh = false
+          requestLegacyRefresh(client!)
+        }
         sendSyncStatus({
           status: true,
           message: '',
