@@ -809,6 +809,23 @@ async function legacySnapshot(root, current, older, revision, processes, relays,
     await client.call('connect', link.port)
     await connected(server, client)
     await confirmed(['a', 'b', '7'])
+    if (evict) {
+      // 这次由新版客户端离线删除，旧服务端淘汰热缓存后只认识 SQLite 的文本键。
+      await old.call('addNumeric')
+      await confirmed(['a', 'b', '7', 7])
+      await disconnected(server, client)
+      await client.call('removeLocalSong', '7.0')
+      await client.exit()
+      await old.call('evictSongs')
+      assert.deepEqual(await old.call('localSongs'), ['a', 'b', '7', '7.0'])
+      await old.call('addNonCanonical', 'concurrent')
+      client = await instance(root, label + '-new', current, 'new')
+      processes.push(client)
+      await client.call('connect', link.port)
+      await connected(server, client)
+      await confirmed(['a', 'b', '7', 'concurrent'])
+      console.log('PASS v0.0.12 服务端冷读数字键，新客户端重启后保留离线删除、同名文本键和并发新增')
+    }
   }
   await disconnected(server, client)
   await server.call('stopServer')

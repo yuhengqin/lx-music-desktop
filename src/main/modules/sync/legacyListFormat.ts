@@ -1,6 +1,6 @@
-import { storedId } from '@common/utils/playlistId'
+import { storedId, storedInterval } from '@common/utils/playlistId'
 import { LIST_IDS } from '@common/constants'
-import { File } from '@common/constants_sync'
+import { File, LIST_SYNC_CHANGED } from '@common/constants_sync'
 import { toMD5 } from '@common/utils/nodejs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -12,18 +12,35 @@ const keys: Layout = ['id', 'name', 'singer', 'source', 'interval', 'meta']
 const nullable = ['source', 'sourceListId', 'locationUpdateTime'] as const
 
 // 旧端按热缓存键序确认。键序只在本次连接使用，数字身份按配对隔离，不能从 '7.0' 猜测原始类型。
-interface Aliases { lists: number[], songs: Array<[string, number[]]> }
+type PendingRemovals = Array<[string, Array<[number, string]>]>
+interface Aliases { lists: number[], songs: Array<[string, number[]]>, removals?: PendingRemovals }
 interface SongLayout { id: string, fields: Layout, zero?: boolean }
+
+// 只在等待重放期间核对原行，避免中断后误删用户用同一个键换入的新歌。
+const rowKey = ({ name, singer, source, interval, meta }: Song) =>
+  toMD5(JSON.stringify([name, singer, source, storedInterval(interval), meta]))
+
+// 不在来源歌单上重放普通删除。它们另有来源基线和手动编辑意图。
+const ordinaryLists = (data: LX.Sync.List.ListData) => {
+  const lists = new Map<string, Song[]>([[LIST_IDS.DEFAULT, data.defaultList], [LIST_IDS.LOVE, data.loveList]])
+  for (const list of data.userList) {
+    if (!list.source && !list.sourceListId) lists.set(storedId(list.id), list.list)
+  }
+  return lists
+}
+
 export class LegacyFormat {
   private readonly entries = new Map<string, { id: string, omitted: Array<typeof nullable[number]> }>()
   private readonly layouts = new Map<string, Map<string, SongLayout>>()
+  private phase?: 'checked' | 'merging'
+  removals: PendingRemovals = []
 
   // v0.0.10 客户端只需要增量里的原键，无需为它保存歌曲字段顺序。
   constructor(private readonly idsOnly = false) {}
 
   get hasSongLayouts() { return !!this.layouts.size }
 
-  restore({ lists, songs }: Aliases) {
+  restore({ lists, songs, removals = [] }: Aliases) {
     for (const id of lists) {
       if (!Number.isSafeInteger(id)) throw new Error('Invalid numeric list alias')
       this.entries.set(storedId(id), { id: id as unknown as string, omitted: [] })
@@ -37,6 +54,13 @@ export class LegacyFormat {
       }
       this.layouts.set(listId, layouts)
     }
+    for (const [listId, ids] of removals) {
+      if (typeof listId !== 'string' || !Array.isArray(ids) ||
+        !ids.every(([id, key]) => Number.isSafeInteger(id) && typeof key === 'string' && /^[a-f0-9]{32}$/.test(key))) {
+        throw new Error('Invalid numeric removals')
+      }
+    }
+    this.removals = removals
   }
 
   aliases() {
@@ -47,7 +71,78 @@ export class LegacyFormat {
       for (const { id } of layouts.values()) if (typeof id === 'number') ids.push(id)
       if (ids.length) data.songs.push([listId, ids])
     }
-    return data.lists.length || data.songs.length ? JSON.stringify(data) : undefined
+    if (this.removals.length) data.removals = this.removals
+    return data.lists.length || data.songs.length || data.removals ? JSON.stringify(data) : undefined
+  }
+
+  // v0.0.12 仅在有共同快照时先查摘要再取全量。首次同步或用户选择覆盖时不推断删除。
+  checkSnapshot() { this.phase = 'checked' }
+  readForMerge(local: LX.Sync.List.ListData) {
+    this.phase = this.phase === 'checked' ? 'merging' : undefined
+    if (!this.phase) this.removals = []
+    if (!this.removals.length) return
+    // 重连时，旧端合并同键冲突会保留它自己的行。先按本机当前内容撤销已经过期的删除。
+    const lists = ordinaryLists(local)
+    this.removals = this.removals.map(([listId, pending]): PendingRemovals[number] => {
+      const list = lists.get(listId)
+      if (!list) return [listId, []]
+      const current = new Map(list.map(song => [song.id, song]))
+      return [listId, pending.filter(([id, key]) => {
+        const song = current.get(storedId(id))
+        // 中断后用户又删过一次，旧端仍可能按数字基线把文本键合并回来。
+        return !song || rowKey(song) === key
+      })]
+    }).filter(([, pending]) => pending.length)
+  }
+
+  coldRemovals(local: LX.Sync.List.ListData, incoming: LX.Sync.List.ListData) {
+    if (this.phase !== 'merging' || !this.layouts.size || this.removals.length) return
+    const before = ordinaryLists(local)
+    const after = ordinaryLists(incoming)
+    const missing: PendingRemovals = []
+    for (const [listId, layouts] of this.layouts) {
+      const current = before.get(listId)
+      const merged = after.get(listId)
+      if (!current || !merged) continue
+      const present = new Set(current.map(song => song.id))
+      const removed: Array<[number, string]> = []
+      for (const song of merged) {
+        const alias = layouts.get(song.id)?.id
+        if (typeof alias === 'number' && !present.has(song.id)) removed.push([alias, rowKey(song)])
+      }
+      if (removed.length) missing.push([listId, removed])
+    }
+    if (missing.length) return missing
+  }
+
+  // 只删已知数字别名对应的 SQLite 文本键。例如数字 7 对应 "7.0"，与 "7" 互不影响。
+  async replayRemovals() {
+    const db = global.lx.worker.dbService
+    for (const [listId, pending] of this.removals) {
+      for (let offset = 0; offset < pending.length; offset += 500) {
+        const batch = pending.slice(offset, offset + 500)
+        const ids = batch.map(([id]) => storedId(id))
+        try {
+          const result = await db.queryPlaylist({ type: 'tracks', listId, ids })
+          if (result.type !== 'tracks') throw new Error('Invalid playlist response')
+          if (listId !== LIST_IDS.DEFAULT && listId !== LIST_IDS.LOVE) {
+            const list = (await db.getAllUserList()).find(item => item.id === listId)
+            if (!list || list.source || list.sourceListId) break
+          }
+          const matching = ids.filter((id, i) => {
+            const track = result.tracks[i]
+            return track?.id === id && rowKey(track) === batch[i][1]
+          })
+          if (!matching.length) continue
+          await global.lx.event_list.list_music_remove(listId, matching, true, undefined, undefined, result.revision)
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('PLAYLIST_NOT_FOUND')) break
+          if (err instanceof Error && err.message.includes('PLAYLIST_STALE')) throw new Error(LIST_SYNC_CHANGED)
+          throw err
+        }
+      }
+    }
+    this.removals = []
   }
 
   get needed() {
@@ -215,7 +310,7 @@ export const rememberLegacyPeer = (socket: LX.Sync.Server.Socket, data?: LX.Sync
   else peers.delete(socket)
 }
 
-// 服务端拿客户端给出的原始 ID 与历史快照做三方合并。重连前只恢复数字别名，不保存歌曲、地址或摘要。
+// 按配对恢复数字别名和未完成的删除，不保存歌曲、地址或整库摘要。
 const files = new WeakMap<LegacyFormat, { file: string, saved?: string }>()
 let pending = Promise.resolve()
 export const setLegacyFormat = async(socket: LX.Sync.Client.Socket, enabled: boolean) => {

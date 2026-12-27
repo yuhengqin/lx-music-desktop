@@ -2098,6 +2098,115 @@ test('旧端跨连接只恢复已确认的数字身份，不泄漏到其他配�
   assert.deepEqual(files(), [])
 })
 
+for (const scenario of ['冷读', '确认中断', '无共同基线', '本机重新加入', '过期覆盖', '提交时重新加入',
+  '确认后重新加入', '确认中断后换曲', '确认中断后再次删除', '删除时并发新增', '歌单改为来源歌单', '批量删除']) {
+  test('v0.0.12 数字成员离线删除，旧服务端' + scenario, async t => {
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lx-cold-ids-'))
+    setupListEvent()
+    global.lx.worker.dbService.queryPlaylist = require('@main/worker/dbService/modules/playlistQueries').queryPlaylist
+    global.lxDataPath = dir
+    t.after(() => {
+      delete global.lx
+      delete global.lxDataPath
+      fs.rmSync(dir, { recursive: true, force: true })
+    })
+    stubModule('@main/modules/winMain', {})
+    stubModule('@main/modules/sync/log', { info() {} })
+    const { getEnabledFeatures } = require('@main/modules/sync/client/sync/handler').default
+    const client = require('@main/modules/sync/client/modules/list/handler').default
+    const connect = async() => {
+      const socket = { moduleReadys: { list: false }, data: { keyInfo: { clientId: 'old' } }, onClose() {} }
+      await getEnabledFeatures(socket, 'desktop-app', { list: 1, sourceListSync: 1, listBackupSync: 1 })
+      return socket
+    }
+    const numeric = { ...track('numeric'), id: 7 }
+    const text = { ...numeric, id: '7.0' }
+    const extra = scenario === '批量删除' ? Array.from({ length: 500 }, (_, i) => ({ ...track('extra'), id: i + 8 })) : []
+    const data = { defaultList: [numeric, track('7')], loveList: [], userList: [
+      { id: 'local', name: 'local', source: null, sourceListId: null, locationUpdateTime: null, list: [numeric, ...extra] },
+    ] }
+    const first = await connect()
+    await client.list_sync_set_list_data(first, structuredClone(data), lists.getListDataMD5(true))
+    assert.equal(await client.list_sync_get_md5(first, true), digest(data))
+    lists.musicsRemove('default', ['7.0'])
+    const cold = data.userList[0].list.map(song => ({ ...song, id: song.id + '.0' }))
+    lists.musicsRemove('local', trackIds(cold))
+    if (scenario === '本机重新加入') lists.musicsAdd('local', [text], 'bottom')
+    let socket = await connect()
+    if (scenario !== '无共同基线') await client.list_sync_get_md5(socket, true)
+    const expected = digest(await client.list_sync_get_list_data(socket))
+    const merged = { ...data, defaultList: [text, track('7'), track('new')], userList: [{ ...data.userList[0], list: cold }] }
+    if (scenario === '提交时重新加入') {
+      const write = global.lx.event_list.list_data_overwrite.bind(global.lx.event_list)
+      t.mock.method(global.lx.event_list, 'list_data_overwrite', async(...args) => {
+        lists.musicsAdd('local', [text], 'bottom')
+        await write(...args)
+      }, { times: 1 })
+      await assert.rejects(client.list_sync_set_list_data(socket, structuredClone(merged), expected), /list changed during sync/)
+      const retry = await connect()
+      await client.list_sync_get_md5(retry, true)
+      const latest = await client.list_sync_get_list_data(retry)
+      await client.list_sync_set_list_data(retry, structuredClone(merged), digest(latest))
+      await client.list_sync_get_md5(retry, true)
+      await assert.rejects(client.list_sync_finished(retry), /list changed during sync/)
+      assert.deepEqual(trackIds(lists.getListMusics('local')), ['7.0'])
+      return
+    }
+    if (scenario === '过期覆盖') {
+      lists.musicsAdd('default', [track('during')], 'bottom')
+      await assert.rejects(client.list_sync_set_list_data(socket, structuredClone(merged), expected), /list changed during sync/)
+      assert.deepEqual(trackIds(lists.getListMusics('default')), ['7', 'during'])
+      return
+    }
+    await client.list_sync_set_list_data(socket, structuredClone(merged), expected)
+    assert.equal(await client.list_sync_get_md5(socket, true), digest(merged), '先真实确认旧端第一次合并')
+    if (scenario === '无共同基线') {
+      await client.list_sync_finished(socket)
+      require('@main/modules/sync/client/modules/list/localEvent').unregisterEvent()
+      assert.deepEqual(trackIds(lists.getListMusics('default')), ['7.0', '7', 'new'])
+      return
+    }
+    const changed = scenario === '确认后重新加入' || scenario === '确认中断后换曲'
+    const removedAgain = scenario === '确认中断后再次删除'
+    if (changed || removedAgain) lists.musicsRemove('local', ['7.0'])
+    if (changed) lists.musicsAdd('local', [{ ...text, name: 'new title' }], 'bottom')
+    if (scenario.startsWith('确认中断')) {
+      socket = await connect()
+      assert.equal(await client.list_sync_get_md5(socket, true), lists.getListDataMD5(true))
+      if (changed || removedAgain) {
+        const latest = await client.list_sync_get_list_data(socket)
+        await client.list_sync_set_list_data(socket, structuredClone(merged), digest(latest))
+        await client.list_sync_get_md5(socket, true)
+      }
+    }
+    const source = scenario === '歌单改为来源歌单'
+    if (source) lists.updateUserLists([{ ...info, id: 'local' }])
+    const overwrite = t.mock.method(global.lx.event_list, 'list_data_overwrite')
+    const concurrent = scenario === '删除时并发新增'
+    if (concurrent) {
+      const remove = global.lx.event_list.list_music_remove.bind(global.lx.event_list)
+      t.mock.method(global.lx.event_list, 'list_music_remove', async(...args) => {
+        lists.musicsAdd('default', [track('during')], 'bottom')
+        await remove(...args)
+      }, { times: 1 })
+      await assert.rejects(client.list_sync_finished(socket), /list changed during sync/)
+      assert.deepEqual(trackIds(lists.getListMusics('default')), ['7.0', '7', 'new', 'during'])
+    }
+    await assert.rejects(client.list_sync_finished(socket), /list changed during sync/)
+    assert.equal(overwrite.mock.callCount(), 0, '重放只删除目标歌曲，避免整库覆盖')
+    assert.equal(socket.moduleReadys.list, false)
+    assert.deepEqual(trackIds(lists.getListMusics('default')), concurrent ? ['7', 'new', 'during'] : ['7', 'new'])
+    assert.deepEqual(trackIds(lists.getListMusics('local')), changed || source || scenario === '本机重新加入' ? ['7.0'] : [])
+    if (scenario === '确认后重新加入') assert.equal(lists.getListMusics('local')[0].name, 'new title')
+    assert.deepEqual(fs.readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.json')), [])
+    await client.list_sync_finished(socket)
+    require('@main/modules/sync/client/modules/list/localEvent').unregisterEvent()
+    assert.equal(socket.moduleReadys.list, true)
+  })
+}
+
 test('旧端数字零时长只在原线格式中还原，后续时长变化仍参与确认', async t => {
   setupListEvent()
   t.after(() => { delete global.lx })
