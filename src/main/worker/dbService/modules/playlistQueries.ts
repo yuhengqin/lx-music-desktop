@@ -6,7 +6,7 @@ import { getDB } from '../db'
 import { getPlaylistChanges, getPlaylistRevision } from '../libraryRevision'
 import { createListExistsStatement } from './list/statements'
 import { SearchBlock, blockSize } from './query/searchBlock'
-import { PlaylistOrder, readSearchField, readTrack, type TrackRow } from './query/playlistOrder'
+import { PlaylistOrder, readDislikeField, readSearchField, readTrack, type TrackRow } from './query/playlistOrder'
 
 const validId = (id: string) => typeof id === 'string' && id.length > 0 && !id.includes('\0')
 const validCount = (count: number) => Number.isSafeInteger(count) && count > 0 && count <= 500
@@ -23,6 +23,9 @@ const validRequest = (query: LX.Playlist.Query) => {
       for (const id of query.ids) if (!validId(id)) return false
       return true
     case 'ids': return query.rules === undefined || typeof query.rules === 'string'
+    case 'candidate':
+      return validId(query.anchorId) && (query.direction === 'next' || query.direction === 'prev') &&
+        typeof query.wrap === 'boolean' && (query.rules === undefined || typeof query.rules === 'string')
     case 'search':
     case 'page':
       if (!Number.isSafeInteger(query.offset) || query.offset < 0 || !validCount(query.limit)) return false
@@ -128,8 +131,9 @@ const building = new WeakMap<PlaylistOrder, Promise<SearchIndex>>()
 const matching = new WeakMap<PlaylistOrder, Map<string, Promise<SearchListMusicMatch[]>>>()
 
 const cacheOrder = (order: QueryOrder) => {
-  // 预留 64 个分页锚点、按 ID 定位用的 Map 和屏蔽结果的引用。
+  // 预留 64 个分页锚点、按 ID 定位用的 Map、屏蔽结果和按需建立的可播下标。
   let bytes = 8192 + order.listId.length * 2 + (order.blocked?.rules.length ?? 0) * 2
+  if (order.blocked) bytes += order.total * 8
   if (order.ids) for (const id of order.ids) bytes += 96 + id.length * 2
   if (order.previousBlocked) {
     bytes += order.previousBlocked.rules.length * 2
@@ -189,7 +193,7 @@ const reusableFields = (order: PlaylistOrder, previous: { revision: string, tota
 
 const readIds = async(order: QueryOrder, rules = '') => {
   if (order.ids && (!rules || rules === order.blocked?.rules)) {
-    return { ids: order.ids.slice(), blockedIds: rules ? order.blocked!.ids.slice() : [] }
+    return { ids: order.ids, blocked: rules ? order.blocked : undefined }
   }
   const ids: string[] = []
   const positions = order.positions ?? new Map<string, number>()
@@ -207,7 +211,7 @@ const readIds = async(order: QueryOrder, rules = '') => {
       for (const { id } of order.read('id', offset, size)) {
         ids.push(id)
         if (blocked && (id === previous?.updated || (previous?.positions && !previous.positions.has(id)))) {
-          const row = readTrack(order.db, order.listId, id)
+          const row = readDislikeField(order.db, order.listId, id)
           if (!row) throw new Error('PLAYLIST_INCONSISTENT')
           if (blocked(row.name, row.singer)) blockedIds.push(id)
         } else if (reuse?.has(id)) blockedIds.push(id)
@@ -223,7 +227,91 @@ const readIds = async(order: QueryOrder, rules = '') => {
     order.previousBlocked = undefined
   }
   cacheOrder(order)
-  return { ids: ids.slice(), blockedIds: blockedIds.slice() }
+  return { ids: order.ids, blocked: rules ? order.blocked : undefined }
+}
+
+type Candidate = { id: string, index: number } | Exclude<LX.Playlist.Responses['candidate']['status'], 'found'>
+
+const fullCandidate = async(order: QueryOrder, { anchorId, direction, wrap, rules }: LX.Playlist.CandidateQuery): Promise<Candidate> => {
+  const { ids, blocked } = await readIds(order, rules)
+  assertCurrent(order)
+  const anchor = order.indexOf(anchorId)
+  if (anchor < 0) return 'anchor_missing'
+  if (blocked?.ids.length === ids.length) return 'all_blocked'
+
+  // 屏蔽 ID 已按原顺序排列。只在走完整路径时建立可播下标，连续切歌无需再遍历屏蔽段。
+  if (blocked?.ids.length && !blocked.available) {
+    const available: number[] = []
+    let skipped = 0
+    for (let i = 0; i < ids.length; i++) {
+      if (ids[i] === blocked.ids[skipped]) skipped++
+      else available.push(i)
+    }
+    blocked.available = available
+  }
+  const available = blocked?.available
+  const count = available?.length ?? ids.length
+  const next = direction === 'next'
+  // 锚点本身可能已被屏蔽，按原位置找严格后继或前驱。
+  const target = next ? anchor + 1 : anchor
+  let low = 0
+  let high = count
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if ((available?.[mid] ?? mid) < target) low = mid + 1
+    else high = mid
+  }
+  const position = next ? low : low - 1
+  if (!wrap && (position < 0 || position === count)) return 'end'
+  const offset = (position + count) % count
+  const index = available?.[offset] ?? offset
+  return { id: ids[index], index }
+}
+
+const candidateScanLimit = 2048
+
+const findCandidate = async(order: QueryOrder, request: LX.Playlist.CandidateQuery): Promise<Candidate> => {
+  const { anchorId, direction, wrap, rules } = request
+  if (!order.total) return 'all_blocked'
+  if (order.ids && (!rules || order.blocked?.rules === rules)) return fullCandidate(order, request)
+  const anchor = order.candidateAnchor(anchorId)
+  if (!anchor) return fullCandidate(order, request)
+  const blocked = rules ? blockedBy(rules) : undefined
+  const anchorBlocked = () => {
+    if (!blocked) return false
+    const row = readDislikeField(order.db, order.listId, anchorId)
+    if (!row) throw new Error('PLAYLIST_INCONSISTENT')
+    return blocked(row.name, row.singer)
+  }
+
+  const step = direction === 'next' ? 1 : -1
+  const first = step > 0 ? order.total - anchor.index - 1 : anchor.index
+  let scanned = 0
+  let size = 64
+  for (const otherSide of [false, true]) {
+    // 不回绕时，锚点可播已足以证明只是到尾；否则另一侧只需判定是否有可播项。
+    if (otherSide && !wrap && !anchorBlocked()) return 'end'
+    let remaining = otherSide ? order.total - first - 1 : first
+    let index = otherSide ? (step > 0 ? 0 : order.total - 1) : anchor.index + step
+    let cursor: Pick<LX.Playlist.Cursor, 'order' | 'rowid'> | undefined = otherSide ? undefined : anchor
+    while (remaining > 0) {
+      if (scanned) {
+        await setImmediate()
+        assertCurrent(order)
+        if (scanned >= candidateScanLimit) return fullCandidate(order, request)
+      }
+      const rows = order.readCandidates(cursor, direction, Math.min(size, remaining))
+      for (const row of rows) {
+        if (!blocked?.(row.name, row.singer)) return otherSide && !wrap ? 'end' : { id: row.id, index }
+        index += step
+      }
+      cursor = rows.at(-1)
+      remaining -= rows.length
+      scanned += rows.length
+      size = size === 64 ? 256 : 512
+    }
+  }
+  return wrap && !anchorBlocked() ? { id: anchorId, index: anchor.index } : 'all_blocked'
 }
 
 const readSearchBlock = (order: PlaylistOrder, offset: number, size: number) => {
@@ -339,7 +427,8 @@ export const queryPlaylist = async(request: LX.Playlist.Query): Promise<LX.Playl
     if (previous?.blocked) {
       const delta = reusableFields(order, previous)
       if (delta && (!delta.added || previous.positions)) {
-        order.previousBlocked = { ...previous.blocked, updated: delta.updated, positions: delta.added ? previous.positions : undefined }
+        const { rules, ids } = previous.blocked
+        order.previousBlocked = { rules, ids, updated: delta.updated, positions: delta.added ? previous.positions : undefined }
       }
     }
     cacheOrder(order)
@@ -365,9 +454,18 @@ export const queryPlaylist = async(request: LX.Playlist.Query): Promise<LX.Playl
       return { type, revision, offset, total: order.total, rows, next }
     }
     case 'ids': {
-      const result = await readIds(order, request.rules)
+      const { ids, blocked } = await readIds(order, request.rules)
       assertCurrent(order)
-      return { type, revision, ...result }
+      return { type, revision, ids: ids.slice(), blockedIds: blocked?.ids.slice() ?? [] }
+    }
+    case 'candidate': {
+      const candidate = await findCandidate(order, request)
+      assertCurrent(order)
+      const total = order.total
+      if (typeof candidate === 'string') return { type, revision, status: candidate, track: null, index: -1, total }
+      const row = readTrack(db, listId, candidate.id)
+      if (!row) throw new Error('PLAYLIST_INCONSISTENT')
+      return { type, revision, status: 'found', track: parseTrack(row), index: candidate.index, total }
     }
     case 'search': {
       const { offset, limit, text } = request

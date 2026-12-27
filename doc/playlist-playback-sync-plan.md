@@ -423,3 +423,15 @@ node tests/search-navigation.electron.cjs cold-search
   - `expired`：`315.3`（40 请求）；`cache`（内存命中）：`13.0`（0 请求）；`sqlite`（磁盘缓存命中）：`136.1`（取址 `5.4` + 媒体 `128.3`，0 请求）；`fast`（20/20）：`50.1`；`slow`（400/300）：`714.6`；`interrupted`：`773.1`（20 次重试，40 请求，媒体 `400.0`，`urlCacheSaveWait` `1.6`）。
 - **结论与瓶颈排名**：常规在线点播瓶颈依次为 `url → media → selection → handoff`；正常负载下 `urlCacheSave` 净等待仅 `0.3–0.7 ms`（最高 `1.6 ms`），为 P2/P2b 提供直接定量依据。
 - **未验证范围**：真实在线音源与凭据网络测量、真实首字节 `firstByteP50Ms`（协议层模拟未提供，保持 `null`）、物理音频回环。
+
+### 10.7 Q1　按方向查找未屏蔽歌曲
+
+- **状态**：已采用并提交。
+- **变更**：在 `src/common/types/playlist.d.ts`、`rendererEvent.ts`、`playlistQueries.ts`、`playlistOrder.ts`、`playlistQuery.ts` 新增 `type: 'candidate'` 内部查询，复用 `list_query` 通道一次 IPC 返回完整歌曲、原始下标、总数与版本；精确区分 `found`、`end`、`all_blocked`、`anchor_missing`；双向按 `(order, rowid)` 扫描（反向同时反转两个字段），批大小 `64 → 256 → 512`，累计 2,048 首后回退并缓存 `order.blocked`；批次间让出并核对 R0 版本。
+- **验证**：`library-queries.test.cjs`、`library-ipc.test.cjs` 49/49 通过（覆盖空单、单曲、仅锚点可播回绕、同序号双向、连续屏蔽 9,999 首、换版、损坏 `meta` 抛错），主进程 `tsc`、渲染端 `vue-tsc`、局部 `eslint` 通过。
+- **基准对比（Worker 交替采样 `samples=20`，连续屏蔽 1–3 首，P50）**：
+  - 5k：B0 首次 `ids` `4.23–4.66 ms` → Q1 `0.060–0.066 ms`（降幅 ≥98.58%）。
+  - 10k：B0 首次 `ids` `8.92–9.24 ms` → Q1 `0.064–0.075 ms`（降幅 ≥99.18%）。
+  - 50k：B0 首次 `ids` `50.27–53.82 ms` → Q1 `0.082–0.102 ms`（降幅 ≥99.81%）。
+  - 全部稀疏屏蔽样本仅扫 1 批（64 条），零整单 ID 返回（达到 ≥70% 目标）。
+- **未验证范围**：播放器预览/切歌接入与真实 Electron IPC 首切耗时留给 Q2。

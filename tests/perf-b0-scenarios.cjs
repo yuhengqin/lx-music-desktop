@@ -1,13 +1,14 @@
 // 独立数据库 Worker。仅传回统计，夹具、正确性对照和复位均在计时区间外。
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const { parentPort, workerData: { tmpDir, full, l1 } } = require('node:worker_threads')
+const { parentPort, workerData: { tmpDir, full, l1, q1 } } = require('node:worker_threads')
 const { serialize } = require('node:v8')
 const { init, getDB, close } = require('@main/worker/dbService/db')
 const { DB_VERSION } = require('@main/worker/dbService/tables')
 const revision = require('@main/worker/dbService/libraryRevision')
 const { getLibraryRevision } = revision
 const { queryPlaylist, trimPlaylistIndexes } = require('@main/worker/dbService/modules/playlistQueries')
+const { PlaylistOrder } = require('@main/worker/dbService/modules/query/playlistOrder')
 const lists = require('@main/worker/dbService/modules/list')
 const dbHelper = require('@main/worker/dbService/modules/list/dbHelper')
 const { queryMusicIds, saveSourceListSyncState } = dbHelper
@@ -107,18 +108,48 @@ async function search(size, long) {
   return { coldBuild: cold.stats(), changeWord: hit.stats(), afterPrepend: edit.stats() }
 }
 
+// 每个样本观察实际批次和返回负载，不给生产查询增加计数器。
+async function measureCandidate(timing, request, expected) {
+  const read = PlaylistOrder.prototype.readCandidates
+  const batches = []
+  let order
+  let probe
+  PlaylistOrder.prototype.readCandidates = function(...args) {
+    order = this
+    const rows = read.apply(this, args)
+    batches.push(rows.length)
+    return rows
+  }
+  try {
+    await timing.measure(() => queryPlaylist(request), result => {
+      assert.deepEqual(result, expected)
+      assert.deepEqual(batches, [64])
+      assert.equal(order.ids, undefined)
+      const returnedIds = (result.ids?.length ?? 0) + (result.blockedIds?.length ?? 0)
+      assert.equal(returnedIds, 0)
+      probe = { batches: batches.length, batchRows: batches[0], returnedIds, v8Bytes: serialize(result).byteLength }
+    })
+    return probe
+  } finally {
+    PlaylistOrder.prototype.readCandidates = read
+  }
+}
+
 async function firstIds(size) {
   const info = b0List(size)
   load(info)
   const expected = ids(info.list)
   const report = {}
+  const candidates = {}
   for (const count of [0, 1, 2, 3]) {
     const blocked = info.list.slice(1, 1 + count)
     const query = { type: 'ids', listId: info.id }
     if (count) query.rules = blocked.map(song => song.name).join('\n')
     const timing = group('ids-' + count)
+    const lookup = group('candidate-' + count)
     let v8Bytes
-    for (let i = 0; i < samples; i++) {
+    let probe
+    const baseline = async() => {
       trimPlaylistIndexes(null, null)
       const opened = await page(info.id)
       await timing.measure(() => queryPlaylist(query), result => {
@@ -128,7 +159,41 @@ async function firstIds(size) {
         v8Bytes = serialize(result).byteLength
       })
     }
-    report[count ? 'blocked' + count : 'unblocked'] = { ...timing.stats(), rows: expected.length, blockedRows: count, v8Bytes }
+    const candidate = async() => {
+      trimPlaylistIndexes(null, null)
+      const { revision } = await page(info.id)
+      const index = 1 + count
+      probe = await measureCandidate(lookup, {
+        type: 'candidate', listId: info.id, revision, anchorId: info.list[0].id, direction: 'next', wrap: false, rules: query.rules,
+      }, { type: 'candidate', revision, status: 'found', track: info.list[index], index, total: size })
+    }
+    // 两种查询各自清缓存、打开首屏，再交替测量首次请求。
+    const jobs = count ? [baseline, candidate] : [baseline]
+    for (let i = 0; i < samples; i++) {
+      for (const run of jobs) await run()
+      jobs.reverse()
+    }
+    const name = count ? 'blocked' + count : 'unblocked'
+    const baselineStats = timing.stats()
+    report[name] = { ...baselineStats, rows: expected.length, blockedRows: count, v8Bytes }
+    if (count) {
+      const stats = lookup.stats()
+      const reduction = 1 - stats.p50Ms / baselineStats.p50Ms
+      candidates[name] = {
+        ...stats, ...probe, blockedRows: count, idsP50Ms: baselineStats.p50Ms,
+        p50ReductionPercent: +(reduction * 100).toFixed(2), meetsTarget: reduction >= 0.7,
+      }
+    }
+  }
+  return { baseline: report, candidates }
+}
+
+async function firstQueries(report) {
+  report.q1 = { cacheState: 'page-open-first-candidate', targetReductionPercent: 70 }
+  for (const size of full ? [5000, 10000, 50000] : [5000]) {
+    const { baseline, candidates } = await firstIds(size)
+    report.ids[size] = baseline
+    report.q1[size] = candidates
   }
   return report
 }
@@ -616,12 +681,13 @@ async function run() {
       l1: withWriteProfiler(l1Writes),
     }
   }
+  if (q1) return firstQueries(report)
   report.coldStart = await coldStart(sizes.at(-1))
   for (const size of sizes) {
     report.search[size] = { short: await search(size, false), long: await search(size, true) }
     report.writes[size] = { ordinary: await writes(size, 'ordinary'), source: await writes(size, 'source') }
   }
-  for (const size of full ? [5000, 10000, 50000] : [5000]) report.ids[size] = await firstIds(size)
+  await firstQueries(report)
   report.legacyMerge = legacyMerge()
   const layouts = full
     ? { '1x50000': [50000], '10x5000': Array(10).fill(5000), '1_large_many_small': [50000, ...Array(5).fill(1000)] }

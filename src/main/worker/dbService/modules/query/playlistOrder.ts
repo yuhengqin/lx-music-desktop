@@ -50,6 +50,11 @@ export const readSearchField = (db: Database.Database, listId: string, id: strin
     SELECT ${columns.search} FROM my_list_music_info m WHERE m.listId=? AND m.id=?
   `).get(listId, id)
 
+export const readDislikeField = (db: Database.Database, listId: string, id: string) =>
+  prepareStatement<[string, string], Fields['dislike']>(db, `
+    SELECT ${columns.dislike} FROM my_list_music_info m WHERE m.listId=? AND m.id=?
+  `).get(listId, id)
+
 const isReliableOrder = (db: Database.Database, listId: string, total: number) => {
   // 两表等长且每个歌曲 ID 都有排序记录，才能排除重复、缺失和孤立关联相互抵消。
   // ORDER BY 让 EXCEPT 可以顺序合并两个覆盖索引，避免逐首回表。
@@ -81,7 +86,7 @@ export class PlaylistOrder {
   private readonly anchors = new Map<number, Anchor>()
   positions?: Map<string, number>
   ids?: string[]
-  blocked?: { rules: string, ids: string[] }
+  blocked?: { rules: string, ids: string[], available?: number[] }
   previousBlocked?: { rules: string, ids: string[], updated: string | null }
 
   constructor(readonly db: Database.Database, readonly listId: string, readonly revision: string) {
@@ -112,12 +117,18 @@ export class PlaylistOrder {
       }
       return this.positions.get(id) ?? -1
     }
+    return this.candidateAnchor(id)?.index ?? -1
+  }
+
+  candidateAnchor(id: string) {
+    if (this.legacy) return
     // 冷启动恢复单曲时只数排序索引中的前驱，不先物化整单 ID。
     const anchor = this.coordinate(id)
-    if (!anchor) return -1
-    return prepareStatement<[string, number, number], number>(this.db, `
+    if (!anchor) return
+    const index = this.positions?.get(id) ?? prepareStatement<[string, number, number], number>(this.db, `
       SELECT count(*) FROM my_list_music_info_order WHERE listId=? AND ("order", rowid) < (?, ?)
     `).pluck().get(this.listId, anchor.order, anchor.rowid)!
+    return { ...anchor, index }
   }
 
   private anchorAt(offset: number) {
@@ -146,17 +157,28 @@ export class PlaylistOrder {
       })
     }
     if (offset && !anchor) throw new Error('PLAYLIST_INCONSISTENT')
-    // 由排序表驱动，避免 ANALYZE 后把歌曲表放到外层并为每一页重新排序。
-    const rows = prepareStatement<unknown[], Fields[K] & Anchor>(this.db, `
-      SELECT o."order", o.rowid, ${columns[kind]} FROM my_list_music_info_order o
-      ${kind === 'id' ? '' : 'CROSS JOIN my_list_music_info m ON m.listId=o.listId AND m.id=o.musicInfoId'}
-      WHERE o.listId=? ${anchor ? 'AND (o."order", o.rowid) > (?, ?)' : ''}
-      ORDER BY o."order", o.rowid LIMIT ?
-    `).all(...(anchor ? [this.listId, anchor.order, anchor.rowid, limit] : [this.listId, limit]))
-    if (rows.length !== Math.min(limit, this.total - offset)) throw new Error('PLAYLIST_INCONSISTENT')
+    const rows = this.readRange(kind, anchor, Math.min(limit, this.total - offset), false)
     const { order, rowid } = rows.at(-1)!
     this.anchors.set(offset + rows.length, { order, rowid })
     if (this.anchors.size > 64) this.anchors.delete(this.anchors.keys().next().value!)
+    return rows
+  }
+
+  readCandidates(anchor: Anchor | undefined, direction: LX.Playlist.CandidateQuery['direction'], limit: number) {
+    return this.readRange('dislike', anchor, limit, direction === 'prev')
+  }
+
+  private readRange<K extends keyof Fields>(kind: K, anchor: Anchor | undefined, limit: number, reverse: boolean) {
+    // 由排序表驱动，避免 ANALYZE 后把歌曲表放到外层并为每一页重新排序。
+    const range = reverse ? 'AND (o."order", o.rowid) < (?, ?)' : 'AND (o."order", o.rowid) > (?, ?)'
+    const sort = reverse ? 'o."order" DESC, o.rowid DESC' : 'o."order", o.rowid'
+    const rows = prepareStatement<unknown[], Fields[K] & Anchor>(this.db, `
+      SELECT o."order", o.rowid, ${columns[kind]} FROM my_list_music_info_order o
+      ${kind === 'id' ? '' : 'CROSS JOIN my_list_music_info m ON m.listId=o.listId AND m.id=o.musicInfoId'}
+      WHERE o.listId=? ${anchor ? range : ''}
+      ORDER BY ${sort} LIMIT ?
+    `).all(...(anchor ? [this.listId, anchor.order, anchor.rowid, limit] : [this.listId, limit]))
+    if (rows.length !== limit) throw new Error('PLAYLIST_INCONSISTENT')
     return rows
   }
 

@@ -39,11 +39,14 @@ declare namespace LX.Playlist {
     | { type: 'prepareSearch' }
     | { type: 'page', offset: number, limit: number, cursor?: Cursor }
     | { type: 'ids', rules?: string }
+    | { type: 'candidate', anchorId: string, direction: 'next' | 'prev', wrap: boolean, rules?: string }
     | { type: 'track', id: string }
     | { type: 'tracks', ids: string[] }
     | { type: 'index', id: string }
     | { type: 'search', text: string, offset: number, limit: number }
   )
+
+  type CandidateQuery = Extract<Query, { type: 'candidate' }>
 
   interface Page {
     offset: number
@@ -57,6 +60,9 @@ declare namespace LX.Playlist {
     prepareSearch: { indexed: number }
     page: Page
     ids: { ids: string[], blockedIds: string[] }
+    candidate:
+      | { status: 'found', track: LX.Music.MusicInfo, index: number, total: number }
+      | { status: 'end' | 'all_blocked' | 'anchor_missing', track: null, index: -1, total: number }
     track: { track: LX.Music.MusicInfo | null, index: number, total: number }
     tracks: { tracks: Array<LX.Music.MusicInfo | null> }
     index: { index: number }

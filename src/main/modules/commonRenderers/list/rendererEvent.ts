@@ -1,6 +1,9 @@
 import { mainHandle } from '@common/mainIpc'
 import { PLAYER_EVENT_NAME } from '@common/ipcNames'
 
+const queryTypes: Array<LX.Playlist.Query['type']> = ['summary', 'prepareSearch', 'page', 'ids', 'candidate', 'track', 'tracks', 'index', 'search']
+const validId = (value: string) => typeof value === 'string' && value.length > 0 && !value.includes('\0')
+
 // 有变更时仍由带 requestId 的缓存通知确认。旧调用不等待通知，保留原来的返回值。
 const writeWithReply = async(write: (onUnchanged: () => void) => Promise<void>, replyOnUnchanged = true): Promise<LX.List.WriteReply<void>> => {
   let unchanged = false
@@ -14,6 +17,11 @@ export default () => {
     await global.lx.worker.dbService.trimPlaylistCaches(params.playing, params.display, params.search)
   })
   mainHandle<LX.Playlist.Query, LX.Playlist.Result>(PLAYER_EVENT_NAME.list_query, async({ params }) => {
+    if (!params || !queryTypes.includes(params.type) || !validId(params.listId) ||
+      (params.revision !== undefined && !validId(params.revision))) throw new Error('PLAYLIST_INVALID_QUERY')
+    if (params.type === 'candidate' && (!validId(params.anchorId) ||
+      (params.direction !== 'next' && params.direction !== 'prev') || typeof params.wrap !== 'boolean' ||
+      (params.rules !== undefined && typeof params.rules !== 'string'))) throw new Error('PLAYLIST_INVALID_QUERY')
     return global.lx.worker.dbService.queryPlaylist(params)
   })
   mainHandle<LX.List.UserListInfo[]>(PLAYER_EVENT_NAME.list_get, async() => {

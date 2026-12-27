@@ -9,7 +9,8 @@ const dislike = require('@renderer/store/dislikeList/action')
 let db
 let trace
 require.cache[require.resolve('@main/worker/dbService/db')] = { loaded: true, exports: { getDB: () => db } }
-const { queryPlaylist } = require('@main/worker/dbService/modules/playlistQueries')
+const { queryPlaylist, trimPlaylistIndexes } = require('@main/worker/dbService/modules/playlistQueries')
+const { PlaylistOrder } = require('@main/worker/dbService/modules/query/playlistOrder')
 const { createMusicInfoQueryStatement } = require('@main/worker/dbService/modules/list/statements')
 const { getLibraryRevision, getPlaylistRevision, getLibraryChanges, getPlaylistChanges, getTrackChanges } = require('@main/worker/dbService/libraryRevision')
 
@@ -49,6 +50,25 @@ const query = (type, params) => queryPlaylist({ listId: 'list', type, ...params 
 const page = (offset, limit, cursor, revision) => query('page', { offset, limit, cursor, revision })
 const search = (text, offset = 0, limit = 100) => query('search', { text, offset, limit })
 const sample = size => Array.from({ length: size }, (_, i) => song('track-' + i))
+const candidate = (anchorId, params) => query('candidate', { anchorId, direction: 'next', wrap: false, ...params })
+
+// 只替换模块加载时的外部依赖，保留实际的 IPC 入口、播放顺序计算和数据库查询。
+const loadWith = (id, stubs) => {
+  const saved = new Map([id, ...Object.keys(stubs)].map(name => {
+    const key = require.resolve(name)
+    return [key, require.cache[key]]
+  }))
+  try {
+    for (const [name, exports] of Object.entries(stubs)) require.cache[require.resolve(name)] = { loaded: true, exports }
+    delete require.cache[require.resolve(id)]
+    return require(id)
+  } finally {
+    for (const [key, entry] of saved) {
+      if (entry) require.cache[key] = entry
+      else delete require.cache[key]
+    }
+  }
+}
 
 test('区分内置空歌单、已删除歌单、无效查询与越界空页', async() => {
   for (const listId of ['default', 'love', 'temp', 'list']) {
@@ -273,6 +293,224 @@ test('屏蔽结果与渲染端的歌名、歌手、组合和转义规则一致�
   assert.ok(!trace.some(sql => sql.includes('my_list_music_info')))
   db.exec("UPDATE my_list_music_info SET name='new' WHERE id='4'")
   assert.deepEqual((await query('ids', { rules })).blockedIds, [])
+})
+
+test('候选只走一次 list_query，主进程和 Worker 都拒绝非法参数，渲染端拒绝不一致的响应', async t => {
+  const { PLAYER_EVENT_NAME } = require('@common/ipcNames')
+  const handlers = new Map()
+  loadWith('@main/modules/commonRenderers/list/rendererEvent', {
+    '@common/mainIpc': { mainHandle: (id, listener) => handlers.set(id, listener) },
+  }).default()
+  const invoke = t.mock.fn((id, params) => handlers.get(id)({ params: structuredClone(params) }))
+  const renderer = loadWith('@renderer/store/list/playlistQuery', { '@common/rendererIpc': { rendererInvoke: invoke } })
+  const service = t.mock.fn(queryPlaylist)
+  const previous = global.lx
+  global.lx = { worker: { dbService: { queryPlaylist: service } } }
+  t.after(() => { global.lx = previous })
+  const request = { type: 'candidate', listId: 'list', anchorId: 'a', direction: 'next', wrap: false, rules: 'b' }
+  const handle = handlers.get(PLAYER_EVENT_NAME.list_query)
+  for (const params of [
+    null, {}, ...[
+      { type: 'other' }, { listId: '' }, { listId: 1 }, { listId: undefined }, { revision: null }, { revision: '' },
+      { anchorId: undefined }, { anchorId: '' }, { anchorId: 0 }, { anchorId: 'a\0b' }, { direction: 'previous' },
+      { direction: undefined }, { direction: 1 }, { wrap: undefined }, { wrap: 0 }, { wrap: 'false' }, { rules: null }, { rules: [] },
+    ].map(fields => ({ ...request, ...fields })),
+  ]) {
+    await assert.rejects(handle({ params }), /PLAYLIST_INVALID_QUERY/)
+    await assert.rejects(queryPlaylist(params), /PLAYLIST_INVALID_QUERY/)
+  }
+  assert.equal(service.mock.callCount(), 0)
+  insert('list', [song('a'), song('b'), song('c')])
+  const revision = getPlaylistRevision('list')
+  const response = { type: 'candidate', revision, status: 'found', track: song('c'), index: 2, total: 3 }
+  assert.deepEqual(await renderer.queryPlaylist({ ...request, revision }), response)
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [[PLAYER_EVENT_NAME.list_query, { ...request, revision }]])
+  assert.equal(service.mock.callCount(), 1)
+  for (const invalid of [{ status: 'unknown', track: null, index: -1 }, { track: null }, { index: 3 }, { status: 'end' }]) {
+    service.mock.mockImplementationOnce(async() => ({ ...response, ...invalid }))
+    await assert.rejects(renderer.queryPlaylist(request), /Invalid playlist response/)
+  }
+})
+
+test('空单、单曲、被删除的锚点与旧版本分别返回明确状态或错误', async() => {
+  const empty = (status, total) => ({ type: 'candidate', revision: getPlaylistRevision('list'), status, track: null, index: -1, total })
+  assert.deepEqual(await candidate('a'), empty('all_blocked', 0))
+  insert('list', [song('a')])
+  const revision = getPlaylistRevision('list')
+  for (const direction of ['next', 'prev']) {
+    assert.deepEqual(await candidate('a', { direction }), empty('end', 1))
+    assert.deepEqual(await candidate('a', { direction, wrap: true, rules: '无命中' }),
+      { type: 'candidate', revision, status: 'found', track: song('a'), index: 0, total: 1 })
+    for (const wrap of [false, true]) {
+      assert.deepEqual(await candidate('a', { direction, wrap, rules: 'a' }), empty('all_blocked', 1))
+    }
+  }
+  db.exec("DELETE FROM my_list_music_info WHERE id='a'; DELETE FROM my_list_music_info_order WHERE musicInfoId='a'")
+  insert('list', [song('b')])
+  await assert.rejects(candidate('a', { revision }), /PLAYLIST_STALE/)
+  assert.deepEqual(await candidate('a', { wrap: true, rules: 'b' }), empty('anchor_missing', 1))
+  db.exec("DELETE FROM my_list WHERE id='list'")
+  await assert.rejects(candidate('b'), /PLAYLIST_NOT_FOUND/)
+})
+
+test('逐个锚点和屏蔽组合对照完整顺序与 ordinaryCandidate，冷查与已缓存的整单结果一致', async() => {
+  const sequence = {}
+  const { resetQueue, ordinaryCandidate } = loadWith('@renderer/core/player/playQueue', {
+    '@renderer/core/dislikeList': dislike,
+    '@renderer/store/player/action': {},
+    '@renderer/store/player/state': { playInfo: { playerListId: 'list' }, playMusicInfo: {}, tempPlayList: [] },
+    '@renderer/store/player/sequence': { sequence, resetSequence() {} },
+    '@renderer/store/setting': { appSetting: { 'player.togglePlayMethod': 'list' } },
+    '@renderer/utils/index': {},
+  })
+  insert('list', [song('z', ' A@B '), song('a', 'A', ' B '), song('b', 'C', ' s '), song('c', 'D')], [0, 0, 0, -1])
+  const tracks = full().map(row => ({ ...row, meta: JSON.parse(row.meta) }))
+  const revision = getPlaylistRevision('list')
+  const filters = ['a#b', 'a@b', '@S', 'd']
+  for (let mask = 0; mask < 1 << filters.length; mask++) {
+    const rules = filters.filter((_, i) => mask & (1 << i)).join('\n') || '无命中'
+    const normalized = dislike.overwirteDislikeInfo(rules)
+    const blocked = new Set(ids(tracks.filter(dislike.hasDislike)))
+    const available = tracks.filter(track => !blocked.has(track.id))
+    trimPlaylistIndexes(null, null)
+    for (const cached of [false, true]) {
+      if (cached) assert.deepEqual((await query('ids', { rules })).blockedIds, [...blocked])
+      for (const [index, anchor] of tracks.entries()) {
+        sequence.value = { rules: normalized, ids: ids(tracks), positions: new Map(tracks.map((row, i) => [row.id, i])), blocked }
+        resetQueue(anchor, { index })
+        for (const direction of ['next', 'prev']) {
+          const next = direction === 'next'
+          const adjacent = next ? available.find(item => tracks.indexOf(item) > index) : available.findLast(item => tracks.indexOf(item) < index)
+          for (const wrap of [false, true]) {
+            const track = adjacent ?? (wrap && available.length ? available.at(next ? 0 : -1) : null)
+            const status = track ? 'found' : available.length ? 'end' : 'all_blocked'
+            if (next || wrap) {
+              // ordinaryCandidate 的上一首固定回绕，只有按顺序自动播放下一首才不回绕。
+              const ordinary = ordinaryCandidate(next, !wrap)
+              assert.equal(ordinary.id, track?.id)
+              assert.equal(!!ordinary.stop, status === 'all_blocked')
+              assert.equal(!!ordinary.end, next && !adjacent && available.length > 0)
+            }
+            assert.deepEqual(await candidate(anchor.id, { direction, wrap, rules, revision }), {
+              type: 'candidate', revision, status, track, index: tracks.indexOf(track), total: tracks.length,
+            }, JSON.stringify({ mask, cached, anchor: anchor.id, direction, wrap }))
+          }
+        }
+      }
+    }
+  }
+})
+
+test('同序号时双向跨批按 rowid 续读，只为命中的歌曲读完整字段', async() => {
+  const tracks = sample(201)
+  tracks[20].singer = tracks[178].singer = '其他'
+  insert('list', tracks, tracks.map(() => 42))
+  db.exec('ANALYZE')
+  for (const [direction, index] of [['next', 178], ['prev', 20]]) {
+    trace = []
+    const result = await candidate('track-100', { direction, rules: '@歌手' })
+    assert.deepEqual(result.track, tracks[index])
+    assert.equal(result.index, index)
+    const batches = trace.filter(sql => sql.includes('CROSS JOIN'))
+    assert.equal(batches.length, 2)
+    for (const sql of batches) {
+      assert.doesNotMatch(sql, /meta|interval|source/)
+      if (direction === 'prev') {
+        assert.match(sql, /\(o\."order", o\.rowid\) </)
+        assert.match(sql, /ORDER BY o\."order" DESC, o\.rowid DESC/)
+      } else assert.match(sql, /\(o\."order", o\.rowid\) >/)
+      const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(item => item.detail).join('\n')
+      assert.match(plan, /idx_playlist_order_range/)
+      assert.doesNotMatch(plan, /TEMP B-TREE|SCAN m\b/)
+    }
+    assert.equal(trace.filter(sql => sql.includes('m.meta')).length, 1)
+  }
+})
+
+test('不回绕且目标方向无候选时，仅锚点也被屏蔽才检查另一侧，找到即停', async() => {
+  const tracks = sample(1200)
+  tracks[0].singer = tracks[1198].singer = '其他'
+  insert('list', tracks)
+  for (const [rules, limits, status] of [
+    ['@歌手', [1], 'end'], ['@歌手\ntrack-1198', [1, 256], 'end'], ['@歌手\n@其他', [1, 256, 512, 430], 'all_blocked'],
+  ]) {
+    trace = []
+    const result = await candidate('track-1198', { rules })
+    assert.equal(result.status, status)
+    assert.deepEqual(trace.filter(sql => sql.includes('CROSS JOIN')).map(sql => Number(sql.match(/LIMIT (\d+)/)[1])), limits)
+    assert.ok(!trace.some(sql => sql.includes('m.meta')))
+  }
+})
+
+test('连续屏蔽 9999 首时分批放大后回退，复用同规则整单缓存，换规则和换版重新判断', async t => {
+  const tracks = sample(10000)
+  tracks[0].singer = '其他'
+  insert('list', tracks)
+  const batches = t.mock.method(PlaylistOrder.prototype, 'readCandidates')
+  const read = t.mock.method(PlaylistOrder.prototype, 'read')
+  const rules = '@歌手'
+  const result = await candidate('track-0', { wrap: true, rules })
+  assert.deepEqual(result.track, tracks[0])
+  assert.equal(result.index, 0)
+  assert.deepEqual(batches.mock.calls.map(call => call.arguments[2]), [64, 256, 512, 512, 512, 512])
+  assert.equal(read.mock.callCount(), Math.ceil(tracks.length / 512))
+  assert.ok(read.mock.calls.every(call => call.arguments[0] === 'dislike'))
+  trace = []
+  assert.equal((await candidate('track-0', { rules })).status, 'end')
+  assert.deepEqual(await candidate('track-9999', { rules, direction: 'prev' }), result)
+  assert.equal((await query('ids', { rules })).blockedIds.length, 9999)
+  assert.ok(!trace.some(sql => sql.includes('CROSS JOIN')))
+  assert.equal(batches.mock.callCount(), 6)
+  assert.equal(read.mock.callCount(), Math.ceil(tracks.length / 512))
+  assert.equal((await candidate('track-0', { rules: '无命中' })).index, 1)
+  db.exec("UPDATE my_list_music_info SET singer='其他' WHERE id='track-1'")
+  assert.equal((await candidate('track-0', { rules })).index, 1)
+})
+
+test('缺失排序的旧库走完整顺序，锚点没有排序行也能定位', async t => {
+  t.mock.method(console, 'warn', () => {})
+  const batches = t.mock.method(PlaylistOrder.prototype, 'readCandidates')
+  insert('list', [song('a'), song('b'), song('c'), song('d')], [1, null, 1, 0])
+  assert.deepEqual(ids(full()), ['b', 'd', 'a', 'c'])
+  const result = await candidate('b', { rules: 'd' })
+  assert.deepEqual(result.track, song('a'))
+  assert.equal(result.index, 2)
+  assert.equal((await candidate('b', { direction: 'prev', wrap: true, rules: 'd' })).index, 3)
+  assert.equal((await candidate('a', { rules: '@歌手' })).status, 'all_blocked')
+  assert.equal(batches.mock.callCount(), 0)
+})
+
+test('按需扫描和密集回退都允许批次间提交，换版后拒绝旧结果', async t => {
+  insert('list', sample(4000))
+  const batches = t.mock.method(PlaylistOrder.prototype, 'readCandidates')
+  const read = t.mock.method(PlaylistOrder.prototype, 'read')
+  const request = { rules: '@歌手', direction: 'prev' }
+  const pending = candidate('track-3999', request)
+  await nextTurn()
+  assert.equal(batches.mock.callCount(), 2)
+  db.exec("UPDATE my_list_music_info SET singer='其他' WHERE id='track-3998'")
+  await assert.rejects(pending, /PLAYLIST_STALE/)
+  assert.equal((await candidate('track-3999', request)).index, 3998)
+  const fallback = candidate('track-0', { rules: '@歌手' })
+  for (let i = 0; i < 10 && !read.mock.callCount(); i++) await nextTurn()
+  assert.equal(read.mock.callCount(), 1)
+  db.exec("UPDATE my_list_music_info SET singer='其他' WHERE id='track-1'")
+  await assert.rejects(fallback, /PLAYLIST_STALE/)
+  assert.equal((await candidate('track-0', { rules: '@歌手' })).index, 1)
+})
+
+test('只解析最终候选的 meta，损坏数据和数据库查询失败都向上抛错', async() => {
+  insert('list', [song('a'), song('bad'), song('c')])
+  for (const raw of ['{', '{}', '{"songId":false}']) {
+    db.prepare("UPDATE my_list_music_info SET meta=? WHERE id='bad'").run(raw)
+    assert.deepEqual((await candidate('a', { rules: 'bad' })).track, song('c'))
+    await assert.rejects(candidate('a'), /PLAYLIST_INVALID_META: bad/)
+    await query('ids', { rules: 'c' })
+    await assert.rejects(candidate('a', { rules: 'c' }), /PLAYLIST_INVALID_META: bad/)
+    await assert.rejects(candidate('bad', { rules: 'a\nc', wrap: true }), /PLAYLIST_INVALID_META: bad/)
+  }
+  db.exec('DROP TABLE my_list_music_info')
+  await assert.rejects(candidate('a', { rules: 'c' }), /no such table/)
 })
 
 test('搜索保留四级匹配顺序、原位置和范围，拼接文本相同但字段边界变化时重建', async() => {

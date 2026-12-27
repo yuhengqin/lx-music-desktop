@@ -32,10 +32,19 @@ export const readPlaylistOnce = async<T>(listId: string, key: string, run: () =>
   }
 }
 
+const validCandidate = ({ status, track, index, total }: LX.Playlist.Success<'candidate'>) => {
+  if (!Number.isSafeInteger(total) || total < 0) return false
+  if (status === 'found') return !!track?.id && Number.isSafeInteger(index) && index >= 0 && index < total
+  return track === null && index === -1 &&
+    (status === 'all_blocked' || (total > 0 && (status === 'end' || status === 'anchor_missing')))
+}
+
 export const queryPlaylist = async<Q extends LX.Playlist.Query>(request: Q): Promise<LX.Playlist.Success<Q['type']>> => {
   const result = await readPlaylistOnce(request.listId, JSON.stringify(request),
     async() => rendererInvoke<LX.Playlist.Query, LX.Playlist.Result>(PLAYER_EVENT_NAME.list_query, request))
   if (request.revision != null && request.revision !== result.revision) throw new Error('PLAYLIST_STALE')
-  if (result.type !== request.type || !result.revision) throw new Error('Invalid playlist response')
+  if (result.type !== request.type || !result.revision || (result.type === 'candidate' && !validCandidate(result))) {
+    throw new Error('Invalid playlist response')
+  }
   return result as LX.Playlist.Success<Q['type']>
 }

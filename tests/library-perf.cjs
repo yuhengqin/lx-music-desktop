@@ -38,8 +38,10 @@ function databaseWorker(script, workerData) {
 
 async function benchB0(tmpDir, full) {
   fs.mkdirSync(tmpDir)
-  // npm run test:perf -- --b0-only --l1 --quick（完整采样用 --full）。
-  const worker = databaseWorker('./perf-b0-scenarios.cjs', { tmpDir, full, l1: process.argv.includes('--l1') })
+  // npm run test:perf -- --b0-only --q1 --full（来源写入用 --l1，快速检查用 --quick）。
+  const worker = databaseWorker('./perf-b0-scenarios.cjs', {
+    tmpDir, full, l1: process.argv.includes('--l1'), q1: process.argv.includes('--q1'),
+  })
   try {
     return await new Promise((resolve, reject) => {
       worker.once('message', resolve)
