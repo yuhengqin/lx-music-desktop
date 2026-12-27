@@ -11,11 +11,15 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: modules.map { .library(name: $0, type: .static, targets: [$0]) },
     targets: modules.flatMap { name -> [Target] in
-        [
-            .target(name: name, path: "Packages/\(name)/Sources"),
+        let moduleDependencies: [Target.Dependency] = name == "LXDomain" ? [] : [.target(name: "LXDomain")]
+        let testDependencies: [Target.Dependency] = name == "LXDomain"
+            ? [.target(name: name)]
+            : [.target(name: name), .target(name: "LXDomain")]
+        return [
+            .target(name: name, dependencies: moduleDependencies, path: "Packages/\(name)/Sources"),
             .testTarget(
                 name: "\(name)Tests",
-                dependencies: [.target(name: name)],
+                dependencies: testDependencies,
                 path: "Packages/\(name)/Tests"
             ),
         ]
