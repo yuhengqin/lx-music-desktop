@@ -93,17 +93,23 @@ public final class LocalPlayer {
     private let timeout: Duration
     let item: AVPlayerItem
     let player: AVPlayer
+    public let devices: AudioDeviceManager
     public var duration: Double? { item.duration.isNumeric ? item.duration.seconds : nil }
     public var currentTime: Double? {
         let time = player.currentTime()
         return time.isNumeric ? time.seconds : nil
     }
 
-    public init(_ audio: LocalAudio, timeout: Duration = .seconds(3)) {
+    public convenience init(_ audio: LocalAudio, timeout: Duration = .seconds(3), output: AudioOutputPreference = .init()) {
+        self.init(audio, timeout: timeout, output: output, backend: nil)
+    }
+
+    init(_ audio: LocalAudio, timeout: Duration, output: AudioOutputPreference, backend: (any AudioDeviceBackend)?) {
         self.audio = audio
         self.timeout = timeout
         item = AVPlayerItem(url: audio.url)
         player = AVPlayer()
+        devices = AudioDeviceManager(backend: backend ?? CoreAudioBackend(.player(player)), preference: output)
     }
 
     public func prepare() async throws {
@@ -133,11 +139,20 @@ public final class LocalPlayer {
         try Task.checkCancellation()
         playGeneration &+= 1
         let request = playGeneration
+        // B01 的静音解码探针无需启动设备。指定设备及待重选记录始终经过路由校验。
+        let mutedProbe = player.isMuted && devices.state == .idle && devices.preference == AudioOutputPreference()
+        let route = mutedProbe ? nil : try await devices.prepareForPlayback()
+        guard request == playGeneration else { throw CancellationError() }
         if !player.isMuted { try LocalPCMPlayer.requireComponents(offline: false) }
         try await prepare()
         try Task.checkCancellation()
         guard request == playGeneration else { throw CancellationError() }
-        player.play()
+        if let route {
+            try devices.start(generation: route) { player.play() }
+        } else {
+            guard player.isMuted, devices.state == .idle else { throw CancellationError() }
+            player.play()
+        }
     }
 
     public func pause() {
