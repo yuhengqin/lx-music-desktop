@@ -5,6 +5,7 @@
 - [B03 输出设备与旧版迁移](output-devices.md)
 - [B04 连续播放与预载交接](preload-handoff.md)
 - [B05 原生音效与分段卷积](sound-effects.md)
+- [B06 在线音效组合与量化测量](online-effects.md)
 
 # B01 本地音频复测
 
