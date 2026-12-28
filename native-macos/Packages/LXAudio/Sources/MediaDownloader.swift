@@ -9,6 +9,7 @@ public struct OnlinePlaybackOptions: Sendable {
     public var lowWaterFrames = 512
     public var highWaterFrames = 4096
     public var maxResumes = 2
+    package var startWithRange = false
 
     public init() {}
 }

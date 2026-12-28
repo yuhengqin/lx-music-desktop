@@ -91,6 +91,28 @@ struct OnlinePlaybackTests {
         }
     }
 
+    @Test("C06 回收等待已被切歌替换且忽略取消的生产任务")
+    func c06WaitForRetiredProducer() async throws {
+        let player = OnlineHTTPFixture().player()
+        let source = LateSource()
+        let a = try OnlineSong(), b = try OnlineSong("kw_12")
+        await player.select(a.intent, primary: a.request) { _ in try await source.resolve(a) }
+        try await eventually { await source.has(a) }
+        await player.select(b.intent, primary: b.request) { _ in try await source.resolve(b) }
+        try await eventually { await source.has(b) }
+        #expect(await player.producerCount == 2)
+        let cleanup = Task {
+            await player.cancelAndWait()
+            return await source.returned
+        }
+        try await eventually { await player.state == .cancelled }
+        await source.send(b)
+        try await eventually { await player.producerCount == 1 }
+        await source.send(a)
+        #expect(await cleanup.value == [b.intent.attemptId, a.intent.attemptId])
+        #expect(await player.producerCount == 0)
+    }
+
     @Test("快速切歌按逆序回送三次取址，只有最后目标能发媒体请求")
     func rapidSwitch() async throws {
         let row = try #require(ExpectedPlayback.read().first { $0.name == "rapidSwitch" })

@@ -47,6 +47,7 @@ public actor SourceManager {
         let generation: UInt64
     }
     private var updateSequence: UInt64 = 0
+    private var requestSequence: UInt64 = 0
     private var latestUpdate: [String: UInt64] = [:]
     private let download: SourceDownload
     private let timeout: Int
@@ -187,8 +188,7 @@ public actor SourceManager {
         // 加载回包到达前可能已切换选择，不能再替失效代次发起带 HTTP 权限的探测。
         try checkCurrent(update)
         guard sessionGeneration == generation || candidateGeneration == generation else { throw SourceHostError.superseded }
-        let reply = try await session.evaluateIsolated(generation: generation, requestId: UUID().uuidString,
-                                                       expressionOrAction: "null", timeout: timeout)
+        let reply = try await session.evaluateManaged(generation: generation, expressionOrAction: "null", timeout: timeout)
         try Task.checkCancellation()
         return try SourceActions(reply)
     }
@@ -338,14 +338,17 @@ public actor SourceManager {
         guard let script = index.selected?.metadata, let token = sessionGeneration, initializing || actions != nil
         else { throw SourceHostError.hostUnavailable }
         let target = try ReleaseIdentity(musicInfo: musicInfo, quality: quality, downloadId: downloadId)
-        let request = try SourceRequest(requestId: UUID().uuidString, scriptId: script.id, scriptVersion: script.version,
+        guard requestSequence < UInt64.max else { throw SourceHostError.invalidRequest }
+        requestSequence += 1
+        let request = try SourceRequest(requestId: "\(token):\(requestSequence)", scriptId: script.id,
+                                        scriptVersion: script.version,
                                         scriptRevision: script.scriptRevision, generation: token, action: action,
                                         target: target, accountScope: accountScope)
         let outcome: SourceOutcome
         do {
             let allowed = try await ready(for: request)
             try allowed.check(request)
-            let value = try await host.evaluateIsolated(generation: token, requestId: request.requestId,
+            let value = try await host.evaluateManaged(generation: token,
                 expressionOrAction: SourceActions.message(request, music: musicInfo), timeout: timeout)
             outcome = SourceActions.outcome(value, action: action)
         } catch let error as SourceHostError {

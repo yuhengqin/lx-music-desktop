@@ -69,6 +69,7 @@ private final class PlayerMedia {
     let local: (any PlayerDevice)?
     let stream: OnlineStreamPlayer?
     let pcm: Data
+    var effects: PlayerEffects?
     var frame = 0
     var revision = 0
     var route: UInt64?
@@ -129,9 +130,14 @@ private final class PlayerMedia {
             block = Data(expected)
         }
         guard block.count <= expected.count else { throw OnlinePlaybackError.invalidWAV }
-        block.withUnsafeBytes { bytes in
-            for sample in bytes.bindMemory(to: Int16.self) {
-                peak = max(peak, abs(Int(Int16(littleEndian: sample))))
+        if let effects {
+            try effects.consume(block, last: frame + block.count / 2 == frames)
+            peak = max(peak, Int(effects.peak * 32768))
+        } else {
+            block.withUnsafeBytes { bytes in
+                for sample in bytes.bindMemory(to: Int16.self) {
+                    peak = max(peak, abs(Int(Int16(littleEndian: sample))))
+                }
             }
         }
         frame += block.count / 2
@@ -148,6 +154,10 @@ final class PlayerAudio: PlaybackHandoffDriver {
     typealias MakeDevice = @MainActor (LocalAudio, AudioOutputPreference) throws -> any PlayerDevice
     private let makeDevice: MakeDevice
     private let makeStream: () -> OnlineStreamPlayer
+    let effects: PlayerEffectMetrics?
+    private let rangeStream: Bool
+    var retiringCount: Int { retiring.count }
+    var mediaCount: Int { media.count }
     private var output: PlayerOutput
     private var media: [String: PlayerMedia] = [:]
     private var retiring: [String: Task<Void, Never>] = [:]
@@ -162,7 +172,10 @@ final class PlayerAudio: PlaybackHandoffDriver {
     var tracks: [ReleaseIdentity: PlayerTrack] = [:]
 
     init(source: PlayerSource, clip: URL, output: PlayerOutput, port: Int?,
+         effectsEnabled: Bool = false, rangeStream: Bool = false,
          makeDevice: @escaping MakeDevice, makeStream: @escaping () -> OnlineStreamPlayer) {
+        effects = effectsEnabled ? PlayerEffectMetrics() : nil
+        self.rangeStream = rangeStream
         self.source = source
         self.clip = clip
         self.output = output
@@ -233,16 +246,18 @@ final class PlayerAudio: PlaybackHandoffDriver {
         }
         let stream = online && port != nil ? makeStream() : nil
         let item = PlayerMedia(local: local, pcm: data, online: online, stream: stream)
+        item.effects = try effects?.makeRenderer()
         media[id] = item
         if let stream, let port {
             var options = OnlinePlaybackOptions()
             options.proxy = try .init(host: "127.0.0.1", port: port)
             options.timeoutMs = 8000
+            options.startWithRange = rangeStream
             let fixture = try SourceResult(request: result.request,
                 outcome: .musicUrl(url: "http://media.example.invalid/media.wav"), expiresAt: result.expiresAt)
             await stream.select(intent, primary: result.request, options: options) { _ in fixture }
             if Task.isCancelled {
-                await stream.cancel()
+                await stream.cancelAndWait()
                 throw CancellationError()
             }
             let deadline = ContinuousClock.now + .seconds(10)
@@ -250,6 +265,9 @@ final class PlayerAudio: PlaybackHandoffDriver {
                 if let error = await stream.failure { throw error }
                 guard ContinuousClock.now < deadline else { throw OnlinePlaybackError.interrupted }
                 try await Task.sleep(for: .milliseconds(10))
+            }
+            if rangeStream {
+                guard await stream.metrics.rangeRequests == 1 else { throw OnlinePlaybackError.invalidRange }
             }
             guard await stream.sampleRate == 8000, await stream.channels == 1 else { throw OnlinePlaybackError.invalidWAV }
             // B01 的设备播放器要求完整文件。物理模式先核对全部样本，离线模式按播放时钟拉流。
@@ -312,12 +330,19 @@ final class PlayerAudio: PlaybackHandoffDriver {
         }
     }
 
+    func finishEffectBlock(_ id: String) throws {
+        guard let item = media[id], let effects = item.effects else { return }
+        try effects.consume(Data(), last: true)
+        item.peak = max(item.peak, Int(effects.peak * 32768))
+        peak = max(peak, item.peak)
+    }
+
     func cancel(requestId: String) {
         guard let item = media.removeValue(forKey: requestId) else { return }
         item.local?.stop()
         if let stream = item.stream {
             retiring[requestId] = Task { [weak self] in
-                await stream.cancel()
+                await stream.cancelAndWait()
                 self?.retiring[requestId] = nil
             }
         }
@@ -391,9 +416,11 @@ final class PlayerAudio: PlaybackHandoffDriver {
             item.lastProgress = .now
             return actual
         }
+        try finishEffectBlock(id)
         item.revision += 1
         let frame = Int(seconds * 8000)
         try await item.stream?.seek(toByte: 44 + 2 * frame)
+        item.effects = try effects?.makeRenderer()
         item.frame = frame
         return item.position
     }

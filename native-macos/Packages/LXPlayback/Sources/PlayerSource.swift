@@ -109,6 +109,7 @@ final class PlayerSource {
                 if let id, memoryScript?.id != id { throw SourceStorageError.notFound }
             } else if let manager {
                 try await manager.disable()
+                if let error = await manager.cleanupError { throw error }
                 current = await manager.generation
             }
             guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
@@ -147,6 +148,12 @@ final class PlayerSource {
     }
 
     static func address(_ id: RawID) -> String { "https://media.example.invalid/media.wav?id=" + id.value }
+
+    func invokeSDKRoute2(inputJSON: String, peer: Int32) async throws -> Data {
+        let platform = SourceHostSession.platform
+        _ = try await platform.pingForProbe(expecting: peer)
+        return try await platform.platformSDK(inputJSON: inputJSON).bytes
+    }
 
     func interruptForProbe() async throws {
         guard selected != nil else { throw SourceHostError.hostUnavailable }

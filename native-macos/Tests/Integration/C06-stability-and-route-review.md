@@ -1,0 +1,70 @@
+# C06 稳定性与第一、第二阶段技术路线评审
+
+**评审结论：先补证据或局部修正（暂不进入 D01）。** 原生 macOS 路线在独立启动、内存占用、核心播放/接管、沙盒隔离、音效 DSP 及真实 8 小时连续播放稳定性上均已取得扎实正证据，但按 [重构计划](../../../doc/macos-native-rewrite-plan.md#第一轮决策) 的硬性门槛，当前仍缺开盖状态下的 `P0-04` 音频/隐藏基线、用户终端 `sudo /usr/bin/powermetrics` 真实瓦特/焦耳配对能耗数据（节能 ≥ 30%），且存在 3 项须在正式迁移前闭环或查明的问题（`interact-30m` 高频切源/搜索循环 `+18.73–24.67 MiB/h` 增量、`A07` `inited` 后异步 `updateAlert` 丢失、以及合盖导致 `C05` 暂停 `< 0.5%` CPU 未测）。**本阶段严格止步于 `C06`，不启动 `D01`。**
+
+相关报告：[A07 兼容矩阵](../Compatibility/UserAPI/script-compat-matrix.md) · [A08 平台 SDK 三路线](../Compatibility/PlatformSDK/report.md) · [B07 输出质量](../Compatibility/Audio/output-quality.md) · [C03 最小播放器](minimal-player.md) · [C04 内存对照](../Performance/C04-memory-comparison.md) · [C05 功耗对照](../Performance/C05-energy-comparison.md) · [P0-04 基线](../Performance/P0-04-electron-baseline.md)
+
+## 1. 候选身份与硬门禁核验
+
+| 核验项 | 结果与原始证据 |
+| --- | --- |
+| 机器、系统、架构、电源、开合盖及并行负载 | Apple M5（`arm64`，16 GiB）、macOS 27.0（`26A428`）、Xcode 27.3（`27C47`）、Swift 6.4.4、Node v26.15.0；AC 电源；长测期间安静串行无构建并发；现场命令核查起止 `AppleClamshellState=Yes`（第 4 小时期间曾短时开盖 `No`，结束后再次合盖）；旧 Electron 正式数据目录 `mtime` 现场复核为 `1798419903 Dec 27 17:05:03 2026`（与交互前一致） |
+| 候选基线提交、主程序与 XPC SHA-256 | 工作树 `task/C06`（基于 `b6139047`）；正式候选 Release 副本主程序 `LXMusicNative` SHA-256：`cf50e9ae72c0ffe280edd13cd152db17b748103b20c6aebe8eb52164f718e780`；沙盒 `LXSourceHost.xpc/Contents/MacOS/LXSourceHost` SHA-256：`97fb3becf6bf0b07c2a6595c0e7698b5cddfd8964ac0e18d1909a9aeb4612e72`（早期 `smoke-r1-*` 为补修前构建 `f52e134c503b...`，`candidate-recheck` / `interact-30m` / `soak-8h` 均使用同一最终构建 `cf50e9ae...`） |
+| 严格并发单测（`-warnings-as-errors -strict-concurrency=complete`） | 宿主机现场全绿 0 警告：`LXAudioTests` **145/145**（13 suites，13.984s）、`LXSourceTests` **122/122**（21.540s）、`LXPlaybackTests` **41/41**、`LXInterfaceTests` **23/23**（6.925s） |
+| `JavaScriptCore` 链接硬门禁 | `otool -L` 核验 Release 主程序 `LXMusicNative` **无 `JavaScriptCore` 直接链接**（`MAIN_NO_JSC=OK`）；`LXSourceHost.xpc` 独立链接 `JavaScriptCore`（`HOST_HAS_JSC=OK`） |
+| 深度严格验签与权限 | `codesign --verify --deep --strict "$app"` 与 `codesign --verify --strict "$host"` 通过；`LXSourceHost.xpc` entitlements 仅含 `<key>com.apple.security.app-sandbox</key><true/>`；无全局 `NSAllowsArbitraryLoads` |
+| C03 既有回归与脚本校验 | `verify_player.mjs` 全部 4 种组合（`--headless`、`--headless --xpc`、`--headless --stream`、`--headless --xpc --stream`）通过；`verify_scripts.sh` **19/19** 场景通过；`run_c06_stability.mjs --check` 通过 |
+| 独立代码审查闭环 | 两轮只读 Codex 审查（首轮 `CHANGES_REQUIRED`：0 P0 / 3 P1 / 6 P2 / 2 P3；修复轮次 1 后复审 7/11 关闭，并补齐余下 3 项代码微瑕：`SourceHostSession` 异常路径上报新 PID、禁止 `checkpoint > duration` 且未核验宿主错误置 `zeroResidual=false`、`playTicks` 单调时钟迟到计 `stallCount`）；保留 `P2-4` 说明：Node 标准库无原生 `openat`，已持有目录 fd 并前后复核 `dev+ino` |
+| 异常退出与零残留回收 | 全部 5 组正式测试（`candidate-recheck`、`interact-30m`、`soak-8h`）均 `zeroResidual=true`、`remainingConnections=0`、`NO_LEFTOVER`；`interact-30m` 首轮因服务重启于第 16 分钟中断（无 `summary.json`，当时进程表核查无存活进程，但事后审计发现临时目录 `/private/tmp/lx-c06-i97j6s` 残留，现已人工清理）；`soak-8h` 首次启动现场遇瞬时 `spawnSync inspect ETIMEDOUT` 后复核 `NO_LEFTOVER` 并重启成功 |
+
+## 2. 候选实测结果（同一 Release 构建 `cf50e9ae...`）
+
+连续播放窗口（`base-180s`、`effects-180s`、`full-900s`、`soak-8h`）均运行于未搜索 50k 歌单（`prototypeFixtureAdapter`）；`interact-30m` 在 50k 与短歌单二之间每轮切换、共执行 `1,744` 次搜索及 `436` 次卸载后重选同一音源。所有测试均使用真实沙盒 `LXSourceHost.xpc`、`127.0.0.1` 受控 Range 206 流（`runtime/180.wav`，无外网、无切回 `local_5`）、`ditto` 私有 `/tmp` 副本与独立数据目录。归档根路径：`$ORCH/perf-raw/C06/`。
+
+| 窗口 | 配置 | 时长 / 检查点 | 整组 `footprint` 首 / 中 / 末（MiB） | 峰值 / 斜率（MiB/h） | 稳态差值 CPU（单核）/ 唤醒 | 核心计数与故障 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `candidate-recheck/base-180s` | 无音效、无路线二 | 180.06s / 6 | `133.14 / 75.72 / 87.08` | `133.14` / `-788.57` | `0.352%` / `3.17/s`（30.0s→180.1s） | 曲目 `1`、自然接管 `1`、起播 `2`、HTTP 206 `2/2`（5.76 MB）、`stall=0`、`underrun=0`、`dup=0`、`active=0`、`NO_LEFTOVER` |
+| `candidate-recheck/effects-180s` | `--effects` | 180.06s / 6 | `109.49 / 109.53 / 119.06` | `119.06` / `+164.57` | `0.848%` / `3.69/s`（30.0s→180.1s） | 曲目 `1`、自然接管 `1`、起播 `2`、音效帧 `1,440,001`（RMS `0.001726`）、HTTP 206 `2/2`、`stall=0`、`underrun=0`、`dup=0`、`active=0`、`NO_LEFTOVER` |
+| `candidate-recheck/full-900s` | `--effects --sdk-route2` | 900.08s / 15 | `105.85 / 87.89 / 88.30` | `105.85` / **`-3.60`** | **`0.877%`** / **`3.39/s`**（60.0s→900.1s） | 曲目 `5`、自然接管 `5`、起播 `6`、路线二 `31/0`、音效帧 `7,200,001`（RMS `0.001726`）、HTTP 206 `6/6`（17.28 MB）、`stall=0`、`underrun=0`、`dup=0`、`active=0`、`NO_LEFTOVER` |
+| `interact-30m` | `--effects --sdk-route2` | 1,800.29s / 30 | `84.36 / 95.55 / 95.08` | `101.83` / `+24.67` | `5.114%` / `5.69/s`（60.1s→1800.3s） | `436` 轮 / `6,535` 操作 / `1,744` 搜索 / `436` 切歌单、切源、隐藏恢复 / `872` 起播 / `436/0` 路线二 / `13,791,272` 音效帧（RMS `0.001727`）/ HTTP 206 `1,302/1,302`（2.55 GB、`peakConnections=1`、`remainingConnections=0`）/ `stall=0`、`underrun=0`、`dup=0`、`active=0`、`NO_LEFTOVER` |
+| **`soak-8h`** | `--effects --sdk-route2` | **28,800.07s / 96** | **`76.31 / 82.89 / 88.55`** | **`94.13` / `-0.07`** | **`1.033%` / `3.02/s`**（300.0s→28800.1s） | 曲目 **`160`**、自然接管 **`160`**、起播 **`161`**、`230,400,001` 帧、路线二 **`961/0`**、音效 RMS `0.001726`、HTTP 206 `161/161`（463.69 MB、`peakConnections=1`、`remainingConnections=0`）、`stall=0`、`underrun=0`、`dup=0`、`failEv=0`、`active=0`、`NO_LEFTOVER` |
+
+### 关键趋势与异常说明
+
+1. **`soak-8h` 稳定性与内存**：8 小时（`2026-12-28T06:09:40Z`–`14:09:42Z`）`96/96` 检查点零中断、零崩溃、零重复起播、零停滞、零欠载、零路线二/音效失败、零未释放任务。整组 `footprint` 全程处于 `76.31–94.13 MiB` 区间，96 点均值 `84.42 MiB`、末检查点 `88.55 MiB`，线性最小二乘斜率 **`-0.07 MiB/h`**（本轮未观察到持续增长）。与 `P0-04` Electron 6 进程参考值（`247.55–256.96 MiB`，`hidden=false`）相比，末检查点 `88.55 MiB` 低约 `64.2%–65.5%`（仍仅作参考，正式配对需待等价负载与开盖基线）。
+2. **`interact-30m` 内存斜率（需关注）**：高频切源/搜索/切换歌单循环下，`footprint` 由 `84.36 MiB`（cp1）升至 `95.55 MiB`（cp15）、`95.08 MiB`（cp30），峰值 `101.83 MiB`；分段斜率分别为 `0–30m: +24.67 MiB/h`、`10–30m: +21.68 MiB/h`、`15–30m: +18.73 MiB/h`（缓慢趋缓但尚未完全转平）。在 `soak-8h`（单代次不频繁卸载/重选源与重复搜索）中未复现增长，提示增量可能来自高频 `sourceSwitches`（JSC 上下文/线程回收缓存）、`searches` 或 `URLSession` 连接复用缓存，建议在下一轮局部复验中专项定位。
+3. **运行期中断记录（诚实留存）**：
+   - `interact-30m` 首轮因宿主机服务重启在第 16 分钟中断，未生成 `summary.json` 或终态记录（已有检查点保留于 `perf-raw/C06/interact-30m-partial-restart-*/`：`229` 轮、`459` 起播、`230/0` 路线二、`131.86 → 106.13 → 90.33 MiB`）；当时进程表核查无存活进程，事后审计发现 `/private/tmp/lx-c06-i97j6s` 目录残留并已清理。随后重新跑满完整 30 分钟。
+   - `soak-8h` 首次启动现场遇瞬时 `spawnSync inspect ETIMEDOUT`（`NO_LEFTOVER`），第二次启动完整跑满 `28,800.07s`。
+4. **负载口径与限制**：
+   - 稳态差值 CPU 由首检查点至终态 `proc_pid_rusage` 累计差计算；进程 CPU/唤醒不能换算为瓦特或焦耳，**真实功耗降幅（≥ 30%）仍为 `unmeasured`**。
+   - 音效路径当前为离线 PCM16 WAV（8 kHz→64 kHz 8× 插值十段 pop EQ + B05 压缩器，未接混响与硬件输出）；`A08` 路线二当前覆盖 `tx` 非空搜索向量（16 KiB 限额，独立 `JSContext` 隔离于用户脚本 `generation`）；默认无头运行，不涵盖真实 AppKit 窗口显示/隐藏重绘与物理出声。
+
+## 3. 阶段一/二全部 27 项任务证据总览
+
+| 分组 | 完成情况 | 关键已核实证据 |
+| --- | --- | --- |
+| `P0` 基线与契约 | `5/6 verified`（`P0-04 blocked`） | `P0-01` 452 行矩阵 0 未分配；`P0-02` 原生工程与生命周期；`P0-03` 64/64 SHA-256 共享样本；`P0-05` `BenchmarkSample` 契约与校验；`P0-06` 19/19 性能脚本；`P0-04` 部分基线已采（冷启动 `353.31 ms`、`open50k` `14.60 ms`、`scroll60` `660/1201` 帧超时、`hidden-150` 6 进程参考 `247.55–256.96 MiB`），音频与能耗受合盖/无 `sudo powermetrics` 阻塞 |
+| `A` 自定义音源与平台 SDK | `8/8 verified` | `A01` 208/208 协议；`A02–A06` 隔离沙盒 XPC（`app-sandbox=true`、禁用 `WebAssembly`、156 加密向量 + zlib 炸弹拒绝、反向 HTTP 与取消隔离）；`A07` 116 条兼容矩阵（22 回放 `17 pass / 1 diff / 4 unavail`，85 合成 `79 pass / 5 diff / 1 unavail`，9 生态缺口 `unmeasured`，**查明真缺陷：post-`inited` 异步 `updateAlert` 丢失**）；`A08` 三路线对照（推荐路线二：系统 JSC 复用 JS，`11.24 MiB`，已验证可运行于沙盒 XPC 内） |
+| `B` 原生音频与音效 | `7/7 verified` | `B01` 25/25 `AVAudioFile`（含 6/6 `length==0` OGG/OGA FLAC）；`B02` 31/31 在线流（PCM16 WAV / 5 MiB）；`B03` 25/25 设备管理（`id=71` 枚举，物理双设备待测）；`B04` 30/30（92 用例）预载交接；`B05` 120/120 音效（9/9 EQ 误差 `3.57e-7 dB`、13/13 WAV IR）；`B06` 138/138 在线组合音效（`cpuRTF=0.062`）；`B07` 6/6（8 用例）四层分离（`+7st` 原生频偏 `+0.00003 Hz` vs 旧版 `+3.401 Hz`，交接事件 P95 比 Node 代理高 `0.016376 ms` 未达“不劣于”目标，电子回环/物理输出 `unmeasured`） |
+| `C` 集成与资源测量 | `4/6 verified`（`C05 blocked`，`C06` 待合入核验后更新为 `5/6`） | `C01` 空窗 `17.52 MiB`、冷启动 P50 `89.22 ms`；`C02` `search20` P50 `6.55 ms` / P95 `9.40 ms`（`open50k` 含 14 MiB JSON 解码 `254.17 ms`）；`C03` 集成最小播放器（4 模式全通）；`C04` `emptyStartup` `17.74 MiB`、`search20` 稳态 `143.99 MiB` / 峰值 `146.66 MiB`、XPC 仅 `4.53–4.64 MiB`、`hidden150` 参考降幅 `55.9%–69.5%`；`C05` 功耗脚本审查闭环与三场景短窗冒烟完成（真实瓦特/焦耳与开盖配对待测）；`C06` 本报告 |
+
+## 4. 对照《第一轮决策》与门槛判定
+
+| 验收门槛 | 实测状态 | 判定 |
+| --- | --- | --- |
+| 整组内存下降 ≥ 50%（主对照：50k 未搜索后台播放 `hidden150`） | 原生 `C06` 全候选 `full-900s` 稳态 `88.30 MiB`、`soak-8h` 末检查点 `88.55 MiB`（96 点均值 `84.42 MiB`；`C04` 150s `stream` `109.14 MiB`）；对比 `P0-04` 6 进程参考 `247.55–256.96 MiB` 低约 `64.2%–65.6%`（`C04` 参考 `55.9%–57.5%`） | **参考降幅超过门槛，正式判定未测** |
+| 后台播放每分钟增量能耗下降 ≥ 30% | 缺 `sudo /usr/bin/powermetrics` 真实瓦特/焦耳采样与开盖 Electron 音频 IO 基线 | **`unmeasured`（未达标前提条件未满足）** |
+| 后台暂停整组平均 CPU < 单核 0.5% | 合盖下原生窗口不可见，`pausedHidden` 未拿到正式读数（参考：`backgroundSource` 无音效 `base-180s` 稳态仅 `0.352%`） | **`unmeasured`（待开盖复测）** |
+| 8 小时连续播放无崩溃、异常停播或错误外放 | `soak-8h` `28,800.07s`、`96/96` 检查点、`160` 首、`0` 异常、`NO_LEFTOVER`（无物理出声录制） | **核心达标（离线流与控制层）** |
+| 核心自定义音源与平台 SDK 可行性 | 隔离沙盒 XPC 运行稳定、主程序零 `JavaScriptCore`、`A08` 路线二实测通过；`A07` 存在 post-`inited` 异步 `updateAlert` 丢失缺陷 | **基本可行，1 项真缺陷待修** |
+
+### 最终路线建议：**先补证据或局部修正（暂不启动 D01）**
+
+按照 [重构计划](../../../doc/macos-native-rewrite-plan.md#第一轮决策) 第 2 条，**在“能耗降幅 ≥ 30%”尚无真实功率读数、且 `P0-04` 音频基线与 `pausedHidden` 待开盖补齐之前，不得直接宣称全部达标或提前进入 `D01`**；同时鉴于原生原型在内存（稳态 `76–95 MiB`）、延迟（冷启动 `89 ms`、`search20` `6.55 ms`）、架构隔离（主程序零 `JavaScriptCore`、XPC 仅 `4.5 MiB`）与 8 小时稳定性（`-0.07 MiB/h`）上的突出表现，**也不建议暂停或放弃原生路线**。
+
+进入 `D01` 决策前按计划上限（最多两轮针对性优化与补证）需完成以下补证与修正：
+1. **开盖 + 用户远程终端 `sudo /usr/bin/powermetrics` + 等价负载对齐**：补齐 `C05` 双端连续 15 分钟等价负载（消除 `C03` 160 秒分片、脚本/请求序列及输出条件差异），再完成 `P0-04` 可见窗口/音频基线、`C02` 首帧与 60 Hz 滚动、`B07` Electron 音频输出对照，以及 `C05` 正式 3×15 分钟双端配对能耗与 `pausedHidden` 暂停 CPU 测定（安全单行命令见 [C05 报告](../Performance/C05-energy-comparison.md#外部功率采样)，严禁使用 `sudo node` 或在对话中输入密码）。
+2. **定位 `interact-30m` 高频循环内存缓慢爬升**（`+18.73–24.67 MiB/h`）：拆分 `sourceSwitches`、`searches` 与 `URLSession` 复用对内存的影响，确认是固定上限缓存还是可回收泄漏。
+3. **修复 `A07` 真缺陷**：补修 `inited` 之后延迟异步触发 `updateAlert` 在 `SourceManager` 丢失的问题并补充回归测试。
+4. **登记并在后续阶段（如获准进入）验收的长期未测边界**：物理双设备切换与热插拔、数字音频回环与物理出声录制、120 Hz ProMotion 滚动、真实外网第三方自定义音源脚本、MP3/FLAC/M4A/OGG/OGA 在线流式音效增量解码、以及 `prototypeFixtureAdapter` 替换为主库 SQLite 后的 `open50k` 时延与内存压测。
