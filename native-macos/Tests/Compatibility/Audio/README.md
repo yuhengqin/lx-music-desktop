@@ -1,3 +1,11 @@
+# 音频验证索引
+
+- [B01 本地音频与格式矩阵](local-format-matrix.md)
+- [B02 在线播放与受控传输](online-playback.md)
+- [B03 输出设备与旧版迁移](output-devices.md)
+- [B04 连续播放与预载交接](preload-handoff.md)
+- [B05 原生音效与分段卷积](sound-effects.md)
+
 # B01 本地音频复测
 
 在仓库根目录以 Xcode 的 Swift 工具链运行。P0-03 使用 Node.js、系统 iconv 和 Homebrew FFmpeg 生成测试信号，Swift 播放与解码代码只使用系统音频框架。测试另调用相同的 FFmpeg 生成临时双音调信号。临时目录需要能被测试进程和它启动的 Swift 进程访问。

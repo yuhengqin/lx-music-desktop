@@ -317,7 +317,7 @@ public final class AudioDeviceManager {
     }
 
     /// 异步准备媒体前取得代次，最后一次校验和实际起播之间不能再挂起。
-    func prepareForPlayback() async throws -> UInt64 {
+    public func prepareForPlayback() async throws -> UInt64 {
         try Task.checkCancellation()
         let task: Task<UInt64, any Error>
         switch state {
@@ -335,8 +335,8 @@ public final class AudioDeviceManager {
     }
 
     /// isRunning 可能早于首个 IO 周期。观察两次有效采样，禁止凭引擎状态推断设备就绪。
-    func waitForIO(generation: UInt64, timeout: Duration = .milliseconds(750),
-                   sample: () throws -> Int64?) async throws {
+    public func waitForIO(generation: UInt64, timeout: Duration = .milliseconds(750),
+                          sample: () throws -> Int64?) async throws {
         let deadline = ContinuousClock.now + timeout
         var first: Int64?
         while true {
@@ -351,7 +351,7 @@ public final class AudioDeviceManager {
         }
     }
 
-    func start(generation: UInt64, _ play: () throws -> Void) throws {
+    public func start(generation: UInt64, _ play: () throws -> Void) throws {
         guard generation == switchGeneration else { throw CancellationError() }
         guard case let .ready(binding) = state else { throw AudioDeviceError.notReady }
         do {
@@ -361,7 +361,7 @@ public final class AudioDeviceManager {
         } catch { throw fail(error) }
     }
 
-    func playbackFailed(_ error: any Error, generation: UInt64) -> any Error {
+    public func playbackFailed(_ error: any Error, generation: UInt64) -> any Error {
         guard generation == switchGeneration else { return CancellationError() }
         return fail(error)
     }
