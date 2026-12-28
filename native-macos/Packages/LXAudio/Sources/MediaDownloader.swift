@@ -36,9 +36,11 @@ struct MediaDownloader: Sendable {
     struct Transfer: Sendable {
         let parts: AsyncThrowingStream<Part, any Error>
         let cancel: @Sendable () -> Void
+        let consumed: @Sendable () -> Void
     }
 
-    func open(_ address: String, offset: Int?, validator: String?, options: OnlinePlaybackOptions) throws -> Transfer {
+    func open(_ address: String, offset: Int?, validator: String?, options: OnlinePlaybackOptions,
+              bounded: Bool = false, onFailure: (@Sendable (any Error) -> Void)? = nil) throws -> Transfer {
         guard !options.headers.keys.contains(where: { ["range", "if-range", "accept-encoding"].contains($0.lowercased()) })
         else { throw ScriptHTTPError.invalidOptions }
         var headers = options.headers
@@ -72,21 +74,77 @@ struct MediaDownloader: Sendable {
         else { throw OnlinePlaybackError.invalidRange }
         try Task.checkCancellation()
         let (parts, continuation) = AsyncThrowingStream<Part, any Error>.makeStream()
-        let session = URLSession(configuration: config, delegate: Receiver(continuation), delegateQueue: nil)
+        // 消费者可能挂在 PCM 空间等待中，无法再调用 next() 取得流的终止错误。
+        if bounded, let onFailure {
+            continuation.onTermination = { termination in
+                if case .finished(let error?) = termination { onFailure(error) }
+            }
+        }
+        let gate = bounded ? ChunkGate(continuation) : nil
+        let session = URLSession(configuration: config, delegate: Receiver(continuation, gate), delegateQueue: gate?.queue)
         let task = session.dataTask(with: request)
         let timer = DispatchSource.makeTimerSource(queue: .global())
         timer.schedule(deadline: .now() + request.timeoutInterval)
         timer.setEventHandler {
             continuation.finish(throwing: ScriptHTTPError.timeout)
+            gate?.close()
             task.cancel()
         }
         timer.activate()
         task.resume()
         session.finishTasksAndInvalidate()
-        return Transfer(parts: parts) {
+        return Transfer(parts: parts, cancel: {
             timer.cancel()
+            gate?.close()
             task.cancel()
             continuation.finish()
+        }, consumed: { gate?.release() })
+    }
+}
+
+// 一次只交付一片。挂起专用串行委托队列，不占用线程等待消费者，也不暂停或重启 GET。
+// 取消、超时与消费确认可来自不同线程，锁内只移交片段和变更队列状态。
+private final class ChunkGate: @unchecked Sendable {
+    let queue = OperationQueue()
+    private let stream: AsyncThrowingStream<MediaDownloader.Part, any Error>.Continuation
+    private let lock = NSLock()
+    private var pending = Data()
+    private var arrival = ContinuousClock.now
+    private var closed = false
+
+    init(_ stream: AsyncThrowingStream<MediaDownloader.Part, any Error>.Continuation) {
+        self.stream = stream
+        queue.maxConcurrentOperationCount = 1
+    }
+
+    func receive(_ data: Data) {
+        lock.withLock {
+            guard !closed else { return }
+            queue.isSuspended = true
+            arrival = .now
+            pending = data
+            deliver()
+        }
+    }
+
+    private func deliver() {
+        let count = min(16 * 1024, pending.count)
+        stream.yield(.bytes(Data(pending.prefix(count)), arrival))
+        pending = count == pending.count ? Data() : pending.dropFirst(count)
+    }
+
+    func release() {
+        lock.withLock {
+            if pending.isEmpty { queue.isSuspended = false }
+            else { deliver() }
+        }
+    }
+
+    func close() {
+        lock.withLock {
+            closed = true
+            pending = Data()
+            queue.isSuspended = false
         }
     }
 }
@@ -94,9 +152,11 @@ struct MediaDownloader: Sendable {
 // 每个 GET 独占一个串行委托队列。只在此队列上修改大小计数，跨线程终止由流的续体仲裁。
 private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let stream: AsyncThrowingStream<MediaDownloader.Part, any Error>.Continuation
+    private let gate: ChunkGate?
     private var size = ResponseSizeGuard()
 
-    init(_ stream: AsyncThrowingStream<MediaDownloader.Part, any Error>.Continuation) {
+    init(_ stream: AsyncThrowingStream<MediaDownloader.Part, any Error>.Continuation, _ gate: ChunkGate?) {
+        self.gate = gate
         self.stream = stream
     }
 
@@ -134,7 +194,9 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
             stream.finish(throwing: error)
             return dataTask.cancel()
         }
-        if !data.isEmpty { stream.yield(.bytes(data, .now)) }
+        guard !data.isEmpty else { return }
+        if let gate { gate.receive(data) }
+        else { stream.yield(.bytes(data, .now)) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {

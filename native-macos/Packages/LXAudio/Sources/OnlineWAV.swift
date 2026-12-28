@@ -8,6 +8,7 @@ struct OnlineWAV {
         let channels: Int
         let length: Int
         var stride: Int { channels * 2 }
+        var supportsEffects: Bool { (1...2).contains(channels) && (8000...192_000).contains(rate) }
 
         init(_ data: Data) throws {
             guard data.count >= 44 else { throw OnlinePlaybackError.invalidWAV }
@@ -36,6 +37,19 @@ struct OnlineWAV {
     private var buffer = Data()
     private var needsHeader = true
     var available: Int { needsHeader ? 0 : format.map { buffer.count / $0.stride } ?? 0 }
+
+    // 音效路径先单独收齐首部，再按字节限流。半帧也占用容量。
+    mutating func writableBytes(capacity: Int) -> Int {
+        guard !needsHeader, let format else { return 44 - buffer.count }
+        let limit = capacity * format.stride
+        // removeFirst 可能留下带偏移的 Data 切片，定期释放已消费的底层存储。
+        if buffer.startIndex >= limit { buffer = buffer.withUnsafeBytes { Data($0) } }
+        return limit - buffer.count
+    }
+
+    func withSamples<T>(_ body: (UnsafeRawBufferPointer) throws -> T) rethrows -> T {
+        try buffer.withUnsafeBytes(body)
+    }
 
     mutating func seek(to offset: Int) throws {
         guard let format, offset == 0 || (offset >= 44 && (offset - 44).isMultiple(of: format.stride))
@@ -91,13 +105,14 @@ struct OnlineWAV {
         }
     }
 
-    mutating func append(_ bytes: Data) throws {
+    mutating func append(_ bytes: Data, forEffects: Bool = false) throws {
         guard bytes.count <= (length ?? RequestGuard.maxResponseBytes) - nextByte
         else { throw OnlinePlaybackError.invalidResponse }
         nextByte += bytes.count
         buffer.append(bytes)
         if needsHeader, buffer.count >= 44 {
             let parsed = try Format(buffer)
+            guard !forEffects || parsed.supportsEffects else { throw OnlinePlaybackError.invalidWAV }
             guard format == nil || format == parsed, length == nil || length == parsed.length, nextByte <= parsed.length
             else { throw OnlinePlaybackError.invalidWAV }
             format = parsed

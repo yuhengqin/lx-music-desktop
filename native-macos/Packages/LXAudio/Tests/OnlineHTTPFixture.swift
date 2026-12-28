@@ -102,6 +102,13 @@ final class OnlineMemoryHTTP: URLProtocol, @unchecked Sendable {
     }
     static let stopped = OSAllocatedUnfairLock(initialState: Set<String>())
     static let hanging = OSAllocatedUnfairLock(initialState: Set<String>())
+    private static let completions = OSAllocatedUnfairLock(initialState: [String: @Sendable () -> Void]())
+
+    static func finishResponse(_ id: String) {
+        let finish = completions.withLock { $0.removeValue(forKey: id) }
+        finish?()
+    }
+
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     // 与 P0-03 的 runtimeSignal(20) 逐字节对照，无外部样本时也可运行。
@@ -140,6 +147,23 @@ final class OnlineMemoryHTTP: URLProtocol, @unchecked Sendable {
             return
         }
         var body = route.bytes.map { Data(repeating: 65, count: $0) } ?? route.text.map { Data($0.utf8) } ?? Self.wave
+        let effects = url.query?.hasPrefix("effects") == true
+        if effects { body = url.query == "effects44" ? effectWave44 : effectWave }
+        if url.query == "effectsHold" {
+            body.resetBytes(in: (44 + 48_000 * 4)..<(44 + 49_024 * 4))
+        }
+        if url.query == "effectsPitchSeek" {
+            body.resetBytes(in: (44 + 48_000 * 4)..<(44 + 57_600 * 4))
+        }
+        if url.query == "effectsTail" { body = signalTail }
+        if url.query == "effectsShort" { body = signal(rate: 48_000, frames: 13) }
+        let headerOnly = ["effects8ch", "effectsLow", "effectsHigh"].contains(url.query)
+        if headerOnly {
+            let rate = url.query == "effectsLow" ? 7999 : (url.query == "effectsHigh" ? 192_001 : 48_000)
+            body = signal(rate: rate, frames: 40_000, headerOnly: true, channels: url.query == "effects8ch" ? 8 : 2)
+        }
+        if url.query == "effectsBad" { body[0] = 0 }
+        if url.query == "effectsLimit" { body = excessiveWaveHeader }
         if url.query == "truncated" { body = body.prefix(43) }
         var code = route.status
         var headers: [String: String] = [:]
@@ -171,6 +195,11 @@ final class OnlineMemoryHTTP: URLProtocol, @unchecked Sendable {
         }
         if code >= 300 { body = url.query == "large" ? Data("error".utf8) : Data() }
         if route.chunkBytes == nil || route.intervalMs != nil { headers["Content-Length"] = String(body.count) }
+        if effects { headers["Content-Type"] = "audio/wav" }
+        if headerOnly {
+            let length = body[4..<8].reversed().reduce(0) { $0 << 8 | Int($1) }
+            headers["Content-Length"] = String(length + 8)
+        }
         headers["Location"] = route.location
         if url.query == "large" || (code == 206 && url.query == "large206") { headers["Content-Length"] = "5242881" }
         let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
@@ -189,8 +218,37 @@ final class OnlineMemoryHTTP: URLProtocol, @unchecked Sendable {
             return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if headerOnly {
+            client?.urlProtocol(self, didLoad: body.prefix(43))
+            client?.urlProtocol(self, didLoad: body.suffix(1))
+            return
+        }
+        if ["effectsTail", "effectsShort"].contains(url.query), let id = request.value(forHTTPHeaderField: "X-Test") {
+            Self.completions.withLock { pending in
+                pending[id] = { [self] in client?.urlProtocolDidFinishLoading(self) }
+            }
+            client?.urlProtocol(self, didLoad: body)
+            return
+        }
+        if url.query == "effectsSlow" {
+            let split = 44 + 4096 * 4
+            let rest = body.dropFirst(split)
+            client?.urlProtocol(self, didLoad: body.prefix(split))
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(250)) { [self] in
+                guard !cancelled.withLock({ $0 }) else { return }
+                client?.urlProtocol(self, didLoad: rest)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            return
+        }
+        if url.query == "effectsHold", range == nil || range == "bytes=4140-" {
+            // 先送出不完整首部，再填满有界队列。保持连接以检查取消和重复拖动。
+            client?.urlProtocol(self, didLoad: body.prefix(13))
+            client?.urlProtocol(self, didLoad: body.dropFirst(13).prefix(180_000))
+            return
+        }
         if let cut = route.cutAfter, range == nil || url.query == "repeat" || url.query == "changed206Tag" {
-            client?.urlProtocol(self, didLoad: body.prefix(cut))
+            client?.urlProtocol(self, didLoad: body.prefix(effects ? cut + 1 : cut))
             if url.query == "eof" { client?.urlProtocolDidFinishLoading(self) }
             else {
                 // 给 URLSession 的响应委托留出放行首块的时间，同步报错会丢弃尚未交付的数据。
@@ -229,6 +287,7 @@ final class OnlineMemoryHTTP: URLProtocol, @unchecked Sendable {
     override func stopLoading() {
         cancelled.withLock { $0 = true }
         if let id = request.value(forHTTPHeaderField: "X-Test") {
+            _ = Self.completions.withLock { $0.removeValue(forKey: id) }
             _ = Self.hanging.withLock { $0.remove(id) }
             _ = Self.stopped.withLock { $0.insert(id) }
         }
