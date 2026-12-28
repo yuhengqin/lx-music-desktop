@@ -1,0 +1,121 @@
+# C05 功耗与代理指标对照
+
+**结果待填。** 离线自检只验证采集脚本和契约。当前 C03 尚不能完成正式的 `backgroundSource`，即使取得真实功率，分片读数也只能用于定位成本。后台节能 ≥ 30% 与暂停整组 CPU < 单核 0.5% 分开判定。
+
+[对照方法](../../../doc/macos-native-rewrite-plan.md#性能对照与验收目标) · [P0-05 契约](../Compatibility/Contracts/benchmark-spec.md) · [P0-04 基线](P0-04-electron-baseline.md) · [C03 探针](../Integration/minimal-player.md) · [C04 内存](C04-memory-comparison.md)
+
+## 运行条件
+
+在同一台 Mac 的仓库根目录执行。保持普通用户桌面已登录，关闭其他播放器、构建、基准和调试器。固定电源、热状态、屏幕亮度及刷新率、开合盖、网络、输出设备和系统音量。先确认合成信号可安全播放。脚本不改变系统音量。远程终端须能访问相同桌面会话。正式长测须在规划审定后启动。
+
+- 原生端优先读取本工作树、其次主仓的 `native-macos/.derived-data/Build/Products/Release/LXMusic.app`。可用 `--app <路径>` 指定 [C03 已打包应用](../Integration/minimal-player.md)。仅当可执行文件 SHA-256 与 C04 已知构建一致时自动采用 `0e1b90ff`。其他包必须传 `--commit <实际构建哈希>`，采集器的 HEAD 单列为 `collectorCommit`。
+- Electron 端默认读取 Git 主仓的 P0-04 生产构建和已安装依赖，可传 `--electron-root <目录>`。要求本地有 `262f1c35` Git 对象、P0-04 同摘要的 `dist/main.js` 和 Electron 43.8.13。脚本不安装依赖、不重新构建。生产文件复制到临时目录后复核 `dist/main.js` 摘要，使用独立 HOME、配置及 seed。依赖目录通过符号链接复用，分片前后和归档前复核入口、Electron 包清单、依赖根路径、顶层目录项及可用的安装锁文件摘要。发现漂移标记 `buildDrift` 并排除 Electron 负载。未逐文件验证依赖内容，测量时请勿更新依赖。生成的临时入口复用 P0-04 隔离与验证逻辑，使用非静音播放和父进程结束标记。原仓源码与测试保持原样。
+- 需要 Node、macOS 命令行工具。用系统 Clang 编译临时 rusage 读取器。暂停与前台场景另用 Swift 编译临时控制器，只使用已有的辅助功能授权，只操作本次启动的窗口。权限或交互不可用时记录原因，不申请或改变授权。
+- `--out` 指向仓库和用户数据目录之外的新空目录。目录须归当前用户所有，组和其他用户均不可写，路径各级不可含符号链接或 `..`，请使用 `/private/tmp`。每次换目录，省略时自动创建并打印 `output=`。下列命令均从仓库根执行。
+
+## 离线校验与宿主机冒烟
+
+```sh
+node --check native-macos/Tests/Performance/run_c05_energy.mjs
+node native-macos/Tests/Performance/run_c05_energy.mjs --check
+```
+
+`--check` 使用合成 text 功率样本、进程表、网络、Range 和双端数据，覆盖时间切片、空载冲突、进程身份变化、构建来源、目录保护、跨域隔离、负增量、缺域、噪声、失败、取消、短测和交替统计，同时检查两文件的行末空白、表情字符及本文相对链接。不启动应用、HTTP 监听或功率工具，不保留合成归档。
+
+```sh
+OUT=$(mktemp -d /private/tmp/C05-smoke.XXXXXXXX)
+node native-macos/Tests/Performance/run_c05_energy.mjs --quick --out "$OUT"
+node native-macos/Tests/Compatibility/Contracts/validate_benchmark_jsonl.mjs --paired "$OUT/samples.jsonl"
+```
+
+`--quick` 默认只跑后台一对，预热 2 秒、采样 10 秒，两端各有一次独立空载。短测实际时长留在原始记录，契约中的正式能耗与时长位不填短值。核对原生分片的 `exitVerified`、`serverClosed`、`peers`、`requests`、`proxy` 和 `footprint`，以及 Electron 是否有真实输出或明确的排除原因。检查 `summary.json` 中的 `blocked`、各端状态与有效对数。脚本对真实 `failed` 返回非零退出码；仅当某端明确上报 `unmeasured` 且无失败/阻断时才允许退出码 0，不代表双端成功。
+
+## 正式采集命令
+
+普通用户默认采集代理指标，功率与能量记为 `unmeasured`。可加 `--scenario backgroundSource`、`--scenario pausedHidden` 或 `--scenario operationLoop` 单独复测。
+
+```sh
+node native-macos/Tests/Performance/run_c05_energy.mjs --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$(mktemp -d /private/tmp/C05-proxy.XXXXXXXX)"
+```
+
+### 外部功率采样
+
+**仅在本人远程终端的 sudo 提示中输入密码，严禁在对话中输入密码。** 所有 Node 入口（包括 `--check`）均须以普通用户运行。脚本拒绝 root，不调用提权工具，也不控制外部采样器。仅由用户直接授权 Apple 系统工具。P0-04 当次实测中，macOS 的 `xctrace Power Profiler` 退出码为 2，`sudo -n true` 不可用。该结果只描述当次环境。
+
+在远程终端 A 执行下面一条命令。普通用户 shell 建立私有目录并打开输出文件，只有系统采样器以管理员身份运行。示例最多采 43,200 次，约 12 小时。原始任务列表含其他应用信息，请预留磁盘空间并仅在本机保管。终端 B 测量结束后可在 A 按 Ctrl-C 停止采样。
+
+```sh
+(umask 077 && D=$(mktemp -d /private/tmp/C05-power.XXXXXXXX) && printf 'POWER=%s/samples.txt\n' "$D" && sudo /usr/bin/powermetrics --samplers cpu_power,gpu_power,ane_power,tasks -f text -a 0 -b 1 -i 1000 -n 43200 > "$D/samples.txt")
+```
+
+在同机同一普通用户的终端 B，把第一行换成 A 打印的路径。等到至少一个完整样本落盘，先检查首个采样头，确认包含日期时间再开始。若缺少日期时间，无法证明与测量窗口同步，所有窗口将如实记为 `unmeasured`。
+
+```sh
+POWER=/private/tmp/C05-power.XXXXXXXX/samples.txt
+grep -m 1 'Sampled system activity' "$POWER"
+OUT=$(mktemp -d /private/tmp/C05-results.XXXXXXXX)
+node native-macos/Tests/Performance/run_c05_energy.mjs --powermetrics-file "$POWER" --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$OUT"
+```
+
+脚本实测前检查首个采样头。单文件接受 `Sampled system activity (Sun Dec 27 12:00:01 2026) (1000.00ms elapsed)` 和年份后带 `+0000` 等偏移的格式。无时区时使用本机当地时间。采样头按区间结束整秒解释，结合累计 elapsed 推算共同起点，取可行范围下界，边界有约一秒不确定性。窗口首尾同时记录 `startWallMs`、`endWallMs` 和单调时长。末窗之后留出刷新时间，再按墙钟交集比例裁剪边界样本，按单调时长积分。时间戳缺失、时间轴断档、墙钟跳变、覆盖不足或功率域缺失均记 `unmeasured` 并保留原因。外部工具须持续覆盖所有窗口。
+
+### 逐窗文件与离线校验
+
+仅有逐窗文件时，可在采集命令中用 `--powermetrics-dir "$DIR"` 替换 `--powermetrics-file "$POWER"`，每个稳定窗口单独同步采样并保存为私有目录下的 `<id>.txt`。采集器在窗前打印 `window=<id> seconds=<秒数>`，例如 `backgroundSource-1-electron-idle-pre.txt` 和 `backgroundSource-1-native-load-1.txt`。**与窗口对齐时要求文件含完整可核验时间戳且覆盖窗口墙钟边界**；缺失时间戳、缺窗口边界或实际覆盖不足一律标为 `unmeasured`，不会仅凭文件名判定同步成功。
+
+也可在采集完成后用以下命令离线核对。省略 `--windows` 只校验整个文件或目录内各个 txt 的样本，不验证对具体窗口的覆盖。传入同次 `summary.json` 则逐一对齐成功窗口，向终端输出功率和能量或缺测原因，缺测返回非零。离线核对不覆盖原归档。
+
+```sh
+node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-file "$POWER" --windows "$OUT/summary.json"
+node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-dir "$DIR" --windows "$OUT/summary.json"
+```
+
+正式命令默认跑三类场景。默认后台原生探针消费离线 PCM。需要验证设备路径时追加 `--output-uid '<当前默认输出设备 UID>'`，核对与 Electron 默认设备一致。设备模式可能已缓冲整曲，若未出现预期 206 或无设备时钟，原样报告失败。系统功率读数无法补足负载差异。
+
+## 场景与采样口径
+
+| 契约场景 | 实际执行与核验 | 入选条件与限制 |
+| --- | --- | --- |
+| `pausedHidden` | 五万首，播放 20 秒版合成 WAV，确认时钟推进后暂停，预热 4567 并搜索 4568–4587，清除搜索后隐藏。原生正常窗口通过辅助功能操作，Electron 核验暂停与媒体位置。 | 原生搜索前缀为 Track 或星辰大海，Electron 为曲目。标记 `reference`，排除正式配对。独立有效长窗保留 `pausedCpu` 整组原始平均 CPU，空载失败只影响增量。 |
+| `backgroundSource` | Electron 加载 P0-04 handoff 脚本、保持音源窗口、五万首未搜索，检查输出、进度与中断。原生运行临时 Release、真实沙盒 LXSourceHost.xpc、`scripts/valid.js` 和 `127.0.0.1` 受控代理。两端核对 `runtime/180.wav` 摘要。 | 原生每首先 200，再从 2800044 字节定位请求 206，共两次。C03 已搜 Track，隐藏前切至本地 local_5。两端脚本、请求序列和输出条件未对齐。原生代理仅记 `localPlayback`，正式配对未测。 |
+| `operationLoop` | 两端循环预热搜索和连续换词，逐次核对首行，原生按样本真实前缀 Track 或星辰大海，Electron 使用曲目。 | 归入 `search20` 参考读数。完整的切歌、切换收藏与原单、隐藏和恢复至少 30 分钟待 C06，正式场景未测。 |
+
+每个场景独立执行 `idle-pre → A/B → B/A → A/B → idle-post`，A 为 Electron，B 为原生。按照 P0-05，空载前块为每对先运行的一端分别采一窗，后块为每对后运行的一端分别采一窗。三对共有六个无应用空载窗口和六个负载窗口，各自预热，空载不跨端、跨轮复用。空载和负载启动前检查已有播放器、音源宿主、Electron 可执行文件名及目标路径，发现冲突即记录 `blocked`，跳过后续负载，不向已有实例发送信号。默认每个场景仅窗口时长就需要 180 分钟，另计预热、启动、分片与清理。
+
+C03 的 `--hold-seconds ≤ 160`。后台两端按相同目标时长分片，每片先预热，另留 10 秒收尾余量。默认每端共 8 片，稳定采样 4 × 113 秒加 4 × 112 秒。每片重新建隔离数据、启动与验证，重启间隙不计入。空载按整轮目标时长连续采集。分片合计的功率和增量仅作诊断，不能算成连续 15 分钟，`hidden150` 也不会用较早的点代替。合盖或无物理音频 IO 时，Electron 的 playing、canplay 或静音事件均不足以证明持续输出。未独立录制物理出声。
+
+## 计算与归档
+
+- 原始功率文件由用户保管，脚本只提取采样头和功率行，归档不复制任务列表。按实际 elapsed 加权，`W = mW / 1000`，`J = Σ(W × elapsed_ms / 1000)`。优先完整 SoC 域，其次 Combined，缺 Combined 时须同时具备 CPU、GPU 和 ANE 才求和。各域单列，不重复相加。系统模型估算值不能代表插座功率、进程独占功率或电池续航。
+- 每端 `ΔJ/min = 60000 × (负载 J / 负载 ms − 空载 J / 空载 ms)`。保留有符号差值。每对按 `100 × (1 − 原生增量 / Electron 增量)` 求降幅，再取有效对中位数、最小值及最大值。偶数对取中间两项平均。空载或任一端无效、功率域不一致、Electron 增量非正或不高于同对两次空载差、原生增量为负时排除。跨轮按 `reductionPercent.energy.byDomain` 分别统计各域的有效对数、中位数和范围。同一域有效对不足 3 或方向相反时该域记 `unmeasured`，不同域不合并。
+- `ps` 按独立组、子进程、临时包路径和握手 PID 枚举，按唯一 PID 汇总。整组 `cpu = 100 × (cpuUserMs + cpuSysMs) / 窗口 ms`，100% 为一核。优先用 `proc_pid_rusage` 累计差，采样器或 PID 计数缺失时 CPU 可降级到 `ps`。创建时间或路径变化时排除 CPU、唤醒和网络差值。空闲唤醒用 `ri_pkg_idle_wkups`。网络仅取 `nettop` 两端点收发计数差，PID 缺失、计数不唯一或回退时未测，无法可靠识别所有连接关闭或重建。首尾快照可能漏掉短命进程和中间连接。GPU 只记录可见的系统利用率快照，无进程归属时契约 GPU 未测。
+- [footprint](../../Scripts/footprint.mjs) 单次汇总整组物理字节。暂停长窗从收到隐藏就绪起等 150 秒，单独测 `hidden150`，再预热、测 `steady`，最后开始稳定计量。偏离目标超过 250 ms 时标为未测。短窗和后台分片不补造该点。正式功率窗口内不启动 footprint。
+- CPU 毫秒/分钟和唤醒次数/分钟分别计算代理降幅。背景集合仅含本端空载与负载四个边界均可读、创建时间一致的 PID。先求负载窗口的应用组加背景速率，再减同一背景集合的空载速率。各端记录覆盖数。该差值受后台活动影响，不能代表全机计数。代理及 Energy Impact 不换算焦耳或瓦时。
+- `samples.jsonl` 按冻结契约写出双端行，自动运行 `--paired`。每端每轮有独立 `outputPath/raw.json`。`summary.json` 中 `order` 为实际调度顺序，`jobs` 保留环境、用时、进程、每片原始读数、`observedPower` 和排除原因，`comparisons` 按场景列每对结果及 `reductionPercent`。Electron 探针明确上报的 `unmeasured` 保留原状态。契约通过只代表结构合格。
+- `ditto` 把应用复制到不含 `lx-music-desktop` 的系统临时目录，核验签名、XPC 沙盒权限和夹具。正常返回、可捕获异常、超时及可处理的取消信号进入清理流程，尝试关闭本次 HTTP 服务、回收独立进程组、删除临时数据和副本。对组外的 XPC，仅向已登记 `LX_PLAYER_XPC_PID` 且发信号前 `ps lstart` 和完整可执行路径均匹配的进程发送信号。身份不符则拒绝，清理复核失败停止后续启动。秒级创建时间、核验与发信号之间的竞态、强杀、断电及系统拒绝均可能影响回收，请检查 `blocked` 和残留。外部采样器需用户自行停止。
+
+## 实测记录（阶段性冒烟，正式长测与真实功耗待测）
+
+| 环境与证据 | 记录 |
+| --- | --- |
+| 日期、Mac、系统、Release 提交及摘要、工具版本 | `2026-12-27` / Apple M5（`arm64`，16 GiB）/ macOS 27.0（`26A428`）/ Release `0e1b90ff`（SHA-256 `288f4d04...0a9df62`）/ Node v26.15.0 |
+| 电源、热状态、亮度、刷新率、开合盖、其他负载 | AC 电源（80%）、`AppleClamshellState=Yes`（合盖远程无显示器）、60.002 Hz |
+| 输出设备、音量、媒体、缓存、脚本与请求序列 | 内置扬声器（`id=71`，2ch，48 kHz）；原生 `backgroundSource` 走离线 PCM + 沙盒 `LXSourceHost.xpc` + `127.0.0.1` 回环 Range 206（`runtime/180.wav`）；Electron 隔离生产构建 `262f1c35` |
+| 归档目录、校验行数、失败、取消、未测原因、清理复核 | `perf-raw/C05/{smoke-fixed-194031,smoke-pausedHidden,smoke-operationLoop}/`；`32` / `22` / `30` 行双端配对 JSONL 校验 0 错误；`NO_LEFTOVER`；修复 `controls` 递归遍历 AX 树栈溢出（`SIGSEGV`）后改为 `CFEqual` 去重 + 深度上限 32 的 BFS；合盖导致 Electron 无音频 IO/搜索失败、原生可见窗口判定失败 |
+
+| 场景 / 轮次 / 顺序 | 端 | 负载 / 空载秒 | 域 / 平均 W | 负载 / 空载 J | ΔJ/min | 整组 CPU % / 用户与系统 ms | 空闲唤醒 / 网络字节 | GPU 归属 / footprint MiB | 状态及原因 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `backgroundSource` / r1 / A→B（`--quick`） | Electron | 0 / 10.05 | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `failed`：分片 1 音频时钟未推进或无音频 IO（合盖） |
+| `backgroundSource` / r1 / A→B（`--quick`） | 原生 | 10.05 / 10.05 | `unmeasured` | `unmeasured` | `unmeasured` | `0.2078%` / `11.20` + `9.68 ms`（`proc_pid_rusage`） | `41` / `unmeasured`（`nettop` 缺唯一累计计数） | `unmeasured` / `129.91 MiB`（`136,217,992 B`，`main` + `LXSourceHost.xpc`） | `ok`（仅短窗代理参考；C03 切回 `local_5`，不作正式配对） |
+| `pausedHidden` / r1 / A→B（`--quick`） | Electron | 0 / 10 | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `failed`：分片 1 音频时钟未推进或无音频 IO（合盖） |
+| `pausedHidden` / r1 / A→B（`--quick`） | 原生 | 0 / 10 | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `failed`：五万首未加载或窗口不可见（合盖；修复前曾遇 AX 树递归 `SIGSEGV`，已改为 BFS） |
+| `operationLoop` / r1 / A→B（`--quick`） | Electron | 0 / 10 | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `failed`：分片 1 搜索失败 |
+| `operationLoop` / r1 / A→B（`--quick`） | 原生 | 0 / 10 | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `unmeasured` | `failed`：五万首未加载或窗口不可见（合盖） |
+
+| 场景 | 能耗降幅中位数、min..max、有效对 | CPU 降幅与有效对 | 唤醒降幅与有效对 | 目标及结论 |
+| --- | --- | --- | --- | --- |
+| 暂停驻留 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 原生整组平均 CPU < 0.5%，待开盖/可见窗口复测 |
+| 后台连续播放 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 每分钟增量能耗下降 ≥ 30%，缺真实 `powermetrics`、开盖音频 IO 及等价连续窗口 |
+| 前台操作 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 仅搜索参考，完整循环留待 C06 |
+
+音效、频谱以及 A08 路线二（系统 JavaScriptCore 复用 JS）的最终负载留待 C06 接入后复测。不得用未接入版本作完整负载判定。
