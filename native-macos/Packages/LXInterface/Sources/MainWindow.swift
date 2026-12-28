@@ -1,4 +1,5 @@
 import AppKit
+import LXPlayback
 
 public struct MainWindowModel: Sendable {
     public enum State: Sendable { case initial, visible, hidden, terminated }
@@ -30,6 +31,7 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
         backing: .buffered, defer: false
     )
     public private(set) var model = MainWindowModel()
+    private weak var panel: PlayerPanel?
     public var onClose: (() -> Void)?
     public var isVisible: Bool { window.isVisible }
     public var isInteractive: Bool {
@@ -51,12 +53,12 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        if window.isVisible { model.show() }
+        if window.isVisible { model.show(); panel?.visibility(false) }
     }
 
     public func hide() {
         window.orderOut(nil)
-        if !window.isVisible { model.hide() }
+        if !window.isVisible { model.hide(); panel?.visibility(true) }
     }
 
     public func close() {
@@ -65,7 +67,17 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         model.hide()
+        panel?.visibility(true)
         onClose?()
+    }
+
+    public func installPlayer(options: PlayerOptions, session: PlayerSession) -> PlayerPanel {
+        let controller = PlayerPanel(options: options, session: session)
+        controller.owner = self
+        panel = controller
+        window.contentViewController = controller
+        window.contentMinSize = NSSize(width: 700, height: 360)
+        return controller
     }
 
     public func terminate() {

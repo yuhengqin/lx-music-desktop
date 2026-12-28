@@ -1,11 +1,16 @@
 import AppKit
 import LXDomain
 import LXInterface
+import LXPlayback
 import OSLog
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var window = MainWindowController()
+    private var session: PlayerSession?
+    private var panel: PlayerPanel?
+    private var playerTask: Task<Void, Never>?
+    private var terminating = false
     private let menu = NSMenu()
     private let reopen = NSMenuItem(
         title: "重新打开主窗口", action: #selector(showWindow), keyEquivalent: "0"
@@ -20,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 LXMusicNative", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        if listProbe {
+        if listProbe || playerOptions != nil {
             let edit = NSMenu(title: "编辑")
             edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
             edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -31,6 +36,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
 
         window.onClose = { lifecycle.emitEvent("WindowWillClose") }
+        if let options = playerOptions {
+            do {
+                let player = try options.session(directory: dataDirectory)
+                session = player
+                let controls = window.installPlayer(options: options, session: player)
+                panel = controls
+                if options.probe {
+                    playerTask = Task {
+                        await probe(options, session: player, panel: controls)
+                        playerTask = nil
+                        NSApp.terminate(nil)
+                    }
+                }
+            } catch { fail("无法创建播放会话，\(error)") }
+        }
         presentWindow()
         if selfCheck {
             Task { await checkLifecycle() }
@@ -82,6 +102,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             fail("生命周期自检中断，\(error)")
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let session else { return .terminateNow }
+        guard !terminating else { return .terminateLater }
+        terminating = true
+        Task {
+            playerTask?.cancel()
+            await playerTask?.value
+            await panel?.finish()
+            do { try await session.shutdown() }
+            catch { fail("清理播放会话失败，\(error)") }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -249,29 +249,32 @@ public final class PreloadHandoffCoordinator {
                 guard self?.active === slot, self?.valid(slot) == true else { return }
                 slot.resource.state = .binding
                 let generation = try await driver.prepareForPlayback()
-                try self?.start(slot, generation: generation)
+                try await self?.start(slot, generation: generation)
             } catch {
                 self?.failed(slot, error)
             }
         }
     }
 
-    private func start(_ slot: Slot, generation: UInt64) throws {
+    private func start(_ slot: Slot, generation: UInt64) async throws {
         let selection = selectionGeneration
         func stillSelected() -> Bool {
             selection == selectionGeneration && active === slot && !slot.released
         }
 
-        guard active === slot, valid(slot) else { return }
+        guard active === slot, slot.resource.state == .binding, valid(slot) else { return }
         guard driver.switchGeneration == generation else { throw SourceErrorCode.superseded }
         guard stillSelected() else { return }
-        try driver.start(requestId: slot.id, generation: generation) {
+        func validate() throws {
             guard driver.switchGeneration == generation, matches(slot, outputDevice: driver.outputDevice),
-                  stillSelected(), !Task.isCancelled else { throw SourceErrorCode.superseded }
+                  stillSelected(), slot.resource.state == .binding, !Task.isCancelled else {
+                throw SourceErrorCode.superseded
+            }
             guard !slot.expired(at: now()) else { throw OnlinePlaybackError.expiredAddress }
         }
-        // 实际播放调用自身也可能同步触发停止或新选曲。
-        guard stillSelected() else { return }
+        try await driver.start(requestId: slot.id, generation: generation, validateBeforeStart: validate)
+        // 起播或首轮 IO 等待期间可能已到期、换曲或换设备。失败交由 failed 释放原请求。
+        try validate()
         slot.resource.state = .playing
         cursor = PlaybackCursor(attemptId: slot.intent.attemptId, revision: 0)
         emit(slot, .started)
@@ -313,7 +316,11 @@ public final class PreloadHandoffCoordinator {
             terminate(slot, state: .expired, reason: .sourceResolveFailed, message: "播放地址已失效")
         case let device as AudioDeviceError:
             terminate(slot, state: .failed, reason: device.failureReason, message: device.localizedDescription)
-        case OnlinePlaybackError.invalidWAV:
+        case OnlinePlaybackError.invalidSource:
+            terminate(slot, state: .failed, reason: .sourceResolveFailed, message: "音源未返回受控样本地址")
+        case SourceErrorCode.hostUnavailable:
+            terminate(slot, state: .failed, reason: .sourceResolveFailed, message: "音源服务不可用，可选择本地合成音频")
+        case OnlinePlaybackError.invalidWAV, is LocalAudioError:
             terminate(slot, state: .failed, reason: .decodeFailed, message: "媒体解码失败")
         default:
             switch slot.resource.state {
@@ -351,6 +358,22 @@ public final class PreloadHandoffCoordinator {
         slot.released = true
         work[slot.id]?.cancel()
         driver.cancel(requestId: slot.id)
+    }
+
+    func transport(_ token: PlaybackCursor, paused: Bool) {
+        guard cursor == token, let active, active.resource.state == .playing else { return }
+        emit(active, paused ? .paused : .resumed)
+    }
+
+    func playbackFailed(_ token: PlaybackCursor, error: any Error) {
+        guard cursor == token, let active, active.resource.state == .playing else { return }
+        cursor = nil
+        discardPreload()
+        if let device = error as? AudioDeviceError {
+            terminate(active, state: .failed, reason: device.failureReason, message: device.localizedDescription)
+        } else {
+            terminate(active, state: .failed, reason: .decodeFailed, message: "播放中断，请检查音频数据")
+        }
     }
 
     public func stop() {

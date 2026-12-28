@@ -27,18 +27,18 @@ function plan(id) {
     case 'coldLaunch':
     case 'firstInstall': return [null, startup]
     case 'localPlayback':
-    case 'controlledOnline': return ['C03 待接入取址与播放输出', playback]
+    case 'controlledOnline': return ['待接入物理播放测量与回环采集', playback]
     case 'backgroundSource':
-    case 'backgroundAfterSearch': return ['C03 待接入同音源后台播放，C04/C05 待测整组内存与能耗', background]
-    case 'pausedHidden': return ['C03 待接入搜索后暂停隐藏', background]
+    case 'backgroundAfterSearch': return ['C04/C05 待测同音源后台播放的整组内存与能耗', background]
+    case 'pausedHidden': return ['C04/C05 待测搜索后暂停隐藏', background]
     case 'desktopLyrics': return ['G04 待接入桌面歌词窗口', [['steady', 'footprint']]]
     case 'effects':
     case 'spectrum':
     case 'effectsSpectrum': return ['B05 待接入音效与频谱', [['window', 'gpu'], ...energy]]
     case 'scroll120':
     case 'scroll60': return ['未取得目标刷新率下固定滚动轨迹的真实显示回调与呈现时限，无法统计帧数', scroll]
-    case 'operationLoop': return ['C03/C06 待接入操作循环', [['window', 'duration']]]
-    case 'continuous8h': return ['C03/C06 待接入连续播放', [['window', 'duration']]]
+    case 'operationLoop': return ['C06 待接入操作循环', [['window', 'duration']]]
+    case 'continuous8h': return ['C06 待接入连续播放', [['window', 'duration']]]
     default: throw new Error('缺少场景映射')
   }
 }
@@ -109,7 +109,7 @@ async function bench({ scenario, out, round, rounds }) {
     try {
       manifest.executableSHA256 = hash(app)
       checkLinks()
-      manifest.linkCheck = 'otool -L 和 nm -u 未发现直接音频或脚本运行时依赖'
+      manifest.linkCheck = 'otool -L 和 nm -u 未发现直接 JavaScriptCore 依赖'
       if (list && process.env.LX_NATIVE_DATA_DIR === undefined) {
         if (!process.env.LX_FIXTURES_DIR) generated = mkdtempSync(join(tmpdir(), 'lx-fixtures-'))
         directory = generated ?? resolve(process.env.LX_FIXTURES_DIR)

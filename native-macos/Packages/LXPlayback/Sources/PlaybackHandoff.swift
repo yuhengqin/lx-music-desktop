@@ -12,7 +12,7 @@ public protocol PlaybackHandoffDriver: AnyObject {
     func prepareForPlayback() async throws -> UInt64
     /// 复核设备代次、实际路由和媒体后，同步调用 validateBeforeStart，紧接着调用实际播放方法。
     /// 检查抛错须原样传出且不得播放。仅在起播成功时返回，不得回退至其他设备。
-    func start(requestId: String, generation: UInt64, validateBeforeStart: () throws -> Void) throws
+    func start(requestId: String, generation: UInt64, validateBeforeStart: () throws -> Void) async throws
     /// 只取消指定请求、停止并释放其媒体，不能影响其他请求或共享设备准备。
     func cancel(requestId: String)
 }

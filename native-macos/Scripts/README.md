@@ -58,7 +58,7 @@ SwiftPM、Clang 和 Xcode 缓存使用工程已忽略的路径。仅当受限环
 )
 ```
 
-检查主程序仅含 arm64、没有 CFBundleURLTypes。脚本检查主程序的直接链接与导入符号，拒绝 JavaScriptCore、AVFAudio、AVFoundation、AVAudioEngine、AVPlayer 或 JSContext。正常启动路线仅创建空窗口，音源自检仍需单独指定 `--source-host-check`。链接检查与进程快照的覆盖范围有限，无法检测任意动态创建的对象或快照间已退出的短命进程。
+检查主程序仅含 arm64、没有 CFBundleURLTypes。脚本检查主程序的直接链接与导入符号，拒绝直接引入 JavaScriptCore 或 JSContext。C03 已接入原生音频框架，空窗口路径不创建播放链。生命周期和启动探针仍创建空窗口，音源自检仍需单独指定 `--source-host-check`。链接检查与进程快照的覆盖范围有限，无法检测任意动态创建的对象或快照间已退出的短命进程。
 
 `--lifecycle-check` 在原有六条事件之间还检查 `orderOut` 和恢复。可手动用 ⌘W 关窗、⌘0 或 Dock 重开、⌘Q 退出。Instruments 的 os_signpost 子系统为 `com.lxmusic.native.validation`，类别为 `Lifecycle`，事件有 Launch、DataDirectoryReady、ApplicationReady、WindowVisible、WindowWillClose、WindowReopened 和 ApplicationWillTerminate。
 
@@ -86,7 +86,7 @@ SwiftPM、Clang 和 Xcode 缓存使用工程已忽略的路径。仅当受限环
 
 ## C02 原生大列表
 
-仅 `--list-probe` 装入列表面板。普通启动、生命周期自检和启动探针仍走空窗口，均不读取夹具或建立搜索索引。面板可切换四档长文本歌单和两张短歌单，筛选曲名、歌手与专辑。筛掉当前曲目时暂时隐藏选中项，清除筛选后恢复。换单后按成员标识重定位，找不到时清空。
+`--list-probe` 单独装入列表面板。普通启动装入最小播放器。生命周期自检和启动探针仍走空窗口，均不读取夹具或建立搜索索引。面板可切换四档长文本歌单和两张短歌单，筛选曲名、歌手与专辑。筛掉当前曲目时暂时隐藏选中项，清除筛选后恢复。换单后按成员标识重定位，找不到时清空。
 
 `prototypeFixtureAdapter` 在后台把完整 JSON 读成内存摘要，首个非空查询才建立搜索索引。每页默认 200 首，表格按需取页、保留两页并复用行和单元格。P0-03 批量文件没有数据库坐标，按原始零基序号和一基行号补齐 order、rowid，有坐标时保留原值。这里的开销包含原型载入工作，与 D02 的正式 SQLite 冷读、分页和索引查询分开报告。
 
@@ -129,3 +129,7 @@ node native-macos/Tests/Compatibility/Contracts/validate_benchmark_jsonl.mjs "$o
 - `firstFrame` 记录 AppKit 提交绘制后首个有效窗口 CADisplayLink 回调的到达时间。这是显示刷新观测点，不能确认像素实际呈现。窗口不可见或超时无回调则写 unmeasured。`scroll120` 和 `scroll60` 尚无对应刷新率下固定往返轨迹的连续回调和呈现时限证据，保留 frames、missedFrames 两个未测位置，不用单次首帧推算丢帧。
 - `pasteCold` 聚焦后立即将序号 4567 的标题前缀一次送入搜索框原生编辑器，不访问系统剪贴板。`search20` 聚焦后等 180 毫秒，以 4567 预热，随后逐次输入 4568 至 4587，核对首行后再换词。P0-03 原始标题前缀为 Track 或星辰大海，与 Electron 的“曲目”不同。保留实际词和命中数，不据此宣称双端输入完全相同。
 - `environment.json` 的 rounds[].mark 保留 opening、warmup、searches、首帧、载入耗时、首尾标识、取消及复用计数。firstRow 和 firstFrame 分别汇总请求数、有效数、失败数、取消数、未测数及 P50、P95、最大值，无有效值时分位数为空。`samples.jsonl` 每轮首开两行、冷粘贴一行、预热换词二十行。换词汇总仅包含 warm 的 `firstRow/1` 至 `firstRow/20`，预热单列在清单中。旧请求取消计数独立于整个基准被信号取消的次数。
+
+## C03 最小播放器
+
+在 `native-macos/` 构建 Release 后，运行 `Scripts/package_player.sh` 和 `node Scripts/verify_player.mjs --headless`。真实宿主和分块回环分别使用 `--xpc` 和 `--stream`。构建签名、隔离目录、界面流程、探针 JSON、隐藏驻留和未测边界见[最小播放器验收](../Tests/Integration/minimal-player.md)。

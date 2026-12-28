@@ -33,11 +33,11 @@ export function appProcesses(table, pid) {
   })
 }
 
-export function checkLinks() {
-  const linked = execFileSync('/usr/bin/otool', ['-L', app], { encoding: 'utf8' })
-  const imports = execFileSync('/usr/bin/nm', ['-u', app], { encoding: 'utf8' })
-  if (/(JavaScriptCore|AVFAudio|AVFoundation)\.framework/.test(linked) ||
-      /AVAudioEngine|AVPlayer|JSContext/.test(imports)) throw new Error('主程序引入了音频或脚本运行时')
+export function checkLinks(binary = app) {
+  const linked = execFileSync('/usr/bin/otool', ['-L', binary], { encoding: 'utf8' })
+  const imports = execFileSync('/usr/bin/nm', ['-u', binary], { encoding: 'utf8' })
+  if (/JavaScriptCore\.framework/.test(linked) ||
+      /JSContext|JSEvaluateScript|JSGlobalContext|JSObjectCallAsFunction/.test(imports)) throw new Error('主程序直接引入了脚本运行时')
 }
 
 export function usageDelta({ before, after }, elapsedNs) {

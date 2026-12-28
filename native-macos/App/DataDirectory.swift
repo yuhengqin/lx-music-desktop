@@ -1,7 +1,7 @@
 import Foundation
 
 enum DataDirectory {
-    static func prepare(override: String?) throws {
+    static func prepare(override: String?) throws -> URL {
         let path = override ?? URL.applicationSupportDirectory
             .appending(path: "LXMusicNativeValidation").path(percentEncoded: false)
         var components = path.split(separator: "/").map(String.init)
@@ -41,6 +41,7 @@ enum DataDirectory {
         guard unlinkat(directory, probe, 0) == 0 else {
             throw DirectoryError("清理写入探针失败", errno)
         }
+        return URL(filePath: path, directoryHint: .isDirectory)
     }
 
     private struct DirectoryError: Error, CustomStringConvertible {
