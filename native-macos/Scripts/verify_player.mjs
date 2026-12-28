@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
@@ -21,9 +22,8 @@ const exe = join(bundle, 'MacOS/LXMusicNative')
 const xpc = args.xpc
 const transport = args.stream
 const ranges = []
-const temp = join(native, '.build')
-mkdirSync(temp, { recursive: true })
-const work = mkdtempSync(join(temp, 'player-check-'))
+// 主仓路径含 lx-music-desktop，隔离数据目录须放在不含该段名的系统临时目录中并在 finally 清理。
+const work = mkdtempSync(join(tmpdir(), 'lx-native-player-check-'))
 let server
 const peers = new Set()
 let report
