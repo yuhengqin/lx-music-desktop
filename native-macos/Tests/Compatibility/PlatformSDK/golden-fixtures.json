@@ -1,0 +1,653 @@
+{
+  "input": [
+    {
+      "kind": "sign",
+      "text": "{\"comm\":{\"ct\":\"19\",\"uin\":\"0\"},\"music.search.SearchCgiService\":{\"module\":\"music.search.SearchCgiService\",\"method\":\"DoSearchForQQMusicDesktop\",\"param\":{\"query\":\"测试 / \\\"甲\\\" + 𠮷\",\"page_num\":1,\"num_per_page\":50,\"search_type\":0}}}"
+    },
+    {
+      "kind": "search",
+      "body": {
+        "code": 0,
+        "music.search.SearchCgiService": {
+          "code": 0,
+          "data": {
+            "body": {
+              "song": {
+                "list": [
+                  {
+                    "id": 71001,
+                    "mid": "S01",
+                    "title": "测量点",
+                    "name": "测量点（合成版）",
+                    "title_extra": "合成版",
+                    "subtitle": "样本甲",
+                    "album": {
+                      "mid": "A01",
+                      "name": "合成专辑"
+                    },
+                    "interval": 185,
+                    "singer": [
+                      {
+                        "name": "甲&amp;乙",
+                        "mid": "P01"
+                      },
+                      {},
+                      {
+                        "name": "丙",
+                        "mid": "P02"
+                      }
+                    ],
+                    "file": {
+                      "media_mid": "M01",
+                      "size_128mp3": 3194880,
+                      "size_320mp3": 8388608,
+                      "size_flac": 20000000,
+                      "size_hires": 40000000
+                    }
+                  },
+                  {
+                    "id": 71002,
+                    "mid": "S02",
+                    "title": "测量点",
+                    "interval": 0,
+                    "album": {
+                      "mid": "A02",
+                      "name": "空"
+                    },
+                    "singer": [
+                      {
+                        "name": "甲",
+                        "mid": "P01"
+                      }
+                    ],
+                    "file": {
+                      "media_mid": "M02",
+                      "size_128mp3": 8192,
+                      "size_320mp3": 0,
+                      "size_flac": 0,
+                      "size_hires": 0
+                    }
+                  },
+                  {
+                    "id": 71003,
+                    "mid": "S03",
+                    "title": "缺字段",
+                    "file": {
+                      "media_mid": "M03",
+                      "size_128mp3": 0
+                    }
+                  },
+                  {
+                    "title": "缺少文件"
+                  },
+                  {
+                    "file": {}
+                  }
+                ]
+              }
+            },
+            "meta": {
+              "sum": "5"
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "playlist",
+      "body": {
+        "code": 0,
+        "subcode": 0,
+        "cdlist": [
+          {
+            "songlist": [
+              {
+                "id": 71002,
+                "mid": "S02",
+                "title": "测量点",
+                "interval": 0,
+                "album": {
+                  "mid": "A02",
+                  "name": "空"
+                },
+                "singer": [
+                  {
+                    "name": "甲",
+                    "mid": "P01"
+                  }
+                ],
+                "file": {
+                  "media_mid": "M02",
+                  "size_128mp3": 8192,
+                  "size_320mp3": 0,
+                  "size_flac": 0,
+                  "size_hires": 0
+                }
+              },
+              {
+                "id": 71001,
+                "mid": "S01",
+                "title": "测量点",
+                "name": "测量点（合成版）",
+                "title_extra": "合成版",
+                "subtitle": "样本甲",
+                "album": {
+                  "mid": "A01",
+                  "name": "合成专辑"
+                },
+                "interval": 185,
+                "singer": [
+                  {
+                    "name": "甲&amp;乙",
+                    "mid": "P01"
+                  },
+                  {},
+                  {
+                    "name": "丙",
+                    "mid": "P02"
+                  }
+                ],
+                "file": {
+                  "media_mid": "M01",
+                  "size_128mp3": 3194880,
+                  "size_320mp3": 8388608,
+                  "size_flac": 20000000,
+                  "size_hires": 40000000
+                }
+              }
+            ],
+            "songnum": "2"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "qrc",
+      "hex": "0c8d67dd3e549974b64ed2680459f13881aa15d10db4cc8324b86311d0d741bd6af5d8724f2b7571b2b2bf976be395e454a23ccb367e464b21d3e3d96109c4a83e6466f98a1f73e1b6b981815534bddcd59c6b2cd859eec135565347f2bc6bb6eed19065ebd29cd0321766144cf45ca1e6691ea0ec4bb89e71b7fd1876add2e3b1344bc76b4b8b516def5d6b5a0168e93efa98efffe20676a669c216f06ba33256a86d4e2545071b7b2fcef3237310970ff1cc3a22559f8e7d8f4ea1fb0945db98868c633c856cfeb04b2e5c17a57b0de8a42f94a2ba7d4b41550e3fb38ee09ded46a671b2e7f86c584ea7ad432d77f3b4d15b1a8f506236"
+    },
+    {
+      "kind": "sign",
+      "text": "{\"z\":1,\"a\":\"a/b\"}"
+    },
+    {
+      "kind": "sign",
+      "text": "{\"a\":\"a/b\",\"z\":1}"
+    },
+    {
+      "kind": "search",
+      "body": {
+        "code": 0,
+        "req": {
+          "code": 0,
+          "data": {
+            "meta": {
+              "sum": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "playlist",
+      "body": {
+        "code": 0,
+        "subcode": 0,
+        "cdlist": [
+          {
+            "songlist": [
+              {
+                "id": 71002,
+                "mid": "S02",
+                "title": "测量点",
+                "interval": 0,
+                "album": {
+                  "mid": "A02",
+                  "name": "空"
+                },
+                "singer": [
+                  {
+                    "name": "甲",
+                    "mid": "P01"
+                  }
+                ],
+                "file": {
+                  "media_mid": "M02",
+                  "size_128mp3": 8192,
+                  "size_320mp3": 0,
+                  "size_flac": 0,
+                  "size_hires": 0
+                }
+              },
+              {
+                "id": 71002,
+                "mid": "S02",
+                "title": "测量点",
+                "interval": 0,
+                "album": {
+                  "mid": "A02",
+                  "name": "空"
+                },
+                "singer": [
+                  {
+                    "name": "甲",
+                    "mid": "P01"
+                  }
+                ],
+                "file": {
+                  "media_mid": "M02",
+                  "size_128mp3": 8192,
+                  "size_320mp3": 0,
+                  "size_flac": 0,
+                  "size_hires": 0
+                }
+              }
+            ],
+            "songnum": 2
+          }
+        ]
+      }
+    },
+    {
+      "kind": "playlist",
+      "body": {
+        "code": 0,
+        "subcode": 0,
+        "cdlist": [
+          {
+            "songlist": [
+              {
+                "id": 71001,
+                "mid": "S01",
+                "title": "测量点",
+                "name": "测量点（合成版）",
+                "title_extra": "合成版",
+                "subtitle": "样本甲",
+                "album": {
+                  "mid": "A01",
+                  "name": "合成专辑"
+                },
+                "interval": 185,
+                "singer": [
+                  {
+                    "name": "甲&amp;乙",
+                    "mid": "P01"
+                  },
+                  {},
+                  {
+                    "name": "丙",
+                    "mid": "P02"
+                  }
+                ],
+                "file": {
+                  "media_mid": "M01",
+                  "size_128mp3": 3194880,
+                  "size_320mp3": 8388608,
+                  "size_flac": 20000000,
+                  "size_hires": 40000000
+                }
+              }
+            ],
+            "songnum": 3
+          }
+        ]
+      }
+    }
+  ],
+  "output": [
+    "zzc1ab11f0q6dktvfqfcsdjx6ziaia4c3ajo1a0706ec",
+    {
+      "total": 5,
+      "list": [
+        {
+          "singer": "甲&乙、丙",
+          "name": "测量点",
+          "edition": "合成版",
+          "versionHints": [
+            "测量点（合成版）",
+            "样本甲"
+          ],
+          "recordingBytes": {
+            "hq": 8388608,
+            "lossless": [
+              20000000,
+              40000000
+            ]
+          },
+          "albumName": "合成专辑",
+          "albumId": "A01",
+          "source": "tx",
+          "interval": "03:05",
+          "songId": 71001,
+          "albumMid": "A01",
+          "strMediaMid": "M01",
+          "songmid": "S01",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000A01.jpg",
+          "types": [
+            {
+              "type": "128k",
+              "size": "3.05 MiB"
+            },
+            {
+              "type": "320k",
+              "size": "8.00 MiB"
+            },
+            {
+              "type": "flac",
+              "size": "19.07 MiB"
+            },
+            {
+              "type": "flac24bit",
+              "size": "38.15 MiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "3.05 MiB"
+            },
+            "320k": {
+              "size": "8.00 MiB"
+            },
+            "flac": {
+              "size": "19.07 MiB"
+            },
+            "flac24bit": {
+              "size": "38.15 MiB"
+            }
+          },
+          "typeUrl": {}
+        },
+        {
+          "singer": "甲",
+          "name": "测量点",
+          "versionHints": [
+            null,
+            null
+          ],
+          "recordingBytes": {
+            "hq": 0,
+            "lossless": [
+              0,
+              0
+            ]
+          },
+          "albumName": "空",
+          "albumId": "A02",
+          "source": "tx",
+          "interval": null,
+          "songId": 71002,
+          "albumMid": "A02",
+          "strMediaMid": "M02",
+          "songmid": "S02",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000A02.jpg",
+          "types": [
+            {
+              "type": "128k",
+              "size": "8.00 KiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "8.00 KiB"
+            }
+          },
+          "typeUrl": {}
+        },
+        {
+          "singer": "",
+          "name": "缺字段",
+          "versionHints": [
+            null,
+            null
+          ],
+          "recordingBytes": {
+            "lossless": [
+              null,
+              null
+            ]
+          },
+          "albumName": "",
+          "albumId": "",
+          "source": "tx",
+          "interval": null,
+          "songId": 71003,
+          "albumMid": "",
+          "strMediaMid": "M03",
+          "songmid": "S03",
+          "img": "",
+          "types": [
+            {
+              "type": "320k",
+              "size": "0 B"
+            },
+            {
+              "type": "flac",
+              "size": "0 B"
+            },
+            {
+              "type": "flac24bit",
+              "size": "0 B"
+            }
+          ],
+          "_types": {
+            "320k": {
+              "size": "0 B"
+            },
+            "flac": {
+              "size": "0 B"
+            },
+            "flac24bit": {
+              "size": "0 B"
+            }
+          },
+          "typeUrl": {}
+        }
+      ]
+    },
+    {
+      "snapshotComplete": true,
+      "list": [
+        {
+          "singer": "甲",
+          "name": "测量点",
+          "albumName": "空",
+          "albumId": "A02",
+          "source": "tx",
+          "interval": "--/--",
+          "songId": 71002,
+          "albumMid": "A02",
+          "strMediaMid": "M02",
+          "songmid": "S02",
+          "img": "https://y.gtimg.cn/music/photo_new/T001R500x500M000P01.jpg",
+          "lrc": null,
+          "otherSource": null,
+          "types": [
+            {
+              "type": "128k",
+              "size": "8.00 KiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "8.00 KiB"
+            }
+          },
+          "typeUrl": {}
+        },
+        {
+          "singer": "甲&乙、丙",
+          "name": "测量点",
+          "albumName": "合成专辑",
+          "albumId": "A01",
+          "source": "tx",
+          "interval": "03:05",
+          "songId": 71001,
+          "albumMid": "A01",
+          "strMediaMid": "M01",
+          "songmid": "S01",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000A01.jpg",
+          "lrc": null,
+          "otherSource": null,
+          "types": [
+            {
+              "type": "128k",
+              "size": "3.05 MiB"
+            },
+            {
+              "type": "320k",
+              "size": "8.00 MiB"
+            },
+            {
+              "type": "flac",
+              "size": "19.07 MiB"
+            },
+            {
+              "type": "flac24bit",
+              "size": "38.15 MiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "3.05 MiB"
+            },
+            "320k": {
+              "size": "8.00 MiB"
+            },
+            "flac": {
+              "size": "19.07 MiB"
+            },
+            "flac24bit": {
+              "size": "38.15 MiB"
+            }
+          },
+          "typeUrl": {}
+        }
+      ]
+    },
+    {
+      "packed": "789cb3b1afc8cd51284b2d2acecccfb35532d433505248cd4bce4fc9cc4bb7552a2d49d3b550b2b7b3092c4af6cc4bcb2fb6b3f1a92cca04b315c02ce7fcd2bc12a03e25a84cbc21443ca4b22015240c539557920a52175d9269f57442c7b38e092fd62d7c367d5b2c2f57747e5a5a716a8995aea1018867686060aa63666010fb7cca260d20c740c7c8c040f3c9ce991a86464019132007a8caccd0c0c858c7c4d420f6e9dae91a109ea1a981e6b3755b813c4373631d63a042a03a631353339009b1cfa62f002a7db6a09d2bdac0d0cac044cfd0c838f6d9cc752f1b66bd58d8a3a46f67a30ff71a900df73000d0876357000000000000",
+      "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><QrcInfos><LyricInfo LyricCount=\"1\"><Lyric_1 LyricType=\"1\" LyricContent=\"[ti:合成计时]\r\n[offset:-10]\r\n[1005,600]甲(1000,200)乙(1205,400)\r\n[61023,450]字(61023,150)段(61173,300)\n[63456,200]无字标\n[01:04.123]普通行\"/></LyricInfo></QrcInfos>",
+      "lyric": "[offset:-10]\n[00:01.005]甲乙\n[01:01.023]字段\n[01:03.456]无字标\n[01:04.123]普通行",
+      "tlyric": "",
+      "rlyric": "",
+      "lxlyric": "[offset:-10]\n[00:01.005]<0,200>甲<200,400>乙\n[01:01.023]<0,150>字<150,300>段"
+    },
+    "zzc10bdd32eaqqjskzrvbpnigk2u2feg8cqvgd1872df3",
+    "zzcee91ede5esyczh5zhrdkz1gnsoxmpvz0qed45e4e1",
+    {
+      "total": 0,
+      "list": []
+    },
+    {
+      "snapshotComplete": false,
+      "list": [
+        {
+          "singer": "甲",
+          "name": "测量点",
+          "albumName": "空",
+          "albumId": "A02",
+          "source": "tx",
+          "interval": "--/--",
+          "songId": 71002,
+          "albumMid": "A02",
+          "strMediaMid": "M02",
+          "songmid": "S02",
+          "img": "https://y.gtimg.cn/music/photo_new/T001R500x500M000P01.jpg",
+          "lrc": null,
+          "otherSource": null,
+          "types": [
+            {
+              "type": "128k",
+              "size": "8.00 KiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "8.00 KiB"
+            }
+          },
+          "typeUrl": {}
+        },
+        {
+          "singer": "甲",
+          "name": "测量点",
+          "albumName": "空",
+          "albumId": "A02",
+          "source": "tx",
+          "interval": "--/--",
+          "songId": 71002,
+          "albumMid": "A02",
+          "strMediaMid": "M02",
+          "songmid": "S02",
+          "img": "https://y.gtimg.cn/music/photo_new/T001R500x500M000P01.jpg",
+          "lrc": null,
+          "otherSource": null,
+          "types": [
+            {
+              "type": "128k",
+              "size": "8.00 KiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "8.00 KiB"
+            }
+          },
+          "typeUrl": {}
+        }
+      ]
+    },
+    {
+      "snapshotComplete": false,
+      "list": [
+        {
+          "singer": "甲&乙、丙",
+          "name": "测量点",
+          "albumName": "合成专辑",
+          "albumId": "A01",
+          "source": "tx",
+          "interval": "03:05",
+          "songId": 71001,
+          "albumMid": "A01",
+          "strMediaMid": "M01",
+          "songmid": "S01",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000A01.jpg",
+          "lrc": null,
+          "otherSource": null,
+          "types": [
+            {
+              "type": "128k",
+              "size": "3.05 MiB"
+            },
+            {
+              "type": "320k",
+              "size": "8.00 MiB"
+            },
+            {
+              "type": "flac",
+              "size": "19.07 MiB"
+            },
+            {
+              "type": "flac24bit",
+              "size": "38.15 MiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "3.05 MiB"
+            },
+            "320k": {
+              "size": "8.00 MiB"
+            },
+            "flac": {
+              "size": "19.07 MiB"
+            },
+            "flac24bit": {
+              "size": "38.15 MiB"
+            }
+          },
+          "typeUrl": {}
+        }
+      ]
+    }
+  ]
+}
