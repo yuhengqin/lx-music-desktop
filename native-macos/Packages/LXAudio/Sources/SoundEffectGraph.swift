@@ -92,7 +92,8 @@ public final class SoundEffectGraph {
         try startOffline(input: input) {
             let engine = try OfflineEngine(format: input.format, settings: settings)
             return {
-                try engine.start(input)
+                engine.node.scheduleBuffer(input)
+                try engine.start()
                 self.offline = engine
             }
         }
@@ -107,6 +108,26 @@ public final class SoundEffectGraph {
         offlineStartConsumed = true
         processInput(input)
         try start()
+    }
+
+    // 仅用于在线手动渲染。首个 renderOffline 之前时钟不走，控制端可先启动空图。
+    func prepareStreaming(format: AVAudioFormat) throws {
+        guard !offlineStartConsumed else { throw SoundEffectError.offlineStartConsumed }
+        guard processedFrames == 0, settings.usesTimePitch, format.sampleRate == sampleRate,
+              format.channelCount == 2, !format.isInterleaved, format.commonFormat == .pcmFormatFloat32
+        else { throw LocalAudioError.invalidPCM }
+        let engine = try OfflineEngine(format: format, settings: settings)
+        try engine.start()
+        offline = engine
+        offlineStartConsumed = true
+    }
+
+    /// 保持同一个离线引擎和滤波历史。节点消费前独占该缓冲，调用方不可覆写。
+    func enqueueOffline(_ input: AVAudioPCMBuffer) throws {
+        guard let offline, input.frameLength == Self.blockSize else { throw LocalAudioError.invalidPCM }
+        try checkInput(input)
+        processInput(input)
+        offline.node.scheduleBuffer(input)
     }
 
     /// 手动拉取一块。输入结束后仍可继续拉取，保留 TimePitch 延迟和混响尾音。
@@ -216,8 +237,7 @@ private final class OfflineEngine {
         }
     }
 
-    func start(_ input: AVAudioPCMBuffer) throws {
-        node.scheduleBuffer(input)
+    func start() throws {
         engine.prepare()
         try engine.start()
         try AudioNodePlayback.play(node, offline: true)

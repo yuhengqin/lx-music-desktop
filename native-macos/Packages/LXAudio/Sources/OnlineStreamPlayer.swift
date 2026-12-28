@@ -40,6 +40,15 @@ public actor OnlineStreamPlayer {
     public var pcm: PCMStatistics { wav.pcm }
     public var bufferedFrames: Int { wav.available }
 
+    public private(set) var effectMetrics = OnlineEffectMetrics()
+    public var effectSettings: SoundEffects? { effects?.graph.settings }
+    public var spectrum: [Float]? { effects?.graph.spectrum() }
+    private var effects: OnlineEffectPipeline?
+    private var starved = false
+    private var effectTransfer: (attempt: Int, error: (any Error)?)?
+    private var spaceWaiter: CheckedContinuation<Void, Never>?
+    private var inputWaiter: (id: UUID, continuation: CheckedContinuation<Void, Never>)?
+
     private let downloader: MediaDownloader
     private var options = OnlinePlaybackOptions()
     private(set) var generation: UInt64 = 0
@@ -71,6 +80,8 @@ public actor OnlineStreamPlayer {
         source = nil
         events = [.selected]
         metrics = OnlinePlaybackMetrics()
+        effectMetrics = OnlineEffectMetrics()
+        starved = false
         coverage = IndexSet()
         wav = OnlineWAV()
         failure = nil
@@ -119,13 +130,20 @@ public actor OnlineStreamPlayer {
         work?.cancel()
         completeWork(generation)
         generation &+= 1
+        effectTransfer = nil
         wakeWork()
+        wakeProducer()
+        wakeConsumer()
         cancelTransfer?()
         cancelTransfer = nil
     }
 
     public func cancel() {
         invalidate()
+        if effects != nil {
+            effects = nil
+            address = nil
+        }
         guard state != .idle, state != .ended, state != .cancelled, state != .failed else { return }
         metrics.skippedBytes = metrics.bytesReceived
         state = .cancelled
@@ -138,6 +156,8 @@ public actor OnlineStreamPlayer {
     public func pause() {
         guard !paused, [.resolving, .buffering, .ready, .playing, .waiting].contains(state) else { return }
         paused = true
+        effects?.graph.resetSurroundPhase()
+        wakeConsumer()
         events.append(.paused)
     }
 
@@ -162,8 +182,11 @@ public actor OnlineStreamPlayer {
 
     public func seek(toByte offset: Int) throws {
         guard address != nil else { throw OnlinePlaybackError.invalidRange }
+        let prepared = try effects?.reset()
         try wav.seek(to: offset)
         invalidate()
+        effects = prepared
+        starved = false
         let token = generation
         failure = nil
         complete = false
@@ -178,6 +201,7 @@ public actor OnlineStreamPlayer {
     /// 未就绪、等待或暂停时返回空块。错误及结束可从 failure 和 events 区分。
     public func render(maxFrames: Int = 4096) throws -> Data {
         if let failure { throw failure }
+        guard effects == nil else { throw SoundEffectError.invalidParameter("请使用在线音效块读取入口") }
         guard state == .ready || state == .playing, !paused, maxFrames > 0, wav.available > 0 else { return Data() }
         let block = try wav.read(min(maxFrames, wav.available))
         state = .playing
@@ -190,12 +214,13 @@ public actor OnlineStreamPlayer {
     }
 
     private func updateBuffer() {
-        if complete && wav.available == 0 {
+        wakeConsumer()
+        if complete && wav.available == 0 && effects == nil {
             paused = false
             state = .ended
             events.append(.ended)
             wakeWork()
-        } else if complete || wav.available >= options.highWaterFrames {
+        } else if complete || wav.available >= options.highWaterFrames || (effects != nil && wav.nextByte == wav.length) {
             if state == .buffering {
                 state = .ready
                 events.append(.ready)
@@ -219,16 +244,22 @@ public actor OnlineStreamPlayer {
     private func finish(_ error: any Error, _ token: UInt64) async {
         guard generation == token else { return }
         if error is CancellationError || Task.isCancelled { return cancel() }
-        await waitUntilResumed(token)
-        guard generation == token else { return }
         let reason = error as? OnlinePlaybackError ?? .request(error as? ScriptHTTPError ?? .network)
+        // 在线音效的 GET 截止时间包含背压和暂停，超时后不再保留生产任务。
+        if effects == nil || reason != .request(.timeout) { await waitUntilResumed(token) }
+        guard generation == token else { return }
         failure = reason
+        wakeConsumer()
         if case .rangeNotSatisfiable = reason {
             state = .seekRejected
             events.append(.seekRejected)
             return
         }
         state = .failed
+        if effects != nil {
+            effects = nil
+            wav = OnlineWAV()
+        }
         paused = false
         address = nil
         if reason == .gone || reason == .expiredAddress || reason == .forbidden { events.append(.expired) }
@@ -340,10 +371,15 @@ public actor OnlineStreamPlayer {
     private func receive(_ address: String, _ range: Int?, _ attempt: Int, _ start: ContinuousClock.Instant,
                          _ token: UInt64) async throws {
         try check(token)
-        let transfer = try downloader.open(address, offset: range, validator: wav.validator, options: options)
+        let transfer = try downloader.open(address, offset: range, validator: wav.validator, options: options,
+                                           bounded: effects != nil) { [weak self] error in
+            Task { await self?.transferFailed(error, attempt: attempt, token: token) }
+        }
+        if effects != nil { effectTransfer = (attempt, nil) }
         cancelTransfer = transfer.cancel
         defer {
             if token == generation {
+                effectTransfer = nil
                 transfer.cancel()
                 cancelTransfer = nil
             }
@@ -361,7 +397,13 @@ public actor OnlineStreamPlayer {
                 if attempt > 0 { metrics.resumeRangeRequests += 1 }
             case .bytes(let data, let time):
                 guard accepted else { throw OnlinePlaybackError.invalidResponse }
-                try receiveChunk(data, at: time, start: start, generation: token)
+                try check(token)
+                if effects != nil {
+                    try await feedEffects(data, at: time, start: start, token: token)
+                    transfer.consumed()
+                } else {
+                    try receiveChunk(data, at: time, start: start, generation: token)
+                }
             }
         }
         try check(token)
@@ -377,11 +419,134 @@ public actor OnlineStreamPlayer {
             metrics.firstByteMs = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
         }
         let offset = wav.nextByte
-        try wav.append(data)
+        try wav.append(data, forEffects: effects != nil)
         metrics.bytesReceived += data.count
         let bytes = offset..<wav.nextByte
         metrics.duplicateBytes += coverage.count(in: bytes)
         coverage.insert(integersIn: bytes)
         updateBuffer()
+    }
+}
+
+extension OnlineStreamPlayer {
+    /// 在非实时控制端建图。调用方必须边下载边消费，不能先 waitForDownload 再读取。
+    public func selectWithEffects(_ intent: PlaybackIntent, primary: SourceRequest, fallback: SourceRequest? = nil,
+                                  cached: SourceResult? = nil, options: OnlinePlaybackOptions = .init(),
+                                  settings: SoundEffects, output: AudioOutputBinding, impulseDirectory: URL? = nil,
+                                  resolve: @escaping Resolver) throws {
+        guard options.highWaterFrames <= OnlineEffectPipeline.capacity else { throw ScriptHTTPError.invalidOptions }
+        let prepared = try OnlineEffectPipeline(settings, output: output, directory: impulseDirectory)
+        select(intent, primary: primary, fallback: fallback, cached: cached, options: options, resolve: resolve)
+        effects = prepared
+    }
+
+    /// 调用方先确认 B03 的绑定。仅在两次拉块之间重建与释放图，不重新取址或下载。
+    public func switchEffectOutput(to output: AudioOutputBinding) throws {
+        guard let effects, state != .ended else { throw AudioDeviceError.notReady }
+        let prepared = try effects.rerouted(to: output, wav: wav)
+        self.effects = prepared
+        wakeConsumer()
+    }
+
+    public func setEffectVolume(_ volume: Float, muted: Bool) throws {
+        guard let effects else { throw AudioDeviceError.notReady }
+        try effects.graph.setVolume(volume)
+        effects.graph.setMuted(muted)
+    }
+
+    private func transferFailed(_ error: any Error, attempt: Int, token: UInt64) {
+        guard token == generation, effectTransfer?.attempt == attempt else { return }
+        effectTransfer?.error = error
+        wakeProducer()
+    }
+
+    private func feedEffects(_ data: Data, at time: ContinuousClock.Instant, start: ContinuousClock.Instant,
+                             token: UInt64) async throws {
+        var bytes = data
+        while !bytes.isEmpty {
+            try check(token)
+            if let error = effectTransfer?.error { throw error }
+            let size = min(bytes.count, wav.writableBytes(capacity: OnlineEffectPipeline.capacity))
+            if size == 0 {
+                await withCheckedContinuation { spaceWaiter = $0 }
+                continue
+            }
+            try receiveChunk(bytes.prefix(size), at: time, start: start, generation: token)
+            effectMetrics.peakBufferedFrames = max(effectMetrics.peakBufferedFrames, bufferedFrames)
+            bytes = bytes.dropFirst(size)
+        }
+    }
+
+    private func wakeProducer() {
+        spaceWaiter?.resume()
+        spaceWaiter = nil
+    }
+
+    private func wakeConsumer(_ id: UUID? = nil) {
+        guard let inputWaiter, id == nil || inputWaiter.id == id else { return }
+        self.inputWaiter = nil
+        inputWaiter.continuation.resume()
+    }
+
+    /// 单一消费者。离线生产者可等待，按播放时钟拉取时连续缺块只记一次欠载。
+    public func readEffects(waitForInput: Bool = false) async throws -> OnlineEffectRead {
+        let token = generation
+        while true {
+            try check(token)
+            guard inputWaiter == nil else { throw SoundEffectError.invalidParameter("已有音效读取在等待") }
+            if let failure { throw failure }
+            if state == .cancelled { throw CancellationError() }
+            if state == .ended { return .ended }
+            if paused { return .paused }
+            guard effects != nil else { throw AudioDeviceError.notReady }
+            if state == .ready || state == .playing {
+                do {
+                    if let block = try pullEffects() { return .block(block) }
+                } catch {
+                    cancel()
+                    throw error
+                }
+                if complete {
+                    state = .ended
+                    events.append(.ended)
+                    return .ended
+                }
+            }
+            guard waitForInput else {
+                if wav.nextByte == wav.length, wav.available == 0 { return .awaitingEnd }
+                if !starved {
+                    effectMetrics.underruns += 1
+                    starved = true
+                }
+                return .underrun
+            }
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { inputWaiter = (id, $0) }
+            } onCancel: {
+                Task { await self.wakeConsumer(id) }
+            }
+        }
+    }
+
+    private func pullEffects() throws -> OnlineEffectBlock? {
+        guard let effects else { throw AudioDeviceError.notReady }
+        let before = ContinuousClock.now
+        let graph = effects.graph
+        let convolution = graph.convolutionFrames, spectrum = graph.spectrumTransforms
+        guard let block = try effects.pull(&wav) else { return nil }
+        let elapsed = before.duration(to: .now).components
+        effectMetrics.lastBlockMs = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
+        effectMetrics.outputFrames += block.frames
+        effectMetrics.convolutionFrames += graph.convolutionFrames - convolution
+        effectMetrics.spectrumTransforms += graph.spectrumTransforms - spectrum
+        state = .playing
+        starved = false
+        if !started {
+            started = true
+            events.append(.started)
+        }
+        wakeProducer()
+        return block
     }
 }
