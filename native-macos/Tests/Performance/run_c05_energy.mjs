@@ -1,0 +1,1655 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, openSync, readSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { arch, cpus, release, tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { PassThrough } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
+import { parseArgs } from 'node:util'
+import { Script } from 'node:vm'
+
+if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
+  console.error('禁止以 root 运行 C05，包括 --check。请使用普通用户。')
+  process.exit(1)
+}
+const scenarios = ['backgroundSource', 'pausedHidden', 'operationLoop']
+const { values: args } = parseArgs({ options: {
+  check: { type: 'boolean' }, quick: { type: 'boolean' }, windows: { type: 'string' },
+  'powermetrics-file': { type: 'string' }, 'powermetrics-dir': { type: 'string' },
+  out: { type: 'string' }, app: { type: 'string' }, commit: { type: 'string' },
+  scenario: { type: 'string' }, 'electron-root': { type: 'string' }, 'output-uid': { type: 'string' },
+  pairs: { type: 'string' }, 'warmup-sec': { type: 'string' }, 'duration-sec': { type: 'string' },
+} })
+const exec = (cmd, argv, options = {}) => execFileSync(cmd, argv, {
+  encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 32 << 20, ...options,
+}).trim()
+const hash = data => createHash('sha256').update(data).digest('hex')
+const write = (path, data) => writeFileSync(path, data, { flag: 'wx', mode: 0o600 })
+const json = data => JSON.stringify(data, null, 2) + '\n'
+const ok = value => ({ status: 'ok', value })
+const missing = reason => ({ status: 'unmeasured', reason })
+const now = process.hrtime.bigint
+const noPower = '未提供 powermetrics 输入，未采集瓦特或焦耳'
+const short = '单次稳定窗口不足 900 秒，分片和冒烟不可拼成正式窗口'
+const offline = 'C03 已搜索 Track，隐藏时为本地 local_5，未实现未搜索同音源持续输出'
+const foreground = '仅循环 search20，未覆盖 operationLoop 切歌、换单、隐藏及恢复'
+const prefixGap = '暂停搜索输入前缀不同（原生 Track 或星辰大海，Electron 曲目），仅供参考'
+const knownSHA = '288f4d04c0aefd695a0be2422f4aeafe569c477160ba7ec0b73301fd40a9df62'
+const knownCommit = '0e1b90ff98e0c35621c2fdfeb3047515604d9c0c'
+let runner, footprint, safePath, isolated, electronCommit, scriptHash, fixture
+
+function options() {
+  function number(key, fallback, max) {
+    const raw = args[key] ?? String(fallback)
+    assert(/^[1-9]\d*$/.test(raw) && +raw <= max, '--' + key + ' 需要 1 至 ' + max + ' 的整数')
+    return +raw
+  }
+  const scenario = args.scenario ?? (args.quick ? 'backgroundSource' : 'all')
+  assert(scenario === 'all' || scenarios.includes(scenario), '场景须为 all 或 ' + scenarios.join('、'))
+  const config = {
+    scenarios: scenario === 'all' ? scenarios : [scenario], pairs: number('pairs', args.quick ? 1 : 3, 100),
+    warmup: number('warmup-sec', args.quick ? 2 : 30, 145), duration: number('duration-sec', args.quick ? 10 : 900, 86400),
+    quick: !!args.quick, powermetrics: args['powermetrics-file'] ? 'file' : args['powermetrics-dir'] ? 'dir' : false,
+  }
+  assert(!args['powermetrics-file'] || !args['powermetrics-dir'], '功率文件与目录只能指定一个')
+  for (const key of ['powermetrics-file', 'powermetrics-dir', 'windows', 'out']) assert(args[key] !== '', '--' + key + ' 路径为空')
+  assert(!args.windows || (args.check && config.powermetrics), '--windows 需要 --check 和功率输入')
+  assert(args['output-uid'] === undefined || /^[^\r\n]+$/.test(args['output-uid']), '设备 UID 无效')
+  return config
+}
+
+function releaseCommit(sha, commit) {
+  if (commit === undefined && sha === knownSHA) return knownCommit
+  assert(commit && /^[0-9a-f]{7,40}$/.test(commit), '未识别 Release 或提交无效，请传 --commit <实际构建哈希>')
+  return commit
+}
+
+function checkOwner({ uid, mode }, current = process.getuid()) {
+  assert(uid === current, '--out 必须属于当前用户')
+  assert(!(mode & 0o022), '--out 不允许组或其他用户写入')
+}
+
+function outputDirectory(input) {
+  const path = resolve(input)
+  assert(!input.split('/').includes('..'), '--out 不接受上级跳转')
+  const parts = []
+  for (let dir = path; dir !== '/'; dir = dirname(dir)) parts.unshift(dir)
+  function inspect(create) {
+    for (const dir of parts) {
+      let info = lstatSync(dir, { throwIfNoEntry: false })
+      if (!info && !create) break
+      if (!info) {
+        mkdirSync(dir, { mode: 0o700 })
+        info = lstatSync(dir)
+      }
+      assert(!info.isSymbolicLink() && info.isDirectory(), '--out 路径含符号链接或非目录')
+      if (dir === path) checkOwner(info)
+    }
+  }
+  inspect(false)
+  assert.equal(safePath(path), path, '--out 非规范路径')
+  inspect(true)
+  assert(realpathSync(path) === path && !readdirSync(path).length, '归档须为独立空目录')
+  return path
+}
+
+// 首端在 pre 块、次端在 post 块各占独立等长空载，绝不复制同一个读数。
+function schedule(scenario, pairs) {
+  const jobs = []
+  for (let round = 1; round <= pairs; round++) {
+    const order = round % 2 ? ['electron', 'native'] : ['native', 'electron']
+    for (const [i, side] of order.entries()) {
+      jobs.push({ scenario, round, side, idlePhase: i ? 'idle-post' : 'idle-pre',
+        outputPath: scenario + '/round-' + round + '/' + side })
+    }
+  }
+  const phase = name => jobs.filter(j => j.idlePhase === name).map(job => ({ job, phase: name }))
+  return { jobs, steps: [...phase('idle-pre'), ...jobs.map(job => ({ job, phase: 'load' })), ...phase('idle-post')] }
+}
+
+function slices({ duration, warmup }) {
+  const n = Math.ceil(duration / (160 - warmup - 10))
+  return Array.from({ length: n }, (_, i) => Math.floor(duration / n) + Number(i < duration % n))
+}
+
+// 只采 text。每段按工具的实际 elapsed 积分，不解析任务表中的 Energy Impact 或汇总均值。
+const header = /^\s*\**\s*Sampled system activity(?:\s+\(([^()]*)\))?\s+\((\d+(?:\.\d+)?)ms elapsed\)\s*\**\s*$/i
+const reading = /^\s*(CPU|GPU|ANE|SoC|Combined) Power(?:\s*\(CPU\s*\+\s*GPU\s*\+\s*ANE\))?\s*:\s*(\d+(?:\.\d+)?)\s*(mW|W)\s*$/i
+function powerSamples(text) {
+  const samples = []
+  for (const line of text.split(/\r?\n/)) {
+    const h = header.exec(line)
+    if (h) {
+      assert(Number.isFinite(+h[2]) && +h[2] > 0, 'powermetrics 缺少有效间隔')
+      samples.push({ ms: +h[2], stamp: h[1] })
+      continue
+    }
+    assert(!/^\s*\**\s*Sampled system activity/i.test(line), 'powermetrics 采样头无效')
+    const m = reading.exec(line)
+    if (!m) continue
+    const key = m[1].toLowerCase()
+    const row = samples.at(-1)
+    assert(row && !(key in row), '功率域重复或缺少采样头 ' + key)
+    row[key] = Number(m[2]) / (m[3].toLowerCase() === 'mw' ? 1000 : 1)
+    assert(Number.isFinite(row[key]), '无效功率 ' + key)
+  }
+  assert(samples.length, 'powermetrics 缺少采样头')
+  return samples
+}
+function parsePower(text, count) {
+  const samples = powerSamples(text)
+  assert(samples.length === count && count > 0, 'powermetrics 样本数不符 ' + samples.length + '/' + count)
+  return integrate(samples)
+}
+function integrate(samples) {
+  const ms = samples.reduce((sum, row) => sum + row.ms, 0)
+  assert(Number.isFinite(ms) && ms > 0, '功率采样时长无效')
+  const domains = {}
+  for (const key of ['cpu', 'gpu', 'ane', 'combined', 'soc']) {
+    if (!samples.every(row => key in row)) continue
+    const joules = samples.reduce((sum, row) => sum + row[key] * row.ms / 1000, 0)
+    domains[key] = { joules, watts: joules * 1000 / ms }
+  }
+  if (!domains.combined && domains.cpu && domains.gpu && domains.ane) {
+    const joules = domains.cpu.joules + domains.gpu.joules + domains.ane.joules
+    domains.combined = { joules, watts: joules * 1000 / ms, derived: true }
+  }
+  const domain = domains.soc ? 'soc' : 'combined'
+  assert(domains[domain], '缺完整 SoC 或 CPU + GPU + ANE 功率域')
+  assert(Object.values(domains).every(d => Number.isFinite(d.joules) && Number.isFinite(d.watts)), '功率积分超限')
+  return { status: 'ok', domain, domains, ms, ...domains[domain] }
+}
+
+// Apple text 头给出采样结束的整秒。带 %z 时按显式偏移处理，否则按采集机本地时间。
+function wallTime(stamp) {
+  const m = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\d{4})(?: ([+-])(\d\d)(\d\d))?$/.exec(stamp)
+  assert(m, 'powermetrics 缺少可解析的日期时间戳，无法证明与测量窗口同步')
+  const [, day, month, date, hour, minute, second, year, sign, h, min] = m
+  const d = new Date(Date.UTC(+year, 'JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(month) / 3, +date, +hour, +minute, +second))
+  assert(d.toUTCString().slice(0, 3) === day && d.getUTCDate() === +date && +hour < 24 && +minute < 60 && +second < 60 &&
+    (!sign || (+h <= 14 && +min < 60)), 'powermetrics 时间戳无效')
+  return sign ? +d - (sign === '-' ? -1 : 1) * (+h * 60 + +min) * 60000
+    : +new Date(+year, d.getUTCMonth(), +date, +hour, +minute, +second)
+}
+
+// 只扫描打开时已有的普通文件，跳过任务表。并发写入时舍弃尚未换行的尾行。
+function readPower(path, firstOnly = false, live = false) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const stat = fstatSync(fd)
+    assert(stat.isFile(), '功率输入必须是普通文件')
+    const buffer = Buffer.alloc(256 * 1024)
+    const lines = []
+    let tail = ''
+    for (let left = stat.size; left > 0;) {
+      const n = readSync(fd, buffer, 0, Math.min(buffer.length, left), null)
+      assert(n, '读取时功率文件被截断')
+      left -= n
+      const batch = (tail + buffer.toString('latin1', 0, n)).split(/\r?\n/)
+      tail = batch.pop()
+      if (!left && !live) batch.push(tail)
+      for (const line of batch) {
+        if (/^\s*\**\s*Sampled system activity/i.test(line)) {
+          if (firstOnly) return wallTime(powerSamples(line)[0].stamp)
+          lines.push(line)
+        } else if (reading.test(line)) lines.push(line)
+      }
+    }
+    assert(!firstOnly, 'powermetrics 缺少带时间戳的采样头')
+    return lines.join('\n')
+  } finally { closeSync(fd) }
+}
+
+function timeline(text) {
+  const samples = powerSamples(text)
+  // 各采样头的整秒区间减去累计 elapsed，必须能指向同一个起点。拒绝断档或时钟跳变。
+  let lower = -Infinity, upper = Infinity, elapsed = 0
+  for (const row of samples) {
+    elapsed += row.ms
+    const base = wallTime(row.stamp) - elapsed
+    lower = Math.max(lower, base)
+    upper = Math.min(upper, base + 1000)
+    assert(lower < upper, 'powermetrics 时间戳与 elapsed 不连续，覆盖不足或时钟发生跳变')
+  }
+  return { samples, startWallMs: lower, endWallMs: lower + elapsed }
+}
+
+function slicePower(series, { startWallMs, endWallMs, ms }) {
+  return optional(() => {
+    assert(Number.isFinite(startWallMs) && Number.isFinite(endWallMs) && endWallMs > startWallMs, '缺少有效窗口时间戳')
+    assert(Number.isFinite(ms) && ms > 0 && Math.abs(endWallMs - startWallMs - ms) < 100, '窗口墙钟与单调时钟不一致')
+    assert(series.startWallMs <= startWallMs && series.endWallMs >= endWallMs, 'powermetrics 时间覆盖不足')
+    let cursor = 0
+    const rows = []
+    for (const row of series.samples) {
+      const next = cursor + row.ms
+      const overlap = Math.min(next, endWallMs - series.startWallMs) - Math.max(cursor, startWallMs - series.startWallMs)
+      if (overlap > 0) rows.push({ ...row, ms: overlap })
+      cursor = next
+      if (cursor >= endWallMs - series.startWallMs) break
+    }
+    // 墙钟确定交集比例，按单调时长积分，避免整毫秒取整改变 900 秒资格。
+    const scale = ms / (endWallMs - startWallMs)
+    const result = integrate(rows)
+    assert(Math.abs(result.ms - (endWallMs - startWallMs)) < 0.01, '功率样本覆盖不足')
+    for (const domain of Object.values(result.domains)) domain.joules *= scale
+    return { ...result, ms, joules: result.domains[result.domain].joules, samples: rows.length, alignment: 'timestamp' }
+  })
+}
+
+function importPower(input, windows, live = false) {
+  const path = input['powermetrics-file']
+  const series = path && optional(() => timeline(readPower(path, false, live)))
+  if (!windows) {
+    if (path) {
+      if (series.reason) return [series]
+      return [optional(() => ({ ...integrate(series.samples), startWallMs: series.startWallMs,
+        endWallMs: series.endWallMs, samples: series.samples.length }))]
+    }
+    const files = readdirSync(input['powermetrics-dir']).filter(name => name.endsWith('.txt'))
+    assert(files.length, '未找到可校验的功率文件')
+    return files.map(name => ({ id: name.slice(0, -4), ...optional(() => {
+      const text = readPower(join(input['powermetrics-dir'], name))
+      const samples = powerSamples(text)
+      return { ...parsePower(text, samples.length), samples: samples.length, alignment: 'syntax-only' }
+    }) }))
+  }
+  assert(windows.length, '未找到可校验的功率窗口')
+  return windows.map(window => {
+    const { id, seconds } = window
+    assert(typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id), '无效窗口 ID')
+    if (path) return { id, ...(series.reason ? series : slicePower(series, window)) }
+    const result = optional(() => {
+      const text = readPower(join(input['powermetrics-dir'], id + '.txt'))
+      const samples = powerSamples(text)
+      assert(samples.length > 0 && samples.every(row => row.stamp) &&
+        window.startWallMs !== undefined && window.endWallMs !== undefined,
+        '逐窗功率文件缺少可核验时间戳或窗口墙钟边界，无法证明同步')
+      return slicePower(timeline(text), window)
+    })
+    return { id, ...result }
+  })
+}
+
+function measuredWindows(jobs) {
+  return jobs.flatMap(job => [job.idle, ...(job.load.segments ?? [])]).filter(r => r?.status === 'ok')
+}
+
+// 系统公开的累计计数器。原始进程名、命令行和其他应用的逐 PID 读数不写盘。
+const counters = String.raw`
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+  mach_timebase_info_data_t tb;
+  if (mach_timebase_info(&tb) || !tb.denom) return 1;
+  double ms = (double)tb.numer / tb.denom / 1e6;
+  int size = proc_listallpids(NULL, 0) + 256;
+  int *ids = calloc(size, sizeof(int));
+  if (!ids) return 2;
+  int count = proc_listallpids(ids, size * sizeof(int));
+  if (count <= 0 || count >= size) return 3;
+  for (int i = 0; i < count; i++) {
+    struct rusage_info_v2 r;
+    if (ids[i] <= 0 || proc_pid_rusage(ids[i], RUSAGE_INFO_V2, (rusage_info_t *)&r)) continue;
+    printf("%d %llu %.9f %.9f %llu\n", ids[i], r.ri_proc_start_abstime,
+      r.ri_user_time * ms, r.ri_system_time * ms, r.ri_pkg_idle_wkups);
+  }
+  free(ids);
+  return 0;
+}`
+
+function optional(fn) {
+  try { return fn() } catch (error) { return missing(error.message.split('\n')[0]) }
+}
+function usage(ctx) {
+  if (ctx.counterError) return missing(ctx.counterError)
+  return optional(() => {
+    const map = new Map()
+    for (const line of exec(ctx.counter, []).split('\n')) {
+      const [pid, birth, user, sys, wake] = line.split(' ')
+      assert(+pid && birth && !map.has(+pid) && [user, sys, wake].every(s => Number.isFinite(+s)), 'rusage 输出无效')
+      map.set(+pid, { birth, cpuUserMs: +user, cpuSysMs: +sys, wakeups: +wake })
+    }
+    return map
+  })
+}
+
+function psTime(s) {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(s)
+  return m && ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 3600 + Number(m[3]) * 60 + Number(m[4])) * 1000
+}
+function table() {
+  const text = exec('/bin/ps', ['-axww', '-o', 'pid=,ppid=,pgid=,time=,utime=,lstart=,comm='],
+    { env: { ...process.env, LC_ALL: 'C' }, timeout: 3000 })
+  return parseTable(text)
+}
+function parseTable(text) {
+  return text.split('\n').map(line => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/.exec(line)
+    assert(m, '无法解析 ps 进程表')
+    return { pid: +m[1], parent: +m[2], group: +m[3], total: psTime(m[4]), user: psTime(m[5]), birth: m[6], path: m[7] }
+  })
+}
+function checkIdle(ctx, list) {
+  const conflict = list.find(p => ['LXMusicNative', 'LXSourceHost', 'lx-music-desktop', 'Electron'].includes(basename(p.path)) ||
+    p.path === ctx.electron || p.path === ctx.electronPath || p.path === ctx.exe)
+  if (conflict) {
+    ctx.blocked = '空载冲突，停止后续启动，保留已有实例 PID ' + conflict.pid
+    throw Error(ctx.blocked)
+  }
+}
+
+function registerPeer(r, pid, list) {
+  const current = list.find(p => p.pid === pid)
+  const path = join(r.contents, 'XPCServices/LXSourceHost.xpc/Contents/MacOS/LXSourceHost')
+  assert(current?.birth && current.path === path, 'XPC 登记时路径或创建时间无法核验 ' + pid)
+  r.peerIdentities.push({ pid, birth: current.birth, path })
+  r.peers.push(pid)
+}
+function verifyPeer(r, current) {
+  const saved = r.peerIdentities.find(p => p.pid === current.pid)
+  assert(saved && current.birth === saved.birth && current.path === saved.path,
+    'XPC 身份变化或未登记，拒绝发送信号 ' + current.pid)
+}
+function owned(list, r) {
+  if (!r?.pid) return []
+  const ids = new Set()
+  for (const p of list) {
+    if (r.peers.includes(p.pid)) verifyPeer(r, p)
+    if (p.group === r.pid || (r.contents && p.path.startsWith(r.contents + '/')) ||
+      r.peers.includes(p.pid)) ids.add(p.pid)
+  }
+  let n
+  do {
+    n = ids.size
+    for (const p of list) if (ids.has(p.parent)) ids.add(p.pid)
+  } while (n !== ids.size)
+  return list.filter(p => ids.has(p.pid)).map(p => {
+    const name = basename(p.path)
+    const type = p.pid === r.pid ? 'main' : r.peers.includes(p.pid) ? 'LXSourceHost.xpc'
+      : p.pid === r.sourcePid ? 'source' : /gpu/i.test(name) ? 'gpu' : /audio/i.test(name) ? 'audio'
+        : /renderer/i.test(name) ? 'renderer' : 'helper'
+    return { pid: p.pid, type, user: p.user, total: p.total, birth: p.birth, path: p.path }
+  })
+}
+async function reap(ctx, r) {
+  if (!r.pid) return
+  try {
+    if (r.peerError) throw Error(r.peerError)
+    for (let i = 0; i <= 60; i++) {
+      const list = table()
+      // runner 已等待独立进程组退出。此后只按临时包和握手身份清理 launchd 接管的进程。
+      assert(!list.some(p => p.pid === r.pid || p.group === r.pid), '进程组未退出或 PID 已复用 ' + r.pid)
+      const left = owned(list, r)
+      if (!left.length) {
+        assert(!list.some(p => r.peers.includes(p.pid)), 'XPC 身份变化，无法确认退出')
+        r.exitVerified = true
+        return
+      }
+      if (i === 10 || i === 40) for (const { pid } of left) {
+        const current = table().find(p => p.pid === pid)
+        if (!current) continue
+        verifyPeer(r, current)
+        try { process.kill(pid, i === 10 ? 'SIGTERM' : 'SIGKILL') }
+        catch (e) { if (e.code !== 'ESRCH') throw e }
+      }
+      await delay(50)
+    }
+    throw Error('残留进程 ' + owned(table(), r).map(p => p.pid))
+  } catch (e) {
+    ctx.blocked = '清理复核失败，停止后续启动 ' + e.message
+    throw Error(ctx.blocked)
+  }
+}
+
+function network(csv, group) {
+  const [header, ...rows] = csv.split(/\r?\n/).map(line => line.split(',').map(v => v.trim()))
+  const i = header.indexOf('bytes_in'), o = header.indexOf('bytes_out')
+  assert(i >= 0 && o >= 0, 'nettop 缺少字节列')
+  return group.map(({ pid }) => {
+    const hits = rows.filter(row => row.some(cell => cell.endsWith('.' + pid)))
+    assert(hits.length === 1 && [i, o].every(k => /^\d+$/.test(hits[0][k])), 'nettop 缺少唯一累计计数 PID ' + pid)
+    return { pid, rx: +hits[0][i], tx: +hits[0][o] }
+  })
+}
+function net(group) {
+  return optional(() => network(exec('/usr/bin/nettop', ['-P', '-n', '-x', '-L', '1', '-J', 'bytes_in,bytes_out',
+    ...group.flatMap(p => ['-p', String(p.pid)])], { timeout: 3000 }), group))
+}
+function gpu() {
+  return optional(() => {
+    const text = exec('/usr/sbin/ioreg', ['-r', '-c', 'AGXAccelerator', '-d', '1', '-l'])
+    const m = /"Device Utilization %"\s*=\s*(\d+)/.exec(text)
+    assert(m && +m[1] <= 100, '无系统 GPU 利用率读数')
+    return ok(+m[1])
+  })
+}
+function snapshot(ctx, r, elapsed) {
+  const list = table()
+  const group = owned(list, r)
+  if (r) {
+    assert(group.some(p => p.pid === r.pid), '稳定窗口缺少主进程')
+    if (r.contents && r.stream) assert(r.peers.length === 1 && group.some(p => p.type === 'LXSourceHost.xpc'), '缺少登记的 XPC')
+    if (r.sourcePid) assert(group.some(p => p.pid === r.sourcePid), '缺少音源窗口进程')
+  } else checkIdle(ctx, list)
+  const processes = group.map(({ pid, type }) => ({ pid, type }))
+  const counters = usage(ctx)
+  const at = elapsed()
+  return { group, processes, wallMs: Date.now(), systemGpuPercent: gpu(), network: r ? net(group) : undefined,
+    usage: counters, at }
+}
+
+function delta(before, after, ids) {
+  assert(before instanceof Map && after instanceof Map, before.reason ?? after.reason)
+  let cpuUserMs = 0, cpuSysMs = 0, wakeups = 0
+  for (const pid of new Set(ids)) {
+    const a = before.get(pid), b = after.get(pid)
+    assert(a && b && a.birth === b.birth, 'rusage 缺少 PID 或进程重启 ' + pid)
+    assert(b.cpuUserMs >= a.cpuUserMs && b.cpuSysMs >= a.cpuSysMs && b.wakeups >= a.wakeups, '累计计数回退 ' + pid)
+    cpuUserMs += b.cpuUserMs - a.cpuUserMs
+    cpuSysMs += b.cpuSysMs - a.cpuSysMs
+    wakeups += b.wakeups - a.wakeups
+  }
+  return { cpuUserMs, cpuSysMs, wakeups }
+}
+function proxies(a, b, ms) {
+  assert.deepEqual(new Set(a.processes.map(p => p.pid)), new Set(b.processes.map(p => p.pid)), '窗口进程组变化')
+  const pids = a.processes.map(p => p.pid)
+  for (const pid of pids) {
+    const prev = a.usage.get?.(pid), curr = b.usage.get?.(pid)
+    const first = a.group?.find(p => p.pid === pid), last = b.group?.find(p => p.pid === pid)
+    if ((prev && curr && prev.birth !== curr.birth) ||
+        (first && last && (first.birth !== last.birth || first.path !== last.path))) {
+      const gap = missing('PID 创建时间或可执行路径变化，排除整个窗口的进程差值 ' + pid)
+      return { cpu: gap, cpuUserMs: gap, cpuSysMs: gap, wakeups: gap, networkBytes: gap, gpu: gap }
+    }
+  }
+  const usage = optional(() => delta(a.usage, b.usage, pids))
+  const networkBytes = optional(() => {
+    assert(Array.isArray(a.network) && Array.isArray(b.network), a.network.reason ?? b.network.reason)
+    let bytes = 0
+    for (const prev of a.network) {
+      const curr = b.network.find(p => p.pid === prev.pid)
+      assert(curr && curr.rx >= prev.rx && curr.tx >= prev.tx, 'nettop 端点缺失或计数回退')
+      bytes += curr.rx - prev.rx + curr.tx - prev.tx
+    }
+    assert(Number.isSafeInteger(bytes), '网络计数超限')
+    return ok(bytes)
+  })
+  const fallback = pids.some(pid => !a.usage.has?.(pid) || !b.usage.has?.(pid))
+  const cpu = fallback ? optional(() => {
+    let cpuUserMs = 0, total = 0
+    for (const prev of a.group) {
+      const curr = b.group.find(p => p.pid === prev.pid)
+      assert([prev.user, prev.total, curr.user, curr.total].every(Number.isFinite), 'ps 缺少累计时间')
+      cpuUserMs += curr.user - prev.user
+      total += curr.total - prev.total
+    }
+    assert(cpuUserMs >= 0 && total >= cpuUserMs, 'ps 累计 CPU 时间回退或精度不足')
+    return { cpuUserMs, cpuSysMs: total - cpuUserMs }
+  }) : usage
+  return { cpu: cpu.reason ? cpu : ok((cpu.cpuUserMs + cpu.cpuSysMs) * 100 / ms),
+    cpuUserMs: cpu.reason ? cpu : ok(cpu.cpuUserMs), cpuSysMs: cpu.reason ? cpu : ok(cpu.cpuSysMs),
+    wakeups: usage.reason ? usage : ok(usage.wakeups), networkBytes,
+    cpuSource: fallback ? 'ps' : 'proc_pid_rusage', gpu: missing('系统 GPU 读数无法按 PID 归属') }
+}
+
+// 只对空载和负载四个边界都可读、创建时间一致的背景进程做差。另加负载应用组。
+// 空载应用集合为空，不用系统总量直接扣应用组。保留背景覆盖数，不能推算全机唤醒。
+function panel(a, b) {
+  if (!(a instanceof Map && b instanceof Map)) return missing(a.reason ?? b.reason)
+  const result = new Map()
+  for (const [pid, row] of a) {
+    if (row.birth !== b.get(pid)?.birth) continue
+    result.set(pid + '/' + row.birth, delta(a, b, [pid]))
+  }
+  return result
+}
+
+function ended(child) {
+  return child && (child.exitCode !== null || child.signalCode)
+}
+async function wait(ms, child, control) {
+  const end = now() + BigInt(Math.ceil(ms * 1e6))
+  while (now() < end) {
+    if (runner.cancellation) throw Error(runner.cancellation.signal)
+    if (ended(child) || ended(control)) throw Error('采样时进程提前退出')
+    await delay(Math.max(1, Math.min(500, Number(end - now()) / 1e6)))
+  }
+}
+
+async function memory(ctx, r, elapsed, point) {
+  const group = owned(table(), r).map(({ pid, type }) => ({ pid, type }))
+  assert(group.some(p => p.pid === r.pid) && (!r.stream || group.some(p => p.type === 'LXSourceHost.xpc')), 'footprint 缺少目标进程')
+  rmSync(join(ctx.work, 'footprint.json'), { force: true })
+  const monotonicNs = elapsed()
+  const result = await footprint(group, ctx.work)
+  return { ...result, point, monotonicNs }
+}
+function hiddenDelay(scenario, seconds) {
+  return scenario === 'pausedHidden' && seconds >= 150 ? 150 : 0
+}
+async function measure(ctx, record, seconds, elapsed, child, r, control) {
+  const { warmup } = ctx.config
+  const hidden = elapsed()
+  if (r?.hidden && hiddenDelay(r.scenario, seconds)) {
+    const due = hidden + 150e9
+    await wait((due - elapsed()) / 1e6, child, control)
+    record.hidden150 = await memory(ctx, r, elapsed, 'hidden150')
+    record.hidden150.offsetNs = record.hidden150.monotonicNs - due
+    if (Math.abs(record.hidden150.offsetNs) > 250e6) record.hidden150 = missing('错过 hidden150 时间点')
+  }
+  record.warmupStartNs = elapsed()
+  await wait(warmup * 1000, child, control)
+  if (r) record.footprint = await memory(ctx, r, elapsed, 'steady')
+  if (ctx.config.powermetrics === 'dir') console.log('window=' + record.id, 'seconds=' + seconds)
+  const a = snapshot(ctx, r, elapsed)
+  record.processes = a.processes
+  record.startNs = a.at
+  record.startWallMs = a.wallMs
+  record.power = missing(ctx.config.powermetrics ? '未完成功率对齐' : noPower)
+  await wait(Math.max(0, seconds * 1000 - (elapsed() - a.at) / 1e6), child, control)
+  const b = snapshot(ctx, r, elapsed)
+  record.endNs = b.at
+  record.endWallMs = b.wallMs
+  record.endProcesses = b.processes
+  record.ms = (b.at - a.at) / 1e6
+  record.systemGpuPercent = [a.systemGpuPercent, b.systemGpuPercent]
+  if (r) {
+    record.proxy = proxies(a, b, record.ms)
+    record.network = [a.network, b.network]
+  }
+  const background = panel(a.usage, b.usage)
+  Object.defineProperty(record, 'panel', { value: background })
+  record.readableProcesses = background.size ?? background
+  if (background instanceof Map && background.size) {
+    const total = key => [...background.values()].reduce((sum, row) => sum + row[key], 0)
+    record.observableSystem = { cpuUserMs: total('cpuUserMs'), cpuSysMs: total('cpuSysMs'), wakeups: total('wakeups') }
+  }
+  if (record.ms > seconds * 1000 + 8000) throw Error('采样超出窗口，检查休眠或采样工具延迟')
+  if (ended(child) || ended(control)) throw Error('采样结束前进程已退出')
+}
+
+function media(req, res, wav, log) {
+  if (req.method !== 'GET' || req.headers.host !== 'media.example.invalid' ||
+      !['/media.wav', 'http://media.example.invalid/media.wav'].includes(req.url)) return res.writeHead(404).end()
+  const raw = req.headers.range
+  const m = /^bytes=(\d+)-(\d*)$/.exec(raw)
+  const start = m ? +m[1] : 0, end = m?.[2] ? Math.min(+m[2], wav.length - 1) : wav.length - 1
+  if (raw !== undefined && (!m || start > end)) return res.writeHead(416, { 'Content-Range': 'bytes */' + wav.length }).end()
+  const headers = { 'Content-Type': 'audio/wav', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', ETag: '"C05-180"' }
+  if (m) headers['Content-Range'] = `bytes ${start}-${end}/${wav.length}`
+  log.push([m ? 206 : 200, start, end])
+  res.writeHead(m ? 206 : 200, headers)
+  let cursor = start
+  const timer = setInterval(() => {
+    if (res.writableNeedDrain) return
+    const next = Math.min(end + 1, cursor + 8192)
+    res.write(wav.subarray(cursor, next))
+    cursor = next
+    if (cursor > end) { clearInterval(timer); res.end() }
+  }, 5)
+  res.once('close', () => clearInterval(timer))
+}
+
+function stage(ctx, source) {
+  assert.equal(basename(source), 'LXMusic.app', '请指定已打包 Release LXMusic.app')
+  const app = join(ctx.work, 'LXMusic.app')
+  exec('/usr/bin/ditto', [resolve(source), app], { timeout: 120000 })
+  exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+  ctx.contents = join(app, 'Contents')
+  ctx.exe = join(ctx.contents, 'MacOS/LXMusicNative')
+  const rights = exec('/usr/bin/codesign', ['-d', '--entitlements', '-', '--xml', join(ctx.contents, 'XPCServices/LXSourceHost.xpc')])
+  const entitlements = JSON.parse(exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '-'], { input: rights }))
+  assert.deepEqual(entitlements, { 'com.apple.security.app-sandbox': true })
+  const fixtures = join(ctx.contents, 'Resources/Fixtures')
+  exec(process.execPath, ['Scripts/player_fixtures.mjs', fixtures], { cwd: runner.native })
+  ctx.wav = readFileSync(join(fixtures, 'runtime/180.wav'))
+  return { executableSHA256: hash(readFileSync(ctx.exe)), wavSHA256: hash(ctx.wav),
+    manifestSHA256: hash(readFileSync(join(runner.native, 'Tests/Fixtures/manifest.json'))) }
+}
+
+function linesFrom(input) {
+  const lines = createInterface({ input })
+  input.once('close', () => lines.close())
+  return lines
+}
+
+// runner 负责独立进程组、超时和取消。组外进程若继承了管道，主进程退出后限时停止读流。
+async function runInteractive(command, options) {
+  let timer
+  try {
+    return await runner.run(command, { ...options, async interact(child) {
+      child.once('exit', () => {
+        timer = setTimeout(() => {
+          child.stdout.destroy()
+          child.stderr.destroy()
+        }, 2000)
+      })
+      await options.interact(child)
+    } })
+  } finally { clearTimeout(timer) }
+}
+
+async function player(ctx, r, home, elapsed) {
+  const uid = args['output-uid']
+  r.stream = true
+  r.contents = ctx.contents
+  r.hold = ctx.config.warmup + r.seconds + 10
+  assert(r.hold <= 160)
+  r.requests = []
+  const server = createServer((req, res) => media(req, res, ctx.wav, r.requests))
+  try {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening', { signal: AbortSignal.timeout(5000) })
+    const flags = ['--player-probe', '--headless', '--source-mode', 'xpc', '--stream-port', String(server.address().port),
+      '--hold-seconds', String(r.hold)]
+    r.flags = [...flags]
+    if (uid) { flags.push('--output-uid', uid); r.flags.push('--output-uid', hash(uid)) }
+    const result = await runInteractive([ctx.exe, ...flags], {
+      timeout: (r.hold + 70) * 1000, env: { TMPDIR: home + '/', LX_NATIVE_DATA_DIR: join(home, 'data') },
+      onStderr(child, text) {
+        for (const m of text.matchAll(/^LX_PLAYER_XPC_PID=(\d+)\n/gm)) {
+          const pid = +m[1]
+          if (r.peers.includes(pid) || r.peerError) continue
+          try {
+            assert(pid > 1 && pid <= 2147483647 && pid !== child.pid, '无效 XPC PID')
+            registerPeer(r, pid, table())
+          } catch (e) { r.peerError = e.message }
+        }
+      },
+      async interact(child) {
+        r.pid = child.pid
+        let text = ''
+        child.stdout.setEncoding('utf8').on('data', chunk => { text += chunk })
+        const lines = linesFrom(child.stderr)
+        for await (const line of lines) {
+          if (!line.startsWith('{') || !line.includes('hidden')) continue
+          if (r.peerError) throw Error(r.peerError)
+          const mark = JSON.parse(line)
+          assert(mark.point === 'hidden' && +mark.pid === child.pid && !r.hidden && /^\d+$/.test(mark.monotonicNs), '隐藏标记异常')
+          r.hidden = { ...mark, receivedNs: elapsed() }
+          await measure(ctx, r, r.seconds, elapsed, child, r)
+        }
+        if (!child.stdout.readableEnded && !child.stdout.destroyed) await once(child.stdout, 'close')
+        if (text.trim()) r.report = JSON.parse(text)
+      },
+    })
+    const m = r.report
+    if (m?.hostFault === 'hostUnavailable') throw Error('真实 LXSourceHost.xpc 不可用')
+    if (result.code) throw Error(result.stderr.trim().split('\n').at(-1) || 'C03 退出码 ' + result.code)
+    assert(r.hidden && m?.pid === r.pid && m.loadedRows === 50000 && m.matches === 33335 &&
+      m.adapterKind === 'prototypeFixtureAdapter' && m.sourceMode === 'xpc' && m.sourceRequests === 2 &&
+      m.transport === 'OnlineStreamPlayer' && m.hostFault === 'killed' && m.hostPID === r.peers[0] &&
+      m.driverStarts === 4 && m.hiddenNs === r.hidden.monotonicNs &&
+      BigInt(m.resumedNs) - BigInt(m.hiddenNs) >= BigInt(r.hold) * 1000000000n, 'C03 负载、XPC 或驻留核验失败')
+    assert(m.initialOutput === m.output && m.output === (uid ? 'uid:' + uid : 'offline'), 'C03 输出设备不符')
+    if (!uid) assert(m.renderedFrames > m.streamFrames && m.streamFrames > 0 && m.pcmPeak > 0, '离线 PCM 无效')
+    assert.deepEqual(r.requests.map(([code, start]) => [code, start]), [[200, 0], [206, 2800044], [200, 0], [206, 2800044]],
+      '未取得两次预期 Range 206，硬件模式可能已缓冲整曲')
+  } finally {
+    if (r.report && uid) r.report.initialOutput = r.report.output = hash(uid)
+    const closed = once(server, 'close', { signal: AbortSignal.timeout(5000) })
+    server.close()
+    server.closeAllConnections()
+    try { await closed }
+    catch (e) {
+      ctx.blocked = 'HTTP 服务关闭未确认 ' + e.message
+      throw Error(ctx.blocked)
+    }
+    r.serverClosed = true
+  }
+}
+
+// C03 自检只短暂停。暂停驻留必须走正常窗口。只在已有 AX 授权时控制本次 PID，不发全局按键。
+const controls = String.raw`
+import ApplicationServices
+import Foundation
+
+func fail(_ reason: String) -> Never {
+    FileHandle.standardError.write(Data((reason + "\n").utf8))
+    exit(1)
+}
+guard AXIsProcessTrusted() else { fail("当前终端无既有辅助功能授权，无法验证暂停或搜索") }
+let args = CommandLine.arguments
+if args.count == 1 { exit(0) }
+let pid = Int32(args[1])!
+let app = AXUIElementCreateApplication(pid)
+func get(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(e, key as CFString, &value) == .success else { return nil }
+    return value
+}
+func text(_ e: AXUIElement, _ key: String) -> String { get(e, key) as? String ?? "" }
+func find(_ root: AXUIElement, _ match: (AXUIElement) -> Bool) -> AXUIElement? {
+    var queue: [(AXUIElement, Int)] = [(root, 0)]
+    var seen = [AXUIElement]()
+    var index = 0
+    while index < queue.count && seen.count < 2000 {
+        let (e, depth) = queue[index]
+        index += 1
+        if seen.contains(where: { CFEqual($0, e) }) { continue }
+        seen.append(e)
+        if match(e) { return e }
+        let role = text(e, "AXRole")
+        if depth >= 32 || role == "AXTable" || role == "AXMenuBar" { continue }
+        for child in get(e, "AXChildren") as? [AXUIElement] ?? [] {
+            queue.append((child, depth + 1))
+        }
+    }
+    return nil
+}
+func until(_ reason: String, _ test: () -> Bool) {
+    let deadline = ProcessInfo.processInfo.systemUptime + 8
+    while !test() {
+        if ProcessInfo.processInfo.systemUptime > deadline { fail(reason) }
+        usleep(50000)
+    }
+}
+func visible() -> Bool {
+    let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+    return rows.contains { ($0["kCGWindowOwnerPID"] as? Int32) == pid && ($0["kCGWindowLayer"] as? Int) == 0 }
+}
+func label(_ value: String) -> Bool {
+    find(app) { text($0, "AXRole") == "AXStaticText" && text($0, "AXValue").contains(value) } != nil
+}
+func press(_ name: String) {
+    guard let button = find(app, { text($0, "AXRole") == "AXButton" && text($0, "AXTitle") == name }),
+        AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { fail("无法点击" + name) }
+}
+until("五万首未加载或窗口不可见") { visible() && label("50000 首") }
+guard let search = find(app, { text($0, "AXRole") == "AXTextField" }) else { fail("无搜索框") }
+func input(_ value: String) {
+    var range = CFRange(location: 0, length: text(search, "AXValue").utf16.count)
+    guard AXUIElementSetAttributeValue(search, kAXSelectedTextRangeAttribute as CFString,
+        AXValueCreate(.cfRange, &range)!) == .success,
+        AXUIElementSetAttributeValue(search, kAXSelectedTextAttribute as CFString, value as CFString) == .success
+        else { fail("AX 搜索输入不可用") }
+    until("首行或搜索结果不符 " + value) {
+        if value.isEmpty { return label("50000 首") && !label("匹配") && !label("正在载入") }
+        guard let table = find(app, { text($0, "AXRole") == "AXTable" }),
+              let first = (get(table, "AXVisibleRows") as? [AXUIElement])?.first else { return false }
+        return find(first) { text($0, "AXValue").hasPrefix(value + " (") } != nil
+    }
+}
+let paused = args[2] == "pausedHidden"
+if paused {
+    press("播放")
+    until("未见设备播放时钟推进") { label("播放中") && label("00:01 /") }
+    press("暂停")
+    until("暂停未生效") { label("已暂停") }
+}
+func cycle() {
+    guard visible(), AXUIElementSetAttributeValue(search, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+        else { fail("搜索框无法聚焦") }
+    usleep(180000)
+    for word in args.dropFirst(3) { input(word) }
+    input("")
+}
+cycle()
+if paused {
+    guard label("已暂停") else { fail("搜索后暂停状态丢失") }
+    press("隐藏窗口")
+    until("窗口仍可见") { !visible() }
+}
+print("ready")
+fflush(stdout)
+var count = 1
+while !FileManager.default.fileExists(atPath: ProcessInfo.processInfo.environment["C05_DONE"]!) {
+    if paused {
+        if visible() { fail("暂停期间窗口重开") }
+        usleep(1000000)
+    } else { cycle(); count += 1 }
+}
+print(count)
+`
+
+async function ui(ctx, r, home, elapsed, scenario) {
+  if (ctx.uiError) throw Error(ctx.uiError)
+  const done = join(home, 'done')
+  const words = Array.from({ length: 21 }, (_, i) => fixture.b0Track(i + 4567, true).name.split(' (')[0])
+  const timeout = (r.seconds + hiddenDelay(scenario, r.seconds) + ctx.config.warmup + 100) * 1000
+  const result = await runInteractive([ctx.exe], {
+    timeout, env: { TMPDIR: home + '/', LX_NATIVE_DATA_DIR: join(home, 'data') },
+    async interact(child) {
+      r.pid = child.pid
+      child.stdout.resume()
+      const result = await runInteractive([ctx.ui, String(child.pid), scenario, ...words], {
+        timeout: timeout - 10000, env: { C05_DONE: done },
+        async interact(control) {
+          for await (const line of linesFrom(control.stdout)) {
+            if (line !== 'ready') { r.cycles = +line; continue }
+            r.hidden = scenario === 'pausedHidden'
+            try { await measure(ctx, r, r.seconds, elapsed, child, r, control) }
+            finally { write(done, '') }
+          }
+        },
+      })
+      assert(!result.code && r.cycles > 0, result.stderr.trim() || '界面操作未完成')
+      child.kill('SIGTERM')
+    },
+  }).catch(e => {
+    if (r.cycles > 0 && e.message.endsWith('收到 SIGTERM')) return { code: 0 }
+    throw e
+  })
+  assert(!result.code && r.cycles > 0, '原生窗口提前退出')
+}
+
+// 从冻结的 P0-04 探针复用隔离、seed、首行、取源、暂停及非静音起播检查。
+// 仅在临时目录生成 C05 入口，改用父进程控制的结束标记，应用包及原探针不写入。
+function electronProbe() {
+  const original = readFileSync(new URL('electron_extra_probes.cjs', import.meta.url), 'utf8')
+  const start = original.indexOf("  stage = '稳定采样'")
+  assert(start > 0 && original.includes("  stage = '输出设备'") && original.includes('  async function search(archive)'),
+    'P0-04 探针入口已变化')
+  return 'process.chdir(__dirname)\n' + original.slice(0, start)
+    .replace("'player.volume': 0.5", "'player.volume': 1")
+    .replace("  stage = '输出设备'", `
+  const done = () => fs.existsSync(path.join(home, 'done'))
+  if (id === 'operationLoop') {
+    await search(false)
+    send({ kind: 'ready' })
+    let cycles = 0
+    do {
+      await search(false)
+      assert(!await js('document.hidden'))
+      cycles++
+    } while (!done())
+    send({ kind: 'complete', cycles })
+    return
+  }
+  stage = '输出设备'`)
+    .replace("  await wait('lx04.audio?.currentTime", "  stage = '音频时钟未推进或无音频 IO'\n  await wait('lx04.audio?.currentTime")
+    .replace('    wc.setBackgroundThrottling(true)', "    stage = '隐藏窗口'\n    wc.setBackgroundThrottling(true)") + `
+  stage = '稳定采样'
+  const anchor = await state()
+  assert(anchor.hidden && anchor.stayed && anchor.volume > 0)
+  const begin = performance.now()
+  send({ kind: 'ready', sourcePid, scriptHash, volume: anchor.volume })
+  let current
+  do {
+    await delay(1000)
+    current = await state()
+    assert(current.hidden && current.stayed && !win.isVisible() && current.volume === anchor.volume)
+    if (paused) {
+      assert(!current.playing && Math.abs(current.mediaTime - anchor.mediaTime) < 0.1)
+    } else {
+      assert(host && !host.isDestroyed() && !host.webContents.isCrashed() && host.webContents.getOSProcessId() === sourcePid)
+      if (!current.playing || !audible() || current.interrupted ||
+          current.mediaTime - anchor.mediaTime < (performance.now() - begin) / 1000 - 0.75)
+        unavailable('后台音频时钟、输出或连续性核验失败')
+    }
+  } while (!done())
+  send({ kind: 'complete', sourceRequests, mediaRequests, searches, mediaStart: anchor.mediaTime,
+    mediaEnd: current.mediaTime, elapsedMs: performance.now() - begin })
+}
+`
+}
+
+function electronSnapshot(repo, expected) {
+  const mainSHA256 = hash(readFileSync(join(repo, 'dist/main.js')))
+  assert.equal(mainSHA256, expected, 'Electron 副本 main.js 构建漂移')
+  const modules = join(repo, 'node_modules')
+  const pkg = readFileSync(join(modules, 'electron/package.json'))
+  assert.equal(JSON.parse(pkg).version, '43.8.13', 'Electron 版本漂移')
+  const lock = join(modules, '.package-lock.json')
+  return { mainSHA256, electronPackageSHA256: hash(pkg), dependenciesSHA256: hash(json([
+    realpathSync(modules), readdirSync(modules).sort(), existsSync(lock) ? hash(readFileSync(lock)) : null,
+  ])) }
+}
+function verifyElectron(ctx) {
+  if (!ctx.snapshot || ctx.drift) return
+  try {
+    assert.deepEqual(electronSnapshot(join(ctx.eRoot, 'repo'), ctx.snapshot.mainSHA256), ctx.snapshot, '依赖摘要变化')
+  } catch (e) {
+    ctx.drift = 'Electron 构建漂移 ' + e.message
+    ctx.eError = ctx.drift
+  }
+}
+
+function prepareElectron(ctx, root) {
+  const repo = join(ctx.eRoot, 'repo')
+  const mainSHA256 = hash(readFileSync(join(root, 'dist/main.js')))
+  assert.equal(mainSHA256, 'e7acf584ff6f795f46ebb293b2926dc45eacada0c60b10442acfd7c3775496b9', '与 P0-04 生产包 main.js 摘要不符')
+  assert.equal(JSON.parse(readFileSync(join(root, 'node_modules/electron/package.json'))).version, '43.8.13')
+  mkdirSync(join(repo, 'tests'), { recursive: true })
+  for (const path of ['package.json', 'tests/runtime-perf.cjs', 'tests/library-perf.cjs', 'tests/library-perf-fixture.cjs']) {
+    const data = exec('git', ['show', electronCommit + ':' + path], { cwd: runner.native })
+    write(join(repo, path), data + '\n')
+  }
+  exec('/usr/bin/ditto', [join(root, 'dist'), join(repo, 'dist')], { timeout: 120000 })
+  symlinkSync(join(root, 'node_modules'), join(repo, 'node_modules'))
+  ctx.electron = join(repo, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
+  ctx.electronPath = realpathSync(ctx.electron)
+  ctx.snapshot = electronSnapshot(repo, mainSHA256)
+  ctx.probe = join(repo, 'c05.cjs')
+  const probe = electronProbe()
+  write(ctx.probe, probe)
+  return { ...ctx.snapshot, probeSHA256: hash(probe), commit: electronCommit }
+}
+
+function electronStop(stop, detail) {
+  const message = [stop.reason || 'Electron 探针停止', detail].filter(Boolean).join('，')
+  return Object.assign(Error(message), { unmeasured: stop.status === 'unmeasured' })
+}
+
+async function electron(ctx, r, home, elapsed, scenario) {
+  verifyElectron(ctx)
+  if (ctx.eError) throw Error(ctx.eError)
+  if (scenario !== 'operationLoop' && !r.device.available) throw Error('默认输出设备、音量或非静音状态无法核验')
+  for (const phase of ['seed', 'measure']) {
+    const path = join(home, phase + '.jsonl')
+    const env = { ...isolated(home), LX04_ROOT: ctx.eRoot, LX04_SCENARIO: scenario, LX04_PHASE: phase,
+      LX04_DEVICE: r.device.available ? 'yes' : 'no', LX_LIBRARY_DIR: home, LX04_METADATA: path,
+      NODE_OPTIONS: '', ELECTRON_RUN_AS_NODE: '' }
+    const flags = ['--user-data-dir=' + home, ctx.probe, ...(phase === 'seed' ? ['--playing', '--long', 'seed'] : [])]
+    const events = () => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(s => JSON.parse(s)) : []
+    r.flags ??= []
+    r.flags.push([phase, '--user-data-dir=<临时目录>', 'c05.cjs', ...flags.slice(2)])
+    const result = await runInteractive([ctx.electron, ...flags], {
+      env, timeout: (phase === 'seed' ? 90 : r.seconds + hiddenDelay(scenario, r.seconds) + ctx.config.warmup + 100) * 1000,
+      async interact(child) {
+        r.pid = child.pid
+        for await (const line of linesFrom(child.stdout)) {
+          if (line !== 'LX04:ready') continue
+          const mark = events().find(e => e.kind === 'ready')
+          assert(phase === 'measure' && mark && !r.ready, 'Electron 就绪事件不符')
+          r.ready = mark
+          r.hidden = scenario !== 'operationLoop'
+          if (scenario === 'backgroundSource') {
+            assert(mark.scriptHash === scriptHash && mark.sourcePid > 0, 'Electron 音源脚本或进程不符')
+            r.sourcePid = mark.sourcePid
+          }
+          try { await measure(ctx, r, r.seconds, elapsed, child, r) }
+          finally { write(join(home, 'done'), '') }
+        }
+      },
+    }).catch(e => {
+      const stop = events().find(event => event.kind === 'stop')
+      if (stop) throw electronStop(stop, e.message)
+      throw e
+    })
+    const stop = events().find(e => e.kind === 'stop')
+    if (stop) throw electronStop(stop)
+    if (result.code) throw Error('Electron ' + phase + ' 退出码 ' + result.code)
+    if (phase === 'seed') {
+      r.pid = undefined
+      assert.equal(hash(readFileSync(join(home, 'a.wav'))), hash(ctx.wav), '两端 WAV 不一致')
+      // 正常窗口不带 hold，C03 此时使用 20 秒版本。只替换隔离的 seed 媒体。
+      if (scenario === 'pausedHidden') copyFileSync(join(ctx.contents, 'Resources/Fixtures/runtime/20.wav'), join(home, 'a.wav'))
+    } else {
+      r.report = events().find(e => e.kind === 'complete')
+      assert(r.ready && r.report && r.proxy, 'Electron 缺少稳定窗口或结束事件')
+      if (scenario === 'backgroundSource') assert(r.report.searches === 0 && r.report.sourceRequests > 0 &&
+        r.report.mediaRequests > 0, 'Electron 请求或搜索次数不符')
+      if (scenario === 'pausedHidden') assert.equal(r.report.searches, 21, '暂停后未完成 search20')
+    }
+  }
+}
+
+function device() {
+  const details = optional(() => {
+    const volume = exec('/usr/bin/osascript', ['-e', 'get volume settings'])
+    const level = /output volume:(\d+)/.exec(volume)?.[1]
+    const audio = exec('/usr/sbin/system_profiler', ['SPAudioDataType'], { env: { ...process.env, LC_ALL: 'C' } })
+    const name = /^\s*([^:\n]+):\s*\n(?:\s*Default Input Device: Yes\s*\n)?\s*Default Output Device: Yes/m.exec(audio)?.[1]?.trim()
+    return { deviceHash: name && hash(name), volume: level, available: !!name && +level > 0 && /output muted:false/.test(volume) }
+  })
+  return details
+}
+function environment() {
+  return {
+    supply: optional(() => exec('/usr/bin/pmset', ['-g', 'batt']).split('\n')[0]),
+    thermal: optional(() => exec('/usr/bin/pmset', ['-g', 'therm'])),
+    lid: optional(() => exec('/usr/sbin/ioreg', ['-r', '-k', 'AppleClamshellState', '-d', '1'])
+      .match(/"AppleClamshellState"\s*=\s*(Yes|No)/)?.[1] ?? missing('无开合盖读数')),
+  }
+}
+function failure(e) {
+  return runner.cancellation ? { status: 'cancelled', reason: runner.cancellation.signal }
+    : e.unmeasured ? missing(e.message) : { status: 'failed', reason: e.message || '探针失败' }
+}
+
+async function segment(ctx, job, r, elapsed) {
+  const { side, scenario } = job
+  r.peers = []
+  r.peerIdentities = []
+  r.device = device()
+  const home = mkdtempSync(join(side === 'electron' ? ctx.eRoot : ctx.work, 'run-'))
+  try {
+    if (side === 'electron') await electron(ctx, r, home, elapsed, scenario)
+    else if (scenario === 'backgroundSource') await player(ctx, r, home, elapsed)
+    else {
+      if (scenario === 'pausedHidden' && !r.device.available) throw Error('无法确认非静音默认输出设备')
+      await ui(ctx, r, home, elapsed, scenario)
+    }
+    r.deviceAfter = device()
+    assert.deepEqual(r.deviceAfter, r.device, '设备、音量或静音状态变化')
+    assert.deepEqual(r.device, job.load.device, '分片启动前输出条件变化')
+    r.status = 'ok'
+  } catch (e) {
+    Object.assign(r, failure(e))
+  } finally {
+    if (side === 'electron') verifyElectron(ctx)
+    try { await reap(ctx, r) }
+    catch (e) {
+      Object.assign(r, failure(e))
+      throw e
+    } finally {
+      delete r.contents
+      rmSync(home, { force: true, recursive: true })
+    }
+  }
+}
+
+async function step(ctx, job, phase) {
+  const load = phase === 'load'
+  const id = [job.scenario, job.round, job.side, phase].join('-')
+  const record = { id, startedAt: new Date().toISOString(), seconds: ctx.config.duration }
+  job[load ? 'load' : 'idle'] = record
+  const elapsed = job.elapsed
+  try {
+    if (runner.cancellation || ctx.blocked) throw Error(ctx.blocked ?? runner.cancellation.signal)
+    record.environment = environment()
+    record.device = device()
+    if (load) {
+      const plan = job.scenario === 'backgroundSource' ? slices(ctx.config) : [record.seconds]
+      record.segments = []
+      for (const [i, seconds] of plan.entries()) {
+        if (runner.cancellation || ctx.blocked) throw Error(ctx.blocked ?? runner.cancellation.signal)
+        checkIdle(ctx, table())
+        const r = { id: id + '-' + (i + 1), seconds, scenario: job.scenario }
+        record.segments.push(r)
+        await segment(ctx, job, r, elapsed)
+        if (r.status !== 'ok') {
+          Object.assign(record, { status: r.status, reason: '分片 ' + (i + 1) + ' ' + r.reason })
+          break
+        }
+      }
+    } else {
+      checkIdle(ctx, table())
+      await measure(ctx, record, record.seconds, elapsed)
+    }
+    if (!record.status) {
+      record.after = environment()
+      assert.deepEqual(record.device, device(), '窗口前后默认输出或音量变化')
+      for (const key of ['supply', 'lid']) assert.deepEqual(record.environment[key], record.after[key], '窗口内环境变化 ' + key)
+      record.status = 'ok'
+    }
+  } catch (e) { Object.assign(record, failure(e)) }
+  record.finishedNs = elapsed()
+  console.log(id, record.status, record.reason ?? '')
+}
+
+const perMinute = (count, ms) => count * 60000 / ms
+function increment(load, idle) {
+  assert(load.domain === idle.domain, '功率域不一致')
+  return perMinute(load.joules, load.ms) - perMinute(idle.joules, idle.ms)
+}
+function rates(job, r) {
+  const idle = job.idle
+  const values = {}
+  if (r.power?.status === 'ok' && idle.power?.status === 'ok') {
+    values.energy = optional(() => ok(increment(r.power, idle.power)))
+  } else values.energy = missing(r.power?.reason ?? idle.power?.reason ?? '缺功率')
+  const base = idle.panel, load = r.panel
+  if (!(load instanceof Map && base instanceof Map)) {
+    values.cpu = values.wakeups = missing(load?.reason ?? base?.reason ?? '无空载进程计数')
+    return values
+  }
+  const keys = [...base.keys()].filter(key => load.has(key))
+  values.backgroundPids = keys.length
+  if (!keys.length) {
+    values.cpu = values.wakeups = missing('缺少可关联的空载背景进程')
+    return values
+  }
+  for (const metric of ['cpu', 'wakeups']) {
+    const read = r.proxy[metric]
+    if (read.status !== 'ok') { values[metric] = read; continue }
+    const value = p => metric === 'cpu' ? p.cpuUserMs + p.cpuSysMs : p.wakeups
+    const sum = map => keys.reduce((n, key) => n + value(map.get(key)), 0)
+    const app = metric === 'cpu' ? read.value * r.ms / 100 : read.value
+    const loadPerMin = perMinute(app + sum(load), r.ms), idlePerMin = perMinute(sum(base), idle.ms)
+    values[metric] = { ...ok(loadPerMin - idlePerMin), loadPerMin, idlePerMin }
+  }
+  return values
+}
+
+function qualify(job, config) {
+  delete job.gap
+  delete job.loadGap
+  delete job.pausedCpu
+  delete job.observedPower
+  const { idle, load, scenario, side } = job
+  const r = load.segments?.[0]
+  if (scenario === 'backgroundSource' && side === 'native') job.loadGap = offline
+  else if (scenario === 'operationLoop') job.loadGap = foreground
+  else if (config.quick || config.duration < 900 || load.segments?.length !== 1 || r.ms < 900000) job.loadGap = short
+  if (scenario === 'pausedHidden') {
+    job.reference = prefixGap
+    if (load.status === 'ok' && !job.loadGap && r.proxy.cpu.status === 'ok') {
+      job.pausedCpu = { percent: r.proxy.cpu.value, belowHalfCorePercent: r.proxy.cpu.value < 0.5 }
+    }
+  }
+  if (load.status !== 'ok' || idle.status !== 'ok') {
+    for (const segment of load.segments ?? []) delete segment.rates
+    job.gap = [load.reason, idle.reason].filter(Boolean).join('，')
+    return
+  }
+  for (const segment of load.segments) segment.rates = rates(job, segment)
+  const powers = load.segments.map(s => s.power)
+  if (idle.power?.status === 'ok' && powers.every(p => p?.status === 'ok' && p.domain === idle.power.domain)) {
+    const joules = powers.reduce((n, p) => n + p.joules, 0)
+    const ms = powers.reduce((n, p) => n + p.ms, 0)
+    const idleJPerMin = perMinute(idle.power.joules, idle.power.ms)
+    job.observedPower = { domain: idle.power.domain, segments: powers.length, ms, joules, idleJPerMin,
+      loadJPerMin: perMinute(joules, ms), deltaJPerMin: perMinute(joules, ms) - idleJPerMin }
+  } else job.observedPower = missing(idle.power?.reason ?? powers.find(p => p?.reason)?.reason ?? '采样域不一致')
+  if (job.loadGap) job.gap = job.loadGap
+  else if (idle.ms < 900000) job.gap = short
+  else if (JSON.stringify(load.device) !== JSON.stringify(idle.device) ||
+      load.environment.supply !== idle.environment.supply || load.environment.lid !== idle.environment.lid) {
+    job.gap = '空载和负载的电源、开合盖或音频配置不一致'
+  }
+}
+function energyIssue(r) {
+  return r.power?.status !== 'ok' ? r.power?.reason ?? '缺少功率数据' : r.power.ms < 900000 ? short : undefined
+}
+function pair(a, b, metric) {
+  const reasons = []
+  const values = {}
+  const powerDomains = new Set()
+  for (const job of [a, b]) {
+    const r = job.load.segments?.[0]
+    const reading = r?.rates?.[metric]
+    const issue = job.gap || job.reference || (metric === 'energy' && (energyIssue(r) || energyIssue(job.idle))) || reading?.reason
+    if (issue || reading?.status !== 'ok') reasons.push(job.side + ' ' + (issue || '无有效增量'))
+    else {
+      values[job.side] = reading.value
+      if (metric === 'energy') powerDomains.add(r.power.domain)
+    }
+  }
+  if (reasons.length) return missing(reasons.join('，'))
+  if (powerDomains.size > 1) return missing('两端功率域不一致')
+  if (JSON.stringify(a.load.device) !== JSON.stringify(b.load.device) ||
+      a.load.environment.supply !== b.load.environment.supply || a.load.environment.lid !== b.load.environment.lid) {
+    return missing('两端环境不一致')
+  }
+  if (metric === 'energy') {
+    values.domain = a.load.segments[0].power.domain
+    const drift = Math.abs(a.observedPower.idleJPerMin - b.observedPower.idleJPerMin)
+    if (values.electron <= drift) return { ...missing('Electron 增量不高于两次空载差，证据不足'), ...values, drift }
+  }
+  if (values.electron <= 0 || values.native < 0) return { ...missing('增量基线非正或原生增量为负，证据不足'), ...values }
+  return { ...ok(100 * (1 - values.native / values.electron)), ...values }
+}
+function statistics(pairs) {
+  const valid = pairs.filter(p => p.status === 'ok').map(p => p.value).sort((a, b) => a - b)
+  const n = valid.length
+  if (!n) return { ...missing('无有效对'), validPairs: 0 }
+  const min = valid[0], max = valid.at(-1)
+  const median = (valid[Math.floor((n - 1) / 2)] + valid[Math.floor(n / 2)]) / 2
+  const issue = n < 3 ? '有效对不足三对' : min < 0 && max > 0 ? '各轮变化方向相反' : undefined
+  return { validPairs: n, median, min, max, ...(issue ? missing(issue) : { status: 'ok' }) }
+}
+function energyStatistics(pairs) {
+  const domains = [...new Set(pairs.map(p => p.domain).filter(Boolean))]
+  const byDomain = Object.fromEntries(domains.map(domain =>
+    [domain, statistics(pairs.filter(p => p.domain === domain))]))
+  if (!domains.length) return { ...statistics([]), byDomain }
+  if (domains.length === 1) return { ...byDomain[domains[0]], domain: domains[0], byDomain }
+  const status = Object.values(byDomain).some(group => group.status === 'ok')
+    ? { status: 'ok' } : missing('没有功率域达到三对同向有效样本')
+  return { ...status, byDomain }
+}
+function compare(jobs) {
+  const metrics = ['energy', 'cpu', 'wakeups']
+  const pairs = []
+  for (let i = 0; i < jobs.length; i += 2) {
+    const [a, b] = jobs.slice(i, i + 2)
+    assert(a.side !== b.side && a.round === b.round && a.scenario === b.scenario)
+    const result = { round: a.round, order: [a.side, b.side] }
+    for (const metric of metrics) result[metric] = pair(a, b, metric)
+    pairs.push(result)
+  }
+  const reductionPercent = {}
+  for (const key of metrics) {
+    const summarize = key === 'energy' ? energyStatistics : statistics
+    reductionPercent[key] = summarize(pairs.map(p => p[key]))
+  }
+  return { pairs, reductionPercent }
+}
+
+const units = { energy: 'joules', idleEnergy: 'joules', power: 'watts', duration: 'ms', footprint: 'bytes',
+  cpu: 'percent', wakeups: 'count', networkBytes: 'bytes', gpu: 'percent' }
+function rowsFor(job, config) {
+  const { scenario, side, round, outputPath, idle, load } = job
+  const r = load.segments?.[0]
+  const rows = []
+  function add(point, metric, result, sample = r, actual = scenario, output = 'device') {
+    const isIdle = point === 'idle'
+    const { status, reason, value } = result
+    rows.push({ schemaVersion: 1, scenario: actual, build: side === 'electron' ? 'Electron v0.0.13 Release' : 'native-macos Release',
+      commit: side === 'electron' ? electronCommit : config.commit, round, point,
+      monotonicNs: sample?.monotonicNs ?? sample?.endNs ?? (isIdle ? idle : load).finishedNs,
+      cache: 'warm', audioOutput: actual === 'operationLoop' || actual === 'search20' ? 'none' : output,
+      outputPath, processGroup: 'C05-' + outputPath.replaceAll('/', '-'), processes: isIdle ? [] : sample?.processes ?? [],
+      metric, unit: units[metric], status, ...(status === 'ok' ? { value } : { reason }) })
+  }
+  const unavailable = record => record.status !== 'ok' ? { status: record.status, reason: record.reason } : undefined
+  const gap = unavailable(load) ?? (job.loadGap ? missing(job.loadGap) : undefined)
+  for (const [point, sample] of [['idle', idle], ['window', r]]) {
+    const issue = point === 'idle' ? unavailable(idle) ??
+      (config.quick || config.duration < 900 || idle.ms < 900000 ? missing(short) : undefined) : gap
+    const powerGap = !config.powermetrics && issue?.status !== 'cancelled' ? missing([noPower, issue?.reason].filter(Boolean).join('，'))
+      : issue ?? (energyIssue(sample) ? missing(energyIssue(sample)) : undefined)
+    add(point, 'duration', issue ?? ok(powerGap ? sample.ms : sample.power.ms), sample)
+    add(point, point === 'idle' ? 'idleEnergy' : 'energy', powerGap ?? ok(sample.power.joules), sample)
+    if (point === 'window') add(point, 'power', powerGap ?? ok(sample.power.watts))
+  }
+  const metrics = ['cpu', 'wakeups', 'networkBytes', 'gpu']
+  for (const metric of metrics) add('window', metric, gap ?? r.proxy[metric])
+  add('steady', 'footprint', gap ?? r.footprint, r?.footprint)
+  if (scenario !== 'operationLoop') add('hidden150', 'footprint', gap ?? r.hidden150 ?? missing('未取得隐藏 150 秒的独立采样'), r?.hidden150)
+
+  // 保留短测和不同负载的实测代理，禁止把离线 PCM 标成 device 或把 search20 标成完整操作循环。
+  if (scenario !== 'pausedHidden') {
+    const local = scenario === 'backgroundSource'
+    const actual = local ? 'localPlayback' : 'search20'
+    const count = local ? slices(config).length : 1
+    for (let i = 0; i < count; i++) {
+      const s = load.segments?.[i]
+      const issue = local && side === 'electron' ? missing('Electron 使用在线音源，未运行 C03 本地片段')
+        : !s ? missing('前段失败，未启动该段') : unavailable(s)
+      const output = local && args['output-uid'] ? 'device' : 'none'
+      for (const metric of metrics) add('window/' + (i + 1), metric, issue ?? s.proxy[metric], s, actual, output)
+      add('steady/' + (i + 1), 'footprint', issue ?? s.footprint, s?.footprint, actual, output)
+    }
+  }
+  return rows
+}
+
+function archive(ctx, jobs, metadata) {
+  const { out, config } = ctx
+  const comparisons = {}
+  for (const scenario of config.scenarios) {
+    const group = jobs.filter(j => j.scenario === scenario)
+    for (const job of group) {
+      qualify(job, config)
+      const dir = join(out, job.outputPath)
+      mkdirSync(dir, { recursive: true })
+      write(join(dir, 'raw.json'), json(job))
+    }
+    comparisons[scenario] = compare(group)
+  }
+  const rows = jobs.flatMap(job => rowsFor(job, config))
+  const samples = join(out, 'samples.jsonl')
+  write(samples, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  const counts = Object.fromEntries(['ok', 'failed', 'cancelled', 'unmeasured'].map(k => [k, rows.filter(r => r.status === k).length]))
+  write(join(out, 'summary.json'), json({ ...metadata, config, counts, comparisons, jobs, blocked: ctx.blocked,
+    processCoverage: '仅核对窗口首尾快照和可用的创建时间，期间短命进程可能漏计。nettop 无法识别全部连接关闭。',
+    footprintTiming: 'steady 及适用的 hidden150 均在稳定计量窗口前独立采样。',
+    finishedAt: new Date().toISOString() }))
+  console.log(exec(process.execPath, [join(runner.contracts, 'validate_benchmark_jsonl.mjs'), '--paired', samples]))
+  return { comparisons, rows }
+}
+
+function checkSources() {
+  const doc = new URL('C05-energy-comparison.md', import.meta.url)
+  const markdown = readFileSync(doc, 'utf8')
+  for (const source of [markdown, readFileSync(new URL(import.meta.url), 'utf8')]) {
+    assert(!/[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0F\u20E3]/u.test(source), '发现 emoji')
+    assert(!/[ \t]+$/m.test(source), '发现行末空白')
+  }
+  const links = [...markdown.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)]
+  assert(links.length > 0, '缺少文档链接')
+  for (const [, link] of links) {
+    const url = new URL(link, doc)
+    assert(url.protocol === 'file:' && existsSync(url), '文档链接失效 ' + link)
+    if (url.hash) {
+      const anchor = decodeURIComponent(url.hash.slice(1))
+      assert(readFileSync(url, 'utf8').split('\n').some(line => /^#+ /.test(line) &&
+        line.replace(/^#+ /, '').trim().toLowerCase().replaceAll(' ', '-') === anchor), '文档锚点失效 ' + link)
+    }
+  }
+}
+
+async function check(work) {
+  checkSources()
+  const stream = new PassThrough()
+  const end = once(linesFrom(stream), 'close', { signal: AbortSignal.timeout(1000) })
+  stream.destroy()
+  await end
+  await assert.rejects(wait(1000, undefined, { exitCode: 1 }), /提前退出/)
+  assert.equal(releaseCommit(knownSHA), knownCommit)
+  assert.throws(() => releaseCommit('0'.repeat(64)), /--commit/)
+  assert.equal(releaseCommit('0'.repeat(64), 'abcdef0'), 'abcdef0')
+  checkOwner({ uid: 501, mode: 0o755 }, 501)
+  for (const mode of [0o720, 0o702]) assert.throws(() => checkOwner({ uid: 501, mode }, 501), /写入/)
+  assert.throws(() => checkOwner({ uid: 502, mode: 0o700 }, 501), /当前用户/)
+  const target = outputDirectory(join(work, 'private'))
+  symlinkSync(target, join(work, 'alias'))
+  assert.throws(() => outputDirectory(join(work, 'alias', 'child')), /符号链接/)
+  assert(!existsSync(join(target, 'child')))
+  assert.equal(failure(electronStop(missing('音频不可用'))).status, 'unmeasured')
+  assert.equal(failure(electronStop({ status: 'failed' })).status, 'failed')
+  const repo = join(work, 'build')
+  mkdirSync(join(repo, 'dist'), { recursive: true })
+  mkdirSync(join(repo, 'node_modules/electron'), { recursive: true })
+  write(join(repo, 'dist/main.js'), 'sample')
+  write(join(repo, 'node_modules/electron/package.json'), json({ version: '43.8.13' }))
+  assert.throws(() => electronSnapshot(repo, hash('other')), /构建漂移/)
+  const snapshot = electronSnapshot(repo, hash('sample'))
+  write(join(repo, 'node_modules/.package-lock.json'), '{}')
+  assert.notDeepEqual(snapshot, electronSnapshot(repo, hash('sample')))
+  assert.equal(hiddenDelay('pausedHidden', 900), 150)
+  assert.equal(hiddenDelay('backgroundSource', 113), 0)
+  new Script(electronProbe())
+  const [parsed] = parseTable('  9 1 9 0:00.02 0:00.01 Sun Dec  6 12:34:56 2026 /My App/LXSourceHost')
+  assert.equal(parsed.birth, 'Sun Dec  6 12:34:56 2026')
+  assert.equal(parsed.path, '/My App/LXSourceHost')
+  const list = [
+    { pid: 7, group: 7, path: '/copy/MacOS/LXMusicNative' },
+    { pid: 9, group: 9, birth: 'now', path: '/copy/XPCServices/LXSourceHost.xpc/Contents/MacOS/LXSourceHost' },
+    { pid: 10, group: 10, path: 'LXSourceHost' },
+    { pid: 11, group: 11, path: 'GPU', parent: 9 },
+  ]
+  const record = { pid: 7, contents: '/copy', peers: [], peerIdentities: [] }
+  registerPeer(record, 9, list)
+  assert.deepEqual(owned(list, record).map(p => p.pid), [7, 9, 11])
+  assert.throws(() => verifyPeer(record, { ...list[1], birth: 'later' }), /拒绝/)
+  assert.throws(() => verifyPeer(record, { ...list[1], path: '/other/LXSourceHost' }), /拒绝/)
+  assert.throws(() => registerPeer(record, 10, list), /登记/)
+  for (const path of ['/other/Electron', '/target/player']) {
+    const ctx = { electronPath: '/target/player' }
+    assert.throws(() => checkIdle(ctx, [{ path, pid: 20 }]), /空载冲突/)
+    assert.match(ctx.blocked, /停止后续启动/)
+  }
+  const wav = Buffer.alloc(2880044)
+  for (const [range, expected] of [[undefined, 200], ['bytes=2800044-', 206], ['bytes=2-1', 416], ['bytes=0-2,4-5', 416]]) {
+    let code, headers, close
+    const response = {
+      writeHead(status, values) { code = status; headers = values; return this },
+      once(_, callback) { close = callback }, end() {},
+    }
+    media({ method: 'GET', url: '/media.wav', headers: { host: 'media.example.invalid', range } }, response, wav, [])
+    close?.()
+    assert.equal(code, expected)
+    if (code === 206) assert.equal(headers['Content-Range'], 'bytes 2800044-2880043/2880044')
+  }
+  const sample = (ms, body) => '*** Sampled system activity (test) (' + ms + 'ms elapsed) ***\n' + body + '\n'
+  const text = sample(1000, 'CPU Power: 500 mW\nGPU Power: 0.4 W\nANE Power: 100 mW\nCombined Power (CPU + GPU + ANE): 1000 mW') +
+    sample(3000, 'CPU Power: 1.5 W\nGPU Power: 0.4 W\nANE Power: 100 mW\nCombined Power (CPU + GPU + ANE): 2 W')
+  const p = parsePower(text, 2)
+  assert.equal(p.joules, 7)
+  assert.equal(p.watts, 1.75)
+  assert.equal(p.domains.cpu.joules, 5)
+  assert.equal(p.domains.ane.watts, 0.1)
+  assert.equal(p.domains.gpu.watts, 0.4)
+  const idlePower = parsePower(sample(2000, 'CPU Power: 300 mW\nGPU Power: 200 mW\nANE Power: 0 mW'), 1)
+  assert.equal(increment(p, idlePower), 75)
+  assert.equal(increment(idlePower, p), -75)
+  const soc = parsePower(sample(1000, 'SoC Power: 1200 mW\nCombined Power: 0.9 W'), 1)
+  assert.equal(soc.joules, 1.2)
+  assert.throws(() => increment(p, soc), /功率域/)
+  assert.throws(() => parsePower(text, 1), /样本数/)
+  assert.throws(() => parsePower(sample(1000, 'CPU Power: 1 W\nEnergy Impact: 9'), 1), /缺完整/)
+  assert.throws(() => parsePower(sample(0, 'SoC Power: 1 W'), 1), /有效间隔/)
+  assert.throws(() => parsePower(sample(1, 'SoC Power: 1 W\nSoC Power: 2 W'), 1), /重复/)
+  const first = sample(1000, 'SoC Power: 1 W').replace('test', 'Sun Dec 27 12:00:01 2026 +0000')
+  const last = sample(1000, 'SoC Power: 3 W').replace('test', 'Sun Dec 27 12:00:02 2026 +0000')
+  const wall = Date.UTC(2026, 11, 27, 12)
+  assert.equal(wallTime('Sun Dec 27 12:00:01 2026'), +new Date(2026, 11, 27, 12, 0, 1))
+  const window = { id: 'slice', startWallMs: wall + 250, endWallMs: wall + 1250, ms: 1000, seconds: 1 }
+  const file = join(work, 'timed.txt')
+  write(file, first + last)
+  assert.equal(readPower(file, true), wall + 1000)
+  const empty = join(work, 'empty.txt')
+  write(empty, '')
+  assert.throws(() => readPower(empty, true), /时间戳/)
+  assert.equal(importPower({ 'powermetrics-file': file })[0].joules, 4)
+  const [aligned, gap] = importPower({ 'powermetrics-file': file }, [window, { ...window, endWallMs: wall + 2250, ms: 2000 }])
+  assert.equal(aligned.joules, 1.5)
+  assert.equal(aligned.ms, 1000)
+  assert.equal(gap.status, 'unmeasured')
+  assert.match(gap.reason, /覆盖不足/)
+  assert.throws(() => timeline(first + last.replace(':02', ':04')), /不连续/)
+  const dir = join(work, 'per-window')
+  mkdirSync(dir)
+  const noStamp = join(dir, 'slice.txt')
+  write(noStamp, sample(1000, 'SoC Power: 1 W').replace('(test) ', ''))
+  const [unknown] = importPower({ 'powermetrics-file': noStamp }, [window])
+  assert.equal(unknown.status, 'unmeasured')
+  assert.match(unknown.reason, /时间戳/)
+  assert.equal(importPower({ 'powermetrics-dir': dir })[0].joules, 1)
+  assert.equal(importPower({ 'powermetrics-dir': dir }, [window])[0].status, 'unmeasured')
+  assert.match(importPower({ 'powermetrics-dir': dir }, [window])[0].reason, /时间戳/)
+  const timedWin = join(dir, 'timed-slice.txt')
+  write(timedWin, first + last)
+  assert.equal(importPower({ 'powermetrics-dir': dir }, [{ ...window, id: 'timed-slice' }])[0].joules, 1.5)
+  assert.equal(importPower({ 'powermetrics-dir': dir }, [{ ...window, id: 'timed-slice', startWallMs: undefined }])[0].status, 'unmeasured')
+  assert.equal(importPower({ 'powermetrics-dir': dir }, [{ ...window, id: 'timed-slice', endWallMs: undefined }])[0].status, 'unmeasured')
+  assert.equal(importPower({ 'powermetrics-dir': dir }, [{ ...window, id: 'timed-slice', endWallMs: wall + 2250, ms: 2000 }])[0].status, 'unmeasured')
+  const config = { ...options(), commit: knownCommit, scenarios, duration: 900, pairs: 3, warmup: 30, quick: false, powermetrics: true }
+  const parts = slices(config)
+  assert(parts.every(s => s + 40 <= 160) && parts.reduce((n, s) => n + s) === 900)
+  const { jobs, steps } = schedule('pausedHidden', 3)
+  assert.deepEqual(steps.map(s => s.phase), [...Array(3).fill('idle-pre'), ...Array(6).fill('load'), ...Array(3).fill('idle-post')])
+  assert.equal(jobs.map(j => j.side[0]).join(''), 'enneen')
+  assert.equal(new Set(steps.filter(s => s.phase !== 'load').map(s => s.job.outputPath)).size, 6)
+  const group = [{ pid: 7, type: 'main' }, { pid: 9, type: 'LXSourceHost.xpc' }]
+  const net = network(',bytes_out,bytes_in,\napp.7,12,11,\nxpc.9,4,7,', group)
+  assert.throws(() => network(',bytes_out,bytes_in,\napp.7,12,11,', group), /PID 9/)
+  assert.equal(psTime('1:02.25'), 62250)
+  const counters = n => new Map([7, 9].map(pid => [pid, { birth: '1', cpuUserMs: n, cpuSysMs: n / 2, wakeups: n }]))
+  const a = { processes: group, usage: counters(1), network: net }
+  const b = { processes: group, usage: counters(11), network: net.map(p => ({ ...p, rx: p.rx + 5 })) }
+  const proxy = proxies(a, b, 1000)
+  assert.equal(proxy.cpu.value, 3)
+  assert.equal(proxy.wakeups.value, 20)
+  assert.equal(proxy.networkBytes.value, 10)
+  const snapshotA = { ...a, group: group.map(p => ({ ...p, user: 1, total: 2 })) }
+  const snapshotB = { ...b, group: group.map(p => ({ ...p, user: 2, total: 4 })), usage: counters(11) }
+  assert.equal(proxies(snapshotA, { ...snapshotB, usage: missing('不可用') }, 1000).cpuSource, 'ps')
+  snapshotB.usage.get(7).birth = '2'
+  const changed = proxies(snapshotA, snapshotB, 1000)
+  assert.notEqual(changed.cpuSource, 'ps')
+  for (const metric of ['cpu', 'cpuUserMs', 'cpuSysMs', 'wakeups', 'networkBytes']) {
+    assert.equal(changed[metric].status, 'unmeasured')
+    assert.match(changed[metric].reason, /创建时间/)
+  }
+  assert.equal(delta(a.usage, b.usage, [7, 9, 9]).wakeups, 20)
+  assert.throws(() => proxies(a, { ...b, processes: group.slice(1) }, 1000), /进程组变化/)
+  assert.throws(() => delta(b.usage, a.usage, [7]), /回退/)
+  assert.equal(statistics([10, 20, 30, 40].map(ok)).median, 25)
+  assert.equal(statistics([-1, 2, 3].map(ok)).status, 'unmeasured')
+  assert.equal(statistics([ok(1), ok(2)]).status, 'unmeasured')
+  const all = scenarios.flatMap(scenario => schedule(scenario, 3).jobs)
+  const synthetic = (watts, ms) => ({ status: 'ok', domain: 'combined', ms, watts, joules: watts * ms / 1000 })
+  for (const job of all) {
+    const ratio = job.side === 'electron' ? 1 : [0.5, 0.75, 0.25][job.round - 1]
+    const info = { status: 'ok', finishedNs: 950e9, endNs: 940e9, environment: { supply: 'AC', lid: 'No' },
+      device: { available: true } }
+    const r = { ...info, ms: 900000, power: synthetic(1 + 2 * ratio, 900000), processes: group,
+      proxy: { ...proxy, cpu: ok(4 * ratio), wakeups: ok(100 * ratio) }, footprint: { ...ok(12345), processes: group } }
+    const background = () => new Map([['12/1', { cpuUserMs: 0, cpuSysMs: 0, wakeups: 0 }]])
+    job.idle = { ...info, ms: 901000, power: synthetic(1, 901000) }
+    Object.defineProperty(job.idle, 'panel', { value: background() })
+    Object.defineProperty(r, 'panel', { value: background() })
+    job.load = { ...info, segments: [r] }
+    if (job.scenario === 'backgroundSource' && job.side === 'electron') {
+      job.load = { status: 'failed', reason: '合成无音频 IO', finishedNs: 10 }
+    } else if (job.scenario === 'operationLoop') {
+      r.power = job.idle.power = missing(noPower)
+      if (job.round === 3) job.idle = { status: 'cancelled', reason: 'SIGINT', finishedNs: 10 }
+    }
+  }
+  const { comparisons, rows } = archive({ config, out: work }, all, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(comparisons.pausedHidden.reductionPercent[metric].status, 'unmeasured')
+    assert.match(comparisons.pausedHidden.pairs[0][metric].reason, /前缀/)
+    assert.equal(comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+  }
+  assert(rows.some(row => row.status === 'cancelled') && rows.some(row => row.status === 'failed'))
+  assert(rows.every(row => row.status === 'ok' || !('value' in row)))
+  const paused = all.filter(j => j.scenario === 'pausedHidden')
+  const failedIdle = { ...paused[1], idle: { status: 'failed', reason: '空载失败', finishedNs: 1 },
+    load: { ...paused[1].load, segments: [{ ...paused[1].load.segments[0], proxy: { ...proxy, cpu: ok(0.4) } }] } }
+  qualify(failedIdle, config)
+  assert.deepEqual(failedIdle.pausedCpu, { percent: 0.4, belowHalfCorePercent: true })
+  assert.equal(rowsFor(failedIdle, config).find(row => row.metric === 'cpu').value, 0.4)
+  assert.equal(failedIdle.observedPower, undefined)
+  assert.equal(failedIdle.load.segments[0].rates, undefined)
+  // 仅在合成统计用例中假设前缀已对齐。
+  for (const job of paused) delete job.reference
+  const reductions = compare(paused).reductionPercent
+  for (const stats of [reductions.energy.byDomain.combined, reductions.cpu, reductions.wakeups]) {
+    assert.deepEqual(stats, { validPairs: 3, median: 50, min: 25, max: 75, status: 'ok' })
+  }
+  const mixed = structuredClone(paused)
+  for (const job of mixed) {
+    const domain = job.round === 2 ? 'combined' : 'soc'
+    job.idle.power.domain = job.load.segments[0].power.domain = job.observedPower.domain = domain
+  }
+  const energy = compare(mixed).reductionPercent.energy
+  assert.equal(energy.status, 'unmeasured')
+  assert.equal(energy.byDomain.soc.validPairs, 2)
+  assert.equal(energy.byDomain.soc.median, 62.5)
+  assert.equal(energy.byDomain.combined.validPairs, 1)
+  assert.equal(energy.byDomain.combined.median, 25)
+  assert.equal(energy.median, undefined)
+  paused[0].observedPower.idleJPerMin += 150
+  assert.match(pair(paused[0], paused[1], 'energy').reason, /空载差/)
+  paused[0].idle.power = missing(noPower)
+  assert.equal(pair(paused[0], paused[1], 'energy').status, 'unmeasured')
+  paused[0].load.segments[0].rates.cpu.value = 0
+  assert.equal(pair(paused[0], paused[1], 'cpu').status, 'unmeasured')
+  const quick = { ...config, quick: true, powermetrics: false, duration: 10, warmup: 2 }
+  for (const job of all) {
+    if (job.idle.status === 'ok') job.idle.ms = 10000
+    if (job.load.status === 'ok') job.load.segments[0].ms = 10000
+  }
+  const out = join(work, 'quick')
+  const smoke = archive({ config: quick, out }, all, { synthetic: true })
+  assert(smoke.rows.filter(r => ['energy', 'idleEnergy', 'power', 'duration'].includes(r.metric)).every(r => r.status !== 'ok'))
+  assert(smoke.rows.filter(r => ['energy', 'idleEnergy', 'power'].includes(r.metric)).every(r => ['unmeasured', 'cancelled'].includes(r.status)))
+  assert(!smoke.comparisons.pausedHidden.reductionPercent.cpu.validPairs)
+  console.log('C05 离线自检通过，合成读数只用于验证，JSONL 契约 0 错误')
+}
+
+async function main() {
+  assert(process.platform === 'darwin' || args.check, '实测需要 macOS')
+  assert(!args.check || (!args.out && !args.quick), '离线自检不能同时实测或指定输出目录')
+  runner = await import('../../Scripts/runner.mjs')
+  process.on('SIGHUP', () => process.emit('SIGTERM'))
+  ;({ footprint } = await import('../../Scripts/footprint.mjs'))
+  ;({ safePath, commit: electronCommit, scriptHash } = await import('./electron_to_jsonl.mjs'))
+  ;({ isolated } = await import('./run_electron_baseline.mjs'))
+  ;({ default: fixture } = await import('../../../tests/library-perf-fixture.cjs'))
+  const config = options()
+  const root = realpathSync(tmpdir())
+  assert(!root.toLowerCase().includes('lx-music-desktop'), '请将 TMPDIR 指向独立系统临时目录')
+  const ctx = { config, work: mkdtempSync(join(root, 'lx-c05-')) }
+  try {
+    if (args.check) {
+      await check(ctx.work)
+      if (config.powermetrics) {
+        const windows = args.windows ? measuredWindows(JSON.parse(readFileSync(args.windows, 'utf8')).jobs) : undefined
+        const results = importPower(args, windows)
+        console.log(json(results))
+        if (results.some(r => r.status !== 'ok')) process.exitCode = 1
+      }
+      return
+    }
+    if (config.powermetrics === 'file') {
+      const stamp = optional(() => readPower(args['powermetrics-file'], true))
+      ctx.headerError = stamp.reason
+      if (ctx.headerError) console.error('功率未测，继续代理测量', ctx.headerError)
+    }
+    const main = dirname(runner.git('rev-parse', '--path-format=absolute', '--git-common-dir'))
+    const relative = 'native-macos/.derived-data/Build/Products/Release/LXMusic.app'
+    const source = args.app ?? [resolve(runner.native, '..', relative), join(main, relative)].find(existsSync)
+    assert(source, '找不到 Release LXMusic.app，请用 --app 指定已打包路径')
+    const build = stage(ctx, source)
+    config.commit = releaseCommit(build.executableSHA256, args.commit)
+    ctx.out = outputDirectory(args.out ?? mkdtempSync(join(root, 'lx-c05-results-')))
+    console.log('output=' + ctx.out)
+    table()
+    ctx.eRoot = mkdtempSync('/private/tmp/lx04.')
+    const electronBuild = optional(() => prepareElectron(ctx, resolve(args['electron-root'] ?? main)))
+    ctx.eError = electronBuild.reason
+    ctx.counter = join(ctx.work, 'counters')
+    ctx.counterError = optional(() => exec('/usr/bin/clang', ['-x', 'c', '-', '-o', ctx.counter], { input: counters })).reason
+    if (config.scenarios.some(s => s !== 'backgroundSource')) {
+      ctx.ui = join(ctx.work, 'controls')
+      const compiled = optional(() => exec('/usr/bin/swiftc', ['-module-cache-path', join(ctx.work, 'modules'), '-', '-o', ctx.ui],
+        { input: controls, timeout: 90000 }))
+      ctx.uiError = compiled.reason
+      if (!ctx.uiError) {
+        const trust = await runner.run([ctx.ui], { capture: true, timeout: 10000 })
+        if (trust.code) ctx.uiError = trust.stderr.trim() || '辅助功能不可用'
+      }
+    }
+    const metadata = { startedAt: new Date().toISOString(), build, electronBuild,
+      collectorCommit: runner.commit, node: process.version, kernel: release(), arch: arch(),
+      cpu: cpus()[0]?.model, macOS: exec('/usr/bin/sw_vers', ['-productVersion']),
+      clock: '各端首个空载或负载前 hrtime.bigint 归零。只按本进程接收时间计时，不跨进程减时钟。',
+      counterError: ctx.counterError, uiError: ctx.uiError, order: [] }
+    const jobs = []
+    for (const scenario of config.scenarios) {
+      const plan = schedule(scenario, config.pairs)
+      jobs.push(...plan.jobs)
+      for (const { job, phase } of plan.steps) {
+        const zero = now()
+        job.elapsed ??= () => Number(now() - zero)
+        metadata.order.push([scenario, job.round, job.side, phase])
+        await step(ctx, job, phase)
+      }
+    }
+    verifyElectron(ctx)
+    if (ctx.drift) {
+      metadata.buildDrift = ctx.drift
+      for (const job of jobs) if (job.side === 'electron') {
+        if (job.load.status === 'ok') Object.assign(job.load, missing(ctx.drift))
+        for (const segment of job.load.segments ?? []) {
+          if (segment.status === 'ok') Object.assign(segment, missing(ctx.drift))
+        }
+      }
+    }
+    const windows = measuredWindows(jobs)
+    if (config.powermetrics && windows.length && !runner.cancellation) {
+      if (config.powermetrics === 'file' && !ctx.headerError) await delay(2200)
+      const results = ctx.headerError ? windows.map(() => missing(ctx.headerError)) : importPower(args, windows, true)
+      windows.forEach((record, i) => { record.power = results[i] })
+    }
+    archive(ctx, jobs, metadata)
+    if (ctx.blocked || jobs.some(j => j.idle.status !== 'ok') ||
+        jobs.some(j => j.load.status === 'failed' || j.load.segments?.some(s => s.status === 'failed')) ||
+        !jobs.some(j => j.load.status === 'ok') ||
+        jobs.some(j => j.side === 'native' && j.scenario === 'backgroundSource' && j.load.status !== 'ok') ||
+        ctx.drift || (config.powermetrics && windows.some(r => r.power.status !== 'ok'))) {
+      process.exitCode = 1
+    }
+  } finally {
+    try { if (ctx.eRoot) rmSync(ctx.eRoot, { recursive: true, force: true }) }
+    finally { rmSync(ctx.work, { recursive: true, force: true }) }
+  }
+}
+
+try {
+  await main()
+} catch (error) {
+  console.error(error.message)
+  process.exitCode = 1
+} finally {
+  if (runner?.cancellation) process.exitCode = runner.cancellation.code
+}
