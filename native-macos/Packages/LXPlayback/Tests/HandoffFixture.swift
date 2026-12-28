@@ -89,6 +89,7 @@ final class Driver: PlaybackHandoffDriver {
     var onCancel: (() -> Void)?
     var onRouteChecked: (() -> Void)?
     var onStarted: (() -> Void)?
+    var startPending: Gate?
     private(set) var requests: [SourceRequest] = []
     private(set) var buffered: [SourceRequest] = []
     private(set) var bindings: [UInt64] = []
@@ -138,7 +139,7 @@ final class Driver: PlaybackHandoffDriver {
         return token
     }
 
-    func start(requestId: String, generation: UInt64, validateBeforeStart: () throws -> Void) throws {
+    func start(requestId: String, generation: UInt64, validateBeforeStart: () throws -> Void) async throws {
         startCalls.append(requestId)
         #expect(live.contains(requestId))
         #expect(generation == switchGeneration)
@@ -148,6 +149,7 @@ final class Driver: PlaybackHandoffDriver {
         try validateBeforeStart()
         starts.append(requestId)
         onStarted?()
+        try await startPending?.pause()
     }
 
     func cancel(requestId: String) {

@@ -1,5 +1,6 @@
 import AppKit
 import LXInterface
+import LXPlayback
 import OSLog
 
 let processStartNs = DispatchTime.now().uptimeNanoseconds
@@ -15,8 +16,9 @@ let selfCheck = CommandLine.arguments.contains("--lifecycle-check")
 let startupProbe = CommandLine.arguments.contains("--startup-probe")
 let sourceCheck = CommandLine.arguments.contains("--source-host-check")
 let listProbe = CommandLine.arguments.contains("--list-probe")
-if [selfCheck, startupProbe, sourceCheck, listProbe].filter({ $0 }).count > 1 {
-    fail("启动探针、列表探针、生命周期自检与音源自检不能同时运行。")
+let playerProbe = CommandLine.arguments.contains("--player-probe")
+if [selfCheck, startupProbe, sourceCheck, listProbe, playerProbe].filter({ $0 }).count > 1 {
+    fail("播放探针、启动探针、列表探针、生命周期自检与音源自检不能同时运行。")
 }
 if sourceCheck {
     Task { await checkSourceHost() }
@@ -65,8 +67,10 @@ if selfCheck && override == nil {
 }
 if startupProbe && override == nil { fail("启动探针需要指定 LX_NATIVE_DATA_DIR。") }
 if listProbe && override == nil { fail("列表探针需要指定 LX_NATIVE_DATA_DIR。") }
+if playerProbe && override == nil { fail("播放探针需要指定 LX_NATIVE_DATA_DIR。") }
+let dataDirectory: URL
 do {
-    try DataDirectory.prepare(override: override)
+    dataDirectory = try DataDirectory.prepare(override: override)
 } catch {
     fail("LX_NATIVE_DATA_DIR 初始化失败，\(error)")
 }
@@ -76,6 +80,39 @@ logCheck("数据目录已就绪，开始初始化 NSApplication")
 if (startupProbe || selfCheck || listProbe) && CGSessionCopyCurrentDictionary() == nil {
     FileHandle.standardError.write(Data("当前无可用图形会话\n".utf8))
     exit(77)
+}
+let playerOptions: PlayerOptions?
+if selfCheck || startupProbe || listProbe {
+    playerOptions = nil
+} else {
+    do {
+        playerOptions = try PlayerOptions(arguments: Array(CommandLine.arguments.dropFirst()),
+            bundled: Bundle.main.bundleURL.appending(path: "Contents/Resources/Fixtures"))
+    } catch { fail("播放器参数错误，\(error)") }
+}
+
+@MainActor
+func probe(_ options: PlayerOptions, session: PlayerSession, panel: PlayerPanel?) async {
+    do {
+        var report = try await PlayerProbe.run(options: options, session: session, panel: panel)
+        report.append(0x0A)
+        try FileHandle.standardOutput.write(contentsOf: report)
+    } catch {
+        do { try await session.shutdown() }
+        catch { fail("清理播放会话失败，\(error)") }
+        fail("播放探针失败，\(error)")
+    }
+}
+
+if let options = playerOptions, options.probe, options.headless || CGSessionCopyCurrentDictionary() == nil {
+    Task { @MainActor in
+        do {
+            let session = try options.session(directory: dataDirectory)
+            await probe(options, session: session, panel: nil)
+            exit(EXIT_SUCCESS)
+        } catch { fail("无法创建播放会话，\(error)") }
+    }
+    dispatchMain()
 }
 let app = NSApplication.shared
 lifecycle.emitEvent("ApplicationReady")

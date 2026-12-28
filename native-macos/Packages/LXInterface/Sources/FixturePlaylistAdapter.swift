@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import LXDomain
+import LXPlayback
 
 enum FixtureList: Int, CaseIterable, Sendable {
     case empty, thousand, tenThousand, fiftyThousand, releaseA, releaseB
@@ -12,7 +13,7 @@ enum FixtureList: Int, CaseIterable, Sendable {
 
     func read(from root: URL) throws -> FixturePlaylistAdapter {
         let file = ["0", "1000", "10000", "50000", "releases", "releases"][rawValue]
-        let data = try Data(contentsOf: root.appending(path: "library/\(file).json"))
+        let data = try PlayerFiles.read(root.appending(path: "library/\(file).json"))
         try Task.checkCancellation()
         let lists = try FixturePlaylistAdapter.decode(data, multiple: file == "releases")
         guard lists.count == (file == "releases" ? 2 : 1) else { throw ContractError.invalidField("歌单数量") }
@@ -172,7 +173,7 @@ struct FixturePlaylistAdapter: Sendable {
         return result
     }
 
-    private func member(at offset: Int) -> PlaylistPage.Row {
+    func member(at offset: Int) -> PlaylistPage.Row {
         members[matches?[offset] ?? offset]
     }
 

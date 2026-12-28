@@ -31,7 +31,7 @@ export function signalGroup(pid, signal) {
   }
 }
 
-export async function run(command, { env, capture = false, timeout, onOutput, interact } = {}) {
+export async function run(command, { env, capture = false, timeout, onOutput, onStderr, interact } = {}) {
   if (cancellation) throw new Error(cancellation.signal)
   const [file, ...args] = command
   const child = spawn(file, args, {
@@ -44,7 +44,10 @@ export async function run(command, { env, capture = false, timeout, onOutput, in
     stdout += data
     onOutput?.(child, stdout)
   })
-  child.stderr?.setEncoding('utf8').on('data', data => { stderr += data })
+  child.stderr?.setEncoding('utf8').on('data', data => {
+    stderr += data
+    onStderr?.(child, stderr)
+  })
   const stop = () => {
     if (!child.pid || force) return
     if (signalGroup(child.pid, 'SIGTERM')) {

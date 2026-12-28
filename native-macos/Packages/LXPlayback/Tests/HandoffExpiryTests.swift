@@ -10,6 +10,27 @@ enum AddressTiming: CaseIterable, Sendable {
 @MainActor
 @Suite("资源有效期和异常")
 struct HandoffExpiryTests {
+    @Test("起播已提交但异步 IO 确认时到期，撤销媒体且不发布 started")
+    func expiryDuringStart() async throws {
+        let f = try Fixture()
+        let pending = Gate(.binding, respondsToCancellation: false)
+        f.driver.startPending = pending
+        f.driver.expiry = f.driver.unixMs + 50
+        let intent = try f.player.play(f.a)
+        await pending.entered.wait()
+        let id = try #require(f.driver.starts.first)
+        f.driver.unixMs += 50
+        pending.resume.send()
+        await f.player.waitForPreparation()
+        #expect(f.driver.cancellations == [id])
+        #expect(f.driver.live.isEmpty)
+        #expect(f.player.cursor == nil)
+        #expect(!f.phases(intent).contains(.started))
+        #expect(f.phases(intent).last == .failed)
+        #expect(f.player.current?.state == .expired)
+        #expect(f.player.current?.failure?.reason == .sourceResolveFailed)
+    }
+
     @Test("绑定返回后按单调时间与 Unix 时间复核有效期", arguments: AddressTiming.allCases, [true, false])
     func bindingExpiry(timing: AddressTiming, natural: Bool) async throws {
         let f = try Fixture()

@@ -3,12 +3,12 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { probeFootprint, sumFootprint } from './footprint.mjs'
 import { adapterKind, listPoints, listReadings } from './list.mjs'
 import fixture from '../../tests/library-perf-fixture.cjs'
 import { appProcesses, usageDelta } from './startup.mjs'
-import { app, commit, contracts, run, runTest, signalGroup } from './runner.mjs'
+import { app, commit, contracts, native, run, runTest, signalGroup } from './runner.mjs'
 
 const self = [process.execPath, 'Scripts/verify_scripts.mjs']
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -129,6 +129,18 @@ async function checkListContracts(work) {
   assert.equal(validation.code, 0)
 }
 
+// 工作树内的隔离自检使用 bench 自动分配的临时归档，保留正式 --out 的仓外限制。
+async function verifyBench(work, args, directory, timeout, temp = work) {
+  const automatic = work.startsWith(dirname(native) + '/')
+  const output = automatic ? [] : ['--out', directory]
+  const result = await run(['Scripts/bench.sh', ...args, ...output],
+    { capture: true, env: { TMPDIR: temp }, timeout })
+  if (!automatic) return { result, dir: directory }
+  const dir = result.stdout.match(/^output=(.+)$/m)?.[1]
+  assert.ok(dir && dirname(dir) === temp && basename(dir).startsWith('lx-bench-'), result.stderr)
+  return { result, dir }
+}
+
 async function checkDirectoryErrors(work) {
   if (!existsSync(app)) return
   const blocked = join(work, '只读')
@@ -145,9 +157,7 @@ async function checkDirectoryErrors(work) {
   }
   const link = join(work, '链接')
   symlinkSync(work, link)
-  const dir = join(work, '启动失败')
-  const result = await run(['Scripts/bench.sh', 'firstInstall', '--out', dir],
-    { capture: true, env: { TMPDIR: link }, timeout: 15000 })
+  const { result, dir } = await verifyBench(work, ['firstInstall'], join(work, '启动失败'), 15000, link)
   assert.equal(result.code, 1, result.stdout + result.stderr)
   const [record] = read(join(dir, 'environment.json')).rounds
   gone(record.pid)
@@ -190,10 +200,9 @@ async function checkEntries(work) {
   assert.equal(scenarios.length, 19)
   const files = []
   for (const id of scenarios) {
-    const dir = join(work, '第 2 轮', id)
     const rounds = id === 'coldLaunch' ? 2 : 1
-    const result = await run([bench, id, '--round', '2', '--rounds', String(rounds), '--out', dir],
-      { capture: true, timeout: 90000 })
+    const { result, dir } = await verifyBench(work, [id, '--round', '2', '--rounds', String(rounds)],
+      join(work, '第 2 轮', id), 90000)
     assert.equal(result.code, 0, result.stderr + result.stdout)
     const manifest = read(join(dir, 'environment.json'))
     assert.equal(manifest.commit, commit)
@@ -234,7 +243,7 @@ async function checkEntries(work) {
     }
     for (const row of rows) {
       assert.equal(row.scenario, id)
-      assert.equal(row.outputPath, id)
+      assert.equal(row.outputPath, basename(dir))
       if (row.status === 'ok') {
         assert.ok(startup || list)
         const { pid } = manifest.rounds.find(record => record.round === row.round)
