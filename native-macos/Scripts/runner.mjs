@@ -31,7 +31,7 @@ export function signalGroup(pid, signal) {
   }
 }
 
-export async function run(command, { env, capture = false, timeout, onOutput, onStderr, interact } = {}) {
+export async function run(command, { env, capture = false, timeout, onOutput, onStderr, onStderrChunk, interact } = {}) {
   if (cancellation) throw new Error(cancellation.signal)
   const [file, ...args] = command
   const child = spawn(file, args, {
@@ -45,6 +45,8 @@ export async function run(command, { env, capture = false, timeout, onOutput, on
     onOutput?.(child, stdout)
   })
   child.stderr?.setEncoding('utf8').on('data', data => {
+    // 长测可独占流式消费，默认仍保留累计回调和完整返回值。
+    if (onStderrChunk) return onStderrChunk(child, data)
     stderr += data
     onStderr?.(child, stderr)
   })

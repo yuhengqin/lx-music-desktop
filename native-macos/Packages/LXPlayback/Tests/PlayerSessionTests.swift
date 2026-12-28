@@ -356,3 +356,48 @@ func deviceStartDeadline() async throws {
     #expect(!device.playing && driver.starts == 0)
     driver.cancel(requestId: request.requestId)
 }
+
+@Test("C06 默认直通与十段音效均消费真实 PCM，跨块、定位和尾块有界")
+@MainActor
+func c06PlayerEffects() async throws {
+    let file = try sampleClip()
+    defer { try? FileManager.default.removeItem(at: file) }
+    for enabled in [false, true] {
+        let session = try PlayerSession(directory: file.deletingLastPathComponent(), clip: file,
+                                        output: .offline, effectsEnabled: enabled)
+        try session.play(list(["A"]), at: 0)
+        await session.waitForPreparation()
+        try await session.advance(frames: 799)
+        try session.finishEffectBlock()
+        try await session.seek(to: 19.9)
+        try await session.advance()
+        #expect(session.renderedFrames == 1600)
+        #expect(session.effectFrames == (enabled ? 1600 : 0))
+        #expect(session.effectDeltaRMS.isFinite && (session.effectDeltaRMS > 0) == enabled)
+        #expect(session.effectFailures == 0)
+        #expect(session.pcmPeak > 0 && session.pcmPeak < 32768)
+        if !enabled { #expect(session.pcmPeak == 257) }
+        try await session.shutdown()
+        #expect(session.activeTasks == 0 && session.retainedMedia == 0)
+    }
+    let stats = PlayerEffectMetrics()
+    let renderer = try stats.makeRenderer()
+    #expect(throws: LocalAudioError.invalidPCM) { try renderer.consume(Data([1]), last: true) }
+    #expect(stats.failures == 1 && stats.frames == 0)
+}
+
+@Test("C06 不满一块的唯一峰值在刷新后立即计入播放统计")
+@MainActor
+func c06EffectTailPeak() async throws {
+    let file = try sampleClip()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let session = try PlayerSession(directory: file.deletingLastPathComponent(), clip: file,
+                                    output: .offline, effectsEnabled: true)
+    try session.play(list(["A"]), at: 0)
+    await session.waitForPreparation()
+    try await session.advance(frames: session.effectBlockSize - 2)
+    #expect(session.pcmPeak == 0 && session.effectFrames == 0)
+    try session.finishEffectBlock()
+    #expect(session.pcmPeak > 0 && session.effectFrames == session.effectBlockSize - 1)
+    try await session.shutdown()
+}

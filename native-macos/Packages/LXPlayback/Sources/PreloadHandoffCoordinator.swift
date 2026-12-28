@@ -33,6 +33,8 @@ public final class PreloadHandoffCoordinator {
     private var standby: Slot?
     private var selectionGeneration: UInt64 = 0
     private var work: [String: Task<Void, Never>] = [:]
+    var activeTaskCount: Int { work.count }
+    var preloadTaskCount: Int { standby.map { work[$0.id] == nil ? 0 : 1 } ?? 0 }
     private var seekPosition: Double = 0
     private var next: ReleaseIdentity?
     public private(set) var queueVersion: UInt64 = 0

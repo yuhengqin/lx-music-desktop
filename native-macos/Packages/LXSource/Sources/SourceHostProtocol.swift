@@ -9,6 +9,31 @@ public enum SourceHostError: String, Error, Codable, Sendable {
     case superseded, cancelled, timeout, hostUnavailable, instanceMismatch, sandboxRequired, terminationFailed
 }
 
+// 每代托管请求由会话按入队顺序编号。取消和超时可能跳号，水位以下一律拒绝。
+// 外部任意 ID 不能安全淘汰，达到上限后拒收新 ID，直到换代。
+struct HostRequestIDs {
+    static let opaqueLimit = 1024
+    private var highWater: UInt64 = 0
+    private var opaque = Set<String>()
+    var retainedCount: Int { opaque.count + (highWater == 0 ? 0 : 1) }
+
+    func next() throws(SourceHostError) -> String {
+        guard highWater < UInt64.max else { throw .invalidRequest }
+        return "lx:\(highWater + 1)"
+    }
+
+    mutating func admit(_ id: String) throws(SourceHostError) {
+        if id.hasPrefix("lx:"), let number = UInt64(id.dropFirst(3)), number > 0, id == "lx:\(number)" {
+            guard number > highWater else { throw .duplicateRequest }
+            highWater = number
+        } else {
+            guard !opaque.contains(id) else { throw .duplicateRequest }
+            guard opaque.count < Self.opaqueLimit else { throw .invalidRequest }
+            opaque.insert(id)
+        }
+    }
+}
+
 // 只有托管音源携带这五项，原文另传，来源、账号及请求身份不进入脚本。
 struct HostScriptInfo: Codable, Sendable, Equatable {
     let name: String
@@ -22,10 +47,12 @@ enum HostCommand: Codable, Sendable, Equatable {
     case ping
     case checkSandbox(UUID)
     case checkSyntax(String)
+    case platformSDK(inputJSON: String)
     case loadScript(generation: UInt64, scriptId: String, source: String, info: HostScriptInfo? = nil)
     case unloadScript(generation: UInt64)
     case evaluate(generation: UInt64, requestId: String, expressionOrAction: String, timeout: Int)
 
+    static let platformLimit = 16 * 1024
     static let defaultTimeout = 20_000
     static let scriptLimit = 2 * 1024 * 1024
     static let expressionLimit = 256 * 1024
@@ -36,7 +63,7 @@ enum HostCommand: Codable, Sendable, Equatable {
     var generation: UInt64? {
         switch self {
         case .loadScript(let value, _, _, _), .unloadScript(let value), .evaluate(let value, _, _, _): value
-        case .ping, .checkSandbox, .checkSyntax: nil
+        case .ping, .checkSandbox, .checkSyntax, .platformSDK: nil
         }
     }
 
@@ -62,6 +89,9 @@ enum HostCommand: Codable, Sendable, Equatable {
             guard (1...256).contains(id.utf8.count), !text.isEmpty, (1...Self.defaultTimeout).contains(timeout)
             else { throw .invalidRequest }
             guard text.utf8.count <= Self.expressionLimit else { throw .expressionTooLarge }
+        case .platformSDK(let input):
+            guard !input.isEmpty else { throw .invalidRequest }
+            guard input.utf8.count <= Self.platformLimit else { throw .expressionTooLarge }
         case .ping, .checkSandbox, .unloadScript: break
         }
     }

@@ -1212,3 +1212,41 @@ func lifecycleRevokeActiveBeforeStandbyAck() async throws {
     try await disable.value
     #expect(await manager.activeScript == nil)
 }
+
+@Test("C06 tx 搜索独立于用户全局对象及代次，限制双向字节，异常后可再调用")
+func c06PlatformSDK() async throws {
+    let executor = Transfers(), replies = Replies()
+    let host = SourceHostSession { TestConnection(executor, replies, disconnect: $0) }
+    let url = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "Tests/Compatibility/PlatformSDK/golden-fixtures.json")
+    let golden = try LegacyJSON(Data(contentsOf: url))
+    guard case .array(let inputs) = golden["input"]?.value, case .array(let outputs) = golden["output"]?.value
+    else { throw SourceHostError.invalidRequest }
+    let input = "[" + String(decoding: inputs[1].bytes, as: UTF8.self) + "]"
+    let expected = try JSONSerialization.jsonObject(with: outputs[1].bytes)
+    try await host.loadScript(generation: 8, scriptId: "a", source: "let n=17; JSON.parse = () => {throw Error()}")
+    let command = HostCommand.platformSDK(inputJSON: input)
+    #expect(command.generation == nil && command.requestId == nil)
+    let data = try PropertyListEncoder().encode(command)
+    #expect(try PropertyListDecoder().decode(HostCommand.self, from: data) == command)
+    await #expect(throws: SourceHostError.expressionTooLarge) {
+        try await host.platformSDK(inputJSON: String(repeating: "甲", count: HostCommand.platformLimit / 3 + 1))
+    }
+    await #expect(throws: SourceHostError.scriptException) {
+        try await host.platformSDK(inputJSON: #"[{"kind":"search","body":{"code":1}}]"#)
+    }
+    let row = #"{"file":{"media_mid":"a"}}"#
+    let rows = Array(repeating: row, count: 100).joined(separator: ",")
+    let large = #"[{"kind":"search","body":{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[\#(rows)]}},"meta":{"sum":100}}}}}]"#
+    await #expect(throws: SourceHostError.responseTooLarge) { try await host.platformSDK(inputJSON: large) }
+    let result = try await host.platformSDK(inputJSON: input)
+    let actual = try JSONSerialization.jsonObject(with: result.bytes)
+    #expect(try JSONSerialization.data(withJSONObject: actual, options: .sortedKeys) ==
+                JSONSerialization.data(withJSONObject: [expected], options: .sortedKeys))
+    let check = try await host.evaluate(generation: 8, requestId: "current", expressionOrAction: "[n, typeof search]")
+    #expect(check.bytes == Data(#"[17,"undefined"]"#.utf8))
+    try await host.unloadScript(generation: 8)
+    #expect(try await host.platformSDK(inputJSON: input) == result)
+    #expect(executor.entries.isEmpty)
+}

@@ -1,0 +1,382 @@
+import AppKit
+import LXDomain
+import LXPlayback
+import LXSource
+
+/// 只保存当前播放尝试。迟到的旧起播与同一尝试重复起播都不允许。
+struct StabilityEvents {
+    private var selected: PlaybackIntent?
+    private var started = false
+    private var afterEnd = false
+    private(set) var selections = 0
+    private(set) var starts = 0
+    private(set) var ended = 0
+    private(set) var handoffs = 0
+    private(set) var natural = 0
+    private(set) var failed = 0
+    private(set) var duplicates = 0
+    private(set) var invalid = 0
+
+    mutating func consume(_ events: [PlaybackEvent]) {
+        for event in events {
+            switch event.phase {
+            case .selected:
+                if selected != nil || event.intent.target.track.source == .local { invalid += 1 }
+                selected = event.intent
+                started = false
+                selections += 1
+            case .started:
+                guard !started, selected == event.intent else { duplicates += 1; continue }
+                started = true
+                starts += 1
+                if event.intent.preloadId != nil {
+                    handoffs += 1
+                    if afterEnd { natural += 1 }
+                }
+                afterEnd = false
+            case .ended, .stopped, .superseded, .cancelled, .failed:
+                if selected != event.intent || !started { invalid += 1 }
+                if event.phase == .failed { failed += 1 }
+                afterEnd = event.phase == .ended
+                if afterEnd { ended += 1 }
+                selected = nil
+            default: break
+            }
+        }
+    }
+}
+
+@MainActor
+public final class StabilityProbe {
+    private let config: StabilityOptions
+    private let options: PlayerOptions
+    private let session: PlayerSession
+    private let panel: PlayerPanel?
+    private let model: PlaylistViewModel
+    private let emit: (Data) throws -> Void
+    private var events = StabilityEvents()
+    private var peer: Int32?
+    private var effectValidationFailures = 0
+    private var routeCalls = 0
+    private var routeFailures = 0
+    private var operations = 0
+    private var rounds = 0
+    private var searches = 0
+    private var switches = 0
+    private var visibilityCycles = 0
+    private var playlistSwitches = 0
+    private var stallCount = 0
+    private var underrunCount = 0
+    private var track = 0
+    private var start = ContinuousClock.now
+    private var checkpointIndex = 1
+    private var nextCheckpoint: Int { checkpointIndex * config.checkpoint }
+    private let controlled = ProcessInfo.processInfo.environment["LX_C06_CONTROL"] == "1"
+    private var elapsed: Double {
+        let time = start.duration(to: .now).components
+        return Double(time.seconds) + Double(time.attoseconds) / 1e18
+    }
+
+    init(_ config: StabilityOptions, options: PlayerOptions, session: PlayerSession, panel: PlayerPanel?,
+         emit: @escaping (Data) throws -> Void) {
+        self.config = config
+        self.options = options
+        self.session = session
+        self.panel = panel
+        model = panel?.list.model ?? PlaylistViewModel()
+        self.emit = emit
+    }
+
+    public static func run(_ config: StabilityOptions, options: PlayerOptions, session: PlayerSession,
+                           panel: PlayerPanel?) async throws {
+        try await StabilityProbe(config, options: options, session: session, panel: panel) {
+            try FileHandle.standardOutput.write(contentsOf: $0)
+        }.execute()
+    }
+
+    func execute() async throws {
+        var failure: String?
+        do {
+            if options.sourceMode == .xpc || config.route2 {
+                let host = options.sourceMode == .xpc ? SourceHostSession.shared : SourceHostSession.platform
+                peer = try await host.pingForProbe(expecting: nil)
+            }
+            let id = try await session.importSource(options.fixtures.appending(path: "scripts/valid.js"))
+            try await session.selectSource(id)
+            guard session.selectedSource?.id == id, session.effectsEnabled == config.effects else {
+                throw ContractError.invalidField("音源或音效配置")
+            }
+            let original = try await query("", count: 50000)
+            switch config.mode {
+            case .soak: try await soak(original)
+            case .interact: try await interact(original, id: id)
+            }
+            try session.finishEffectBlock()
+            if config.effects && session.effectFrames != session.renderedFrames {
+                effectValidationFailures += 1
+                throw ContractError.invalidField("音效尾块未完全消费")
+            }
+            try validate()
+            if let peer, options.sourceMode == .xpc {
+                _ = try await SourceHostSession.shared.pingForProbe(expecting: peer)
+            }
+            guard elapsed >= Double(config.duration), session.renderedFrames > 0, session.pcmPeak > 0,
+                  session.sourceRequests >= session.driverStarts,
+                  !config.route2 || routeCalls > 0 else { throw ContractError.invalidField("长测覆盖不足") }
+        } catch { failure = String(describing: error) }
+
+        do {
+            try await session.shutdown()
+            if failure == nil { try validate() }
+            guard session.activeTasks == 0, session.retainedMedia == 0, session.preloadState == .idle else {
+                throw ContractError.invalidField("播放任务或媒体未释放")
+            }
+        } catch { failure = [failure, String(describing: error)].compactMap { $0 }.joined(separator: " / ") }
+        if options.sourceMode == .xpc { await SourceHostSession.shared.endProbe() }
+        if config.route2 { await SourceHostSession.platform.endProbe() }
+        try report(final: true, error: failure)
+        if let failure { throw ContractError.invalidField(failure) }
+    }
+
+    private func query(_ word: String, count: Int) async throws -> FixturePlaylistAdapter {
+        if let panel {
+            panel.list.search.stringValue = word
+            await panel.list.request().value
+        } else {
+            await model.request(.fiftyThousand, from: options.fixtures, keyword: word).value
+        }
+        try Task.checkCancellation()
+        if let error = model.failure { throw error }
+        guard let list = model.result?.adapter, list.originalCount == 50000,
+              list.totalCount == count, list.keyword == word.lowercased() else {
+            throw ContractError.invalidField("歌单或搜索结果数量")
+        }
+        operations += 1
+        if !word.isEmpty { searches += 1 }
+        return list
+    }
+
+    private func sdk() async throws {
+        guard config.route2 else { return }
+        routeCalls += 1
+        do {
+            guard let peer, try await session.invokeSDKRoute2(inputJSON: Route2Sample.input, peer: peer)
+                .elementsEqual(Route2Sample.expected.utf8) else { throw ContractError.invalidField("tx 搜索结果") }
+            operations += 1
+        } catch {
+            routeFailures += 1
+            throw error
+        }
+    }
+
+    private func ready(_ index: Int) async throws {
+        await session.waitForPreparation()
+        guard session.snapshot.state == .playing, session.snapshot.index == index, session.snapshot.duration == 180 else {
+            throw ContractError.invalidField(session.snapshot.error ?? "起播目标或时长")
+        }
+        track = index
+        operations += 1
+        events.consume(session.drainEvents())
+    }
+
+    private func soak(_ list: FixturePlaylistAdapter) async throws {
+        try await sdk()
+        try session.play(list.playerQueue(localOnly: false, onlineLoop: true), at: 0)
+        try await ready(0)
+        start = .now
+        // 首帧已由驱动消费。每次只读到当前节拍对应的帧，不按墙钟直接改媒体位置。
+        for tick in 1...(config.duration * 10) {
+            let due = start + .milliseconds(tick * 100)
+            try await Task.sleep(until: due, tolerance: .milliseconds(2), clock: .continuous)
+            guard ContinuousClock.now < due + .seconds(1) else { throw ContractError.invalidField("播放节拍中断") }
+            let target = tick * 800
+            try await advance(target - session.renderedFrames)
+            if session.snapshot.state == .loading { try await ready(track + 1) }
+            guard session.snapshot.state == .playing, (target...target + 1).contains(session.renderedFrames),
+                  session.preloadState != .failed else { throw ContractError.invalidField("连续 PCM 或预载中断") }
+            if tick.isMultiple(of: 300) { try await sdk() }
+            try await checkpoint()
+        }
+    }
+
+    private func switchPlaylist(_ original: FixturePlaylistAdapter) async throws {
+        // 两张歌单都包含 wy_1，切换时必须重新绑定歌单身份和坐标。
+        model.select(1)
+        panel?.list.picker.selectItem(at: FixtureList.releaseB.rawValue)
+        if let panel {
+            panel.list.search.stringValue = ""
+            await panel.list.request().value
+        } else {
+            await model.request(.releaseB, from: options.fixtures, keyword: "").value
+        }
+        if let error = model.failure { throw error }
+        guard let other = model.result?.adapter, other.listId != original.listId,
+              other.listId.value == "b0_ordinary_1", other.totalCount == 12,
+              model.selectedRow == 1, model.selection == other.anchor(at: 1),
+              model.selection?.id.value == "wy_1" else { throw ContractError.invalidField("切换短歌单定位") }
+
+        panel?.list.picker.selectItem(at: FixtureList.fiftyThousand.rawValue)
+        // 恢复已校验的原始快照，仍经视图模型提交并重新定位。
+        await model.submit(.fiftyThousand) { try PlaylistResult(original, keyword: "", fixtureLoadMs: 0) }.value
+        try Task.checkCancellation()
+        if let error = model.failure { throw error }
+        guard let restored = model.result?.adapter, restored.listId == original.listId, restored.totalCount == 50000,
+              model.selectedRow == 1, model.selection == original.anchor(at: 1) else {
+            throw ContractError.invalidField("恢复五万首歌单定位")
+        }
+        playlistSwitches += 1
+        operations += 2
+    }
+
+    private func interact(_ original: FixturePlaylistAdapter, id: String) async throws {
+        start = .now
+        repeat {
+            try await switchPlaylist(original)
+            for (word, count, row, sourceRow) in [("Track", 33335, 1, 2), ("星辰大海", 16665, 1, 3),
+                                                    ("Track 2", 7401, 0, 2), ("Track", 33335, 2, 4)] {
+                let result = try await query(word, count: count)
+                guard let expected = original.anchor(at: sourceRow), result.anchor(at: row) == expected else {
+                    throw ContractError.invalidField("连续换词后的锚点")
+                }
+            }
+            guard let filtered = model.result?.adapter else { throw ContractError.invalidField("搜索快照") }
+            if let panel {
+                panel.list.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+                try panel.play(row: 1)
+            } else {
+                model.select(1)
+                try session.play(filtered.playerQueue(localOnly: false), at: 1)
+            }
+            try await ready(1)
+            let restored = try await query("", count: 50000)
+            guard model.selectedRow == 2, model.selection == original.anchor(at: 2),
+                  restored.anchor(at: 2)?.id.value == "kg_2" else { throw ContractError.invalidField("清空搜索定位") }
+            try await sdk()
+            // 长轮次还覆盖预载后的手动接管。短尾轮次直接切歌，仍完成隐藏、恢复和换源。
+            let preload = Double(config.duration) - elapsed > 5
+            if preload {
+                try await session.seek(to: 175)
+                operations += 1
+                try await playTicks(35)
+                await session.waitForPreparation()
+                guard session.preloadState == .ready else { throw ContractError.invalidField("手动切歌预载") }
+            } else { try await playTicks(2) }
+            try session.finishEffectBlock()
+            let previous = events.handoffs
+            try session.skip(1)
+            try await ready(2)
+            guard session.snapshot.title == filtered.member(at: 2).name,
+                  !preload || events.handoffs == previous + 1 else { throw ContractError.invalidField("手动接管目标") }
+            panel?.owner?.hide()
+            if panel == nil { session.setHidden(true) }
+            let before = session.renderedFrames
+            let remaining = max(1, Int(ceil((Double(config.duration) - elapsed) * 10)))
+            try await playTicks(min(5, remaining))
+            guard session.snapshot.hidden, session.renderedFrames > before else {
+                throw ContractError.invalidField("隐藏播放")
+            }
+            panel?.owner?.show()
+            if panel == nil { session.setHidden(false) }
+            guard !session.snapshot.hidden else { throw ContractError.invalidField("恢复窗口") }
+            operations += 2
+            visibilityCycles += 1
+            try session.finishEffectBlock()
+            try await session.selectSource(nil)
+            guard session.selectedSource == nil, session.snapshot.state == .idle else {
+                throw ContractError.invalidField("音源卸载")
+            }
+            try await session.selectSource(id)
+            guard session.selectedSource?.id == id else { throw ContractError.invalidField("音源重选") }
+            operations += 2
+            switches += 1
+            rounds += 1
+            try await checkpoint()
+        } while elapsed < Double(config.duration)
+    }
+
+    private func advance(_ frames: Int) async throws {
+        let rendered = session.renderedFrames, streamed = session.streamFrames
+        try await session.advance(frames: frames)
+        let output = session.renderedFrames - rendered, input = session.streamFrames - streamed
+        if output == 0 || input == 0 { stallCount += 1 }
+        if output < frames || input < frames { underrunCount += 1 }
+        guard output == frames, input == frames else { throw ContractError.invalidField("播放节拍帧数不足") }
+    }
+
+    private func playTicks(_ count: Int) async throws {
+        let origin = ContinuousClock.now
+        for tick in 1...count {
+            let target = origin + .milliseconds(tick * 100)
+            try await Task.sleep(until: target, clock: .continuous)
+            if target.duration(to: .now) > .milliseconds(250) { stallCount += 1 }
+            try await advance(800)
+            guard session.snapshot.state == .playing else { throw ContractError.invalidField("交互播放中断") }
+            try await checkpoint()
+        }
+    }
+
+    private func checkpoint() async throws {
+        guard nextCheckpoint <= config.duration, elapsed >= Double(nextCheckpoint) else { return }
+        if let peer {
+            let host = options.sourceMode == .xpc ? SourceHostSession.shared : SourceHostSession.platform
+            _ = try await host.pingForProbe(expecting: peer)
+        }
+        try validate()
+        try report(final: false, error: nil)
+        checkpointIndex += 1
+    }
+
+    private func validate() throws {
+        events.consume(session.drainEvents())
+        if config.effects && (session.effectFrames == 0 || !session.effectDeltaRMS.isFinite ||
+            session.effectDeltaRMS <= 0 || !(0..<session.effectBlockSize).contains(session.renderedFrames - session.effectFrames)) {
+            effectValidationFailures += 1
+            throw ContractError.invalidField("音效帧数或差值")
+        }
+        guard events.duplicates == 0, events.failed == 0, events.invalid == 0,
+              events.selections == events.starts, events.starts == session.driverStarts,
+              events.ended == events.natural, session.renderedFrames == session.streamFrames,
+              session.effectFailures == 0
+        else { throw ContractError.invalidField("播放事件、预载接管或音效差值") }
+    }
+
+    private func report(final: Bool, error: String?) throws {
+        events.consume(session.drainEvents())
+        var data: [String: Any] = [
+            "kind": final ? "final" : "checkpoint", "monotonicSec": elapsed, "pid": getpid(),
+            "mode": config.mode.rawValue, "window": panel != nil, "sourceMode": options.sourceMode.rawValue,
+            "transport": options.streamPort == nil ? "memory" : "OnlineStreamPlayer", "hostPID": peer as Any,
+            "trackIndex": track, "completedTracks": events.ended, "naturalHandoffs": events.natural,
+            "selectedCount": events.selections, "startedCount": events.starts, "endedCount": events.ended,
+            "failedCount": events.failed, "handoffCount": events.handoffs, "duplicateStartCount": events.duplicates,
+            "driverStarts": session.driverStarts, "sourceRequests": session.sourceRequests,
+            "renderedFrames": session.renderedFrames, "streamFrames": session.streamFrames,
+            "duplicateStarts": events.duplicates, "failedEvents": events.failed, "invalidEvents": events.invalid,
+            "activeTasks": session.activeTasks, "preloadTasks": session.preloadTasks,
+            "retainedMedia": session.retainedMedia, "operations": operations, "rounds": rounds, "searches": searches,
+            "playlistSwitches": playlistSwitches, "stallCount": stallCount, "underrunCount": underrunCount,
+            "sourceSwitches": switches, "visibilityCycles": visibilityCycles, "validationFailures": error == nil ? 0 : 1,
+            "effectsEnabled": session.effectsEnabled, "effectFrames": session.effectFrames,
+            "effectNonZeroDelta": session.effectDeltaRMS > 0, "effectDeltaRMS": session.effectDeltaRMS,
+            "effectFailures": session.effectFailures + effectValidationFailures, "route2Enabled": config.route2,
+            "route2Calls": routeCalls, "route2Failures": routeFailures,
+            "exceptionCount": error == nil ? 0 : 1, "pcmPeak": session.pcmPeak,
+            "retainedPreloads": session.preloadState == .ready ? 1 : 0,
+            "status": error == nil ? "ok" : "failed", "error": error as Any,
+        ]
+        if !final {
+            data["checkpointIndex"] = checkpointIndex
+            data["scheduledSec"] = nextCheckpoint
+        }
+        var line = try JSONSerialization.data(withJSONObject: data, options: .sortedKeys)
+        line.append(10)
+        try emit(line)
+        // 最后一个整点先保留在播媒体供采样，再清理并测 final。其余检查点无需阻塞播放。
+        if controlled && error == nil && (final || nextCheckpoint == config.duration) {
+            var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            var byte: UInt8 = 0
+            guard poll(&input, 1, 35_000) == 1, read(STDIN_FILENO, &byte, 1) == 1, byte == 1
+            else { throw ContractError.invalidField("末次采样没有收到确认") }
+        }
+    }
+}

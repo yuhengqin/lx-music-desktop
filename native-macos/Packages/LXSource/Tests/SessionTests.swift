@@ -89,7 +89,7 @@ private final class ControlledHost: HostConnection {
             }
             loaded = nil
             reply(.done)
-        case .checkSandbox, .checkSyntax: reply(.failure(.invalidRequest))
+        case .checkSandbox, .checkSyntax, .platformSDK: reply(.failure(.invalidRequest))
         case .evaluate where delayAfterReply:
             // 故意阻塞模拟传输，让已投递的成功回调和超时处理都晚于截止时间。
             reply(.json(Data("1".utf8)))
@@ -586,4 +586,70 @@ func idleUnloadTimeoutTerminationFailure() async throws {
     #expect(try await nextEvent(events) == 1)
     // 卸载超时触发异步终止并以 EPERM 失败时，显式卸载必须返回 terminationFailed。
     await #expect(throws: SourceHostError.terminationFailed) { try await unload.value }
+}
+
+@Test("C06 平台握手与隐式重连均先登记新 PID 并拒绝不同的宿主")
+func c06ProbeMismatch() async throws {
+    let (_, channel) = AsyncStream<Pending>.makeStream()
+    defer { channel.finish() }
+    let host = SourceHostSession { ControlledHost(channel, $0) }
+    await #expect(throws: SourceHostError.instanceMismatch) {
+        try await host.pingForProbe(expecting: getpid())
+    }
+    await #expect(throws: SourceHostError.instanceMismatch) {
+        try await host.loadScript(generation: 1, scriptId: "a", source: "1")
+    }
+    await host.endProbe()
+    #expect(try await host.ping() == getpid() + 1)
+}
+
+@Test("C06 同代两千次托管求值两端只保留水位，拒绝旧号、当前号及任意字符串重放")
+func c06BoundedReplay() async throws {
+    let (stream, channel) = AsyncStream<Pending>.makeStream()
+    defer { channel.finish() }
+    let host = SourceHostSession { ControlledHost(channel, $0) }
+    try await host.loadScript(generation: 1, scriptId: "a", source: "1")
+    let server = Task {
+        let engine = SourceHostEngine()
+        #expect(engine.perform(.loadScript(generation: 1, scriptId: "a", source: "1")) == .done)
+        func run(_ id: String) -> HostResult {
+            engine.perform(.evaluate(generation: 1, requestId: id, expressionOrAction: "1", timeout: 500))
+        }
+        var count = 0
+        for await pending in stream {
+            count += 1
+            #expect(pending.id == "lx:\(count)")
+            pending.reply(run(pending.id))
+            if count == 2000 { break }
+        }
+        #expect(engine.retainedRequestIDCount == 1)
+        for id in ["lx:1", "lx:2000"] {
+            #expect(run(id) == .failure(.duplicateRequest))
+            let isolated: HostResult = await withCheckedContinuation { continuation in
+                engine.startIsolated(.evaluate(generation: 1, requestId: id, expressionOrAction: "1", timeout: 500)) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            #expect(isolated == .failure(.duplicateRequest))
+        }
+        #expect(run("r") == .json(Data("1".utf8)))
+        #expect(run("r") == .failure(.duplicateRequest))
+    }
+    for _ in 1...2000 {
+        let value = try await host.evaluateManaged(generation: 1, expressionOrAction: "1", timeout: 2000)
+        #expect(value.bytes == Data("1".utf8))
+    }
+    await server.value
+    #expect(await host.retainedRequestIDCount == 1)
+    for id in ["lx:1", "lx:2000"] {
+        await #expect(throws: SourceHostError.duplicateRequest) {
+            try await host.evaluateIsolated(generation: 1, requestId: id, expressionOrAction: "2")
+        }
+    }
+    var ids = HostRequestIDs()
+    for n in 0..<HostRequestIDs.opaqueLimit { try ids.admit("r\(n)") }
+    #expect(throws: SourceHostError.invalidRequest) { try ids.admit("overflow") }
+    #expect(throws: SourceHostError.duplicateRequest) { try ids.admit("r0") }
+    try ids.admit("lx:1")
+    #expect(ids.retainedCount == HostRequestIDs.opaqueLimit + 1)
 }

@@ -17,7 +17,8 @@ let startupProbe = CommandLine.arguments.contains("--startup-probe")
 let sourceCheck = CommandLine.arguments.contains("--source-host-check")
 let listProbe = CommandLine.arguments.contains("--list-probe")
 let playerProbe = CommandLine.arguments.contains("--player-probe")
-if [selfCheck, startupProbe, sourceCheck, listProbe, playerProbe].filter({ $0 }).count > 1 {
+let stabilityProbe = CommandLine.arguments.contains("--stability-probe")
+if [selfCheck, startupProbe, sourceCheck, listProbe, playerProbe, stabilityProbe].filter({ $0 }).count > 1 {
     fail("播放探针、启动探针、列表探针、生命周期自检与音源自检不能同时运行。")
 }
 if sourceCheck {
@@ -67,7 +68,7 @@ if selfCheck && override == nil {
 }
 if startupProbe && override == nil { fail("启动探针需要指定 LX_NATIVE_DATA_DIR。") }
 if listProbe && override == nil { fail("列表探针需要指定 LX_NATIVE_DATA_DIR。") }
-if playerProbe && override == nil { fail("播放探针需要指定 LX_NATIVE_DATA_DIR。") }
+if (playerProbe || stabilityProbe) && override == nil { fail("播放探针需要指定 LX_NATIVE_DATA_DIR。") }
 let dataDirectory: URL
 do {
     dataDirectory = try DataDirectory.prepare(override: override)
@@ -94,6 +95,10 @@ if selfCheck || startupProbe || listProbe {
 @MainActor
 func probe(_ options: PlayerOptions, session: PlayerSession, panel: PlayerPanel?) async {
     do {
+        if let config = options.stability {
+            try await StabilityProbe.run(config, options: options, session: session, panel: panel)
+            return
+        }
         var report = try await PlayerProbe.run(options: options, session: session, panel: panel)
         report.append(0x0A)
         try FileHandle.standardOutput.write(contentsOf: report)

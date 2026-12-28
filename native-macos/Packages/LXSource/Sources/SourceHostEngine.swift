@@ -100,7 +100,8 @@ final class SourceHostEngine {
     private let requestLock = NSLock()
     private var source: (text: String, info: HostScriptInfo?)?
     private var generation: UInt64?
-    private var requestIDs = Set<String>()
+    private var requestIDs = HostRequestIDs()
+    var retainedRequestIDCount: Int { requestLock.withLock { requestIDs.retainedCount } }
     // 退役 VM 仍占用名额，避免连续取消时积压执行监听器的线程。
     private let slots = DispatchSemaphore(value: 8)
     private var pending: [String: IsolatedRequest] = [:]
@@ -151,7 +152,7 @@ final class SourceHostEngine {
         runtime = nil
         requestLock.withLock {
             source = nil
-            requestIDs.removeAll()
+            requestIDs = HostRequestIDs()
             for request in pending.values { request.finish(.failure(reason)) }
             pending.removeAll()
             exits.removeAll()
@@ -168,6 +169,8 @@ final class SourceHostEngine {
             case .ping:
                 guard let start = try? processStartTime(getpid()) else { throw SourceHostError.hostUnavailable }
                 return .pid(getpid(), startTime: start)
+            case .platformSDK(let input):
+                return .json(try Self.txSearch(input))
             case .checkSyntax(let text):
                 guard let context = JSContext() else { throw SourceHostError.hostUnavailable }
                 let script = JSStringCreateWithCFString(text as CFString)
@@ -196,7 +199,11 @@ final class SourceHostEngine {
                 return .done
             case .evaluate(let current, let id, let text, _):
                 guard generation == current, let context = runtime?.context else { throw SourceHostError.superseded }
-                guard requestLock.withLock({ requestIDs.insert(id).inserted }) else { throw SourceHostError.duplicateRequest }
+                do {
+                    requestLock.lock()
+                    defer { requestLock.unlock() }
+                    try requestIDs.admit(id)
+                }
                 let result = try Self.run(text, in: context)
                 return .json(try Self.serialize(result, in: context))
             }
@@ -235,10 +242,11 @@ final class SourceHostEngine {
         let admission = requestLock.withLock { () -> (IsolatedRequest, (text: String, info: HostScriptInfo?))? in
             do throws(SourceHostError) {
                 guard generation == current, let source else { throw SourceHostError.superseded }
-                guard !requestIDs.contains(id) else { throw SourceHostError.duplicateRequest }
+                var admitted = requestIDs
+                try admitted.admit(id)
                 guard DispatchTime.now() < deadline else { throw SourceHostError.timeout }
                 guard slots.wait(timeout: .now()) == .success else { throw SourceHostError.hostUnavailable }
-                requestIDs.insert(id)
+                requestIDs = admitted
                 let request = IsolatedRequest(slots: slots, deadline: deadline, queue: timeoutQueue,
                                               notifyAbort: { $0.notifyAbort() }, completion: completion)
                 pending[id] = request
@@ -1841,5 +1849,164 @@ private extension ScriptRuntime {
       return {__proto__:null, lyric, tlyric:optional(value.tlyric,5120), rlyric:optional(value.rlyric,5120),
               lxlyric:optional(value.lxlyric,8192)}
     }
+    """#
+}
+
+// A08 route2-jsc 的搜索子集。XPC 只接收数据，固定 JS 不提供脚本、文件、网络或原生工具入口。
+private extension SourceHostEngine {
+    static func txSearch(_ input: String) throws(SourceHostError) -> Data {
+        guard let context = JSContext() else { throw .hostUnavailable }
+        defer { context.exception = nil }
+        let run = try Self.run(txSearchBridge, in: context)
+        var response: String?
+        let finish: @convention(block) (String, String) -> Void = { value, error in
+            if error.isEmpty { response = value }
+        }
+        run.call(withArguments: [input, finish])
+        guard context.exception == nil, let response, !response.isEmpty else { throw .scriptException }
+        guard response.utf8.count <= HostCommand.platformLimit else { throw .responseTooLarge }
+        return Data(response.utf8)
+    }
+
+    // 由 Tests/Compatibility/PlatformSDK/legacy.mjs 提取的 tx/musicSearch.js、
+    // utils.js 和公共格式化函数。保留 adapter.js 的字段规则与 bridge.js 的 Promise 回执。
+    static let txSearchBridge = #"""
+    (() => {
+      'use strict'
+      Object.defineProperty(globalThis, 'WebAssembly', {value: undefined, writable: false, configurable: false})
+      if (typeof lx !== 'undefined' || typeof WebAssembly !== 'undefined') throw Error('unexpected global')
+      const sizeFormate = (size) => {
+        if (!size) return '0 B'
+        let units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+        let number = Math.floor(Math.log(size) / Math.log(1024))
+        return `${(size / Math.pow(1024, Math.floor(number))).toFixed(2)} ${units[number]}`
+      }
+
+      const numFix = (n) => n < 10 ? (`0${n}`) : n.toString()
+      const formatPlayTime = (time) => {
+        let m = Math.trunc(time / 60)
+        let s = Math.trunc(time % 60)
+        return m == 0 && s == 0 ? '--/--' : numFix(m) + ':' + numFix(s)
+      }
+
+      const encodeNames = {
+        '&nbsp;': ' ',
+        '&amp;': '&',
+        '&lt;': '<',
+        '&gt;': '>',
+        '&quot;': '"',
+        '&apos;': "'",
+        '&#039;': "'",
+      }
+
+      const decodeName = (str = '') => {
+        return str?.replace(/(?:&amp;|&lt;|&gt;|&quot;|&apos;|&#039;|&nbsp;)/gm, (s) => encodeNames[s]) ?? ''
+      }
+
+      const formatSingerName = (singers, nameKey = 'name', join = '、') => {
+        if (Array.isArray(singers)) {
+          const singer = []
+          singers.forEach(item => {
+            let name = item[nameKey]
+            if (!name) return
+            singer.push(name)
+          })
+          return decodeName(singer.join(join))
+        }
+        return decodeName(String(singers ?? ''))
+      }
+
+      const readSearchPage = (items, count, page, limit) => {
+        const total = typeof count === 'string' && /^\d+$/.test(count.trim()) ? Number(count) : count
+        if (!Number.isSafeInteger(total) || total < 0) throw new Error('搜索结果总数无效')
+        const expected = (page - 1) * limit < total
+        if (items == null && !expected) return { items: [], total }
+        if (!Array.isArray(items) || (expected && !items.length)) throw new Error('搜索结果列表缺失')
+        return { items, total }
+      }
+
+      const search = {
+        handleResult(rawList) {
+          const list = []
+          rawList.forEach(item => {
+            if (!item.file?.media_mid) return
+
+            let types = []
+            let _types = {}
+            const file = item.file
+            if (file.size_128mp3 != 0) {
+              let size = sizeFormate(file.size_128mp3)
+              types.push({ type: '128k', size })
+              _types['128k'] = {
+                size,
+              }
+            }
+            if (file.size_320mp3 !== 0) {
+              let size = sizeFormate(file.size_320mp3)
+              types.push({ type: '320k', size })
+              _types['320k'] = {
+                size,
+              }
+            }
+            if (file.size_flac !== 0) {
+              let size = sizeFormate(file.size_flac)
+              types.push({ type: 'flac', size })
+              _types.flac = {
+                size,
+              }
+            }
+            if (file.size_hires !== 0) {
+              let size = sizeFormate(file.size_hires)
+              types.push({ type: 'flac24bit', size })
+              _types.flac24bit = {
+                size,
+              }
+            }
+            let albumId = ''
+            let albumName = ''
+            if (item.album) {
+              albumName = item.album.name
+              albumId = item.album.mid
+            }
+            list.push({
+              singer: formatSingerName(item.singer, 'name'),
+              name: item.title,
+              edition: item.title_extra,
+              versionHints: [item.name, item.subtitle],
+              recordingBytes: { hq: file.size_320mp3, lossless: [file.size_flac, file.size_hires] },
+              albumName,
+              albumId,
+              source: 'tx',
+              interval: item.interval ? formatPlayTime(item.interval) : null,
+              songId: item.id,
+              albumMid: item.album?.mid ?? '',
+              strMediaMid: item.file.media_mid,
+              songmid: item.mid,
+              img: (albumId === '' || albumId === '空')
+                ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg` : ''
+                : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg`,
+              types,
+              _types,
+              typeUrl: {},
+            })
+          })
+          return list
+        },
+      }
+      async function run(input) {
+        const items = JSON.parse(input)
+        if (!Array.isArray(items) || items.length !== 1 || items[0].kind !== 'search') throw Error('未知任务')
+        const item = items[0]
+        const req = item.body['music.search.SearchCgiService'] ?? item.body.req
+        if (item.body.code != 0 || req?.code != 0) throw Error('搜索失败')
+        const { body, meta } = req.data
+        const page = readSearchPage(body?.song?.list, meta?.sum, 1, 50)
+        return JSON.stringify([{ total: page.total, list: search.handleResult(page.items) }])
+      }
+      return (input, finish) => run(input).then(
+        result => finish(result, ''),
+        error => finish('', String(error))
+      )
+    })()
     """#
 }

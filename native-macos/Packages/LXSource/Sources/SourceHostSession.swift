@@ -8,6 +8,16 @@ public actor SourceHostSession {
     static let client = ScriptHTTPClient()
     public static let shared = SourceHostSession(executor: client)
 
+    // 按需创建独立连接。共用 Application XPC 进程，用户换代不会撤销平台命令。
+    package static let platform = SourceHostSession(executor: client)
+
+    package func platformSDK(inputJSON: String) async throws -> LegacyJSON {
+        let command = HostCommand.platformSDK(inputJSON: inputJSON)
+        try command.validate()
+        guard case .json(let result) = try await submit(command) else { throw SourceHostError.invalidResponse }
+        return result
+    }
+
     public static func updateProxy(_ proxy: ScriptHTTPProxy?) { client.updateProxy(proxy) }
 
     @_spi(HostCheck) public init(executor: any ScriptRequestExecutor) {
@@ -48,7 +58,8 @@ public actor SourceHostSession {
     private var replacing: UInt64?
     private var script: HostCommand?
     private var needsRestore = false
-    private var requestIDs = Set<String>()
+    private var requestIDs = HostRequestIDs()
+    var retainedRequestIDCount: Int { requestIDs.retainedCount }
     private var jobs: [Job] = []
     private var inFlight: UUID?
     private var isolatedJobs: [UUID: Job] = [:]
@@ -89,6 +100,25 @@ public actor SourceHostSession {
         managedTransition = task
         defer { if managedTransition == task { managedTransition = nil } }
         try await task.value
+    }
+
+    // 探针运行时也核验自动重连的前置握手，不能等到下一个检查点才发现新进程。
+    private var probePID: Int32?
+
+    package func pingForProbe(expecting expected: Int32?) async throws -> Int32 {
+        probePID = expected
+        let pid = try await ping()
+        if expected == nil {
+            try Self.reportProbePID(pid)
+            probePID = pid
+        }
+        return pid
+    }
+
+    package func endProbe() { probePID = nil }
+
+    private static func reportProbePID(_ pid: Int32) throws {
+        try FileHandle.standardError.write(contentsOf: Data("LX_PLAYER_XPC_PID=\(pid)\n".utf8))
     }
 
     public func ping() async throws -> Int32 {
@@ -204,15 +234,22 @@ public actor SourceHostSession {
                            timeout: timeout, isolated: true)
     }
 
+    // 管理器等待初始化的请求可能乱序恢复。只在实际入队时分配 IPC 序号。
+    func evaluateManaged(generation: UInt64, expressionOrAction: String, timeout: Int) async throws -> LegacyJSON {
+        try await evaluate(generation: generation, requestId: nil, expressionOrAction: expressionOrAction,
+                           timeout: timeout, isolated: true)
+    }
+
     private func evaluate(
-        generation current: UInt64, requestId: String, expressionOrAction: String, timeout: Int, isolated: Bool
+        generation current: UInt64, requestId supplied: String?, expressionOrAction: String, timeout: Int, isolated: Bool
     ) async throws -> LegacyJSON {
         guard generation == current, script != nil else { throw SourceHostError.superseded }
+        let requestId = try supplied ?? requestIDs.next()
         let command = HostCommand.evaluate(
             generation: current, requestId: requestId, expressionOrAction: expressionOrAction, timeout: timeout
         )
         try command.validate()
-        guard requestIDs.insert(requestId).inserted else { throw SourceHostError.duplicateRequest }
+        try requestIDs.admit(requestId)
         guard case .json(let json) = try await submit(command, timeout: timeout, isolated: isolated) else {
             throw SourceHostError.invalidResponse
         }
@@ -362,15 +399,26 @@ public actor SourceHostSession {
         case (.ping, .pid(let pid, let startTime)):
             do {
                 guard let connection else { throw SourceHostError.hostUnavailable }
-                outcome = .success(.peer(try connection.bindPeer(pid, startTime: startTime)))
-                instanceId = reply.instanceId
+                let peer = try connection.bindPeer(pid, startTime: startTime)
+                if let probePID, peer.pid != probePID {
+                    try Self.reportProbePID(peer.pid)
+                    reset(terminate: false)
+                    outcome = .failure(.instanceMismatch)
+                } else {
+                    outcome = .success(.peer(peer))
+                    instanceId = reply.instanceId
+                }
             } catch {
+                if case .ping = command, case .pid(let pid, _) = reply.result, pid > 0 {
+                    try? Self.reportProbePID(pid)
+                }
                 reset(terminate: false)
                 outcome = .failure(.hostUnavailable)
             }
         case (.checkSandbox, .accessDenied(let code)) where code == EPERM || code == EACCES:
             outcome = .success(.accessDenied(code))
-        case (.evaluate, .json(let data)) where data.count <= HostCommand.resultLimit:
+        case (.platformSDK, .json(let data)) where data.count <= HostCommand.platformLimit,
+             (.evaluate, .json(let data)) where data.count <= HostCommand.resultLimit:
             parsing[job.id] = jobs.removeFirst()
             parse(data, id: job.id, deadline: job.deadline)
             dispatchNext()
@@ -530,7 +578,7 @@ public actor SourceHostSession {
         script = nil
         replacing = nil
         needsRestore = false
-        requestIDs.removeAll()
+        requestIDs = HostRequestIDs()
         for job in isolatedJobs.values { job.complete(.failure(.superseded)) }
         isolatedJobs.removeAll()
         if terminate { reset(terminate: true) }

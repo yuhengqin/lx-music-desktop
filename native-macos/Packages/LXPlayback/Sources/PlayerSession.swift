@@ -52,20 +52,32 @@ public final class PlayerSession {
     public var streamFrames: Int { audio.streamFrames }
     public var driverStarts: Int { audio.starts }
     public var sourceRequests: Int { source.requests }
+    public var effectsEnabled: Bool { audio.effects != nil }
+    public var effectFrames: Int { audio.effects?.frames ?? 0 }
+    public var effectDeltaRMS: Double { audio.effects?.rms ?? 0 }
+    public var effectFailures: Int { audio.effects?.failures ?? 0 }
+    package var effectBlockSize: Int { PlayerEffects.sourceBlockSize }
+    package var activeTasks: Int { handoff.activeTaskCount + audio.retiringCount }
+    package var preloadTasks: Int { handoff.preloadTaskCount }
+    package var retainedMedia: Int { audio.mediaCount }
     public var peerPID: Int32? { source.peerPID }
 
     public convenience init(directory: URL, clip: URL, sourceMode: PlayerSourceMode = .xpc,
-                output: PlayerOutput = .hardware(.init()), streamPort: Int? = nil) throws {
+                output: PlayerOutput = .hardware(.init()), streamPort: Int? = nil,
+                effectsEnabled: Bool = false, rangeStream: Bool = false) throws {
         try self.init(directory: directory, clip: clip, sourceMode: sourceMode, output: output,
-                      streamPort: streamPort, makeStream: OnlineStreamPlayer.init)
+                      streamPort: streamPort, effectsEnabled: effectsEnabled, rangeStream: rangeStream,
+                      makeStream: OnlineStreamPlayer.init)
     }
 
     init(directory: URL, clip: URL, sourceMode: PlayerSourceMode, output: PlayerOutput,
-         streamPort: Int?, editor: (any PlayerSourceEditing)? = nil,
+         streamPort: Int?, effectsEnabled: Bool = false, rangeStream: Bool = false, editor: (any PlayerSourceEditing)? = nil,
          makeDevice: @escaping PlayerAudio.MakeDevice = PlayerAudio.physicalDevice,
          makeStream: @escaping () -> OnlineStreamPlayer) throws {
+        if effectsEnabled, case .hardware = output { throw SoundEffectError.invalidParameter("仅限离线 PCM") }
         source = PlayerSource(directory: directory, mode: sourceMode, editor: editor)
         audio = PlayerAudio(source: source, clip: clip, output: output, port: streamPort,
+                            effectsEnabled: effectsEnabled, rangeStream: rangeStream,
                             makeDevice: makeDevice, makeStream: makeStream)
         let initial = try PlaybackSourceSession(scriptId: "local", scriptVersion: nil, scriptRevision: "local",
                                                 generation: 0, accountScope: "validation")
@@ -100,6 +112,11 @@ public final class PlayerSession {
         guard !closed, revision == ticket else { throw CancellationError() }
         if queue != nil { stop() }
         try handoff.updateSource(session)
+    }
+
+    package func invokeSDKRoute2(inputJSON: String, peer: Int32) async throws -> Data {
+        guard !closed else { throw SourceErrorCode.superseded }
+        return try await source.invokeSDKRoute2(inputJSON: inputJSON, peer: peer)
     }
 
     public func interruptHostForProbe() async throws { try await source.interruptForProbe() }
@@ -228,6 +245,10 @@ public final class PlayerSession {
         handoff.outputDeviceChanged()
         try await audio.select(selection, current: handoff.current?.request.requestId)
         refresh()
+    }
+
+    package func finishEffectBlock() throws {
+        if let id = handoff.current?.request.requestId { try audio.finishEffectBlock(id) }
     }
 
     public func stop() {

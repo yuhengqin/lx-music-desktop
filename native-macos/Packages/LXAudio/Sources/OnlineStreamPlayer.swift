@@ -52,7 +52,9 @@ public actor OnlineStreamPlayer {
     private let downloader: MediaDownloader
     private var options = OnlinePlaybackOptions()
     private(set) var generation: UInt64 = 0
-    private var work: Task<Void, Never>?
+    // 被定位或切歌替换的生产任务仍可能在退出，只有各自的 defer 才能移除句柄。
+    private var producers: [UInt64: Task<Void, Never>] = [:]
+    var producerCount: Int { producers.count }
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var pausedWork: CheckedContinuation<Void, Never>?
     private var cancelTransfer: (@Sendable () -> Void)?
@@ -92,13 +94,14 @@ public actor OnlineStreamPlayer {
         complete = false
         started = false
         let token = generation
-        work = Task {
+        producers[token] = Task {
             defer { completeWork(token) }
             do {
                 guard options.lowWaterFrames >= 0, options.highWaterFrames > options.lowWaterFrames,
                       (0...2).contains(options.maxResumes) else { throw ScriptHTTPError.invalidOptions }
                 try await locate(primary, fallback, cached, resolve, token)
-                try await download(from: nil, token)
+                // 首次即可请求 bytes=0-，沿用完整的 Content-Range、首部和续传校验。
+                try await download(from: options.startWithRange ? 0 : nil, token)
             } catch { await finish(error, token) }
         }
         return previous
@@ -106,7 +109,7 @@ public actor OnlineStreamPlayer {
 
     /// 只等待当前代次传输结束。取消等待者不会取消播放任务。
     public func waitForDownload() async {
-        guard work != nil, !Task.isCancelled else { return }
+        guard producers[generation] != nil, !Task.isCancelled else { return }
         let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { waiters[id] = $0 }
@@ -120,15 +123,18 @@ public actor OnlineStreamPlayer {
     }
 
     private func completeWork(_ token: UInt64) {
-        guard token == generation else { return }
-        work = nil
+        producers[token] = nil
+        if token == generation { resumeWaiters() }
+    }
+
+    private func resumeWaiters() {
         for waiter in waiters.values { waiter.resume() }
         waiters.removeAll()
     }
 
     private func invalidate() {
-        work?.cancel()
-        completeWork(generation)
+        producers[generation]?.cancel()
+        resumeWaiters()
         generation &+= 1
         effectTransfer = nil
         wakeWork()
@@ -136,6 +142,13 @@ public actor OnlineStreamPlayer {
         wakeConsumer()
         cancelTransfer?()
         cancelTransfer = nil
+    }
+
+    /// 长测回收要等到生产任务实际退出。cancel 自身保留原有同步语义。
+    package func cancelAndWait() async {
+        cancel()
+        let pending = Array(producers.values)
+        for task in pending { await task.value }
     }
 
     public func cancel() {
@@ -191,7 +204,7 @@ public actor OnlineStreamPlayer {
         failure = nil
         complete = false
         state = .buffering
-        work = Task {
+        producers[token] = Task {
             defer { completeWork(token) }
             do { try await download(from: offset, token) }
             catch { await finish(error, token) }
