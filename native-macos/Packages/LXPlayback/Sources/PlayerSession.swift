@@ -106,11 +106,12 @@ public final class PlayerSession {
         editingSource = true
         defer { editingSource = false }
         // 旧的在线队列依赖即将卸载的脚本。本地曲在宿主等待期间仍可控制，但须先废弃依赖旧音源的预载。
-        if handoff.current?.intent.target.track.source != .local {
-            stop()
-        } else if let current = handoff.current {
+        if let current = handoff.current, current.intent.target.track.source == .local, current.state == .playing {
             next = nil
             try handoff.updateQueue(version: handoff.queueVersion + 1, next: nil, attemptId: current.intent.attemptId)
+        } else {
+            // 失败或已撤销的播放槽已经释放，不再持有队列更新权。
+            stop()
         }
         let ticket = revision
         let session = try await source.select(id) { !self.closed && self.revision == ticket }
@@ -236,7 +237,7 @@ public final class PlayerSession {
         revision += 1
         let id = current.request.requestId
         // 设备可能已播放完最后一块，而会话仍在等下一次轮询。回拖应遵从会话的播放意图。
-        let restart = snapshot.state == .playing && audio.directStreamEnded(id)
+        let restart = snapshot.state == .playing && audio.deviceReachedEnd(id)
         let actual = try await audio.seek(id, to: seconds)
         if restart { try await audio.resume(id) }
         guard handoff.seek(cursor, to: actual, duration: snapshot.duration) != nil else {
@@ -254,7 +255,7 @@ public final class PlayerSession {
         let id = current.request.requestId
         if paused {
             await audio.pause(id)
-        } else if audio.directStreamEnded(id) {
+        } else if audio.deviceReachedEnd(id) {
             // 保留用户的暂停，直到明确恢复时才接管下一首或结束队列。
             try finishTrack(cursor)
             return

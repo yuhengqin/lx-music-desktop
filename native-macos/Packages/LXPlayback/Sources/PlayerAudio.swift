@@ -554,8 +554,12 @@ final class PlayerAudio: PlaybackHandoffDriver {
         }
     }
 
-    func directStreamEnded(_ id: String) -> Bool {
-        media[id]?.local?.directStreamEnded == true
+    func deviceReachedEnd(_ id: String) -> Bool {
+        guard let item = media[id], let device = item.local else { return false }
+        // 网络时钟可能先于末块回调到顶。AVPlayer 则在曲终停在最后一个时间点。
+        if item.directNetwork || device.directStreamEnded { return device.directStreamEnded }
+        guard let time = device.currentTime, time.isFinite else { return false }
+        return item.duration > 0 && time >= item.duration
     }
 
     func pause(_ id: String) async {

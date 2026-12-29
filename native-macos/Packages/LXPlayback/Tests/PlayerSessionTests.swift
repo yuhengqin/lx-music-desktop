@@ -144,6 +144,8 @@ func deviceBlock() async throws {
     #expect(session.driverStarts == 0)
     #expect(session.drainEvents().last?.failure?.reason == .deviceUnavailable)
     try await session.selectOutput(.device(uid: "offline"))
+    try await session.selectSource(nil)
+    #expect(session.snapshot.state == .idle)
     try session.play(list(["A"]), at: 0)
     await session.waitForPreparation()
     #expect(session.driverStarts == 1)
@@ -261,10 +263,10 @@ private final class ControlledDevice: PlayerDevice {
     }
 }
 
-@Test("网络设备已播完、会话尚未轮询时，恢复只交接一次，回拖遵循暂停状态",
-      arguments: ["resume", "last", "seek", "pausedSeek"])
+@Test("本地或网络设备已播完、会话尚未轮询时，恢复只交接一次，回拖遵循暂停状态",
+      arguments: ["resume", "last", "seek", "pausedSeek"], [false, true])
 @MainActor
-func controlsBeforeEndPoll(_ action: String) async throws {
+func controlsBeforeEndPoll(_ action: String, network: Bool) async throws {
     let file = try sampleClip()
     defer { try? FileManager.default.removeItem(at: file) }
     var devices: [ControlledDevice] = []
@@ -282,7 +284,7 @@ func controlsBeforeEndPoll(_ action: String) async throws {
     await player.waitForPreparation()
     first.currentTime = 20
     first.playing = false
-    first.directStreamEnded = true
+    first.directStreamEnded = network
     if action != "seek" {
         try await player.setPaused(true)
         #expect(player.snapshot.state == .paused && player.snapshot.index == 0)
@@ -512,4 +514,55 @@ func deviceDisconnectAndReconnectResumesProgress() async throws {
     #expect(player.snapshot.state == .playing && player.snapshot.position == 6.2)
     #expect(!player.drainEvents().contains { $0.phase == .failed })
     try await player.shutdown()
+}
+
+@Test("AVPlayer 真机曲尾暂停恢复、回拖和正常交接", .enabled(if: ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1"))
+@MainActor
+func localDeviceEndBeforePoll() async throws {
+    let file = try sampleClip()
+    defer { try? FileManager.default.removeItem(at: file) }
+    var silent = try Data(contentsOf: file)
+    silent.resetBytes(in: 44..<silent.count)
+    try silent.write(to: file)
+    for action in ["resume", "seek", "normal"] {
+        var devices = [LocalPlayer]()
+        let player = try PlayerSession(directory: file.deletingLastPathComponent(), clip: file, sourceMode: .memory,
+            output: .hardware(.init()), streamPort: nil, makeDevice: { audio, preference in
+                let device = LocalPlayer(audio, output: preference)
+                devices.append(device)
+                return device
+            }, makeStream: OnlineStreamPlayer.init)
+        try player.play(list(["one", "two"]), at: 0)
+        await player.waitForPreparation()
+        let first = try #require(devices.first)
+        try await player.seek(to: 15.6)
+        let deadline = ContinuousClock.now + .seconds(9)
+        while (first.currentTime ?? 0) < 19.8 && ContinuousClock.now < deadline {
+            try await player.advance()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        await player.waitForPreparation()
+        try #require(player.preloadState == .ready)
+        while (first.currentTime ?? 0) < 20 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(first.currentTime == 20 && player.snapshot.index == 0)
+        if action == "resume" {
+            try await player.setPaused(true)
+            try await player.setPaused(false)
+        } else if action == "seek" {
+            try await player.seek(to: 12)
+        } else {
+            try await player.advance()
+        }
+        await player.waitForPreparation()
+        try await player.advance()
+        #expect(player.snapshot.state == .playing)
+        if action == "seek" {
+            #expect(player.snapshot.index == 0 && player.snapshot.position > 12 && player.driverStarts == 1)
+        } else {
+            #expect(player.snapshot.index == 1 && player.driverStarts == 2)
+        }
+        try await player.shutdown()
+    }
 }
