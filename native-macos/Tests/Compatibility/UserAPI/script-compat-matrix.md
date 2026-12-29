@@ -56,7 +56,7 @@
 1. **存在性分支**。`probe` 取址返回 `w=0&d=0`，符合无浏览器对象的固定验证器。按 Electron 对象表应为 `w=1&d=1`。`globals` 仅取 `typeof` 时，window、document、fetch、XMLHttpRequest、WebSocket 依次均为 undefined。旧版参照为两个 object 和三个 function。两行均标为差异，脚本仍能返回地址。
 2. **依赖 DOM 或直连**。`dom` 调用 `document.createElement('a')`，`fetch`、`xhr`、`websocket` 使用对应入口，四份均返回 `scriptException`。另用 `globals` 在脚本内逐个捕获，四次都是 `ReferenceError`，传输层收到零个请求。旧桌面窗口有 DOM，网络访问受 CSP 限制。这里验证的是默认托管 VM 的这些入口，未做系统抓包，也没有为通过测试开放旁路。
 3. **模块状态**。`shared` 顶层声明 `let count = 0`，处理器返回递增计数。同代连续取源两次为 1、1，按旧版常驻窗口语义应为 1、2。每个动作独立重放，依赖模块缓存、一次性副作用或登录状态的脚本需逐个复核。
-4. **初始化后的更新提醒**。在提醒开关开启时，初始化前、紧随 `inited` 同步发送、紧随其后的 `Promise.resolve().then(...)` 在本机都可读取。`alert-late` 改用 40 ms 定时器，启用后等 100 ms 仍无提醒。再取源时，动作 VM 等到 `send` 兑现后返回 `/sent`，管理器仍为空。`alert-http` 在当前代的动作 HTTP 成功后 `await lx.send('updateAlert', ...)`，动作成功，管理器同样为空。两行记为差异。由 [宿主](../../../Packages/LXSource/Sources/SourceHostEngine.swift) 的 `dispatch(null)` 和 [管理器](../../../Packages/LXSource/Sources/SourceManager.swift) 的 `initialize`、`updateAlert` 可见，只有初始化快照带提醒，动作结果没有持续事件通道。未声称初始化探测 VM 退役后仍执行了定时器。建议总指挥评估按代次接收并去重的提醒通道。
+4. **初始化后的更新提醒（`dd215b9b` 已修复 `alert-http`，保留 `alert-late` 架构差异）**。在提醒开关开启时，初始化前、紧随 `inited` 同步发送及同轮 `Promise.resolve().then(...)` 均已通过；`C05-round1`（提交 `dd215b9b`）已将当前代动作回调内发送的 `updateAlert`（`alert-http`）随动作结果回传（并修复 1024 UTF-16 码元截断切开代理对导致 `invalidResponse` 的问题），保留开关、URL 守卫、同代去重及切源/停用/删除后拒绝迟到提醒，宿主机 `LXSourceTests` **124/124** 全通过。仅 `alert-late`（初始化结束无在途动作后 40 ms 定时器触发）因无常驻背景 VM 仍如实保留为架构差异。
 5. **只给长度且未声明类型的挂起响应**。`network()` 的 `/oversize` 发送 `Content-Length: 5242881` 和 `Content-Type: application/octet-stream`，不发正文即收到大小错误。合成 `/no-mime` 省略类型且仍不发正文，500 ms 后收到 HTTP 超时，未先收到大小错误。初次使用 60 秒 HTTP 预算时，先触发了 20 秒取源超时。差异限定于本机 `URLProtocol` 替身，不能据此断定真实网络会绕过限额。后续可在独立获准的受控 TCP 环境对照两组响应头和接收时点。
 
 ## 请求桥与证据边界

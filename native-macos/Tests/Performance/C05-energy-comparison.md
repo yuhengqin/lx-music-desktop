@@ -118,8 +118,21 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
 
 | 场景 | 能耗降幅中位数、min..max、有效对 | CPU 降幅与有效对 | 唤醒降幅与有效对 | 目标及结论 |
 | --- | --- | --- | --- | --- |
-| 暂停驻留 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 原生整组平均 CPU < 0.5%，待开盖/可见窗口复测 |
-| 后台连续播放 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 每分钟增量能耗下降 ≥ 30%，缺真实 `powermetrics`、开盖音频 IO 及等价连续窗口 |
-| 前台操作 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 仅搜索参考，完整循环留待 C06 |
+| 暂停驻留 | `unmeasured`（0 对） | `unmeasured`（0 对，前缀差异参考） | `unmeasured`（0 对） | 下方开盖 15 分钟正式窗已实测原生整组 CPU **`0.00148%`**（远低于 `< 0.5%`） |
+| 后台连续播放 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 每分钟增量能耗下降 ≥ 30%，待用户重启 `sudo /usr/bin/powermetrics` 后跑 3×15 分钟 |
+| 前台操作 | `unmeasured`（0 对） | `unmeasured`（0 对） | `unmeasured`（0 对） | 仅搜索参考，完整循环见 C06 |
 
-音效、频谱以及 A08 路线二（系统 JavaScriptCore 复用 JS）的最终负载留待 C06 接入后复测。不得用未接入版本作完整负载判定。
+### 开盖补测实测记录（`2026-12-28`，`8e3133ed`，`perf-raw/C05/openlid-*`）
+
+环境：Apple M5（16 GiB、macOS 27.0）、`AppleClamshellState=No`（开盖）、默认输出 `MacBook Air扬声器`（`uid:BuiltInSpeakerDevice`，音量 `31%` 非静音）。同时核验用户先前运行的 `sudo /usr/bin/powermetrics` 归档 `/private/tmp/C05-power.UP4hidus/samples.txt`（PID `4857` 已于本地 `17:30:15` 停止，共 `700` 样本 / `699` 完整，修复跨节 `GPU Power` 后 `699/699` 解析成功，`Combined Power` `4.501 W`，因期间有并发构建故不作正式基线）。
+
+| 场景 / 窗口 | Electron v0.0.13 | 原生 macOS（`8e3133ed`） | 原生相对 Electron（参考） | 校验与清理 |
+| --- | --- | --- | --- | --- |
+| `backgroundSource` `--quick`（10s，`--native-soak --output-uid BuiltInSpeakerDevice`） | `1.964%` / `115` 唤醒 / `332.87 MiB` | **`0.823%`** / **`91`** 唤醒 / **`139.49 MiB`** | CPU `-58.1%` / 唤醒 `-20.9%` / 内存 `-58.1%` | `22` 行 `--paired` 0 错误、`NO_LEFTOVER` |
+| `pausedHidden` `--quick`（10s） | `0.684%` / `52` 唤醒 / `324.18 MiB` | **`0.171%`** / **`7`** 唤醒 / **`160.53 MiB`** | CPU `-75.0%` / 唤醒 `-86.5%` / 内存 `-50.5%` | `22` 行 `--paired` 0 错误、`NO_LEFTOVER` |
+| `operationLoop` `--quick`（10s） | `41.12%` / `5,874` 唤醒 / `421.91 MiB` | **`31.38%`** / **`104`** 唤醒 / **`190.14 MiB`** | CPU `-23.7%` / 唤醒 `-98.2%` / 内存 `-54.9%` | `30` 行 `--paired` 0 错误、`NO_LEFTOVER` |
+| **`pausedHidden` 正式窗 `1×15m`**（`900.06s`，`openlid-paused-1x15m/`） | `0.2266%` / `1,630` 唤醒 / `hidden150` `219.63 MiB` / `steady` `219.77 MiB` | **`0.00148%`**（`3.89 + 9.40 ms`）/ **`175`** 唤醒 / `hidden150` **`157.83 MiB`** / `steady` **`157.83 MiB`** | **CPU `-99.3%`**（**达标 `< 0.5%`**）/ **唤醒 `-89.3%`** / 内存 **`-28.1%`**（搜索前缀不同保留 `reference`） | `22` 行 `--paired` 0 错误、`NO_LEFTOVER` |
+
+> 待用户重启 `sudo /usr/bin/powermetrics`（建议加 `2>/dev/null` 静默无害 warning）后，即可使用已修复的 `run_c05_energy.mjs --native-soak --output-uid BuiltInSpeakerDevice --powermetrics-file "$POWER"` 补跑 `3×15` 分钟真实瓦特/焦耳配对对照。
+
+音效、频谱以及 A08 路线二（系统 JavaScriptCore 复用 JS）的最终功耗仍待补跑。

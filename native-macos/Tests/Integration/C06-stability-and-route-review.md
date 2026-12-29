@@ -67,4 +67,17 @@
 1. **开盖 + 用户远程终端 `sudo /usr/bin/powermetrics` + 等价负载对齐**：补齐 `C05` 双端连续 15 分钟等价负载（消除 `C03` 160 秒分片、脚本/请求序列及输出条件差异），再完成 `P0-04` 可见窗口/音频基线、`C02` 首帧与 60 Hz 滚动、`B07` Electron 音频输出对照，以及 `C05` 正式 3×15 分钟双端配对能耗与 `pausedHidden` 暂停 CPU 测定（安全单行命令见 [C05 报告](../Performance/C05-energy-comparison.md#外部功率采样)，严禁使用 `sudo node` 或在对话中输入密码）。
 2. **定位 `interact-30m` 高频循环内存缓慢爬升**（`+18.73–24.67 MiB/h`）：拆分 `sourceSwitches`、`searches` 与 `URLSession` 复用对内存的影响，确认是固定上限缓存还是可回收泄漏。
 3. **修复 `A07` 真缺陷**：补修 `inited` 之后延迟异步触发 `updateAlert` 在 `SourceManager` 丢失的问题并补充回归测试。
-4. **登记并在后续阶段（如获准进入）验收的长期未测边界**：物理双设备切换与热插拔、数字音频回环与物理出声录制、120 Hz ProMotion 滚动、真实外网第三方自定义音源脚本、MP3/FLAC/M4A/OGG/OGA 在线流式音效增量解码、以及 `prototypeFixtureAdapter` 替换为主库 SQLite 后的 `open50k` 时延与内存压测。
+4. **登记并在后续阶段（如获准进入）验收的长期未测边界**：数字音频回环与物理出声录制、120 Hz ProMotion 滚动、真实外网第三方自定义音源脚本、MP3/FLAC/M4A/OGG/OGA 在线流式音效增量解码、以及 `prototypeFixtureAdapter` 替换为主库 SQLite 后的 `open50k` 时延与内存压测。
+
+## 5. 开盖补证与局部修正更新（`2026-12-28`，`8e3133ed`）
+
+本轮开盖（`AppleClamshellState=No`，接 `LG FULL HD` `74.97 Hz`，音量 `31%` 非静音）已集中闭环以下补证与缺陷修复，**仍严格止步于 `C06`，不进入 `D01`**：
+
+1. **`A07` `alert-http` 真缺陷已修复并验绿**（提交 `dd215b9b`）：动作回调内 `updateAlert` 随结果回传、UTF-16 代理对安全截断，保留开关/URL 守卫/同代去重/换代拒绝；`LXSourceTests` **124/124**（0 警告），仅 `alert-late` 无在途动作定时器保留为架构差异。
+2. **`B03` / `C03` 真实双硬件输出设备切换实机通过**（`perf-raw/B03-openlid/`）：`MacBook Air扬声器`（`uid:BuiltInSpeakerDevice`）→ `LG FULL HD`（`uid:1E6D555B-0000-0000-011A-010380301B78`），`12s`、`EXIT=0`、`outputGeneration=1`、`hostFault=killed`、`sourceRequests=2`、`driverStarts=4`、每首恰好起播 1 次、`NO_LEFTOVER`。
+3. **`P0-04` 完整开盖 Electron 基线已采齐**（`perf-raw/P0-04-openlid/`，`3,653` 行 JSONL 校验 0 错误、`NO_LEFTOVER`、正式数据目录 `mtime` 未变）：`emptyStartup` `189.04 MiB`（原生 `17.74 MiB`，`-90.6%`）、`coldLaunch` `428.47 ms`（原生 `89.22 ms`，`-79.2%`）、`search20` `38.50 ms`（原生 `6.55 ms`，`-83.0%`）、`backgroundSource hidden150` **`246.84 MiB`**（7 进程，对照原生 `full-900s` `88.30 MiB` 为 **`-64.2%`**、`C04` `109.14 MiB` 为 **`-55.8%`**）、`pausedHidden hidden150` `222.68 MiB`（CPU `0.404%`）。
+4. **`C05` 开盖三场景冒烟与 `pausedHidden 1×15m` 正式窗口通过**（`perf-raw/C05/openlid-*`，全过 `--paired` 0 错误、`NO_LEFTOVER`）：
+   - 原生 `pausedHidden` 正式 **900.06 秒**整组平均 CPU **`0.00148%`**（`3.89 + 9.40 ms`，较 Electron `0.2266%` 低 **`99.3%`**，远优于 `< 0.5%` 目标）、唤醒 `175`（vs `1,630`，`-89.3%`）、`footprint` `157.83 MiB`（vs `219.63 MiB`，`-28.1%`，0 字节增长）。
+   - 3 场景 `10s` 短窗：`backgroundSource`（真实扬声器 + `--native-soak`）原生 CPU `0.823%` / `139.49 MiB` vs Electron `1.964%` / `332.87 MiB`；`operationLoop` 原生唤醒 `104` vs Electron `5,874`（`-98.2%`）。
+5. **M5 真实 `powermetrics` 解析修复完毕**：已实测通过 `699/699` 真实样本（`Processor usage` 权威读数，忽略 `GPU usage` 异步副读数）。因用户先前启动的 `powermetrics`（PID `4857`）已于本地 `17:30:15` 停止，**“后台播放每分钟增量能耗下降 ≥ 30%”的真实瓦特/焦耳正式判定仍为 `unmeasured`**，待用户重启 `powermetrics` 后补跑 `3×15` 分钟对照。
+6. **其余未解除项**：`B07` Electron 仍报 `无可用的静默 Web Audio 输出`（需虚拟静音设备）；`scroll60`/`scroll120` 因外接显示器刷新率 `74.97 Hz` 未测；`interact-30m` 高频切源/搜索 `+18.73–24.67 MiB/h` 增量待专项定位。

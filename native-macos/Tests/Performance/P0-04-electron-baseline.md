@@ -70,3 +70,26 @@
 2. **授权 `sudo powermetrics`**：补齐 Electron 与原生版配对的后台能耗与空载校准读数。
 3. **适配未聚焦窗口 `Meta+F` 探针触发**（在补跑 `search20`/`pasteCold` 前单独处理，不改动原版业务代码）。
 4. **`scroll120`**：需 120 Hz 显示设备。
+
+## 五、开盖复测实测结果（`2026-12-28`，`perf-raw/P0-04-openlid/`）
+
+开盖（`AppleClamshellState=No`）、接外接显示器（`LG FULL HD`，当前刷新率 `74.97 Hz`）、默认扬声器非静音环境下，基于同一隔离构建 `262f1c35` 跑通 `run_electron_baseline.mjs --out perf-raw/P0-04-openlid`：**退出码 `0`、`3,653` 行 JSONL 全过契约校验、`NO_LEFTOVER`、旧正式数据目录 `mtime` 仍为 `1798419903`（`Dec 27 17:05:03 2026`）未发生写入**。
+
+| 场景 / 指标 | Electron v0.0.13 开盖实测 | 进程数 | 原生参考（已核实） | 变化 / 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `emptyStartup` `hidden6` | **`189.04 MiB`**（`interactive` `439.16 ms`） | 5 | `17.74 MiB`（1 进程） | `-90.6%`（`≤ 60 MiB`） |
+| `coldLaunch` `interactive` | **`428.47 ms`** | 5 | `89.22 ms` | `-79.2%` |
+| `firstInstall` `interactive` | **`401.49 ms`** | 5 | `89.58 ms` | `-77.7%` |
+| `open50k` `firstRow` | **`23.10 ms`**（SQLite） | 5 | `254.17 ms`（JSON 解码） | 待 D02 SQLite |
+| `pasteCold` `firstRow` | **`151.80 ms`** | 5 | `141.38 ms` | `-6.9%` |
+| `search20` `firstRow` | **`38.50 ms`**（逐词 `32.7–37.8 ms`） | 5 | `6.55 ms`（P95 `9.40 ms`） | `-83.0%` |
+| `localPlayback` `selected / mediaReady / started / mediaClock` | `2.10 / 18.90 / 19.00 / 25.00 ms` | — | — | 非静音实测 |
+| `backgroundSource` `hidden5 / 60 / 150` | `330.41 / 283.74 /` **`246.84 MiB`** | 7 | `full-900s` `88.30 MiB` / `C04` `109.14 MiB` | `-55.8%` 至 `-64.2%`（CPU `1.877%`、唤醒 `3,845`） |
+| `backgroundAfterSearch` `hidden5 / 60 / 150` | `354.88 / 296.34 /` **`266.68 MiB`** | 7 | 待正式配对 | CPU `1.916%`、唤醒 `3,930` |
+| `pausedHidden` `hidden5 / 60 / 150` | `326.43 / 264.18 /` **`222.68 MiB`** | 6 | `C05 1×15m` `157.83 MiB` | `-28.1%`（Electron CPU `0.404%` / 唤醒 `810`） |
+| `desktopLyrics` `steady` | **`329.10 MiB`** | 7 | 待 `G04` | — |
+| `effects` / `spectrum` / `effectsSpectrum` CPU | `6.96%` / `25.49%` / `25.35%` | 6 | `effects-180s` `0.848%`（无频谱） | 唤醒 `1,620 / 2,426 / 2,595` |
+| `scroll60` / `scroll120` | `unmeasured` | — | `unmeasured` | 外接显示器刷新率 `74.97 Hz`，与 60/120 Hz 目标不符 |
+| `operationLoop` / `continuous8h` / 功率能耗 | `unmeasured` | — | — | 待 `C05` 真实 `powermetrics` 3×15m |
+
+仍缺项：真实 `powermetrics` 瓦特/焦耳能耗与严格 60/120 Hz 显示器滚动基线（其余开盖 Electron 功能、音频与隐藏内存基线已全部采集完成）。
