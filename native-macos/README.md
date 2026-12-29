@@ -1,13 +1,13 @@
-# LX Music 原生验证工程 · P0-02
+# LX Music macOS 原生验证工程
 
-仅面向 Apple Silicon。共享 scheme 与应用目标都叫 `LXMusicNative`，验证包版本为 0.1.0（构建 1）。原版 `lx-music-desktop` 0.0.13 只作行为参照，构建不依赖 Electron、Node.js 或原版产物。
+仅面向 Apple Silicon。共享 scheme 与应用目标都叫 `LXMusicNative`，验证包版本为 0.1.0（构建 1）。原版 `lx-music-desktop` 0.0.13 只作行为参照，运行验证包无需 Electron 或 Node.js。构建时用 Node.js 和 FFmpeg 准备[合成样本](Tests/Fixtures/README.md)。见[播放器构建与验收](Tests/Integration/minimal-player.md)和[性能入口](Scripts/README.md)。
 
 ## 系统和依赖
 
 - 本机验证环境为 macOS 27.0（26A428，arm64）、Xcode 27.3（27C47）、macOS SDK 27.3、Swift 6.4.4。应用与包的最低部署目标均为 **macOS 14.0 Sonoma**。低版本系统尚未实机验证。
 - 构建需要完整 Xcode、Swift 6 工具链、SwiftPM（清单版本 6.0）和系统 `/bin/sh`。应用启用 Swift 6 与完整严格并发检查，包使用 Swift 6 语言模式。测试只用工具链自带的 Swift Testing。
 - 应用使用 AppKit 的 `NSApplication`、`NSApplicationDelegate`、`NSWindow`、`NSMenu` 和 macOS 14 起的 `activate()`。目录准备使用 Foundation 的 `URL.applicationSupportDirectory`、路径 API（macOS 13 起可用）和系统的 `openat`、`mkdirat`、`unlinkat`。自检使用 Swift 并发的 `Task.sleep(for:)`（macOS 13 起可用）。
-- 根目录的 `Package.swift` 声明七个独立模块及对应测试目标，源码和测试在 `Packages/<模块名>/{Sources,Tests}`。所有模块仅提供公开标识，只依赖 Swift 标准库。`LXDomain` 不引入 AppKit 或 SwiftUI。没有外部包，也未接入音频、数据库、网络、XPC 或脚本运行时。
+- 根目录的 `Package.swift` 声明七个独立模块及对应测试目标，源码和测试在 `Packages/<模块名>/{Sources,Tests}`。`LXDomain` 不引入 AppKit 或 SwiftUI。最小播放器已接入 AppKit、系统音频、受控网络流和隔离的脚本 XPC。曲库使用只读样本，尚未接入正式数据库。
 
 ## 构建和测试
 
@@ -25,7 +25,7 @@ swift test --package-path "$NATIVE" --scratch-path "$NATIVE/.build" \
 
 单独执行某个模块的测试时，在上述命令末尾加 `--filter LXDomainTests`。可替换为 `LXSourceTests`、`LXNetworkTests`、`LXAudioTests`、`LXPlaybackTests`、`LXLibraryTests` 或 `LXInterfaceTests`。
 
-Xcode 编译应用前通过 [BuildDomain.sh](App/BuildDomain.sh) 调用 SwiftPM 构建本地静态库 `libLXDomain.a`，由 SwiftPM 判断增量编译范围。这样可以分别指定 SwiftPM 的缓存与子进程选项。应用构建使用 `.build/xcode`，与命令行包测试分开。
+Xcode 编译应用前通过 [BuildDomain.sh](App/BuildDomain.sh) 调用 SwiftPM 构建本地静态库，由 SwiftPM 判断增量编译范围。这样可以分别指定 SwiftPM 的缓存与子进程选项。应用构建使用 `.build/xcode`，与命令行包测试分开。
 
 ```sh
 xcodebuild -project native-macos/LXMusic.xcodeproj -scheme LXMusicNative \
@@ -66,4 +66,4 @@ echo "自检退出码=$?"
 
 应依次看到目录就绪、NSApplication 初始化完成、主窗口可见、关窗后应用仍在运行、通过菜单重开可见、应用即将退出，最终退出码为 0。去掉 `--lifecycle-check` 可手动测试关闭窗口（⌘W）、点击 Dock 图标或选择“重新打开主窗口”（⌘0）、退出（⌘Q）。菜单快捷键只在应用内生效。
 
-本次受限环境下，Release 已创建中文空格目录并清除探针，随后在 `NSApplication.shared` 收到 `SIGABRT`（信号 6）。图形会话查询返回空，最小 AppKit 对照应用包同样在此中止。关窗、重开、正常退出仍待宿主机验证。全程仅用临时数据和模拟旧版路径，未访问真实 Electron 目录或启动原版。
+本机图形会话已通过启动、关窗、菜单重开与退出自检。无图形会话时生命周期自检以 77 退出，不计作通过。
