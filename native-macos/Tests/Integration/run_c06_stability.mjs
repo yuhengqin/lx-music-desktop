@@ -432,6 +432,10 @@ function validate(row, ctx) {
       }
     } else {
       assert(row.rounds > 0 && row.sourceSwitches === row.rounds && row.visibilityCycles === row.rounds)
+      if (config.duration > 5) {
+        assert(Number.isSafeInteger(row.handoffCount) && row.handoffCount > 0 && row.handoffCount <= row.rounds,
+          '交互未完成预载接管')
+      }
       assert(row.playlistSwitches === row.rounds && row.favoritesVisits === row.rounds && row.searches === row.rounds * 21 && row.driverStarts === row.rounds * 2)
       // 每轮至少两个可见节拍、一个隐藏节拍。整段至少一半墙钟用于实际播放。
       const frames = row.streamFrames - row.driverStarts
@@ -667,9 +671,10 @@ async function check() {
     selectedCount: 2, streamFrames: 120002, renderedFrames: 120002, effectFrames: 120002, effectDeltaRMS: 0.01,
     playlistSwitches: 1, stallCount: 0, underrunCount: 0,
     activeTasks: 0, preloadTasks: 0, retainedMedia: 0, retainedPreloads: 0, completedTracks: 0, naturalHandoffs: 0,
-    rounds: 1, sourceSwitches: 1, visibilityCycles: 1, searches: 21, window: true, favoritesVisits: 1, output: 'offline' }
+    rounds: 1, handoffCount: 1, sourceSwitches: 1, visibilityCycles: 1, searches: 21, window: true, favoritesVisits: 1, output: 'offline' }
   validate(row, running)
-  for (const change of [{ playlistSwitches: 0 }, { favoritesVisits: 0 }, { window: false }, { searches: 4 }, { stallCount: 1 }, { underrunCount: 1 },
+  for (const change of [{ handoffCount: 0 }, { handoffCount: 2 }, { handoffCount: undefined },
+    { playlistSwitches: 0 }, { favoritesVisits: 0 }, { window: false }, { searches: 4 }, { stallCount: 1 }, { underrunCount: 1 },
     { streamFrames: 800, renderedFrames: 800, effectFrames: 800 }, { hostPID: 4 }, { duplicateStarts: 1 }, { activeTasks: 1 }, { effectDeltaRMS: 0 },
     { route2Calls: 0 }, { monotonicSec: 29 }, { retainedPreloads: 1 }, { status: 'failed' }]) {
     assert.throws(() => validate({ ...row, ...change }, { ...running }))

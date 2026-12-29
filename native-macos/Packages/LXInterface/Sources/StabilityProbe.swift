@@ -346,8 +346,9 @@ public final class StabilityProbe {
             }
             try await ready(1)
             try await sdk()
-            // 长轮次还覆盖预载后的手动接管。短尾轮次直接切歌，仍完成隐藏、恢复和换源。
-            let preload = Double(config.duration) - elapsed > 5
+            // 首轮按计划时长决定是否覆盖预载，不让首次查询的调度开销悄悄跳过它。
+            // 后续只在剩余时间充足时再预载，尾轮仍完成切歌、隐藏、恢复和换源。
+            let preload = rounds == 0 ? config.duration > 5 : Double(config.duration) - elapsed > 5
             if preload {
                 try await session.seek(to: 175)
                 operations += 1
