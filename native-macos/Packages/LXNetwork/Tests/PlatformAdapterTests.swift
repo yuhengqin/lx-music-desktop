@@ -1,0 +1,309 @@
+import Foundation
+import LXDomain
+import Testing
+@testable import LXNetwork
+
+private func checkDetail(_ service: PlatformService, _ track: PlatformTrack, _ expected: String) throws {
+    let detail = try service.getSourceDetail(track)
+    #expect(detail.track == track)
+    #expect(detail.source == track.source)
+    #expect(detail.url.absoluteString == expected)
+    #expect(try service.getMusicDetailPageUrl(track) == detail.url)
+}
+
+@Test("五平台搜索与原始 JS 黄金结果逐项对照", arguments: PlatformID.allCases)
+func platformSearch(_ platform: PlatformID) async throws {
+    let f = try PlatformFixtures()
+    let id = platform.rawValue
+    let body = try f.fixed(platform == .tx ? "a08.input.1.body" : "input.search." + id)
+    let (service, http) = f.service([body])
+    let page = try await service.searchMusic(platform, query: "样曲 / 甲+乙&丙")
+    #expect(page.source == platform)
+    #expect(page.page == 1 && page.allPage == 1)
+    #expect(page.total == (platform == .tx ? 5 : 1))
+    let expected = try #require(f.node("output.search." + id).elements)
+    #expect(page.list.count == expected.count)
+    for (track, row) in zip(page.list, expected) {
+        #expect(track.raw != nil)
+        #expect(try track.songmid == row.require("songmid"))
+        #expect(try track.name == row.require("name"))
+        #expect(track.singer == row["singer"]?.scalar)
+        #expect(track.interval == row["interval"]?.scalar)
+        #expect(track.albumName == row["albumName"]?.scalar)
+        #expect((track.albumId ?? "") == (row["albumId"]?.scalar ?? ""))
+        #expect(track.img == row["img"]?.scalar)
+        #expect(track.edition == row["edition"]?.scalar)
+        #expect(track.versionHints == (row["versionHints"]?.elements?.map(\.scalar) ?? []))
+        #expect(track.recordingBytes?.hq == row["recordingBytes"]?["hq"]?.scalar.flatMap(Int.init))
+        let lossless = row["recordingBytes"]?["lossless"]?.elements?.map { $0.scalar.flatMap(Int.init) }
+        #expect(track.recordingBytes?.lossless == lossless)
+        let types = try JSONDecoder().decode([PlatformQuality].self, from: row.field("types").bytes)
+        #expect(track.types == types)
+        for type in track.types { #expect(track.qualitySizes[type.type] == row["_types"]?[type.type]?["size"]?.scalar) }
+        #expect(try JSONDecoder().decode(PlatformTrack.self, from: JSONEncoder().encode(track)) == track)
+    }
+    let requests = await http.requests
+    let request = try #require(requests.first)
+    #expect(requests.count == 1)
+    let query = "样曲 / 甲+乙&丙"
+    switch platform {
+    case .kw, .kg:
+        #expect(request.url.contains("%20%2F%20"))
+        #expect(request.url.contains("%2B") && request.url.contains("%26"))
+    case .tx:
+        let text = try jsonString(#require(request.body))
+        let sign = try await TXPlatformAdapter(transport: http, bridge: f.engine).zzcSign(text)
+        #expect(request.url == "https://u.y.qq.com/cgi-bin/musics.fcg?sign=\(sign)")
+        let data = try LegacyJSON(Data(text.utf8)).field("music.search.SearchCgiService").field("param")
+        #expect(try data.require("query") == query)
+        #expect(try data.require("searchid").count == 37)
+    case .wy:
+        let params = try #require(form(request)["params"])
+        let text = try await WYPlatformAdapter(transport: http, bridge: f.engine).eapiDecrypt(params)
+        #expect(text.hasPrefix("/api/search/song/list/page-36cd479b6b5-"))
+        #expect(text.contains(query))
+    case .mg:
+        let time = try #require(request.headers["timestamp"])
+        let values = try await MGPlatformAdapter(transport: http, bridge: f.engine).createSignature(time: time, query: query)
+        #expect(request.headers["sign"] == values["sign"])
+        #expect(request.headers["deviceId"] == values["deviceId"])
+    }
+}
+
+@Test("搜索去除高亮并解码十进制和十六进制实体，KRC 保留字面标记和时间标签")
+func platformTextSemantics() async throws {
+    let f = try PlatformFixtures()
+    let kw = PlatformHTTPResponse(#"{"TOTAL":1,"abslist":[{"MUSICRID":"MUSIC_1","SONGNAME":"<em>甲</em>&#38;&#x66f2;","ARTIST":"甲&#38;乙","ALBUM":"<b>专</b>辑","N_MINFO":"level:p,bitrate:128,format:mp3,size:3m"}]}"#)
+    let kg = PlatformHTTPResponse(#"{"error_code":0,"data":{"total":1,"lists":[{"Audioid":2,"FileHash":"HA","OriSongName":"<em>甲</em>&#38;&#x66f2;","AlbumName":"<strong>专</strong>辑","Singers":[{"name":"<em>甲</em>"}]}]}}"#)
+    let (service, _) = try f.service([
+        kw, kg, .init(#"{"candidates":[{"id":1,"accesskey":"本地","krctype":1,"contenttype":0}]}"#),
+        .init(body: jsonData(["fmt": "krc", "content": f.string("input.kg.literal")]))
+    ])
+    let first = try #require(await service.searchMusic(.kw, query: "甲").list.first)
+    let second = try #require(await service.searchMusic(.kg, query: "甲").list.first)
+    #expect(first.name == "甲&曲" && second.name == "甲&曲")
+    #expect(first.singer == "甲、乙" && second.singer == "甲")
+    #expect(first.albumName == "专辑" && second.albumName == "专辑")
+    #expect(try await service.getLyric(second) == f.lyric("output.kg.literal"))
+}
+
+@Test("酷我输入建议、逐字和普通歌词、封面、歌曲、单引号专辑与来源详情")
+func kwActions() async throws {
+    let f = try PlatformFixtures()
+    let (service, http) = try f.service([
+        f.fixed("input.search.kw"), .init(#"{"WORDITEMS":[{"RELWORD":"甲"},{"RELWORD":"乙"}]}"#),
+        .init(body: #require(Data(base64Encoded: f.string("input.kw.raw")))),
+        .init(body: #require(Data(base64Encoded: f.string("input.kw.plain")))),
+        .init("http://pic.example.invalid/kw.jpg"),
+        .init(#"{"code":200,"data":{"rid":101,"name":"样曲","artist":"甲&乙","album":"样本集","pic":"http://pic.example.invalid/kw.jpg"}}"#),
+        .init("{'name':'样本集','albumid':'1001','artist':'甲','songnum':'1','hts_img':'封面','info':'简介','musiclist':[]}")
+    ])
+    let track = try #require(await service.searchMusic(.kw, query: "样曲").list.first)
+    #expect(try await service.tipSearch(.kw, query: "甲&乙") == ["甲", "乙"])
+    #expect(try await service.getLyric(track) == f.lyric("output.kw.lyric"))
+    let adapter = KWPlatformAdapter(transport: http, bridge: f.engine)
+    #expect(try await adapter.getLyric(track, lyricx: false) == f.lyric("output.kw.plain"))
+    #expect(try await service.getPic(track).absoluteString == "http://pic.example.invalid/kw.jpg")
+    let info = try await service.getMusicInfo(track)
+    #expect(info.songmid == "101" && info.singer == "甲、乙")
+    let album = try await service.getAlbumInfo(track)
+    #expect(album.name == "样本集" && album.img == "封面" && album.total == 1)
+    try checkDetail(service, track, "http://www.kuwo.cn/play_detail/101")
+    let requests = await http.requests
+    #expect(requests.count == 7)
+    #expect(requests[1].url.contains("%26"))
+    #expect(requests[2].url.contains("lrcx=1"))
+    #expect(requests[3].url.contains("lrcx=0"))
+}
+
+@Test("酷狗候选选择与下载、KRC 翻译及罗马音、音质身份、专辑与封面")
+func kgActions() async throws {
+    let f = try PlatformFixtures()
+    let (service, http) = try f.service([
+        f.fixed("input.search.kg"),
+        .init(#"{"candidates":[{"id":11,"accesskey":"合成+键","krctype":1,"contenttype":0},{"id":12}]}"#),
+        .init(body: jsonData(["fmt": "krc", "content": f.string("input.kg.content")])),
+        .init(#"{"error_code":0,"data":[{"info":{"image":"https://pic.example.invalid/{size}/kg.jpg","imgsize":[500]}}]}"#),
+        .init(#"{"error_code":0,"data":[[{"audio_info":{"hash":"HA","audio_id":102,"audio_group_id":202,"filesize":"1024","hash_320":"HB","filesize_320":"2048","timelength":"185000"},"songname":"样曲","author_name":"甲","album_info":{"album_name":"样本集","album_id":"1002"}}]]}"#),
+        .init(#"{"errcode":0,"data":[{"album_name":"样本集","author_name":"甲","sizable_cover":"https://pic.example.invalid/{size}/a.jpg","intro":"简介"}]}"#),
+        .init(#"{"candidates":[{"id":"1","accesskey":"本地","krctype":1,"contenttype":1}]}"#),
+        .init(body: jsonData(["fmt": "lrc", "content": Data("[00:01]甲".utf8).base64EncodedString()]))
+    ])
+    let track = try #require(await service.searchMusic(.kg, query: "样曲").list.first)
+    #expect(track.albumAudioId == "202" && track.hash == "HA")
+    #expect(track.types.compactMap(\.hash) == ["HA", "HB", "HC", "HD"])
+    #expect(try await service.getLyric(track) == f.lyric("output.kg.lyric"))
+    #expect(try await service.getPic(track).absoluteString == "https://pic.example.invalid/500/kg.jpg")
+    let info = try await service.getMusicInfo(track)
+    #expect(info.interval == "03:05" && info.albumId == track.albumId && info.albumAudioId == "202")
+    #expect(info.types.last?.hash == "HB")
+    let album = try await service.getAlbumInfo(track)
+    #expect(album.name == "样本集" && album.img == "https://pic.example.invalid/240/a.jpg")
+    try checkDetail(service, track, "https://www.kugou.com/song/#hash=HA&album_id=1002")
+    #expect(try await service.getLyric(track) == PlatformLyric(lyric: "[00:01]甲"))
+    let requests = await http.requests
+    #expect(requests.count == 8)
+    #expect(requests[1].url.contains("hash=HA&timelength=185"))
+    #expect(requests[2].url.contains("id=11&accesskey=") && requests[2].url.contains("%2B") && requests[2].url.contains("fmt=krc"))
+    #expect(requests[7].url.contains("fmt=lrc"))
+    let picBody = try LegacyJSON(#require(requests[3].body))
+    #expect(picBody["resource"]?.elements?.first?["album_audio_id"]?.scalar == "102")
+}
+
+@Test("QQ 音乐备用响应键、补齐歌曲编号、QRC 译文与罗马音、专辑和歌手封面")
+func txActions() async throws {
+    let f = try PlatformFixtures()
+    let serviceData = try f.node("a08.input.1.body").field("music.search.SearchCgiService").field("data")
+    let song = try #require(serviceData["body"]?["song"]?["list"]?.elements?.first)
+    let detail = PlatformHTTPResponse(#"{"code":0,"req":{"code":0,"data":{"track_info":\#(jsonString(song.bytes))}}}"#)
+    let lyrics = try jsonData(["lyric": f.string("input.tx.hex"), "trans": f.string("input.tx.trans"), "roma": f.string("input.tx.roma")])
+    let (service, http) = try f.service([
+        f.fixed("a08.input.1.body"), f.fixed("a08.input.6.body"), detail,
+        .init(#"{"code":0,"req":{"code":0,"data":\#(jsonString(lyrics))}}"#), detail, detail
+    ])
+    let track = try #require(await service.searchMusic(.tx, query: "测量点").list.first)
+    #expect(track.strMediaMid == "M01" && track.albumMid == "A01" && track.songId == "71001")
+    #expect(track.edition == "合成版" && track.recordingBytes?.hq == 8388608)
+    #expect(try await service.searchMusic(.tx, query: "空").list.isEmpty)
+    var missingId = track
+    missingId.songId = nil
+    #expect(try await service.getLyric(missingId) == f.lyric("output.tx.combined"))
+    #expect(try await service.getPic(track).absoluteString.hasSuffix("T002R500x500M000A01.jpg"))
+    var singer = track
+    singer.albumId = nil
+    singer.albumMid = "空"
+    #expect(try await service.getPic(singer).absoluteString.hasSuffix("T001R500x500M000P01.jpg"))
+    #expect(try await service.getMusicInfo(track).strMediaMid == "M01")
+    #expect(try await service.getAlbumInfo(track).name == "合成专辑")
+    try checkDetail(service, track, "https://y.qq.com/n/yqq/song/S01.html")
+    let requests = await http.requests
+    #expect(requests.count == 6)
+    let request = try LegacyJSON(#require(requests[3].body))
+    #expect(request["req"]?["param"]?["songID"]?.scalar == "71001")
+}
+
+@Test("网易普通和逐字歌词、歌曲权限、专辑封面与来源详情")
+func wyActions() async throws {
+    let f = try PlatformFixtures()
+    let detail = PlatformHTTPResponse(#"{"code":200,"songs":[{"id":104,"name":"样曲","ar":[{"name":"甲"}],"al":{"id":1004,"name":"样本集","picUrl":"https://pic.example.invalid/wy.jpg"}}],"privileges":[{"id":104,"maxbr":320000}]}"#)
+    let (service, http) = try f.service([
+        f.fixed("input.search.wy"), f.fixed("input.wy.lyric"), f.fixed("input.wy.yrc"), detail, detail, detail
+    ])
+    let track = try #require(await service.searchMusic(.wy, query: "样曲").list.first)
+    #expect(try await service.getLyric(track) == f.lyric("output.wy.lyric"))
+    #expect(try await service.getLyric(track) == f.lyric("output.wy.yrc"))
+    #expect(try await service.getPic(track).absoluteString == "https://pic.example.invalid/wy.jpg")
+    let info = try await service.getMusicInfo(track)
+    #expect(info.types.map(\.type) == ["128k", "320k"])
+    #expect(info.raw?["privilege"] == nil)
+    #expect(try await service.getAlbumInfo(track).albumId == "1004")
+    try checkDetail(service, track, "https://music.163.com/#/song?id=104")
+    let requests = await http.requests
+    try #require(requests.count == 6)
+    let wy = WYPlatformAdapter(transport: http, bridge: f.engine)
+    for request in requests[1...2] {
+        #expect(request.method == "POST" && request.url == "https://interface3.music.163.com/eapi/song/lyric/v1")
+        #expect(request.headers["Content-Type"] == "application/x-www-form-urlencoded")
+        let fields = try form(request)
+        #expect(Array(fields.keys) == ["params"])
+        let clear = try await wy.eapiDecrypt(#require(fields["params"])).components(separatedBy: "-36cd479b6b5-")
+        try #require(clear.count == 3)
+        #expect(clear[0] == "/api/song/lyric/v1")
+        #expect(clear[1] == #"{"id":104,"cp":false,"tv":0,"lv":0,"rv":0,"kv":0,"yv":0,"ytv":0,"yrv":0}"#)
+    }
+    for request in requests.dropFirst(3) {
+        #expect(try form(request)["encSecKey"]?.count == 256)
+    }
+    #expect(requests.allSatisfy { $0.headers["Cookie"] == nil })
+}
+
+@Test("咪咕时间签名、MRC 解密、TRC 翻译、LRC 回退、专辑与封面")
+func mgActions() async throws {
+    let f = try PlatformFixtures()
+    let detail = PlatformHTTPResponse(#"{"returnCode":"000000","data":{"resource":[{"songId":"105","copyrightId":"C105","artists":[{"name":"甲"}],"songName":"样曲","length":"00:03:05","album":"样本集","albumId":"1005","albumImgs":[{"img":"https://pic.example.invalid/5.jpg"}],"lrcUrl":"https://lyrics.example.invalid/5.lrc","newRateFormats":[{"formatType":"ZQ","androidSize":2048}]}]}}"#)
+    let (service, http) = try f.service([
+        f.fixed("input.search.mg"), .init(f.string("input.mg.mrc")), .init("[00:01]译"),
+        detail, detail, .init(#"{"code":"000000","data":{"title":"样本集","imgItems":[{"img":"封面"}],"summary":"简介","totalCount":7,"singer":"甲"}}"#),
+        .init("损坏"), .init("普通行"), .init("译文"), detail, .init("普通行二")
+    ])
+    let track = try #require(await service.searchMusic(.mg, query: "样曲").list.first)
+    #expect(track.songId == "105" && track.copyrightId == "C105")
+    var expected = try f.lyric("output.mg.lyric")
+    expected.tlyric = "[00:01]译"
+    #expect(try await service.getLyric(track) == expected)
+    #expect(try await service.getPic(track).absoluteString == "https://pic.example.invalid/5.jpg")
+    let info = try await service.getMusicInfo(track)
+    #expect(info.interval == "03:05" && info.types.first?.type == "flac24bit")
+    let album = try await service.getAlbumInfo(track)
+    #expect(album.name == "样本集" && album.total == 7)
+    try checkDetail(service, track, "http://music.migu.cn/v3/music/song/C105")
+    #expect(try await service.getLyric(track) == PlatformLyric(lyric: "普通行", tlyric: "译文"))
+    #expect(try await service.getLyric(info) == PlatformLyric(lyric: "普通行二"))
+    let requests = await http.requests
+    try #require(requests.count == 11)
+    #expect(try form(requests[3])["resourceId"] == "105")
+    #expect(requests[9].url.contains("resourceinfo.do"))
+    #expect(requests[10].url == info.lrcUrl)
+}
+
+@Test("咪咕已知普通歌词仍补查逐字地址，短 MRC 原文保留，详情失败时沿用普通歌词")
+func mgRefreshLyric() async throws {
+    let f = try PlatformFixtures()
+    let track = PlatformTrack(source: .mg, songmid: "105", lrcUrl: "https://lyrics.example.invalid/known.lrc")
+    let detail = PlatformHTTPResponse(#"{"code":"000000","resource":[{"songId":"105","copyrightId":"C105","songName":"样曲","mrcUrl":"https://lyrics.example.invalid/new.mrc"}]}"#)
+    let short = "[1000,300]甲(1000,300)\r\n"
+    let (service, http) = f.service([detail, .init(short), .init("", status: 500), .init("普通行"), .init("", status: 429)])
+    #expect(try await service.getLyric(track) == PlatformLyric(lyric: "[00:01.000]甲", lxlyric: "[00:01.000]<0,300>甲"))
+    let input = try PlatformBridgeInvocation(platform: .mg, operation: "decodeMrc", payload: jsonData(short))
+    let output = try await LegacyJSON(f.engine.invoke(input))
+    #expect(try output.require("plain").utf8.elementsEqual(short.utf8))
+    #expect(try await service.getLyric(track) == PlatformLyric(lyric: "普通行"))
+    await #expect(throws: PlatformError.rateLimited(retryAfterSeconds: nil)) { try await service.getLyric(track) }
+    let requests = await http.requests
+    try #require(requests.count == 5)
+    #expect(requests[0].url.contains("resourceinfo.do"))
+    #expect(requests[1].url == "https://lyrics.example.invalid/new.mrc")
+    #expect(requests[3].url == track.lrcUrl)
+}
+
+private struct CancelledDetail: PlatformHTTPTransport {
+    func send(_ request: PlatformHTTPRequest) async throws -> PlatformHTTPResponse {
+        #expect(request.url.contains("resourceinfo.do"))
+        throw PlatformError.cancelled
+    }
+}
+
+@Test("咪咕补查被取消时不再下载已知的普通歌词")
+func mgCancelledRefresh() async throws {
+    let track = PlatformTrack(source: .mg, songmid: "105", lrcUrl: "https://lyrics.example.invalid/known.lrc")
+    let service = try PlatformService(transport: CancelledDetail(), bridge: PlatformFixtures().engine)
+    await #expect(throws: PlatformError.cancelled) { try await service.getLyric(track) }
+}
+
+@Test("输入建议能力矩阵和全部历史平台动作均在请求前判定")
+func platformCapabilities() async throws {
+    let f = try PlatformFixtures()
+    let (service, http) = f.service([])
+    for id in LegacyPlatformID.allCases {
+        for action in PlatformAction.allCases {
+            #expect(throws: PlatformError.unsupportedLegacyPlatform(id.rawValue)) {
+                try service.adapter(for: id.rawValue, action: action)
+            }
+        }
+    }
+    for platform in PlatformID.allCases {
+        for action in PlatformAction.allCases {
+            if action == .tipSearch, platform != .kw {
+                await #expect(throws: PlatformError.unsupportedAction(platform, .tipSearch)) {
+                    try await service.tipSearch(platform, query: "甲")
+                }
+                #expect(throws: PlatformError.unsupportedAction(platform, action)) {
+                    try service.adapter(for: platform.rawValue, action: action)
+                }
+            } else {
+                #expect(try service.adapter(for: platform.rawValue, action: action).platform == platform)
+            }
+        }
+    }
+    #expect(await http.requests.isEmpty)
+}

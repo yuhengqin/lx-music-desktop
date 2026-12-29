@@ -1,0 +1,1232 @@
+{
+  "input": {
+    "kw": {
+      "raw": "dHA9Y29udGVudA0KdmVyPTENCg0KeJwNydEOgiAYBtBHQtfc4tILKV26mfDxx6UaYLFyzsp4+jq3p/RFjWdk2cxWLsWtyVVduFlr8YlDzECisZSOgBQgZFWn/FWDt4/3kZTglgJKpJtRlyVnh/3uf6rDeKL0/vVrnzi2vIxEBfBBJ2LspDeEYNtwVsBGE+/dD139LCg=",
+      "plain": "dHA9Y29udGVudA0KdmVyPTENCg0KeJyLNjCwMjDUMzCIfTZz3cuGWS8W9gAAQU4Ihw==",
+      "data": {
+        "z": 2,
+        "name": "甲/乙",
+        "a": true
+      },
+      "time": 1700000000123
+    },
+    "kg": {
+      "content": "a3JjMTjb6rkSgyYOZbrUpwCboiJvCi0463jZs5t8Ax/7WmRedbetXRYwhkoDFa1f8mGcoj3b3P0NEchNczvN51wg7BvStWNEo0E+1W1FOifsUVPifXT8O02xyRUt6rse7aEdI+Nt3CV8EHjNwPqZ7aeUBw8ZMQsVJrQC9xiMAunC4QGEYJTjM1Fh6wUO+S3uWmZeKgvnOnpTPngz3Ts9T6PeGuksWmLMuWFCntFud00QQfNa+eXsOxLzCNdznsGjV7jn0EWRYUOlYp0=",
+      "literal": "a3JjMTjb6kFqAkSXYAABpXvTPVNGMVfe50S74D2E4CocuKSvVpELvUtUEi4X4Fukd9e4aQF6bPc=",
+      "params": "z=中文&b=1&c=2&a=3",
+      "body": "{\"name\":\"乙\"}",
+      "inf": {
+        "appid": 1058,
+        "type": 0,
+        "module": "playlist",
+        "page": 2,
+        "pagesize": 30,
+        "specialid": "10086"
+      }
+    },
+    "tx": {
+      "hex": "0c8d67dd3e549974b64ed2680459f13881aa15d10db4cc8324b86311d0d741bd6af5d8724f2b7571b2b2bf976be395e454a23ccb367e464b21d3e3d96109c4a83e6466f98a1f73e1b6b981815534bddcd59c6b2cd859eec135565347f2bc6bb6eed19065ebd29cd0321766144cf45ca1e6691ea0ec4bb89e71b7fd1876add2e3b1344bc76b4b8b516def5d6b5a0168e93efa98efffe20676a669c216f06ba33256a86d4e2545071b7b2fcef3237310970ff1cc3a22559f8e7d8f4ea1fb0945db98868c633c856cfeb04b2e5c17a57b0de8a42f94a2ba7d4b41550e3fb38ee09ded46a671b2e7f86c584ea7ad432d77f3b4d15b1a8f506236",
+      "truncated": "0c8d67dd3e549974b64ed2680459f13881aa15d10db4cc8324b86311d0d741bd6af5d8724f2b7571b2b2bf976be395e454a23ccb367e464b21d3e3d96109c4a83e6466f98a1f73e1b6b981815534bddcd59c6b2cd859eec135565347f2bc6bb6eed19065ebd29cd0321766144cf45ca1e6691ea0ec4bb89e71b7fd1876add2e3b1344bc76b4b8b516def5d6b5a0168e93efa98efffe20676a669c216f06ba33256a86d4e2545071b7b2fcef3237310970ff1cc3a22559f8e7d8f4ea1fb0945db98868c633c856cfeb04b2e5c17a57b0de8a42f94a2ba7d4b41550e3fb38ee09ded46a671b2e7f86c584ea7ad432d77f3",
+      "trans": "32dabb4c5e9846fa09041fb9c963da0609d80550baed632db9f18461831bbb738fb7227588483b0c",
+      "roma": "0c8d67dd3e549974b64ed2680459f13881aa15d10db4cc8324b86311d0d741bd6af5d8724f2b7571b2b2bf976be395e454a23ccb367e464b21d3e3d96109c4a83e6466f98a1f73e1b6b981815534bddcd59c6b2cd859eec135565347f2bc6bb6eed19065ebd29cd0321766144cf45ca1e6691ea0ec4bb89e71b7fd1876add2e3be1b56ece181e514ebb89200a4da796ff5ff0ffa0b6a1da2ba7f67e163a1cd7bc8ebb3802f8b867df6ce096415f41ba92631186b6ca74224a8c3769ec9fac4b3b372b845e59cbc47ecedefb92ed5dc8db466a1e8cc6d7bbd72efcf3d55743dcdfeed80dc933fb88e3dd01c3f07eb0d2c"
+    },
+    "wy": {
+      "data": {
+        "z": "样本/甲",
+        "id": 123,
+        "option": true
+      },
+      "key": "aB3dE5gH7jK9mN0p",
+      "url": "/api/search/song/list/page",
+      "lyric": {
+        "code": 200,
+        "lrc": {
+          "lyric": "[00:01:00]甲"
+        },
+        "tlyric": {
+          "lyric": "[00:01:00]一"
+        },
+        "romalrc": {
+          "lyric": "[00:01:000]jia"
+        }
+      },
+      "yrc": {
+        "code": 200,
+        "lrc": {
+          "lyric": "[00:01.000]甲"
+        },
+        "yrc": {
+          "lyric": "{\"t\":0,\"c\":[{\"tx\":\"头部\"}]}\n[1005,400](1005,150,0)甲(1155,250,0)乙"
+        },
+        "ytlrc": {
+          "lyric": "[00:01.000]译文"
+        },
+        "yromalrc": {
+          "lyric": "[00:01.000]jia yi"
+        }
+      }
+    },
+    "mg": {
+      "mrc": "f6385ad21acddf92403f4d7b4860c9633f0a71dd0e533f7078456704e0b812463dae0a6feb72fdbb80aa7697e6edb456d845092368c243568e4fdeef0eb602f99941bb305a3daa2954a16ee08f30a46b43e89afdcebcb0f318e3699c0334816d2fe337b260c5d090de637e3184f79c70",
+      "query": "样曲 甲",
+      "time": "1700000000123"
+    },
+    "match": {
+      "target": {
+        "name": "样曲",
+        "singer": "甲",
+        "albumName": "样本集",
+        "interval": "03:00",
+        "source": "kw",
+        "songmid": "原曲"
+      },
+      "candidates": [
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "kg",
+              "songmid": "9"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "kg",
+              "songmid": "9"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "kg",
+              "songmid": "9"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:06",
+              "source": "kg",
+              "songmid": "9"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "kg",
+              "songmid": "9"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "tx",
+              "songmid": "8"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "tx",
+              "songmid": "8"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "tx",
+              "songmid": "8"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:06",
+              "source": "tx",
+              "songmid": "8"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "tx",
+              "songmid": "8"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "7"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "7"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "7"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:06",
+              "source": "wy",
+              "songmid": "7"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "7"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "mg",
+              "songmid": "6"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "mg",
+              "songmid": "6"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "mg",
+              "songmid": "6"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:06",
+              "source": "mg",
+              "songmid": "6"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "mg",
+              "songmid": "6"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "5"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "5"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "5"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:06",
+              "source": "kg",
+              "songmid": "5"
+            },
+            {
+              "name": "样曲加长",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "5"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "tx",
+              "songmid": "4"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "tx",
+              "songmid": "4"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "tx",
+              "songmid": "4"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:06",
+              "source": "tx",
+              "songmid": "4"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲乙",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "tx",
+              "songmid": "4"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "3"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "3"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "3"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:06",
+              "source": "wy",
+              "songmid": "3"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲",
+              "albumName": "样本集二",
+              "interval": "03:05",
+              "source": "wy",
+              "songmid": "3"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "mg",
+              "songmid": "2"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "mg",
+              "songmid": "2"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "mg",
+              "songmid": "2"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:06",
+              "source": "mg",
+              "songmid": "2"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:05",
+              "source": "mg",
+              "songmid": "2"
+            }
+          ]
+        },
+        {
+          "list": [
+            {
+              "name": "样曲 live",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "1"
+            },
+            {
+              "name": "样曲 cover",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "1"
+            },
+            {
+              "name": "样曲伴奏",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "1"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:06",
+              "source": "kg",
+              "songmid": "1"
+            },
+            {
+              "name": "样曲",
+              "singer": "甲",
+              "albumName": "样本集",
+              "interval": "03:00",
+              "source": "kg",
+              "songmid": "1"
+            }
+          ]
+        }
+      ]
+    },
+    "search": {
+      "kw": {
+        "SHOW": 1,
+        "TOTAL": "1",
+        "abslist": [
+          {
+            "MUSICRID": "MUSIC_101",
+            "SONGNAME": "样曲",
+            "ARTIST": "甲&amp;乙",
+            "ALBUM": "样本集",
+            "ALBUMID": "1001",
+            "DURATION": "185",
+            "SUBTITLE": "原版",
+            "N_MINFO": "level:h,bitrate:320,format:mp3,size:8.01m;level:p,bitrate:128,format:mp3,size:3.02m"
+          }
+        ]
+      },
+      "kg": {
+        "error_code": 0,
+        "data": {
+          "total": 1,
+          "lists": [
+            {
+              "Audioid": 102,
+              "AlbumID": "1002",
+              "MixSongID": 202,
+              "OriSongName": "样曲",
+              "Singers": [
+                {
+                  "name": "甲"
+                }
+              ],
+              "Duration": 185,
+              "AlbumName": "样本集",
+              "FileHash": "HA",
+              "FileSize": 1024,
+              "HQFileHash": "HB",
+              "HQFileSize": 2048,
+              "SQFileHash": "HC",
+              "SQFileSize": 4096,
+              "ResFileHash": "HD",
+              "ResFileSize": 8192,
+              "Grp": []
+            }
+          ]
+        }
+      },
+      "wy": {
+        "code": 200,
+        "data": {
+          "totalCount": 1,
+          "resources": [
+            {
+              "baseInfo": {
+                "simpleSongData": {
+                  "id": 104,
+                  "name": "样曲",
+                  "alia": [
+                    "原版"
+                  ],
+                  "ar": [
+                    {
+                      "name": "甲"
+                    }
+                  ],
+                  "al": {
+                    "name": "样本集",
+                    "id": 1004,
+                    "picUrl": "https://pic.example.invalid/wy.jpg"
+                  },
+                  "dt": 185000,
+                  "privilege": {
+                    "id": 104,
+                    "maxbr": 999000,
+                    "maxBrLevel": "hires"
+                  },
+                  "h": {
+                    "size": 2048
+                  },
+                  "sq": {
+                    "size": 4096
+                  },
+                  "hr": {
+                    "size": 8192
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "mg": {
+        "code": "000000",
+        "songResultData": {
+          "totalCount": "1",
+          "resultList": [
+            [
+              {
+                "songId": "105",
+                "copyrightId": "C105",
+                "name": "样曲",
+                "singerList": [
+                  {
+                    "name": "甲"
+                  }
+                ],
+                "duration": 185,
+                "album": "样本集",
+                "albumId": "1005",
+                "img3": "/album.jpg",
+                "mrcurl": "https://lyrics.example.invalid/5.mrc",
+                "trcUrl": "https://lyrics.example.invalid/5.trc",
+                "lrcUrl": "https://lyrics.example.invalid/5.lrc",
+                "audioFormats": [
+                  {
+                    "formatType": "HQ",
+                    "asize": 2048
+                  },
+                  {
+                    "formatType": "ZQ24",
+                    "isize": 8192
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "output": {
+    "kw": {
+      "text": "[ti:合成]\n[kuwo:13]\n[00:01.00]<200,-200>甲<600,-200>乙\n[00:02.30]译文\n[00:02.30]<100,-100>丙",
+      "lyric": {
+        "lyric": "[ti:合成]\n[kuwo:13]\n[00:01.000]甲乙\n[00:02.300]丙\n",
+        "tlyric": "[ti:合成]\n[kuwo:13]\n[00:01.000]译文\n",
+        "lxlyric": "[ti:合成]\n[00:01.000]<0,200>甲<200,400>乙\n[00:02.300]<0,100>丙"
+      },
+      "plain": {
+        "lyric": "\n[00:01.000]普通行\n",
+        "tlyric": "",
+        "lxlyric": ""
+      },
+      "wbd": "data=OHqq05FOvCnz4%2FAA173H4uaCJ5E4ojameiQ0X7ugXKz2FTlnC5WFCQcImkt8ps24&time=1700000000123&appId=y67sprxhhpws&sign=4FC135B443F4E14907C3539B2A7B2659",
+      "decoded": {
+        "z": 2,
+        "name": "甲/乙",
+        "a": true
+      }
+    },
+    "kg": {
+      "lyric": {
+        "lyric": "[00:01.000]甲乙\n[00:02.450]丙&",
+        "tlyric": "[00:01.000]译文一\n[00:02.450]译文二",
+        "rlyric": "[00:01.000]jia yi\n[00:02.450]bing",
+        "lxlyric": "[00:01.000]<0,100>甲<100,200>乙\n[00:02.450]<0,200>丙&"
+      },
+      "literal": {
+        "lyric": "[00:01.000]<em>甲</em>&#38;&#x66f2;&",
+        "tlyric": "",
+        "rlyric": "",
+        "lxlyric": "[00:01.000]<0,300><em>甲</em>&#38;&#x66f2;&"
+      },
+      "android": "6de61628d2179dc099e5d5e440413c51",
+      "web": "0a1839957c447891ebd0759cf75bb1c0",
+      "infSign": "7d102a20f24e71cb023e60d806c9a57e"
+    },
+    "tx": {
+      "packed": "789cb3b1afc8cd51284b2d2acecccfb35532d433505248cd4bce4fc9cc4bb7552a2d49d3b550b2b7b3092c4af6cc4bcb2fb6b3f1a92cca04b315c02ce7fcd2bc12a03e25a84cbc21443ca4b22015240c539557920a52175d9269f57442c7b38e092fd62d7c367d5b2c2f57747e5a5a716a8995aea1018867686060aa63666010fb7cca260d20c740c7c8c040f3c9ce991a86464019132007a8caccd0c0c858c7c4d420f6e9dae91a109ea1a981e6b3755b813c4373631d63a042a03a631353339009b1cfa62f002a7db6a09d2bdac0d0cac044cfd0c838f6d9cc752f1b66bd58d8a3a46f67a30ff71a900df73000d0876357000000000000",
+      "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><QrcInfos><LyricInfo LyricCount=\"1\"><Lyric_1 LyricType=\"1\" LyricContent=\"[ti:合成计时]\r\n[offset:-10]\r\n[1005,600]甲(1000,200)乙(1205,400)\r\n[61023,450]字(61023,150)段(61173,300)\n[63456,200]无字标\n[01:04.123]普通行\"/></LyricInfo></QrcInfos>",
+      "lyric": "[offset:-10]\n[00:01.005]甲乙\n[01:01.023]字段\n[01:03.456]无字标\n[01:04.123]普通行",
+      "tlyric": "",
+      "rlyric": "",
+      "lxlyric": "[offset:-10]\n[00:01.005]<0,200>甲<200,400>乙\n[01:01.023]<0,150>字<150,300>段",
+      "combined": {
+        "lyric": "[offset:-10]\n[00:01.005]甲乙\n[01:01.023]字段\n[01:03.456]无字标\n[01:04.123]普通行",
+        "tlyric": "[00:01.005]译文\n[01:01.023]译文二",
+        "rlyric": "[00:01.005]jiayi\n[01:01.023]字段\n[01:03.456]无字标",
+        "lxlyric": "[offset:-10]\n[00:01.005]<0,200>甲<200,400>乙\n[01:01.023]<0,150>字<150,300>段"
+      },
+      "truncated": "<?xml version=\"1.0\" encoding=\"utf-8\"?><QrcInfos><LyricInfo LyricCount=\"1\"><Lyric_1 LyricType=\"1\" LyricContent=\"[ti:合成计时]\r\n[offset:-10]\r\n[1005,600]甲(1000,200)乙(1205,400)\r\n[61023,450]字(61023,150)段(61173,300)\n[63456,200]无字标\n[01:04.123]普通行\"/></LyricInfo></QrcInfos>"
+    },
+    "wy": {
+      "weapi": {
+        "params": "Ylh968DAjOswzN3yzc5WXVd9OxRmVWb4v/XEVAGk5rzSVgzKN9EMcgmLM46lcEIA3Y+NF2GzqNxtXfh3ssM9q7Gy0z6Bl62OcXUfCvTcxOk=",
+        "encSecKey": "27899c6122e022ce377986d56f75939f68f7cff7889917f28ded037fd0c88b71044da14b67846e12057f72c6a25dde28eb9ab75ea775ccb3da5e5aa52453b3ce766316d6e69a7757db8d71a52bfe86abf42aa136aa78a8b48c6549d3b2beced7071e0da97bc1c0d6b71445858cc9be45603522933cbd44b9a7d9e535616b27b6"
+      },
+      "eapi": {
+        "params": "74A595527B7A1647174ADDB4F261E92F180F42F921F98E9D338C60DB20AF499C6B35DB413579DA717C973BD8FFCD8BC0E9C39FC292194EC6352896A4D6883214E480802E44EF0A10D87D4E5616E11638B858BA9672BC54F9D0870BE3842DBAF2094DB1F2C42DC5BE2C8D0E8FCC2FEA5033620CE2194FAB25F44BA19C7E29B013"
+      },
+      "linuxapi": {
+        "eparams": "A94331A41970DDE4A03BB4C7CAF200F9A6058A0B2DCA711DA4064AC6B47945743CAC8D00EFEF59F76367C343F30430D6"
+      },
+      "decrypted": "/api/search/song/list/page-36cd479b6b5-{\"z\":\"样本/甲\",\"id\":123,\"option\":true}-36cd479b6b5-8b169242e68683c8b9ff93b72e0aeca6",
+      "lyric": {
+        "lyric": "[00:01.00]甲",
+        "tlyric": "[00:01.00]一",
+        "rlyric": "[00:01.00]jia",
+        "lxlyric": ""
+      },
+      "yrc": {
+        "lyric": "[00:00.000]头部\n[00:01.005]甲乙",
+        "tlyric": "[00:01.005]译文",
+        "rlyric": "[00:01.005]jia yi",
+        "lxlyric": "[00:01.005]<0,150>甲<150,250>乙"
+      }
+    },
+    "mg": {
+      "plain": "[1005,300]甲(1005,150)乙(1155,150)\r\n[2200,250]丙(2200,250)\n",
+      "lyric": {
+        "lyric": "[00:01.005]甲乙\n[00:02.200]丙",
+        "lxlyric": "[00:01.005]<0,150>甲<150,150>乙\n[00:02.200]<0,250>丙"
+      },
+      "sign": {
+        "sign": "02883bc927d874db7515661bd45b8002",
+        "deviceId": "963B7AA0D21511ED807EE5846EC87D20"
+      }
+    },
+    "search": {
+      "kw": [
+        {
+          "name": "样曲",
+          "versionHints": [
+            "原版",
+            null
+          ],
+          "singer": "甲、乙",
+          "source": "kw",
+          "songmid": "101",
+          "albumId": "1001",
+          "interval": "03:05",
+          "albumName": "样本集",
+          "lrc": null,
+          "img": null,
+          "otherSource": null,
+          "types": [
+            {
+              "type": "128k",
+              "size": "3.02m"
+            },
+            {
+              "type": "320k",
+              "size": "8.01m"
+            }
+          ],
+          "_types": {
+            "320k": {
+              "size": "8.01M"
+            },
+            "128k": {
+              "size": "3.02M"
+            }
+          },
+          "typeUrl": {}
+        }
+      ],
+      "kg": [
+        {
+          "singer": "甲",
+          "name": "样曲",
+          "albumName": "样本集",
+          "versionHints": [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "recordingBytes": {
+            "hq": 2048,
+            "lossless": [
+              4096,
+              8192
+            ]
+          },
+          "albumId": "1002",
+          "songmid": 102,
+          "albumAudioId": 202,
+          "source": "kg",
+          "interval": "03:05",
+          "_interval": 185,
+          "img": null,
+          "lrc": null,
+          "otherSource": null,
+          "hash": "HA",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB",
+              "hash": "HA"
+            },
+            {
+              "type": "320k",
+              "size": "2.00 KiB",
+              "hash": "HB"
+            },
+            {
+              "type": "flac",
+              "size": "4.00 KiB",
+              "hash": "HC"
+            },
+            {
+              "type": "flac24bit",
+              "size": "8.00 KiB",
+              "hash": "HD"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "1.00 KiB",
+              "hash": "HA"
+            },
+            "320k": {
+              "size": "2.00 KiB",
+              "hash": "HB"
+            },
+            "flac": {
+              "size": "4.00 KiB",
+              "hash": "HC"
+            },
+            "flac24bit": {
+              "size": "8.00 KiB",
+              "hash": "HD"
+            }
+          },
+          "typeUrl": {}
+        }
+      ],
+      "tx": [
+        {
+          "singer": "甲&乙、丙",
+          "name": "测量点",
+          "edition": "合成版",
+          "versionHints": [
+            "测量点（合成版）",
+            "样本甲"
+          ],
+          "recordingBytes": {
+            "hq": 8388608,
+            "lossless": [
+              20000000,
+              40000000
+            ]
+          },
+          "albumName": "合成专辑",
+          "albumId": "A01",
+          "source": "tx",
+          "interval": "03:05",
+          "songId": 71001,
+          "albumMid": "A01",
+          "strMediaMid": "M01",
+          "songmid": "S01",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000A01.jpg",
+          "types": [
+            {
+              "type": "128k",
+              "size": "3.05 MiB"
+            },
+            {
+              "type": "320k",
+              "size": "8.00 MiB"
+            },
+            {
+              "type": "flac",
+              "size": "19.07 MiB"
+            },
+            {
+              "type": "flac24bit",
+              "size": "38.15 MiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "3.05 MiB"
+            },
+            "320k": {
+              "size": "8.00 MiB"
+            },
+            "flac": {
+              "size": "19.07 MiB"
+            },
+            "flac24bit": {
+              "size": "38.15 MiB"
+            }
+          },
+          "typeUrl": {}
+        },
+        {
+          "singer": "甲",
+          "name": "测量点",
+          "versionHints": [
+            null,
+            null
+          ],
+          "recordingBytes": {
+            "hq": 0,
+            "lossless": [
+              0,
+              0
+            ]
+          },
+          "albumName": "空",
+          "albumId": "A02",
+          "source": "tx",
+          "interval": null,
+          "songId": 71002,
+          "albumMid": "A02",
+          "strMediaMid": "M02",
+          "songmid": "S02",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000A02.jpg",
+          "types": [
+            {
+              "type": "128k",
+              "size": "8.00 KiB"
+            }
+          ],
+          "_types": {
+            "128k": {
+              "size": "8.00 KiB"
+            }
+          },
+          "typeUrl": {}
+        },
+        {
+          "singer": "",
+          "name": "缺字段",
+          "versionHints": [
+            null,
+            null
+          ],
+          "recordingBytes": {
+            "lossless": [
+              null,
+              null
+            ]
+          },
+          "albumName": "",
+          "albumId": "",
+          "source": "tx",
+          "interval": null,
+          "songId": 71003,
+          "albumMid": "",
+          "strMediaMid": "M03",
+          "songmid": "S03",
+          "img": "",
+          "types": [
+            {
+              "type": "320k",
+              "size": "0 B"
+            },
+            {
+              "type": "flac",
+              "size": "0 B"
+            },
+            {
+              "type": "flac24bit",
+              "size": "0 B"
+            }
+          ],
+          "_types": {
+            "320k": {
+              "size": "0 B"
+            },
+            "flac": {
+              "size": "0 B"
+            },
+            "flac24bit": {
+              "size": "0 B"
+            }
+          },
+          "typeUrl": {}
+        }
+      ],
+      "wy": [
+        {
+          "singer": "甲",
+          "name": "样曲",
+          "albumName": "样本集",
+          "albumId": 1004,
+          "source": "wy",
+          "interval": "03:05",
+          "songmid": 104,
+          "img": "https://pic.example.invalid/wy.jpg",
+          "lrc": null,
+          "otherSource": null,
+          "types": [
+            {
+              "type": "128k",
+              "size": null
+            },
+            {
+              "type": "320k",
+              "size": "2.00 KiB"
+            },
+            {
+              "type": "flac",
+              "size": "4.00 KiB"
+            },
+            {
+              "type": "flac24bit",
+              "size": "8.00 KiB"
+            }
+          ],
+          "_types": {
+            "flac24bit": {
+              "size": "8.00 KiB"
+            },
+            "flac": {
+              "size": "4.00 KiB"
+            },
+            "320k": {
+              "size": "2.00 KiB"
+            },
+            "128k": {
+              "size": null
+            }
+          },
+          "typeUrl": {},
+          "versionHints": [
+            "原版"
+          ],
+          "recordingBytes": {
+            "hq": 2048,
+            "lossless": [
+              4096,
+              8192
+            ]
+          }
+        }
+      ],
+      "mg": [
+        {
+          "singer": "甲",
+          "name": "样曲",
+          "versionHints": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "recordingBytes": {
+            "lossless": [
+              8192
+            ],
+            "hq": 2048
+          },
+          "albumName": "样本集",
+          "albumId": "1005",
+          "songmid": "105",
+          "copyrightId": "C105",
+          "source": "mg",
+          "interval": "03:05",
+          "img": "http://d.musicapp.migu.cn/album.jpg",
+          "lrc": null,
+          "lrcUrl": "https://lyrics.example.invalid/5.lrc",
+          "mrcUrl": "https://lyrics.example.invalid/5.mrc",
+          "trcUrl": "https://lyrics.example.invalid/5.trc",
+          "types": [
+            {
+              "type": "320k",
+              "size": "2.00 KiB"
+            },
+            {
+              "type": "flac24bit",
+              "size": "8.00 KiB"
+            }
+          ],
+          "_types": {
+            "320k": {
+              "size": "2.00 KiB"
+            },
+            "flac24bit": {
+              "size": "8.00 KiB"
+            }
+          },
+          "typeUrl": {}
+        }
+      ]
+    },
+    "versions": {
+      "matchToleranceSeconds": 5,
+      "versionChars": [
+        "instrumental",
+        "inst",
+        "karaoke",
+        "backing track",
+        "minus one",
+        "minus vocal",
+        "no vocal",
+        "off vocal",
+        "vocal removed",
+        "伴奏",
+        "伴唱",
+        "卡拉ok",
+        "纯音乐",
+        "无人声",
+        "去人声",
+        "消音",
+        "オフボーカル",
+        "インスト",
+        "반주",
+        "노래방",
+        "live",
+        "concert",
+        "tour",
+        "festival",
+        "stage",
+        "session",
+        "现场",
+        "演唱会",
+        "巡演",
+        "音乐会",
+        "ライブ",
+        "공연",
+        "라이브",
+        "cover",
+        "tribute",
+        "rendition",
+        "remake",
+        "翻唱",
+        "致敬",
+        "改编",
+        "カバー",
+        "커버",
+        "remix",
+        "mix",
+        "club",
+        "dance",
+        "extended",
+        "house",
+        "edm",
+        "dj",
+        "dub",
+        "trap",
+        "混音",
+        "重混",
+        "电音",
+        "リミックス",
+        "리믹스",
+        "acoustic",
+        "unplugged",
+        "stripped",
+        "原声",
+        "不插电",
+        "アコースティック",
+        "어쿠스틱",
+        "demo",
+        "小样",
+        "试听",
+        "デモ",
+        "데모",
+        "slowed",
+        "slowed reverb",
+        "sped up",
+        "speed up",
+        "nightcore",
+        "慢速",
+        "加速",
+        "变速",
+        "ナイトコア",
+        "piano",
+        "guitar",
+        "orchestra",
+        "symphony",
+        "violin",
+        "钢琴",
+        "吉他",
+        "管弦乐",
+        "小提琴",
+        "ピアノ",
+        "ギター",
+        "피아노",
+        "기타"
+      ]
+    },
+    "match": [
+      {
+        "name": "样曲",
+        "singer": "甲",
+        "albumName": "样本集",
+        "interval": "03:00",
+        "source": "kg",
+        "songmid": "1"
+      },
+      {
+        "name": "样曲",
+        "singer": "甲",
+        "albumName": "样本集",
+        "interval": "03:05",
+        "source": "mg",
+        "songmid": "2"
+      },
+      {
+        "name": "样曲",
+        "singer": "甲",
+        "albumName": "样本集二",
+        "interval": "03:05",
+        "source": "wy",
+        "songmid": "3"
+      },
+      {
+        "name": "样曲",
+        "singer": "甲乙",
+        "albumName": "样本集",
+        "interval": "03:00",
+        "source": "tx",
+        "songmid": "4"
+      },
+      {
+        "name": "样曲加长",
+        "singer": "甲",
+        "albumName": "样本集",
+        "interval": "03:00",
+        "source": "kg",
+        "songmid": "5"
+      },
+      {
+        "name": "样曲加长",
+        "singer": "甲乙",
+        "albumName": "样本集",
+        "interval": "03:00",
+        "source": "mg",
+        "songmid": "6"
+      },
+      {
+        "name": "样曲",
+        "singer": "甲乙",
+        "albumName": "样本集",
+        "interval": "03:05",
+        "source": "wy",
+        "songmid": "7"
+      },
+      {
+        "name": "样曲加长",
+        "singer": "甲",
+        "albumName": "样本集二",
+        "interval": "03:05",
+        "source": "tx",
+        "songmid": "8"
+      },
+      {
+        "name": "样曲加长",
+        "singer": "甲乙",
+        "albumName": "样本集",
+        "interval": "03:05",
+        "source": "kg",
+        "songmid": "9"
+      }
+    ]
+  }
+}

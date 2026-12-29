@@ -1,0 +1,62 @@
+# F01 五平台服务
+
+F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 Swift 宿主已在本地对照。正式应用的进程链接和外网可用性仍需整合阶段验收。
+
+## 宿主与链接边界
+
+- `PlatformService` 负责业务分派。适配器在 Swift 中构造请求、检查状态和必填字段，并从原始 `LegacyJSON` 保留歌曲标识和发行字段。`PlatformJSBridge.invoke` 只传递 `PlatformBridgeInvocation` 的平台、操作名、UTF-8 JSON 字节和返回的 `Data`。输入只作为数据传入，不能提交脚本。
+- `PlatformJS/` 内嵌五个平台的纯 JS。`PlatformJSEngine` 在独占串行队列上为每次调用创建独立的 `JSContext`，结束时清空异常。排队任务与取消回调通过锁竞争一次性执行权。排队取消立即恢复调用方，跳过上下文创建。已执行的同步计算结束后再检查取消。
+- 摘要、AES、RSA、随机字节、编码和 zlib 仅通过局部闭包提供。平台上下文与用户脚本完全分离，不提供网络、文件、账号凭据或 `lx`。`WebAssembly` 固定为不可写、不可配置的 `undefined`。桥接输入和输出默认各限 1 MiB，单次解压按块检查 4 MiB 上限。
+- 每个 HTTP 请求独占临时 `URLSession`，关闭缓存、凭据存储、Cookie 存储和自动设置 Cookie，不跟随重定向。每次请求采用独立的代理配置与请求头。正文上限 5 MiB，声明长度和实际接收量均校验。429 和带 `Retry-After` 的 503 在响应头到达时立即终止传输，优先于正文超限和超时。等待时间支持非负整数秒和 HTTP 日期。
+- 当前 `Package.swift` 仍将 `PlatformJS/` 递归编入 `LXNetwork`。整合时应从网络目标排除该目录，将其建为依赖 `LXNetwork` 公开契约的独立静态库 `LXPlatformJS`，在需要桥接类型的文件导入 `LXNetwork`，仅由 `LXSourceHost.xpc` 和测试链接。`LXMusicNative` 通过桥接代理调用，禁止链接 JavaScriptCore。
+- 本次额外用 `swiftc` 分别编译不含 `PlatformJS/` 的网络库和独立宿主静态库。`otool -L` 未发现该网络库依赖 JavaScriptCore。独立程序通过公开协议调用宿主并得到 A08 签名，测试源码也通过分离模块类型检查。此结果仅覆盖模拟拆分。
+
+## 能力矩阵
+
+| 平台 | 歌曲搜索 | 输入建议 | 歌词 | 封面 | 歌曲信息 | 专辑信息 | 来源详情和歌曲原页 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 酷我 `kw` | 支持 | 支持 | 逐字、普通、翻译 | 图片服务 | 支持 | 专辑接口 | 支持 |
+| 酷狗 `kg` | 支持 | 不支持 | KRC、LRC、翻译、罗马音 | 图片服务 | 支持 | 专辑接口 | 支持 |
+| QQ 音乐 `tx` | 支持 | 不支持 | QRC、翻译、罗马音 | 按专辑或歌手标识生成 | 支持 | 歌曲详情的 `album` | 支持 |
+| 网易云 `wy` | 支持 | 不支持 | LRC、YRC、翻译、罗马音 | 歌曲详情的 `al.picUrl` | 支持 | 歌曲详情的 `al` | 支持 |
+| 咪咕 `mg` | 支持 | 不支持 | MRC、LRC、TRC | 歌曲详情 | 支持 | 专辑接口 | 支持 |
+
+`tipSearch` 仅向酷我发请求，其他现役平台返回 `unsupportedAction`。`xm`、`bd` 只作为历史标识识别，所有业务动作均返回 `unsupportedLegacyPlatform`。来源详情包含原曲目和平台页面 URL。QQ 音乐与网易云的专辑信息限于歌曲详情提供的字段，不含完整曲目列表。
+
+- 网易搜索采用 `eapi`。主查原始空页或业务码 400 且 `message` 含“搜索结果空”时，以相同偏移和页大小执行一次 `cloudsearch`。HTTP 400 只在上述明确的 400 业务条件下允许补查。正文码 405、429 或频繁提示优先判作限流。取消、过滤后为空与补查本身均不触发额外请求。单条 `ar` 非数组时歌手为空，其余歌曲照常返回。
+- 网易歌词向 `https://interface3.music.163.com/eapi/song/lyric/v1` 提交单个 `params`，签名路径为 `/api/song/lyric/v1`。歌曲详情仍用 `weapi`。固定 16 字节测试密钥生成的 128 字节 RSA 结果与 Node 的 `RSA_NO_PADDING` 逐字节一致。
+- 咪咕缺少 `mrcUrl` 时即使已有 `lrcUrl` 也先查详情。短于 32 字符的 MRC 以明文解析。详情不可用时可使用已知普通歌词，取消与限流直接传播。
+- `PlatformFindMusic.Query` 的 `source` 为空时搜索五个平台，在线曲目排除原平台，`targetSource` 优先。每个平台取首轮匹配的一首，按 5 秒容差、91 个版本词、三轮筛选和九级优先级选择，同级保留平台顺序。单平台失败不影响其他结果，取消停止本次匹配。
+
+## QRC 字节校验
+
+[旧版样本](golden-fixtures.json)与 [F01 夹具](f01-golden-fixtures.json)使用同一段合成 QRC 密文。`decodeQrc` 的 `includeBytes` 选项可返回解压前的 `packed` 十六进制和原始 `xml`。Swift/JSC 与旧 JS 逐字节匹配 248 字节解密块（242 字节 zlib 流和 6 字节补零）及 289 字节 UTF-8 XML，普通歌词、逐字时间、偏移、译文与罗马音也有对照。
+
+沿用 `tx/qrcDecode.js` 的非标准 DES S 盒 `S2[23]=15`、`S4[53]=10`。单独换回标准值 14 或 1 均导致解密块不符。仅解密完整的 8 字节分组，余下原字节保留。240 和 241 字节截断样本均经 `Z_SYNC_FLUSH` 还原完整 XML。损坏的主词报错，单份译文或罗马音解码失败只将该份置空。
+
+## ATS 风险与未测范围
+
+**默认 macOS App Transport Security（ATS）会阻断下列保留的明文 HTTP 请求。** 本次没有将地址改成未经实测的 HTTPS，也未修改 ATS 配置。
+
+| 平台 | 仍使用 `http://` 的接口域名 |
+| --- | --- |
+| `kw` | `search.kuwo.cn`、`mlyric.kuwo.cn`、`artistpicserver.kuwo.cn`、`www.kuwo.cn` |
+| `kg` | `songsearch.kugou.com`、`lyrics.kugou.com`、`media.store.kugou.com`、`gateway.kugou.com`、`kmrserviceretry.kugou.com` |
+| `wy` | `interface.music.163.com` |
+
+真实外网联调前应逐域验证 HTTPS、证书、路径、签名和返回体。只有无法使用 HTTPS 的必要域名才评估最小范围的 ATS 例外，严禁全局放宽 ATS。平台返回的动态图片和歌词地址也需要核实协议。
+
+本次未连接外网，未验证真实 TLS、接口可用性、代理隧道、在线限流或运营商差异。未测 macOS 14/15 实机、正式 XPC 传输与应用链接、端到端播放换源和长时负载。搜索文本覆盖常用 HTML 标签及命名和数字实体，Node 以固定文本替身模拟 `DOMParser`，未覆盖浏览器完整 HTML 解析规则。酷狗 `infSign` 覆盖旧版使用的 H5 签名分支。
+
+## 本地复验
+
+从仓库根目录运行以下命令。五平台数据来自内存替身、拦截 `URLSession` 的 `URLProtocol` 和本目录固定夹具。
+
+```sh
+node native-macos/Tests/Compatibility/PlatformSDK/verify_f01_fixtures.mjs
+grep -rn "import JavaScriptCore" native-macos/Packages/LXNetwork/Sources/
+cd native-macos
+swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXNetworkTests
+```
+
+本次在 macOS 27.0 arm64、Swift 6.4.4、Node.js 26.15.0 上验证。原命令受全局模块缓存写入权限与 SwiftPM 嵌套沙盒限制。按 [工程说明](../../../README.md) 将 `CLANG_MODULE_CACHE_PATH` 和 `SWIFTPM_MODULECACHE_OVERRIDE` 指向工程 `.build/clang-module-cache`，仅给本次 `swift test` 增加 `--disable-sandbox` 后，严格编译零警告，35 项 F01 测试全过。LXNetwork 共登记 42 项，既有真实 TCP 回环测试因未设置 `LX_HTTP_FIXTURE_URL` 跳过。Node 核验通过，旧版 `stripTypeScriptTypes` 发出实验性 API 提示。生产源码的 JavaScriptCore 导入仅出现在 `PlatformJS/PlatformJSEngine.swift`。
