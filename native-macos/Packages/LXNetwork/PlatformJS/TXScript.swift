@@ -1,6 +1,36 @@
 // 纯函数沿用旧版 tx 平台的字段及计时规则，宿主只提供字节运算。
 extension PlatformScripts {
     static let tx = #"""
+const onlineSource = 'tx'
+if (op === 'boards') {
+  return result([
+    ["4","流行指数榜"],
+    ["26","热歌榜"],
+    ["27","新歌榜"],
+    ["62","飙升榜"],
+    ["58","说唱榜"],
+    ["57","喜力电音榜"],
+    ["28","网络歌曲榜"],
+    ["5","内地榜"],
+    ["3","欧美榜"],
+    ["59","香港地区榜"],
+    ["16","韩国榜"],
+    ["60","抖快榜"],
+    ["29","影视金曲榜"],
+    ["17","日本榜"],
+    ["52","腾讯音乐人原创榜"],
+    ["36","K歌金曲榜"],
+    ["61","台湾地区榜"],
+    ["63","DJ舞曲榜"],
+    ["64","综艺新歌榜"],
+    ["65","国风热歌榜"],
+    ["67","听歌识曲榜"],
+    ["72","动漫音乐榜"],
+    ["73","游戏音乐榜"],
+    ["75","有声榜"],
+    ["131","校园音乐人排行榜"]
+  ].map(([bangid, name]) => ({id: onlineSource + '__' + bangid, bangid, name, source: onlineSource})))
+}
 const PART_1_INDEXES = [23, 14, 6, 36, 16, 40, 7, 19]
 const PART_2_INDEXES = [16, 1, 32, 12, 19, 27, 8, 5]
 const SCRAMBLE_VALUES = [89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179]
@@ -14,33 +44,34 @@ const search = {
   handleResult(rawList) {
     const list = []
     rawList.forEach(item => {
-      if (!item.file?.media_mid) return
+      const online = op === 'listTracks' || op === 'boardTracks'
+      if (!online && !item.file?.media_mid) return
 
       let types = []
       let _types = {}
-      const file = item.file
-      if (file.size_128mp3 != 0) {
+      const file = item.file ?? {}
+      if (online ? file.size_128mp3 > 0 : file.size_128mp3 != 0) {
         let size = sizeFormate(file.size_128mp3)
         types.push({ type: '128k', size })
         _types['128k'] = {
           size,
         }
       }
-      if (file.size_320mp3 !== 0) {
+      if (online ? file.size_320mp3 > 0 : file.size_320mp3 !== 0) {
         let size = sizeFormate(file.size_320mp3)
         types.push({ type: '320k', size })
         _types['320k'] = {
           size,
         }
       }
-      if (file.size_flac !== 0) {
+      if (online ? file.size_flac > 0 : file.size_flac !== 0) {
         let size = sizeFormate(file.size_flac)
         types.push({ type: 'flac', size })
         _types.flac = {
           size,
         }
       }
-      if (file.size_hires !== 0) {
+      if (online ? file.size_hires > 0 : file.size_hires !== 0) {
         let size = sizeFormate(file.size_hires)
         types.push({ type: 'flac24bit', size })
         _types.flac24bit = {
@@ -62,12 +93,12 @@ const search = {
         albumName,
         albumId,
         source: 'tx',
-        interval: item.interval ? formatPlayTime(item.interval) : null,
+        interval: online || item.interval ? formatPlayTime(item.interval) : null,
         songId: item.id,
         albumMid: item.album?.mid ?? '',
-        strMediaMid: item.file.media_mid,
+        strMediaMid: online && typeof file.media_mid !== 'string' ? undefined : file.media_mid,
         songmid: item.mid,
-        img: (albumId === '' || albumId === '空')
+        img: (online ? !albumName || albumName === '空' : albumId === '' || albumId === '空')
           ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg` : ''
           : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg`,
         types,
@@ -78,7 +109,7 @@ const search = {
     return list
   },
 }
-if (op === 'parseSearch' || op === 'info') {
+if (op === 'parseSearch' || op === 'info' || op === 'listTracks' || op === 'boardTracks') {
   let items = p
   if (op === 'parseSearch') {
     const req = p['music.search.SearchCgiService'] ?? p.req
@@ -485,6 +516,61 @@ if (op === 'decodeQrc') {
   const info = parseTools.parse(main.xml, parseTools.removeTag(trans), roma)
   if (!/^\[\d+:\d+/m.test(info.lyric)) throw Error('无效的 QRC 时间')
   return lyricResult(p.includeBytes ? {...main, ...info} : info)
+}
+if (op === 'period') {
+  for (const tag of p.html.match(/<i\b[^>]*\bjs_icon_play\b[^>]*>/g) ?? []) {
+    if (/data-tid="[^"]*\/(\d+)"/.exec(tag)?.[1] === p.id) return result(onlineId(/data-date="([^"]+)"/.exec(tag)?.[1]))
+  }
+  throw Error('缺少字段 period')
+}
+if (op === 'tags') {
+  const tags = p.tags.flatMap(g => g.v_item.map(i => onlineTag(i.id, i.name, g.group_id, g.group_name)))
+  const hotTag = Array.from(p.hot.matchAll(/class="c_bg_link js_tag_item" data-id="(\d+)">(.+?)<\/a>/g),
+    m => onlineTag(m[1], m[2]))
+  return result({tags, hotTag})
+}
+if (op === 'summaries') {
+  return result(p.map(row => {
+    const basic = (row.Playlist ?? row).basic
+    const decode = v => row.Playlist ? decodeName(v) : v
+    return onlineSummary(basic.tid, decode(basic.title), basic.cover?.medium_url || basic.cover?.default_url,
+      decode(basic.creator?.nick), decodeName(basic.desc).replace(/<br>/g, '\n'), basic.play_cnt,
+      basic.song_cnt, onlineDate(basic.modify_time * 1000))
+  }))
+}
+if (op === 'comments' || op === 'hotComments') {
+  const symbols = {
+    "400846":[128536], "400874":[128564], "400825":[128515], "400847":[128537], "400835":[128525],
+    "400873":[128563], "400836":[128526], "400867":[128557], "400832":[128522], "400837":[128527],
+    "400875":[128555], "400831":[128521], "400855":[128545], "400823":[128516], "400862":[128552],
+    "400844":[128534], "400841":[128531], "400830":[128520], "400828":[128518], "400833":[128523],
+    "400822":[128512], "400843":[128533], "400829":[128519], "400824":[128514], "400834":[128524],
+    "400877":[128567], "400132":[127817], "400181":[127866], "401067":[9749,65039], "400186":[129383],
+    "400343":[128055], "400116":[127801], "400126":[127811], "400613":[128139], "401236":[10084,65039],
+    "400622":[128148], "400637":[128163], "400643":[128169], "400773":[128298], "400102":[127771],
+    "401328":[127774], "400420":[128079], "400914":[128588], "400408":[128077], "400414":[128078],
+    "401121":[9995], "400396":[128075], "400384":[128073], "401115":[9994], "400402":[128076],
+    "400905":[128584], "400906":[128585], "400907":[128586], "400562":[128123], "400932":[128591],
+    "400644":[128170], "400611":[128137], "400185":[127873], "400655":[128176], "400325":[128037],
+    "400612":[128138], "400198":[127881], "401685":[9889,65039], "400631":[128157], "400768":[128293],
+    "400432":[128081]
+  }
+  const content = s => (s ?? '').replace(/\[em\]e(\d+)\[\/em\]/g, (_, n) => symbols[n] ? String.fromCodePoint(...symbols[n]) : '').replace(/\\n/g, '\n')
+  const time = t => String(t ?? '').length < 10 ? null : parseInt(t + '000')
+  if (op === 'hotComments') {
+    const map = (i, prefix) => onlineComment(prefix + onlineId(i.SeqNo) + '_' + onlineId(i.CmId),
+      content(i.Content), i.Nick, i.Avatar, time(i.PubTime), i.PraiseNum, (i.SubComments ?? []).map(c => map(c, 'sub_')), undefined, i)
+    return result(p.map(i => map(i, '')))
+  }
+  return result(p.map(i => {
+    const root = onlineId(i.rootcommentid), id = onlineId(i.commentid)
+    const replies = (i.middlecommentcontent ?? []).map((c, index) => onlineComment(
+      'sub_' + root + '_' + onlineId(c.subcommentid), content(c.subcommentcontent), c.replynick?.slice(1),
+      !index ? i.avatarurl : c.avatarurl, c.subcommentid == id ? time(i.time) : null,
+      !index ? i.praisenum : c.praisenum, [], undefined, c)).reverse()
+    return onlineComment(root + '_' + id, content(i.rootcommentcontent), i.rootcommentnick?.slice(1),
+      replies.length ? null : i.avatarurl, root === id ? time(i.time) : null, replies.length ? null : i.praisenum, replies, undefined, i)
+  }))
 }
 """#
 }

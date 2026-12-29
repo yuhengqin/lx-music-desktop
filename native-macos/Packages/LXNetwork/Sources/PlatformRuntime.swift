@@ -111,15 +111,57 @@ struct PlatformRuntime: Sendable {
     let id: PlatformID
     let transport: any PlatformHTTPTransport
     let bridge: any PlatformJSBridge
+    var deadline: ContinuousClock.Instant?
+
+    /// 整次拉取只启动一个计时器，签名、重定向、翻页和备用请求共用同一截止时间。
+    static func fullFetch<Value: Sendable>(
+        timeout: TimeInterval, operation: @escaping @Sendable (ContinuousClock.Instant) async throws -> Value
+    ) async throws -> Value {
+        try Task.checkCancellation()
+        guard timeout > 0, timeout < Double(Int64.max) else { throw PlatformError.timeout }
+        let end = ContinuousClock.now.advanced(by: .seconds(timeout))
+        return try await withThrowingTaskGroup(of: Value.self) { group in
+            group.addTask { try await operation(end) }
+            group.addTask {
+                try await Task.sleep(until: end, clock: .continuous)
+                throw PlatformError.timeout
+            }
+            defer { group.cancelAll() }
+            guard let value = try await group.next() else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard ContinuousClock.now < end else { throw PlatformError.timeout }
+            return value
+        }
+    }
 
     func send(_ url: String, headers: [String: String] = [:], body: Data? = nil,
-              inspectBadRequest: Bool = false) async throws -> PlatformHTTPResponse {
+              inspectBadRequest: Bool = false, inspectOnlineStatus: Bool = false) async throws -> PlatformHTTPResponse {
         try Task.checkCancellation()
-        var request = PlatformHTTPRequest(url: url, method: body == nil ? "GET" : "POST", headers: headers, body: body)
+        let timeout: TimeInterval
+        if let deadline {
+            let remaining = ContinuousClock.now.duration(to: deadline).components
+            timeout = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+            guard timeout > 0 else { throw PlatformError.timeout }
+        } else {
+            timeout = 30
+        }
+        var request = PlatformHTTPRequest(url: url, method: body == nil ? "GET" : "POST", headers: headers,
+                                          body: body, timeout: timeout)
         request.inspectBadRequest = inspectBadRequest
+        request.inspectOnlineStatus = inspectOnlineStatus
         do {
             let response = try await transport.send(request)
             try Task.checkCancellation()
+            if let deadline, ContinuousClock.now >= deadline { throw PlatformError.timeout }
+            if inspectOnlineStatus {
+                if let delay = response.retryHeader, !(200..<300).contains(response.statusCode) {
+                    throw PlatformError.rateLimited(retryAfterSeconds: PlatformHTTPResponse.retryAfterSeconds(delay))
+                }
+                if [301, 302, 303, 307, 308].contains(response.statusCode) {
+                    guard response.body.count <= RequestGuard.maxResponseBytes else { throw PlatformError.responseTooLarge }
+                    return response
+                }
+            }
             return try response.checked(inspectBadRequest: inspectBadRequest)
         } catch is CancellationError { throw CancellationError() }
         catch let error as PlatformError { throw error }
@@ -163,8 +205,8 @@ struct PlatformRuntime: Sendable {
     }
 
     // 脚本逐项映射，同位置的 null 表示旧端过滤的条目。身份字段直接读取原始节点，避免 JS 数值舍入。
-    private func project(_ rows: [LegacyJSON], operation: String, payload: Data?,
-                         fallback: PlatformTrack? = nil) async throws -> [PlatformTrack] {
+    func project(_ rows: [LegacyJSON], operation: String, payload: Data?,
+                 fallback: PlatformTrack? = nil) async throws -> [PlatformTrack] {
         let input = payload ?? Data(("[" + rows.map { jsonString($0.bytes) }.joined(separator: ",") + "]").utf8)
         let output = try await invoke(operation, input)
         guard let values = try LegacyJSON.platformJSON(output).elements, values.count == rows.count else {
@@ -179,9 +221,12 @@ struct PlatformRuntime: Sendable {
             var albumId: String?
             var songId: String?
             var albumAudioId: String?
+            var mediaMid = item["strMediaMid"]?.scalar
             switch id {
             case .kw:
-                if let fallback {
+                if operation == "boardTracks" || operation == "listTracks" {
+                    mid = try raw.require("id")
+                } else if let fallback {
                     mid = raw["rid"]?.scalar ?? fallback.songmid
                 } else {
                     mid = try raw.require("MUSICRID").replacingOccurrences(of: "MUSIC_", with: "")
@@ -189,11 +234,23 @@ struct PlatformRuntime: Sendable {
                 albumId = raw["ALBUMID"]?.scalar ?? raw["albumid"]?.scalar ?? raw["albumId"]?.scalar
             case .kg:
                 let audio = raw["audio_info"]
-                mid = try required(audio?["audio_id"]?.scalar ?? raw["Audioid"]?.scalar, "Audioid")
-                albumId = raw["album_info"]?["album_id"]?.scalar ?? raw["AlbumID"]?.scalar
-                albumAudioId = audio?["audio_group_id"]?.scalar ?? raw["MixSongID"]?.scalar
+                if operation == "boardTracks" {
+                    mid = try raw.require("audio_id")
+                    albumId = raw["album_id"]?.scalar
+                    albumAudioId = raw["album_audio_id"]?.scalar
+                } else {
+                    mid = try required(audio?["audio_id"]?.scalar ?? raw["Audioid"]?.scalar, "Audioid")
+                    albumId = raw["album_info"]?["album_id"]?.scalar ?? raw["AlbumID"]?.scalar
+                    albumAudioId = audio?["audio_group_id"]?.scalar ?? raw["MixSongID"]?.scalar
+                }
                 _ = try item.require("hash")
             case .tx:
+                if operation == "boardTracks" || operation == "listTracks" {
+                    guard case .string = raw["mid"]?.value else { throw PlatformError.invalidResponse("QQ 音乐歌曲标识无效") }
+                    mediaMid = if case .string(let value) = raw["file"]?["media_mid"]?.value, value == mediaMid {
+                        value
+                    } else { nil }
+                }
                 mid = try raw.require("mid")
                 songId = raw["id"]?.scalar
                 albumId = raw["album"]?["mid"]?.scalar
@@ -218,7 +275,7 @@ struct PlatformRuntime: Sendable {
                 singer: item["singer"]?.scalar ?? "", albumId: albumId ?? fallback?.albumId,
                 albumName: item["albumName"]?.scalar, interval: item["interval"]?.scalar, img: item["img"]?.scalar,
                 types: qualities, hash: item["hash"]?.scalar, albumAudioId: albumAudioId,
-                copyrightId: raw["copyrightId"]?.scalar, strMediaMid: item["strMediaMid"]?.scalar,
+                copyrightId: raw["copyrightId"]?.scalar, strMediaMid: mediaMid,
                 albumMid: item["albumMid"]?.scalar, edition: item["edition"]?.scalar,
                 versionHints: item["versionHints"]?.elements?.map(\.scalar) ?? [], recordingBytes: recording,
                 mrcUrl: item["mrcUrl"]?.scalar, lrcUrl: item["lrcUrl"]?.scalar, trcUrl: item["trcUrl"]?.scalar,

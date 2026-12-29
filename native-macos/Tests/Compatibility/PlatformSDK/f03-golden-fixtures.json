@@ -1,0 +1,3337 @@
+{
+  "input": {
+    "kw": {
+      "bangid": "93",
+      "sort": "new",
+      "tag": "2-10000",
+      "id": "digest-8__42",
+      "board": [
+        "QsrPX%2BVuDR5X4TJ7Rh3hrvYWO2Ig3o2PvGhkNfTUY%2B6QUEQQ40s7M78XuT8Vlkfne1EtFKCRcl3vAptYW1zemttI3lYQqA%2Bml9pJVToYQusu245Mb3NoYBH1Y%2BRNcRg3ICtM7V8CAdpl5qaT5m2skABaqI4tXJUdO0%2FDAJqgexbW%2FKT1hy6mY19LY1ZPFOGBmVQgS0nNC2uJThKAB2F5HCLX4%2Fkn7wHHsVtcQX6iOuR%2BwWWRScAQau2%2Friodp%2BnbgrZDM4QXGH79%2FOwaxLdbo91kR8OWU%2FwgrRFwrnPJfbHE55l58LzD91cXV3OTCmardfcUuPvegTfRw58pjag1eQ%3D%3D",
+        "QsrPX%2BVuDR5X4TJ7Rh3hrvYWO2Ig3o2PvGhkNfTUY%2B6y%2By23Bge2iM3ldboOqqOCYHMKXp0ZyBkMQMeXvfbg3dtI3lYQqA%2Bml9pJVToYQuueSZ20s9anDeybPlAiKqpJICtM7V8CAdpl5qaT5m2skABaqI4tXJUdO0%2FDAJqgexbW%2FKT1hy6mY19LY1ZPFOGBmVQgS0nNC2uJThKAB2F5HCLX4%2Fkn7wHHsVtcQX6iOuR%2BwWWRScAQau2%2Friodp%2BnbgrZDM4QXGH79%2FOwaxLdbo91kR8OWU%2FwgrRFwrnPJfbHE55l58LzD91cXV3OTCmardfcUuPvegTfRw58pjag1eQ%3D%3D"
+      ],
+      "detail": [
+        {
+          "result": "ok",
+          "title": "入夜",
+          "pic": "封面",
+          "info": "简介",
+          "uname": "创作者",
+          "playnum": 12555,
+          "pn": 0,
+          "rn": 1,
+          "total": 2,
+          "musiclist": [
+            {
+              "id": 1,
+              "artist": "甲&乙",
+              "name": "曲1",
+              "album": "专辑",
+              "albumid": 8,
+              "duration": 125,
+              "N_MINFO": "level:h,bitrate:320,format:mp3,size:5.1Mb;level:l,bitrate:128,format:mp3,size:2Mb"
+            }
+          ]
+        },
+        {
+          "result": "ok",
+          "title": "入夜",
+          "pic": "封面",
+          "info": "简介",
+          "uname": "创作者",
+          "playnum": 12555,
+          "pn": 1,
+          "rn": 1,
+          "total": 2,
+          "musiclist": [
+            {
+              "id": 2,
+              "artist": "甲&乙",
+              "name": "曲2",
+              "album": "专辑",
+              "albumid": 8,
+              "duration": 125,
+              "N_MINFO": "level:h,bitrate:320,format:mp3,size:5.1Mb;level:l,bitrate:128,format:mp3,size:2Mb"
+            }
+          ]
+        }
+      ],
+      "tags": [
+        {
+          "code": 200,
+          "data": [
+            {
+              "name": "风格",
+              "id": 1,
+              "data": [
+                {
+                  "name": "民谣",
+                  "id": 2,
+                  "digest": 10000
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "code": 200,
+          "data": [
+            {
+              "data": [
+                {
+                  "name": "民谣",
+                  "id": 2,
+                  "digest": 10000
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "lists": [
+        {
+          "code": 200,
+          "data": {
+            "data": [
+              {
+                "id": 42,
+                "digest": 8,
+                "listencnt": 12555,
+                "uname": "创作者",
+                "name": "入夜",
+                "total": 2,
+                "img": "封面",
+                "desc": "简介"
+              }
+            ],
+            "pn": 2,
+            "rn": 1,
+            "total": 3
+          }
+        }
+      ],
+      "hot": [
+        {
+          "code": "200",
+          "hot_comments_counts": 2,
+          "hot_comments": [
+            {
+              "id": "9",
+              "msg": "",
+              "u_name": "甲",
+              "u_pic": "头像",
+              "like_num": 3,
+              "time": "1600000000",
+              "child_comments": [
+                {
+                  "id": "10",
+                  "msg": "引用",
+                  "u_name": "乙",
+                  "like_num": 1,
+                  "time": "1600000001",
+                  "mpic": "https://img.invalid/kw-reply.jpg"
+                }
+              ],
+              "mpic": "https%3A%2F%2Fimg.invalid%2Fkw-main.jpg"
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "code": "200",
+          "comments_counts": 2,
+          "comments": [
+            {
+              "id": "9",
+              "msg": "新留言",
+              "u_name": "甲",
+              "u_pic": "头像",
+              "like_num": 3,
+              "time": "1600000000",
+              "child_comments": [
+                {
+                  "id": "10",
+                  "msg": "引用",
+                  "u_name": "乙",
+                  "like_num": 1,
+                  "time": "1600000001"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "kg": {
+      "bangid": "8888",
+      "sort": "6",
+      "tag": "2",
+      "id": "id_42",
+      "board": [
+        {
+          "errcode": 0,
+          "data": {
+            "page": 1,
+            "total": 2,
+            "info": [
+              {
+                "audio_id": 1,
+                "album_audio_id": 6,
+                "hash": "h1",
+                "songname": "曲1",
+                "authors": [
+                  {
+                    "author_name": "甲"
+                  }
+                ],
+                "remark": "专辑",
+                "album_id": 8,
+                "duration": 125,
+                "filesize": 1024,
+                "320filesize": 0,
+                "sqfilesize": 0,
+                "filesize_high": 0
+              }
+            ]
+          }
+        },
+        {
+          "errcode": 0,
+          "data": {
+            "page": 2,
+            "total": 2,
+            "info": [
+              {
+                "audio_id": 2,
+                "album_audio_id": 7,
+                "hash": "h2",
+                "songname": "曲2",
+                "authors": [
+                  {
+                    "author_name": "甲"
+                  }
+                ],
+                "remark": "专辑",
+                "album_id": 8,
+                "duration": 125,
+                "filesize": 1024,
+                "320filesize": 0,
+                "sqfilesize": 0,
+                "filesize_high": 0
+              }
+            ]
+          }
+        }
+      ],
+      "detail": [
+        "global = { name: \"入夜\", pic: \"封面\" }; global.data = [{\"hash\":\"h1\"},{\"hash\":\"h2\"}];",
+        {
+          "errcode": 0,
+          "data": [
+            [
+              {
+                "audio_info": {
+                  "audio_id": 1,
+                  "audio_group_id": 6,
+                  "hash": "h1",
+                  "filesize": "1024",
+                  "filesize_320": "0",
+                  "filesize_flac": "0",
+                  "filesize_high": "0",
+                  "timelength": "125000"
+                },
+                "album_info": {
+                  "album_name": "专辑",
+                  "album_id": 8
+                },
+                "author_name": "甲",
+                "songname": "曲1"
+              }
+            ],
+            [
+              {
+                "audio_info": {
+                  "audio_id": 2,
+                  "audio_group_id": 7,
+                  "hash": "h2",
+                  "filesize": "1024",
+                  "filesize_320": "0",
+                  "filesize_flac": "0",
+                  "filesize_high": "0",
+                  "timelength": "125000"
+                },
+                "album_info": {
+                  "album_name": "专辑",
+                  "album_id": 8
+                },
+                "author_name": "甲",
+                "songname": "曲2"
+              }
+            ]
+          ]
+        }
+      ],
+      "tags": [
+        {
+          "status": 1,
+          "data": {
+            "tagids": {
+              "风格": {
+                "data": [
+                  {
+                    "parent_id": 1,
+                    "pname": "风格",
+                    "id": 2,
+                    "name": "民谣"
+                  }
+                ]
+              }
+            },
+            "hotTag": {
+              "status": 1,
+              "data": [
+                {
+                  "special_id": 2,
+                  "special_name": "民谣"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "lists": [
+        {
+          "status": 1,
+          "special_db": [
+            {
+              "specialid": 42,
+              "specialname": "入夜",
+              "nickname": "创作者",
+              "play_count": 12555,
+              "imgurl": "封面",
+              "songcount": 2,
+              "intro": "简介"
+            }
+          ]
+        },
+        {
+          "status": 1,
+          "data": {
+            "params": {
+              "p": 2,
+              "pagesize": 1,
+              "total": 3
+            }
+          }
+        }
+      ],
+      "hot": [
+        {
+          "err_code": 0,
+          "count": 2,
+          "list": [
+            {
+              "id": 9,
+              "pcontent": "原文",
+              "puser": "甲",
+              "user_name": "乙",
+              "user_pic": "头像",
+              "atlist": [
+                {
+                  "id": 1,
+                  "name": "甲"
+                }
+              ],
+              "content": "[at=1]好听",
+              "like": {
+                "likenum": 6
+              },
+              "location": "浙江",
+              "images": [
+                {
+                  "url": "https://img.invalid/kg-reply.jpg"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "err_code": 0,
+          "count": 2,
+          "list": [
+            {
+              "id": 9,
+              "user_name": "乙",
+              "user_pic": "头像",
+              "atlist": [
+                {
+                  "id": 1,
+                  "name": "甲"
+                }
+              ],
+              "content": "",
+              "like": {
+                "likenum": 6
+              },
+              "location": "湖南",
+              "images": [
+                {
+                  "url": "https://img.invalid/kg-1.jpg"
+                },
+                {
+                  "url": "https://img.invalid/kg-2.jpg"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "tx": {
+      "bangid": "4",
+      "sort": "3",
+      "tag": "2",
+      "id": "42",
+      "board": [
+        "<i class=\"play_cover__btn c_tx_link js_icon_play\" data-listkey=\"a\" data-listname=\"测试榜\" data-tid=\"id/4\" data-date=\"2030\" title=\"榜单\"></i>",
+        {
+          "code": 0,
+          "toplist": {
+            "code": 0,
+            "data": {
+              "totalNum": 2,
+              "songInfoList": [
+                {
+                  "id": 1,
+                  "mid": "s1",
+                  "title": "曲1",
+                  "album": {
+                    "name": "专辑",
+                    "mid": "a8"
+                  },
+                  "singer": [
+                    {
+                      "name": "甲",
+                      "mid": "artist"
+                    }
+                  ],
+                  "interval": 125,
+                  "file": {
+                    "media_mid": "media1",
+                    "size_128mp3": 1024,
+                    "size_320mp3": 0,
+                    "size_flac": 0,
+                    "size_hires": 0
+                  }
+                },
+                {
+                  "id": 2,
+                  "mid": "s2",
+                  "title": "曲2",
+                  "album": {
+                    "name": "专辑",
+                    "mid": "a8"
+                  },
+                  "singer": [
+                    {
+                      "name": "甲",
+                      "mid": "artist"
+                    }
+                  ],
+                  "interval": 125,
+                  "file": {
+                    "media_mid": "media2",
+                    "size_128mp3": 1024,
+                    "size_320mp3": 0,
+                    "size_flac": 0,
+                    "size_hires": 0
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "detail": [
+        {
+          "code": 0,
+          "subcode": 0,
+          "cdlist": [
+            {
+              "songnum": 2,
+              "dissname": "入夜",
+              "nickname": "创作者",
+              "desc": "简介",
+              "logo": "封面",
+              "visitnum": 12555,
+              "songlist": [
+                {
+                  "id": 1,
+                  "mid": "s1",
+                  "title": "曲1",
+                  "album": {
+                    "name": "专辑",
+                    "mid": "a8"
+                  },
+                  "singer": [
+                    {
+                      "name": "甲",
+                      "mid": "artist"
+                    }
+                  ],
+                  "interval": 125,
+                  "file": {
+                    "media_mid": "media1",
+                    "size_128mp3": 1024,
+                    "size_320mp3": 0,
+                    "size_flac": 0,
+                    "size_hires": 0
+                  }
+                },
+                {
+                  "id": 2,
+                  "mid": "s2",
+                  "title": "曲2",
+                  "album": {
+                    "name": "专辑",
+                    "mid": "a8"
+                  },
+                  "singer": [
+                    {
+                      "name": "甲",
+                      "mid": "artist"
+                    }
+                  ],
+                  "interval": 125,
+                  "file": {
+                    "media_mid": "media2",
+                    "size_128mp3": 1024,
+                    "size_320mp3": 0,
+                    "size_flac": 0,
+                    "size_hires": 0
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "tags": [
+        {
+          "code": 0,
+          "tags": {
+            "data": {
+              "v_group": [
+                {
+                  "group_id": 1,
+                  "group_name": "风格",
+                  "v_item": [
+                    {
+                      "id": 2,
+                      "name": "民谣"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "<a class=\"c_bg_link js_tag_item\" data-id=\"2\">民谣</a>"
+      ],
+      "lists": [
+        {
+          "code": 0,
+          "playlist": {
+            "data": {
+              "content": {
+                "total_cnt": 3,
+                "v_item": [
+                  {
+                    "basic": {
+                      "play_cnt": 12555,
+                      "tid": 42,
+                      "title": "入夜",
+                      "creator": {
+                        "nick": "创作者"
+                      },
+                      "cover": {
+                        "medium_url": "封面"
+                      },
+                      "desc": "简介"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "hot": [
+        {
+          "code": 0,
+          "req": {
+            "code": 0,
+            "data": {
+              "CommentList": {
+                "Comments": [
+                  {
+                    "SeqNo": "1",
+                    "CmId": "2",
+                    "Content": "",
+                    "Nick": "甲",
+                    "Avatar": "头像",
+                    "PraiseNum": 2,
+                    "SubComments": [
+                      {
+                        "SeqNo": "3",
+                        "CmId": "4",
+                        "Content": "",
+                        "Nick": "乙",
+                        "PraiseNum": 3,
+                        "Pic": "https://img.invalid/tx-reply.jpg"
+                      }
+                    ],
+                    "Pic": "https://img.invalid/tx-main.jpg",
+                    "Location": "福建"
+                  }
+                ],
+                "Total": 2
+              }
+            }
+          }
+        }
+      ],
+      "latest": [
+        {
+          "code": 0,
+          "comment": {
+            "commentlist": [
+              {
+                "rootcommentid": "1",
+                "commentid": "3",
+                "rootcommentcontent": "原文",
+                "rootcommentnick": "@甲",
+                "avatarurl": "头像",
+                "praisenum": 4,
+                "middlecommentcontent": [
+                  {
+                    "subcommentid": "3",
+                    "subcommentcontent": "第二层",
+                    "replynick": "@丙"
+                  },
+                  {
+                    "subcommentid": "2",
+                    "subcommentcontent": "第一层",
+                    "replynick": "@乙"
+                  }
+                ]
+              }
+            ],
+            "commenttotal": 2
+          }
+        }
+      ]
+    },
+    "wy": {
+      "bangid": "19723756",
+      "sort": "hot",
+      "tag": "民谣",
+      "id": "42",
+      "board": [
+        {
+          "code": 200,
+          "playlist": {
+            "trackCount": 2,
+            "trackIds": [
+              {
+                "id": 1
+              },
+              {
+                "id": 2
+              }
+            ]
+          }
+        },
+        {
+          "code": 200,
+          "songs": [
+            {
+              "id": 1,
+              "name": "曲1",
+              "ar": [
+                {
+                  "name": "甲"
+                }
+              ],
+              "al": {
+                "name": "专辑",
+                "id": 8,
+                "picUrl": "封面"
+              },
+              "dt": 125000,
+              "l": {
+                "size": 1024
+              }
+            },
+            {
+              "id": 2,
+              "name": "曲2",
+              "ar": [
+                {
+                  "name": "甲"
+                }
+              ],
+              "al": {
+                "name": "专辑",
+                "id": 8,
+                "picUrl": "封面"
+              },
+              "dt": 125000,
+              "l": {
+                "size": 1024
+              }
+            }
+          ],
+          "privileges": [
+            {
+              "id": 2,
+              "maxbr": 128000
+            },
+            {
+              "id": 1,
+              "maxbr": 128000
+            }
+          ]
+        }
+      ],
+      "detail": [
+        {
+          "code": 200,
+          "playlist": {
+            "trackCount": 2,
+            "trackIds": [
+              {
+                "id": 1
+              },
+              {
+                "id": 2
+              }
+            ],
+            "tracks": [
+              {
+                "id": 1,
+                "name": "曲1",
+                "ar": [
+                  {
+                    "name": "甲"
+                  }
+                ],
+                "al": {
+                  "name": "专辑",
+                  "id": 8,
+                  "picUrl": "封面"
+                },
+                "dt": 125000,
+                "l": {
+                  "size": 1024
+                }
+              },
+              {
+                "id": 2,
+                "name": "曲2",
+                "ar": [
+                  {
+                    "name": "甲"
+                  }
+                ],
+                "al": {
+                  "name": "专辑",
+                  "id": 8,
+                  "picUrl": "封面"
+                },
+                "dt": 125000,
+                "l": {
+                  "size": 1024
+                }
+              }
+            ],
+            "name": "入夜",
+            "playCount": 12555,
+            "coverImgUrl": "封面",
+            "description": "简介",
+            "creator": {
+              "nickname": "创作者"
+            }
+          },
+          "privileges": [
+            {
+              "id": 2,
+              "maxbr": 128000
+            },
+            {
+              "id": 1,
+              "maxbr": 128000
+            }
+          ]
+        }
+      ],
+      "tags": [
+        {
+          "code": 200,
+          "categories": {
+            "0": "风格"
+          },
+          "sub": [
+            {
+              "category": 0,
+              "name": "民谣"
+            }
+          ]
+        },
+        {
+          "code": 200,
+          "tags": [
+            {
+              "playlistTag": {
+                "name": "民谣"
+              }
+            }
+          ]
+        }
+      ],
+      "lists": [
+        {
+          "code": 200,
+          "total": 3,
+          "playlists": [
+            {
+              "id": 42,
+              "name": "入夜",
+              "playCount": 12555,
+              "coverImgUrl": "封面",
+              "description": "简介",
+              "creator": {
+                "nickname": "创作者"
+              },
+              "trackCount": 2
+            }
+          ]
+        }
+      ],
+      "hot": [
+        {
+          "code": 200,
+          "total": 2,
+          "hotComments": [
+            {
+              "commentId": "1",
+              "content": "留言",
+              "user": {
+                "nickname": "乙",
+                "avatarUrl": "头像"
+              },
+              "likedCount": 3,
+              "beReplied": [
+                {
+                  "beRepliedCommentId": 2,
+                  "user": {
+                    "nickname": "甲"
+                  },
+                  "content": "引用"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "code": 200,
+          "data": {
+            "totalCount": 2,
+            "cursor": "next",
+            "hasMore": true,
+            "comments": [
+              {
+                "commentId": "1",
+                "content": "新留言",
+                "user": {
+                  "nickname": "乙",
+                  "avatarUrl": "头像"
+                },
+                "likedCount": 3,
+                "beReplied": [
+                  {
+                    "beRepliedCommentId": 2,
+                    "user": {
+                      "nickname": "甲"
+                    },
+                    "content": "引用",
+                    "ipLocation": {
+                      "location": "山东"
+                    }
+                  }
+                ],
+                "ipLocation": {
+                  "location": "吉林"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "mg": {
+      "bangid": "27553319",
+      "sort": "15127315",
+      "tag": "2",
+      "id": "42",
+      "board": [
+        {
+          "code": "000000",
+          "columnInfo": {
+            "totalCount": 2,
+            "contents": [
+              {
+                "objectInfo": {
+                  "songId": "1",
+                  "copyrightId": "c1",
+                  "songName": "曲1",
+                  "album": "专辑",
+                  "albumId": 8,
+                  "length": "00:02:05",
+                  "artists": [
+                    {
+                      "name": "甲"
+                    }
+                  ],
+                  "newRateFormats": [
+                    {
+                      "formatType": "PQ",
+                      "size": 1024
+                    }
+                  ]
+                }
+              },
+              {
+                "objectInfo": {
+                  "songId": "2",
+                  "copyrightId": "c2",
+                  "songName": "曲2",
+                  "album": "专辑",
+                  "albumId": 8,
+                  "length": "00:02:05",
+                  "artists": [
+                    {
+                      "name": "甲"
+                    }
+                  ],
+                  "newRateFormats": [
+                    {
+                      "formatType": "PQ",
+                      "size": 1024
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "detail": [
+        {
+          "code": "000000",
+          "data": {
+            "totalCount": 2,
+            "pageNo": 1,
+            "songList": [
+              {
+                "songId": "1",
+                "copyrightId": "c1",
+                "songName": "曲1",
+                "album": "专辑",
+                "albumId": 8,
+                "duration": 125,
+                "singerList": [
+                  {
+                    "name": "甲"
+                  }
+                ],
+                "audioFormats": [
+                  {
+                    "formatType": "PQ",
+                    "size": 1024
+                  }
+                ],
+                "img1": "封面"
+              }
+            ]
+          }
+        },
+        {
+          "code": "000000",
+          "data": {
+            "title": "入夜",
+            "imgItem": {
+              "img": "封面"
+            },
+            "ownerName": "创作者",
+            "summary": "简介",
+            "opNumItem": {
+              "playNum": 12555
+            }
+          }
+        },
+        {
+          "code": "000000",
+          "data": {
+            "totalCount": 2,
+            "pageNo": 2,
+            "songList": [
+              {
+                "songId": "2",
+                "copyrightId": "c2",
+                "songName": "曲2",
+                "album": "专辑",
+                "albumId": 8,
+                "duration": 125,
+                "singerList": [
+                  {
+                    "name": "甲"
+                  }
+                ],
+                "audioFormats": [
+                  {
+                    "formatType": "PQ",
+                    "size": 1024
+                  }
+                ],
+                "img1": "封面"
+              }
+            ]
+          }
+        }
+      ],
+      "tags": [
+        {
+          "code": "000000",
+          "data": [
+            {
+              "content": [
+                {
+                  "texts": [
+                    "民谣",
+                    "2"
+                  ]
+                }
+              ]
+            },
+            {
+              "header": {
+                "title": "风格"
+              },
+              "content": [
+                {
+                  "texts": [
+                    "民谣",
+                    "2"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "lists": [
+        {
+          "code": "000000",
+          "data": {
+            "contents": [
+              {
+                "contents": [
+                  {
+                    "resId": 42,
+                    "resType": "2021",
+                    "txt": "入夜",
+                    "img": "封面",
+                    "txt2": "简介"
+                  },
+                  {
+                    "resId": 42,
+                    "resType": "2021",
+                    "txt": "重复"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "hot": [
+        {
+          "code": "000000",
+          "data": {
+            "cfgHotCount": 2,
+            "hotComments": [
+              {
+                "commentId": "1",
+                "commentInfo": "留言",
+                "user": {
+                  "nickName": "甲",
+                  "middleIcon": "头像"
+                },
+                "opNumItem": {
+                  "thumbNum": 4
+                },
+                "replyComments": [
+                  {
+                    "replyId": "2",
+                    "replyInfo": "回复",
+                    "user": {
+                      "nickName": "乙"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "latest": [
+        {
+          "code": "000000",
+          "data": {
+            "commentNums": 2,
+            "comments": [
+              {
+                "commentId": "1",
+                "commentInfo": "新留言",
+                "user": {
+                  "nickName": "甲",
+                  "middleIcon": "头像"
+                },
+                "opNumItem": {
+                  "thumbNum": 4
+                },
+                "replyComments": [
+                  {
+                    "replyId": "2",
+                    "replyInfo": "回复",
+                    "user": {
+                      "nickName": "乙"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "merges": [
+    {
+      "local": [],
+      "remote": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "base": 0,
+      "local": [
+        "a",
+        "c",
+        "d"
+      ],
+      "remote": [
+        "a",
+        "b",
+        "e"
+      ]
+    },
+    {
+      "base": 1,
+      "local": [
+        "a",
+        "e",
+        "d"
+      ],
+      "remote": [
+        "a",
+        "e"
+      ]
+    },
+    {
+      "base": 2,
+      "local": [
+        "a",
+        "e",
+        "d"
+      ],
+      "remote": [
+        "b",
+        "e",
+        "a",
+        "d"
+      ]
+    },
+    {
+      "base": 3,
+      "local": [
+        "e",
+        "a",
+        "d"
+      ],
+      "remote": [
+        "a",
+        "e",
+        "b",
+        "z"
+      ]
+    },
+    {
+      "base": 4,
+      "local": [
+        "e",
+        "a",
+        "d",
+        "z"
+      ],
+      "remote": [
+        "a",
+        "b"
+      ],
+      "mode": "overwrite"
+    },
+    {
+      "local": [
+        "legacy",
+        "b",
+        "a"
+      ],
+      "remote": [
+        "a",
+        "b",
+        "new"
+      ]
+    },
+    {
+      "base": 0,
+      "local": [
+        "x",
+        "a",
+        "b",
+        "c"
+      ],
+      "remote": [
+        "c",
+        "a",
+        "n"
+      ],
+      "location": "top"
+    },
+    {
+      "base": 0,
+      "local": [
+        "a",
+        "x",
+        "b",
+        "c"
+      ],
+      "remote": [
+        "b",
+        "a",
+        "n"
+      ]
+    },
+    {
+      "base": 0,
+      "local": [
+        "a",
+        "c"
+      ],
+      "remote": []
+    }
+  ],
+  "output": {
+    "kw": {
+      "directory": [
+        {
+          "id": "kw__93",
+          "name": "飙升榜",
+          "bangid": "93",
+          "source": "kw"
+        },
+        {
+          "id": "kw__17",
+          "name": "新歌榜",
+          "bangid": "17",
+          "source": "kw"
+        },
+        {
+          "id": "kw__16",
+          "name": "热歌榜",
+          "bangid": "16",
+          "source": "kw"
+        },
+        {
+          "id": "kw__158",
+          "name": "抖音热歌榜",
+          "bangid": "158",
+          "source": "kw"
+        },
+        {
+          "id": "kw__292",
+          "name": "铃声榜",
+          "bangid": "292",
+          "source": "kw"
+        },
+        {
+          "id": "kw__284",
+          "name": "热评榜",
+          "bangid": "284",
+          "source": "kw"
+        },
+        {
+          "id": "kw__290",
+          "name": "ACG新歌榜",
+          "bangid": "290",
+          "source": "kw"
+        },
+        {
+          "id": "kw__286",
+          "name": "台湾KKBOX榜",
+          "bangid": "286",
+          "source": "kw"
+        },
+        {
+          "id": "kw__279",
+          "name": "冬日暖心榜",
+          "bangid": "279",
+          "source": "kw"
+        },
+        {
+          "id": "kw__281",
+          "name": "巴士随身听榜",
+          "bangid": "281",
+          "source": "kw"
+        },
+        {
+          "id": "kw__255",
+          "name": "KTV点唱榜",
+          "bangid": "255",
+          "source": "kw"
+        },
+        {
+          "id": "kw__280",
+          "name": "家务进行曲榜",
+          "bangid": "280",
+          "source": "kw"
+        },
+        {
+          "id": "kw__282",
+          "name": "熬夜修仙榜",
+          "bangid": "282",
+          "source": "kw"
+        },
+        {
+          "id": "kw__283",
+          "name": "枕边轻音乐榜",
+          "bangid": "283",
+          "source": "kw"
+        },
+        {
+          "id": "kw__278",
+          "name": "古风音乐榜",
+          "bangid": "278",
+          "source": "kw"
+        },
+        {
+          "id": "kw__264",
+          "name": "Vlog音乐榜",
+          "bangid": "264",
+          "source": "kw"
+        },
+        {
+          "id": "kw__242",
+          "name": "电音榜",
+          "bangid": "242",
+          "source": "kw"
+        },
+        {
+          "id": "kw__187",
+          "name": "流行趋势榜",
+          "bangid": "187",
+          "source": "kw"
+        },
+        {
+          "id": "kw__204",
+          "name": "现场音乐榜",
+          "bangid": "204",
+          "source": "kw"
+        },
+        {
+          "id": "kw__186",
+          "name": "ACG神曲榜",
+          "bangid": "186",
+          "source": "kw"
+        },
+        {
+          "id": "kw__185",
+          "name": "最强翻唱榜",
+          "bangid": "185",
+          "source": "kw"
+        },
+        {
+          "id": "kw__26",
+          "name": "经典怀旧榜",
+          "bangid": "26",
+          "source": "kw"
+        },
+        {
+          "id": "kw__104",
+          "name": "华语榜",
+          "bangid": "104",
+          "source": "kw"
+        },
+        {
+          "id": "kw__182",
+          "name": "粤语榜",
+          "bangid": "182",
+          "source": "kw"
+        },
+        {
+          "id": "kw__22",
+          "name": "欧美榜",
+          "bangid": "22",
+          "source": "kw"
+        },
+        {
+          "id": "kw__184",
+          "name": "韩语榜",
+          "bangid": "184",
+          "source": "kw"
+        },
+        {
+          "id": "kw__183",
+          "name": "日语榜",
+          "bangid": "183",
+          "source": "kw"
+        },
+        {
+          "id": "kw__145",
+          "name": "会员畅听榜",
+          "bangid": "145",
+          "source": "kw"
+        },
+        {
+          "id": "kw__153",
+          "name": "网红新歌榜",
+          "bangid": "153",
+          "source": "kw"
+        },
+        {
+          "id": "kw__64",
+          "name": "影视金曲榜",
+          "bangid": "64",
+          "source": "kw"
+        },
+        {
+          "id": "kw__176",
+          "name": "DJ嗨歌榜",
+          "bangid": "176",
+          "source": "kw"
+        },
+        {
+          "id": "kw__106",
+          "name": "真声音",
+          "bangid": "106",
+          "source": "kw"
+        },
+        {
+          "id": "kw__12",
+          "name": "Billboard榜",
+          "bangid": "12",
+          "source": "kw"
+        },
+        {
+          "id": "kw__49",
+          "name": "iTunes音乐榜",
+          "bangid": "49",
+          "source": "kw"
+        },
+        {
+          "id": "kw__180",
+          "name": "beatport电音榜",
+          "bangid": "180",
+          "source": "kw"
+        },
+        {
+          "id": "kw__13",
+          "name": "英国UK榜",
+          "bangid": "13",
+          "source": "kw"
+        },
+        {
+          "id": "kw__164",
+          "name": "百大DJ榜",
+          "bangid": "164",
+          "source": "kw"
+        },
+        {
+          "id": "kw__246",
+          "name": "YouTube音乐排行榜",
+          "bangid": "246",
+          "source": "kw"
+        },
+        {
+          "id": "kw__265",
+          "name": "韩国Genie榜",
+          "bangid": "265",
+          "source": "kw"
+        },
+        {
+          "id": "kw__14",
+          "name": "韩国M-net榜",
+          "bangid": "14",
+          "source": "kw"
+        },
+        {
+          "id": "kw__8",
+          "name": "香港电台榜",
+          "bangid": "8",
+          "source": "kw"
+        },
+        {
+          "id": "kw__15",
+          "name": "日本公信榜",
+          "bangid": "15",
+          "source": "kw"
+        },
+        {
+          "id": "kw__151",
+          "name": "腾讯音乐人原创榜",
+          "bangid": "151",
+          "source": "kw"
+        }
+      ],
+      "board": [
+        {
+          "source": "kw",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲、乙",
+          "albumId": "8",
+          "albumName": "专辑",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "2MB"
+            },
+            {
+              "type": "320k",
+              "size": "5.1MB"
+            }
+          ]
+        },
+        {
+          "source": "kw",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲、乙",
+          "albumId": "8",
+          "albumName": "专辑",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "2MB"
+            },
+            {
+              "type": "320k",
+              "size": "5.1MB"
+            }
+          ]
+        }
+      ],
+      "sorts": [
+        {
+          "id": "new",
+          "name": "最新",
+          "tid": "new"
+        },
+        {
+          "id": "hot",
+          "name": "最热",
+          "tid": "hot"
+        }
+      ],
+      "tags": {
+        "tags": [
+          {
+            "id": "2-10000",
+            "name": "民谣",
+            "parentId": "1",
+            "parentName": "风格",
+            "source": "kw"
+          }
+        ],
+        "hotTag": [
+          {
+            "id": "2-10000",
+            "name": "民谣",
+            "source": "kw"
+          }
+        ]
+      },
+      "lists": [
+        {
+          "id": "digest-8__42",
+          "source": "kw",
+          "name": "入夜",
+          "img": "封面",
+          "author": "创作者",
+          "desc": "简介",
+          "playCountText": "1.2万",
+          "total": 2
+        }
+      ],
+      "total": 3,
+      "info": {
+        "id": "digest-8__42",
+        "source": "kw",
+        "name": "入夜",
+        "img": "封面",
+        "author": "创作者",
+        "desc": "简介",
+        "playCountText": "1.2万",
+        "total": 2
+      },
+      "tracks": [
+        {
+          "source": "kw",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲、乙",
+          "albumId": "8",
+          "albumName": "专辑",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "2Mb"
+            },
+            {
+              "type": "320k",
+              "size": "5.1Mb"
+            }
+          ]
+        },
+        {
+          "source": "kw",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲、乙",
+          "albumId": "8",
+          "albumName": "专辑",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "2Mb"
+            },
+            {
+              "type": "320k",
+              "size": "5.1Mb"
+            }
+          ]
+        }
+      ],
+      "hot": [
+        {
+          "id": "9",
+          "text": "",
+          "userName": "甲",
+          "avatar": "头像",
+          "time": "1600000000",
+          "likedCount": 3,
+          "images": [
+            "https://img.invalid/kw-main.jpg"
+          ],
+          "replies": [
+            {
+              "id": "10",
+              "text": "引用",
+              "userName": "乙",
+              "time": "1600000001",
+              "likedCount": 1,
+              "images": [
+                "https://img.invalid/kw-reply.jpg"
+              ],
+              "replies": []
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "id": "9",
+          "text": "新留言",
+          "userName": "甲",
+          "avatar": "头像",
+          "time": "1600000000",
+          "likedCount": 3,
+          "images": [],
+          "replies": [
+            {
+              "id": "10",
+              "text": "引用",
+              "userName": "乙",
+              "time": "1600000001",
+              "likedCount": 1,
+              "images": [],
+              "replies": []
+            }
+          ]
+        }
+      ]
+    },
+    "kg": {
+      "directory": [
+        {
+          "id": "kg__8888",
+          "name": "TOP500",
+          "bangid": "8888",
+          "source": "kg"
+        },
+        {
+          "id": "kg__6666",
+          "name": "飙升榜",
+          "bangid": "6666",
+          "source": "kg"
+        },
+        {
+          "id": "kg__59703",
+          "name": "蜂鸟流行音乐榜",
+          "bangid": "59703",
+          "source": "kg"
+        },
+        {
+          "id": "kg__52144",
+          "name": "抖音热歌榜",
+          "bangid": "52144",
+          "source": "kg"
+        },
+        {
+          "id": "kg__52767",
+          "name": "快手热歌榜",
+          "bangid": "52767",
+          "source": "kg"
+        },
+        {
+          "id": "kg__24971",
+          "name": "DJ热歌榜",
+          "bangid": "24971",
+          "source": "kg"
+        },
+        {
+          "id": "kg__23784",
+          "name": "网络红歌榜",
+          "bangid": "23784",
+          "source": "kg"
+        },
+        {
+          "id": "kg__44412",
+          "name": "说唱先锋榜",
+          "bangid": "44412",
+          "source": "kg"
+        },
+        {
+          "id": "kg__31308",
+          "name": "内地榜",
+          "bangid": "31308",
+          "source": "kg"
+        },
+        {
+          "id": "kg__33160",
+          "name": "电音榜",
+          "bangid": "33160",
+          "source": "kg"
+        },
+        {
+          "id": "kg__31313",
+          "name": "香港地区榜",
+          "bangid": "31313",
+          "source": "kg"
+        },
+        {
+          "id": "kg__51341",
+          "name": "民谣榜",
+          "bangid": "51341",
+          "source": "kg"
+        },
+        {
+          "id": "kg__54848",
+          "name": "台湾地区榜",
+          "bangid": "54848",
+          "source": "kg"
+        },
+        {
+          "id": "kg__31310",
+          "name": "欧美榜",
+          "bangid": "31310",
+          "source": "kg"
+        },
+        {
+          "id": "kg__33162",
+          "name": "ACG新歌榜",
+          "bangid": "33162",
+          "source": "kg"
+        },
+        {
+          "id": "kg__31311",
+          "name": "韩国榜",
+          "bangid": "31311",
+          "source": "kg"
+        },
+        {
+          "id": "kg__31312",
+          "name": "日本榜",
+          "bangid": "31312",
+          "source": "kg"
+        },
+        {
+          "id": "kg__49225",
+          "name": "80后热歌榜",
+          "bangid": "49225",
+          "source": "kg"
+        },
+        {
+          "id": "kg__49223",
+          "name": "90后热歌榜",
+          "bangid": "49223",
+          "source": "kg"
+        },
+        {
+          "id": "kg__49224",
+          "name": "00后热歌榜",
+          "bangid": "49224",
+          "source": "kg"
+        },
+        {
+          "id": "kg__33165",
+          "name": "粤语金曲榜",
+          "bangid": "33165",
+          "source": "kg"
+        },
+        {
+          "id": "kg__33166",
+          "name": "欧美金曲榜",
+          "bangid": "33166",
+          "source": "kg"
+        },
+        {
+          "id": "kg__33163",
+          "name": "影视金曲榜",
+          "bangid": "33163",
+          "source": "kg"
+        },
+        {
+          "id": "kg__51340",
+          "name": "伤感榜",
+          "bangid": "51340",
+          "source": "kg"
+        },
+        {
+          "id": "kg__35811",
+          "name": "会员专享榜",
+          "bangid": "35811",
+          "source": "kg"
+        },
+        {
+          "id": "kg__37361",
+          "name": "雷达榜",
+          "bangid": "37361",
+          "source": "kg"
+        },
+        {
+          "id": "kg__21101",
+          "name": "分享榜",
+          "bangid": "21101",
+          "source": "kg"
+        },
+        {
+          "id": "kg__46910",
+          "name": "综艺新歌榜",
+          "bangid": "46910",
+          "source": "kg"
+        },
+        {
+          "id": "kg__30972",
+          "name": "酷狗音乐人原创榜",
+          "bangid": "30972",
+          "source": "kg"
+        },
+        {
+          "id": "kg__60170",
+          "name": "闽南语榜",
+          "bangid": "60170",
+          "source": "kg"
+        },
+        {
+          "id": "kg__65234",
+          "name": "儿歌榜",
+          "bangid": "65234",
+          "source": "kg"
+        },
+        {
+          "id": "kg__4681",
+          "name": "美国BillBoard榜",
+          "bangid": "4681",
+          "source": "kg"
+        },
+        {
+          "id": "kg__25028",
+          "name": "Beatport电子舞曲榜",
+          "bangid": "25028",
+          "source": "kg"
+        },
+        {
+          "id": "kg__4680",
+          "name": "英国单曲榜",
+          "bangid": "4680",
+          "source": "kg"
+        },
+        {
+          "id": "kg__38623",
+          "name": "韩国Melon音乐榜",
+          "bangid": "38623",
+          "source": "kg"
+        },
+        {
+          "id": "kg__42807",
+          "name": "joox本地热歌榜",
+          "bangid": "42807",
+          "source": "kg"
+        },
+        {
+          "id": "kg__36107",
+          "name": "小语种热歌榜",
+          "bangid": "36107",
+          "source": "kg"
+        },
+        {
+          "id": "kg__4673",
+          "name": "日本公信榜",
+          "bangid": "4673",
+          "source": "kg"
+        },
+        {
+          "id": "kg__46868",
+          "name": "日本SPACE SHOWER榜",
+          "bangid": "46868",
+          "source": "kg"
+        },
+        {
+          "id": "kg__42808",
+          "name": "KKBOX风云榜",
+          "bangid": "42808",
+          "source": "kg"
+        },
+        {
+          "id": "kg__60171",
+          "name": "越南语榜",
+          "bangid": "60171",
+          "source": "kg"
+        },
+        {
+          "id": "kg__60172",
+          "name": "泰语榜",
+          "bangid": "60172",
+          "source": "kg"
+        },
+        {
+          "id": "kg__59895",
+          "name": "R&B榜",
+          "bangid": "59895",
+          "source": "kg"
+        },
+        {
+          "id": "kg__59896",
+          "name": "摇滚榜",
+          "bangid": "59896",
+          "source": "kg"
+        },
+        {
+          "id": "kg__59897",
+          "name": "爵士榜",
+          "bangid": "59897",
+          "source": "kg"
+        },
+        {
+          "id": "kg__59898",
+          "name": "乡村音乐榜",
+          "bangid": "59898",
+          "source": "kg"
+        },
+        {
+          "id": "kg__59900",
+          "name": "纯音乐榜",
+          "bangid": "59900",
+          "source": "kg"
+        },
+        {
+          "id": "kg__59899",
+          "name": "古典榜",
+          "bangid": "59899",
+          "source": "kg"
+        },
+        {
+          "id": "kg__22603",
+          "name": "5sing音乐榜",
+          "bangid": "22603",
+          "source": "kg"
+        },
+        {
+          "id": "kg__21335",
+          "name": "繁星音乐榜",
+          "bangid": "21335",
+          "source": "kg"
+        },
+        {
+          "id": "kg__33161",
+          "name": "古风新歌榜",
+          "bangid": "33161",
+          "source": "kg"
+        }
+      ],
+      "board": [
+        {
+          "source": "kg",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "albumAudioId": "6",
+          "hash": "h1",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB",
+              "hash": "h1"
+            }
+          ]
+        },
+        {
+          "source": "kg",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "albumAudioId": "7",
+          "hash": "h2",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB",
+              "hash": "h2"
+            }
+          ]
+        }
+      ],
+      "sorts": [
+        {
+          "id": "5",
+          "name": "推荐",
+          "tid": "5"
+        },
+        {
+          "id": "6",
+          "name": "最热",
+          "tid": "6"
+        },
+        {
+          "id": "7",
+          "name": "最新",
+          "tid": "7"
+        },
+        {
+          "id": "3",
+          "name": "热藏",
+          "tid": "3"
+        },
+        {
+          "id": "8",
+          "name": "飙升",
+          "tid": "8"
+        }
+      ],
+      "tags": {
+        "tags": [
+          {
+            "id": "2",
+            "name": "民谣",
+            "parentId": "1",
+            "parentName": "风格",
+            "source": "kg"
+          }
+        ],
+        "hotTag": [
+          {
+            "id": "2",
+            "name": "民谣",
+            "source": "kg"
+          }
+        ]
+      },
+      "lists": [
+        {
+          "id": "id_42",
+          "source": "kg",
+          "name": "入夜",
+          "img": "封面",
+          "author": "创作者",
+          "desc": "简介",
+          "playCountText": "1.2万",
+          "total": 2
+        }
+      ],
+      "total": 3,
+      "info": {
+        "id": "id_42",
+        "source": "kg",
+        "name": "入夜",
+        "img": "封面",
+        "total": 2
+      },
+      "tracks": [
+        {
+          "source": "kg",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "albumAudioId": "6",
+          "hash": "h1",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB",
+              "hash": "h1"
+            }
+          ]
+        },
+        {
+          "source": "kg",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "albumAudioId": "7",
+          "hash": "h2",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB",
+              "hash": "h2"
+            }
+          ]
+        }
+      ],
+      "hot": [
+        {
+          "id": "9",
+          "text": "原文",
+          "userName": "甲",
+          "images": [],
+          "replies": [
+            {
+              "id": "9",
+              "text": "@甲 好听",
+              "userName": "乙",
+              "avatar": "头像",
+              "likedCount": 6,
+              "images": [
+                "https://img.invalid/kg-reply.jpg"
+              ],
+              "location": "浙江",
+              "replies": []
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "id": "9",
+          "text": "",
+          "userName": "乙",
+          "avatar": "头像",
+          "likedCount": 6,
+          "images": [
+            "https://img.invalid/kg-1.jpg",
+            "https://img.invalid/kg-2.jpg"
+          ],
+          "location": "湖南",
+          "replies": []
+        }
+      ]
+    },
+    "tx": {
+      "directory": [
+        {
+          "id": "tx__4",
+          "name": "流行指数榜",
+          "bangid": "4",
+          "source": "tx"
+        },
+        {
+          "id": "tx__26",
+          "name": "热歌榜",
+          "bangid": "26",
+          "source": "tx"
+        },
+        {
+          "id": "tx__27",
+          "name": "新歌榜",
+          "bangid": "27",
+          "source": "tx"
+        },
+        {
+          "id": "tx__62",
+          "name": "飙升榜",
+          "bangid": "62",
+          "source": "tx"
+        },
+        {
+          "id": "tx__58",
+          "name": "说唱榜",
+          "bangid": "58",
+          "source": "tx"
+        },
+        {
+          "id": "tx__57",
+          "name": "喜力电音榜",
+          "bangid": "57",
+          "source": "tx"
+        },
+        {
+          "id": "tx__28",
+          "name": "网络歌曲榜",
+          "bangid": "28",
+          "source": "tx"
+        },
+        {
+          "id": "tx__5",
+          "name": "内地榜",
+          "bangid": "5",
+          "source": "tx"
+        },
+        {
+          "id": "tx__3",
+          "name": "欧美榜",
+          "bangid": "3",
+          "source": "tx"
+        },
+        {
+          "id": "tx__59",
+          "name": "香港地区榜",
+          "bangid": "59",
+          "source": "tx"
+        },
+        {
+          "id": "tx__16",
+          "name": "韩国榜",
+          "bangid": "16",
+          "source": "tx"
+        },
+        {
+          "id": "tx__60",
+          "name": "抖快榜",
+          "bangid": "60",
+          "source": "tx"
+        },
+        {
+          "id": "tx__29",
+          "name": "影视金曲榜",
+          "bangid": "29",
+          "source": "tx"
+        },
+        {
+          "id": "tx__17",
+          "name": "日本榜",
+          "bangid": "17",
+          "source": "tx"
+        },
+        {
+          "id": "tx__52",
+          "name": "腾讯音乐人原创榜",
+          "bangid": "52",
+          "source": "tx"
+        },
+        {
+          "id": "tx__36",
+          "name": "K歌金曲榜",
+          "bangid": "36",
+          "source": "tx"
+        },
+        {
+          "id": "tx__61",
+          "name": "台湾地区榜",
+          "bangid": "61",
+          "source": "tx"
+        },
+        {
+          "id": "tx__63",
+          "name": "DJ舞曲榜",
+          "bangid": "63",
+          "source": "tx"
+        },
+        {
+          "id": "tx__64",
+          "name": "综艺新歌榜",
+          "bangid": "64",
+          "source": "tx"
+        },
+        {
+          "id": "tx__65",
+          "name": "国风热歌榜",
+          "bangid": "65",
+          "source": "tx"
+        },
+        {
+          "id": "tx__67",
+          "name": "听歌识曲榜",
+          "bangid": "67",
+          "source": "tx"
+        },
+        {
+          "id": "tx__72",
+          "name": "动漫音乐榜",
+          "bangid": "72",
+          "source": "tx"
+        },
+        {
+          "id": "tx__73",
+          "name": "游戏音乐榜",
+          "bangid": "73",
+          "source": "tx"
+        },
+        {
+          "id": "tx__75",
+          "name": "有声榜",
+          "bangid": "75",
+          "source": "tx"
+        },
+        {
+          "id": "tx__131",
+          "name": "校园音乐人排行榜",
+          "bangid": "131",
+          "source": "tx"
+        }
+      ],
+      "board": [
+        {
+          "source": "tx",
+          "songmid": "s1",
+          "songId": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "a8",
+          "albumName": "专辑",
+          "strMediaMid": "media1",
+          "albumMid": "a8",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000a8.jpg",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        },
+        {
+          "source": "tx",
+          "songmid": "s2",
+          "songId": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "a8",
+          "albumName": "专辑",
+          "strMediaMid": "media2",
+          "albumMid": "a8",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000a8.jpg",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        }
+      ],
+      "sorts": [
+        {
+          "id": "-1",
+          "name": "推荐",
+          "tid": "-1"
+        },
+        {
+          "id": "3",
+          "name": "最热",
+          "tid": "3"
+        },
+        {
+          "id": "2",
+          "name": "最新",
+          "tid": "2"
+        }
+      ],
+      "tags": {
+        "tags": [
+          {
+            "id": "2",
+            "name": "民谣",
+            "parentId": "1",
+            "parentName": "风格",
+            "source": "tx"
+          }
+        ],
+        "hotTag": [
+          {
+            "id": "2",
+            "name": "民谣",
+            "source": "tx"
+          }
+        ]
+      },
+      "lists": [
+        {
+          "id": "42",
+          "source": "tx",
+          "name": "入夜",
+          "img": "封面",
+          "author": "创作者",
+          "desc": "简介",
+          "playCountText": "1.2万"
+        }
+      ],
+      "total": 3,
+      "info": {
+        "id": "42",
+        "source": "tx",
+        "name": "入夜",
+        "img": "封面",
+        "author": "创作者",
+        "desc": "简介",
+        "playCountText": "1.2万",
+        "total": 2
+      },
+      "tracks": [
+        {
+          "source": "tx",
+          "songmid": "s1",
+          "songId": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "a8",
+          "albumName": "专辑",
+          "strMediaMid": "media1",
+          "albumMid": "a8",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000a8.jpg",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        },
+        {
+          "source": "tx",
+          "songmid": "s2",
+          "songId": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "a8",
+          "albumName": "专辑",
+          "strMediaMid": "media2",
+          "albumMid": "a8",
+          "img": "https://y.gtimg.cn/music/photo_new/T002R500x500M000a8.jpg",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        }
+      ],
+      "hot": [
+        {
+          "id": "1_2",
+          "text": "",
+          "userName": "甲",
+          "avatar": "头像",
+          "likedCount": 2,
+          "images": [
+            "https://img.invalid/tx-main.jpg"
+          ],
+          "location": "福建",
+          "replies": [
+            {
+              "id": "sub_3_4",
+              "text": "",
+              "userName": "乙",
+              "likedCount": 3,
+              "images": [
+                "https://img.invalid/tx-reply.jpg"
+              ],
+              "replies": []
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "id": "1_3",
+          "text": "原文",
+          "userName": "甲",
+          "images": [],
+          "replies": [
+            {
+              "id": "sub_1_2",
+              "text": "第一层",
+              "userName": "乙",
+              "images": [],
+              "replies": []
+            },
+            {
+              "id": "sub_1_3",
+              "text": "第二层",
+              "userName": "丙",
+              "avatar": "头像",
+              "likedCount": 4,
+              "images": [],
+              "replies": []
+            }
+          ]
+        }
+      ]
+    },
+    "wy": {
+      "directory": [
+        {
+          "id": "wy__19723756",
+          "name": "飙升榜",
+          "bangid": "19723756",
+          "source": "wy"
+        },
+        {
+          "id": "wy__3779629",
+          "name": "新歌榜",
+          "bangid": "3779629",
+          "source": "wy"
+        },
+        {
+          "id": "wy__2884035",
+          "name": "原创榜",
+          "bangid": "2884035",
+          "source": "wy"
+        },
+        {
+          "id": "wy__3778678",
+          "name": "热歌榜",
+          "bangid": "3778678",
+          "source": "wy"
+        },
+        {
+          "id": "wy__991319590",
+          "name": "说唱榜",
+          "bangid": "991319590",
+          "source": "wy"
+        },
+        {
+          "id": "wy__71384707",
+          "name": "古典榜",
+          "bangid": "71384707",
+          "source": "wy"
+        },
+        {
+          "id": "wy__1978921795",
+          "name": "电音榜",
+          "bangid": "1978921795",
+          "source": "wy"
+        },
+        {
+          "id": "wy__5453912201",
+          "name": "黑胶VIP爱听榜",
+          "bangid": "5453912201",
+          "source": "wy"
+        },
+        {
+          "id": "wy__71385702",
+          "name": "ACG榜",
+          "bangid": "71385702",
+          "source": "wy"
+        },
+        {
+          "id": "wy__745956260",
+          "name": "韩语榜",
+          "bangid": "745956260",
+          "source": "wy"
+        },
+        {
+          "id": "wy__10520166",
+          "name": "国电榜",
+          "bangid": "10520166",
+          "source": "wy"
+        },
+        {
+          "id": "wy__180106",
+          "name": "UK排行榜周榜",
+          "bangid": "180106",
+          "source": "wy"
+        },
+        {
+          "id": "wy__60198",
+          "name": "美国Billboard榜",
+          "bangid": "60198",
+          "source": "wy"
+        },
+        {
+          "id": "wy__3812895",
+          "name": "Beatport全球电子舞曲榜",
+          "bangid": "3812895",
+          "source": "wy"
+        },
+        {
+          "id": "wy__21845217",
+          "name": "KTV唛榜",
+          "bangid": "21845217",
+          "source": "wy"
+        },
+        {
+          "id": "wy__60131",
+          "name": "日本Oricon榜",
+          "bangid": "60131",
+          "source": "wy"
+        },
+        {
+          "id": "wy__2809513713",
+          "name": "欧美热歌榜",
+          "bangid": "2809513713",
+          "source": "wy"
+        },
+        {
+          "id": "wy__2809577409",
+          "name": "欧美新歌榜",
+          "bangid": "2809577409",
+          "source": "wy"
+        },
+        {
+          "id": "wy__27135204",
+          "name": "法国 NRJ Vos Hits 周榜",
+          "bangid": "27135204",
+          "source": "wy"
+        },
+        {
+          "id": "wy__3001835560",
+          "name": "ACG动画榜",
+          "bangid": "3001835560",
+          "source": "wy"
+        },
+        {
+          "id": "wy__3001795926",
+          "name": "ACG游戏榜",
+          "bangid": "3001795926",
+          "source": "wy"
+        },
+        {
+          "id": "wy__3001890046",
+          "name": "ACG VOCALOID榜",
+          "bangid": "3001890046",
+          "source": "wy"
+        },
+        {
+          "id": "wy__3112516681",
+          "name": "中国新乡村音乐排行榜",
+          "bangid": "3112516681",
+          "source": "wy"
+        },
+        {
+          "id": "wy__5059644681",
+          "name": "日语榜",
+          "bangid": "5059644681",
+          "source": "wy"
+        },
+        {
+          "id": "wy__5059633707",
+          "name": "摇滚榜",
+          "bangid": "5059633707",
+          "source": "wy"
+        },
+        {
+          "id": "wy__5059642708",
+          "name": "国风榜",
+          "bangid": "5059642708",
+          "source": "wy"
+        },
+        {
+          "id": "wy__5338990334",
+          "name": "潜力爆款榜",
+          "bangid": "5338990334",
+          "source": "wy"
+        },
+        {
+          "id": "wy__5059661515",
+          "name": "民谣榜",
+          "bangid": "5059661515",
+          "source": "wy"
+        },
+        {
+          "id": "wy__6688069460",
+          "name": "听歌识曲榜",
+          "bangid": "6688069460",
+          "source": "wy"
+        },
+        {
+          "id": "wy__6723173524",
+          "name": "网络热歌榜",
+          "bangid": "6723173524",
+          "source": "wy"
+        },
+        {
+          "id": "wy__6732051320",
+          "name": "俄语榜",
+          "bangid": "6732051320",
+          "source": "wy"
+        },
+        {
+          "id": "wy__6732014811",
+          "name": "越南语榜",
+          "bangid": "6732014811",
+          "source": "wy"
+        },
+        {
+          "id": "wy__6886768100",
+          "name": "中文DJ榜",
+          "bangid": "6886768100",
+          "source": "wy"
+        },
+        {
+          "id": "wy__6939992364",
+          "name": "俄罗斯top hit流行音乐榜",
+          "bangid": "6939992364",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7095271308",
+          "name": "泰语榜",
+          "bangid": "7095271308",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7356827205",
+          "name": "BEAT排行榜",
+          "bangid": "7356827205",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7325478166",
+          "name": "编辑推荐榜VOL.44 天才女子摇滚乐队boygenius剖白卑微心迹",
+          "bangid": "7325478166",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7603212484",
+          "name": "LOOK直播歌曲榜",
+          "bangid": "7603212484",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7775163417",
+          "name": "赏音榜",
+          "bangid": "7775163417",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7785123708",
+          "name": "黑胶VIP新歌榜",
+          "bangid": "7785123708",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7785066739",
+          "name": "黑胶VIP热歌榜",
+          "bangid": "7785066739",
+          "source": "wy"
+        },
+        {
+          "id": "wy__7785091694",
+          "name": "黑胶VIP爱搜榜",
+          "bangid": "7785091694",
+          "source": "wy"
+        }
+      ],
+      "board": [
+        {
+          "source": "wy",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        },
+        {
+          "source": "wy",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        }
+      ],
+      "sorts": [
+        {
+          "id": "hot",
+          "name": "最热",
+          "tid": "hot"
+        }
+      ],
+      "tags": {
+        "tags": [
+          {
+            "id": "民谣",
+            "name": "民谣",
+            "parentId": "风格",
+            "parentName": "风格",
+            "source": "wy"
+          }
+        ],
+        "hotTag": [
+          {
+            "id": "民谣",
+            "name": "民谣",
+            "source": "wy"
+          }
+        ]
+      },
+      "lists": [
+        {
+          "id": "42",
+          "source": "wy",
+          "name": "入夜",
+          "img": "封面",
+          "author": "创作者",
+          "desc": "简介",
+          "playCountText": "1.2万",
+          "total": 2
+        }
+      ],
+      "total": 3,
+      "info": {
+        "id": "42",
+        "source": "wy",
+        "name": "入夜",
+        "img": "封面",
+        "author": "创作者",
+        "desc": "简介",
+        "playCountText": "1.2万",
+        "total": 2
+      },
+      "tracks": [
+        {
+          "source": "wy",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        },
+        {
+          "source": "wy",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        }
+      ],
+      "hot": [
+        {
+          "id": "1",
+          "text": "引用",
+          "userName": "甲",
+          "images": [],
+          "replies": [
+            {
+              "id": "1",
+              "text": "留言",
+              "userName": "乙",
+              "avatar": "头像",
+              "likedCount": 3,
+              "images": [],
+              "replies": []
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "id": "1",
+          "text": "引用",
+          "userName": "甲",
+          "images": [],
+          "location": "山东",
+          "replies": [
+            {
+              "id": "1",
+              "text": "新留言",
+              "userName": "乙",
+              "avatar": "头像",
+              "likedCount": 3,
+              "images": [],
+              "location": "吉林",
+              "replies": []
+            }
+          ]
+        }
+      ]
+    },
+    "mg": {
+      "directory": [
+        {
+          "id": "mg__27553319",
+          "name": "新歌榜",
+          "bangid": "27553319",
+          "source": "mg"
+        },
+        {
+          "id": "mg__27186466",
+          "name": "热歌榜",
+          "bangid": "27186466",
+          "source": "mg"
+        },
+        {
+          "id": "mg__27553408",
+          "name": "原创榜",
+          "bangid": "27553408",
+          "source": "mg"
+        },
+        {
+          "id": "mg__75959118",
+          "name": "音乐风向榜",
+          "bangid": "75959118",
+          "source": "mg"
+        },
+        {
+          "id": "mg__76557036",
+          "name": "彩铃分贝榜",
+          "bangid": "76557036",
+          "source": "mg"
+        },
+        {
+          "id": "mg__76557745",
+          "name": "会员臻爱榜",
+          "bangid": "76557745",
+          "source": "mg"
+        },
+        {
+          "id": "mg__23189800",
+          "name": "港台榜",
+          "bangid": "23189800",
+          "source": "mg"
+        },
+        {
+          "id": "mg__23189399",
+          "name": "内地榜",
+          "bangid": "23189399",
+          "source": "mg"
+        },
+        {
+          "id": "mg__19190036",
+          "name": "欧美榜",
+          "bangid": "19190036",
+          "source": "mg"
+        },
+        {
+          "id": "mg__83176390",
+          "name": "国风金曲榜",
+          "bangid": "83176390",
+          "source": "mg"
+        }
+      ],
+      "board": [
+        {
+          "source": "mg",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "copyrightId": "c1",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        },
+        {
+          "source": "mg",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "copyrightId": "c2",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        }
+      ],
+      "sorts": [
+        {
+          "id": "15127315",
+          "name": "推荐",
+          "tid": "15127315"
+        }
+      ],
+      "tags": {
+        "tags": [
+          {
+            "id": "2",
+            "name": "民谣",
+            "parentName": "风格",
+            "source": "mg"
+          }
+        ],
+        "hotTag": [
+          {
+            "id": "2",
+            "name": "民谣",
+            "source": "mg"
+          }
+        ]
+      },
+      "lists": [
+        {
+          "id": "42",
+          "source": "mg",
+          "name": "入夜",
+          "img": "封面",
+          "author": "",
+          "desc": "简介"
+        }
+      ],
+      "total": 99999,
+      "info": {
+        "id": "42",
+        "source": "mg",
+        "name": "入夜",
+        "img": "封面",
+        "author": "创作者",
+        "desc": "简介",
+        "playCountText": "1.2万",
+        "total": 2
+      },
+      "tracks": [
+        {
+          "source": "mg",
+          "songmid": "1",
+          "name": "曲1",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "copyrightId": "c1",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        },
+        {
+          "source": "mg",
+          "songmid": "2",
+          "name": "曲2",
+          "singer": "甲",
+          "albumId": "8",
+          "albumName": "专辑",
+          "copyrightId": "c2",
+          "img": "封面",
+          "interval": "02:05",
+          "types": [
+            {
+              "type": "128k",
+              "size": "1.00 KiB"
+            }
+          ]
+        }
+      ],
+      "hot": [
+        {
+          "id": "1",
+          "text": "留言",
+          "userName": "甲",
+          "avatar": "头像",
+          "likedCount": 4,
+          "images": [],
+          "replies": [
+            {
+              "id": "2",
+              "text": "回复",
+              "userName": "乙",
+              "images": [],
+              "replies": []
+            }
+          ]
+        }
+      ],
+      "latest": [
+        {
+          "id": "1",
+          "text": "新留言",
+          "userName": "甲",
+          "avatar": "头像",
+          "likedCount": 4,
+          "images": [],
+          "replies": [
+            {
+              "id": "2",
+              "text": "回复",
+              "userName": "乙",
+              "images": [],
+              "replies": []
+            }
+          ]
+        }
+      ]
+    },
+    "snapshots": [
+      {
+        "remoteIds": [
+          "kw_a",
+          "kw_b",
+          "kw_c"
+        ],
+        "appliedIds": [
+          "kw_a",
+          "kw_b",
+          "kw_c"
+        ],
+        "localAddedIds": [],
+        "localRemovedIds": [],
+        "preserveLocalOrder": false
+      },
+      {
+        "remoteIds": [
+          "kw_a",
+          "kw_b",
+          "kw_e"
+        ],
+        "appliedIds": [
+          "kw_a",
+          "kw_e",
+          "kw_d"
+        ],
+        "localAddedIds": [
+          "kw_d"
+        ],
+        "localRemovedIds": [
+          "kw_b"
+        ],
+        "preserveLocalOrder": false
+      },
+      {
+        "remoteIds": [
+          "kw_a",
+          "kw_e"
+        ],
+        "appliedIds": [
+          "kw_a",
+          "kw_e",
+          "kw_d"
+        ],
+        "localAddedIds": [
+          "kw_d"
+        ],
+        "localRemovedIds": [
+          "kw_b"
+        ],
+        "preserveLocalOrder": false
+      },
+      {
+        "remoteIds": [
+          "kw_b",
+          "kw_e",
+          "kw_a",
+          "kw_d"
+        ],
+        "appliedIds": [
+          "kw_e",
+          "kw_a",
+          "kw_d"
+        ],
+        "localAddedIds": [
+          "kw_d"
+        ],
+        "localRemovedIds": [
+          "kw_b"
+        ],
+        "preserveLocalOrder": false
+      },
+      {
+        "remoteIds": [
+          "kw_a",
+          "kw_e",
+          "kw_b",
+          "kw_z"
+        ],
+        "appliedIds": [
+          "kw_a",
+          "kw_e",
+          "kw_z",
+          "kw_d"
+        ],
+        "localAddedIds": [
+          "kw_d"
+        ],
+        "localRemovedIds": [
+          "kw_b"
+        ],
+        "preserveLocalOrder": false
+      },
+      {
+        "remoteIds": [
+          "kw_a",
+          "kw_b"
+        ],
+        "appliedIds": [
+          "kw_a",
+          "kw_b"
+        ],
+        "localAddedIds": [],
+        "localRemovedIds": [],
+        "preserveLocalOrder": false
+      },
+      {
+        "remoteIds": [
+          "kw_a",
+          "kw_b",
+          "kw_new"
+        ],
+        "appliedIds": [
+          "kw_legacy",
+          "kw_b",
+          "kw_a",
+          "kw_new"
+        ],
+        "localAddedIds": [
+          "kw_legacy"
+        ],
+        "localRemovedIds": [],
+        "preserveLocalOrder": true
+      },
+      {
+        "remoteIds": [
+          "kw_c",
+          "kw_a",
+          "kw_n"
+        ],
+        "appliedIds": [
+          "kw_x",
+          "kw_c",
+          "kw_a",
+          "kw_n"
+        ],
+        "localAddedIds": [
+          "kw_x"
+        ],
+        "localRemovedIds": [],
+        "preserveLocalOrder": false
+      },
+      {
+        "remoteIds": [
+          "kw_b",
+          "kw_a",
+          "kw_n"
+        ],
+        "appliedIds": [
+          "kw_a",
+          "kw_x",
+          "kw_b",
+          "kw_n"
+        ],
+        "localAddedIds": [
+          "kw_x"
+        ],
+        "localRemovedIds": [],
+        "preserveLocalOrder": true
+      },
+      {
+        "remoteIds": [],
+        "appliedIds": [],
+        "localAddedIds": [],
+        "localRemovedIds": [
+          "kw_b"
+        ],
+        "preserveLocalOrder": false
+      }
+    ]
+  }
+}

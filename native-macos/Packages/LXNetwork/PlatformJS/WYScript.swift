@@ -1,6 +1,53 @@
 // 纯函数沿用旧版 wy 平台的字段及计时规则，宿主只提供字节运算。
 extension PlatformScripts {
     static let wy = #"""
+const onlineSource = 'wy'
+if (op === 'boards') {
+  return result([
+    ["19723756","飙升榜"],
+    ["3779629","新歌榜"],
+    ["2884035","原创榜"],
+    ["3778678","热歌榜"],
+    ["991319590","说唱榜"],
+    ["71384707","古典榜"],
+    ["1978921795","电音榜"],
+    ["5453912201","黑胶VIP爱听榜"],
+    ["71385702","ACG榜"],
+    ["745956260","韩语榜"],
+    ["10520166","国电榜"],
+    ["180106","UK排行榜周榜"],
+    ["60198","美国Billboard榜"],
+    ["3812895","Beatport全球电子舞曲榜"],
+    ["21845217","KTV唛榜"],
+    ["60131","日本Oricon榜"],
+    ["2809513713","欧美热歌榜"],
+    ["2809577409","欧美新歌榜"],
+    ["27135204","法国 NRJ Vos Hits 周榜"],
+    ["3001835560","ACG动画榜"],
+    ["3001795926","ACG游戏榜"],
+    ["3001890046","ACG VOCALOID榜"],
+    ["3112516681","中国新乡村音乐排行榜"],
+    ["5059644681","日语榜"],
+    ["5059633707","摇滚榜"],
+    ["5059642708","国风榜"],
+    ["5338990334","潜力爆款榜"],
+    ["5059661515","民谣榜"],
+    ["6688069460","听歌识曲榜"],
+    ["6723173524","网络热歌榜"],
+    ["6732051320","俄语榜"],
+    ["6732014811","越南语榜"],
+    ["6886768100","中文DJ榜"],
+    ["6939992364","俄罗斯top hit流行音乐榜"],
+    ["7095271308","泰语榜"],
+    ["7356827205","BEAT排行榜"],
+    ["7325478166","编辑推荐榜VOL.44 天才女子摇滚乐队boygenius剖白卑微心迹"],
+    ["7603212484","LOOK直播歌曲榜"],
+    ["7775163417","赏音榜"],
+    ["7785123708","黑胶VIP新歌榜"],
+    ["7785066739","黑胶VIP热歌榜"],
+    ["7785091694","黑胶VIP爱搜榜"]
+  ].map(([bangid, name]) => ({id: onlineSource + '__' + bangid, bangid, name, source: onlineSource})))
+}
 if (op === 'weapi') {
   const base62 = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
   const key = p.secretKey == null
@@ -21,14 +68,15 @@ if (op === 'eapi') {
   return result({params: aesEncrypt(utf8([p.url, data, digest].join('-36cd479b6b5-')), utf8('e82ckenh8dichen8')).toUpperCase()})
 }
 if (op === 'eapiDecrypt') return result(text(aesDecrypt(p, utf8('e82ckenh8dichen8'))))
-if (op === 'tracks' || op === 'info') {
-  return result(p.map(item => {
+if (op === 'tracks' || op === 'info' || op === 'listTracks' || op === 'boardTracks') {
+  return result(p.map(row => {
+    const item = row.song && (op === 'listTracks' || op === 'boardTracks') ? {...row.song, privilege: row.privilege} : row
     const types = []
     const add = (type, field) => types.push({ type, size: field ? sizeFormate(field.size) : null })
     const privilege = item.privilege
     if (privilege?.maxBrLevel === 'hires') add('flac24bit', item.hr)
     switch (privilege?.maxbr) {
-      case 999000: add('flac', item.sq)
+      case 999000: add('flac', op === 'listTracks' ? null : item.sq)
       case 320000: add('320k', item.h)
       case 192000: case 128000: add('128k', item.l)
     }
@@ -222,6 +270,43 @@ if (op === 'parseLyric') {
   const fixed = fixTimeLabel(p.lrc?.lyric, p.tlyric?.lyric, p.romalrc?.lyric)
   const info = parseTools.parse(p.yrc?.lyric, p.ytlrc?.lyric, p.yromalrc?.lyric, fixed.lrc, fixed.tlrc, fixed.romalrc)
   return lyricResult(info)
+}
+if (op === 'tags') {
+  const tags = Object.keys(p.tags.categories).flatMap(key => {
+    const name = p.tags.categories[key]
+    return p.tags.sub.filter(i => i.category == key).map(i => onlineTag(i.name, i.name, name, name))
+  })
+  return result({tags, hotTag: p.hot.map(i => onlineTag(i.playlistTag.name, i.playlistTag.name))})
+}
+if (op === 'summaries') return result(p.map(i => onlineSummary(i.id, i.name, i.coverImgUrl,
+  i.creator?.nickname, i.description, i.playCount, i.trackCount, onlineDate(i.createTime))))
+if (op === 'comments') {
+  const symbols = {
+    "大笑":[128515], "可爱":[128522], "憨笑":[9786,65039], "色":[128525], "亲亲":[128537],
+    "惊恐":[128561], "流泪":[128557], "亲":[128538], "呆":[128563], "哀伤":[128532],
+    "呲牙":[128513], "吐舌":[128541], "撇嘴":[128530], "怒":[128545], "奸笑":[128527],
+    "汗":[128531], "痛苦":[128534], "惶恐":[128560], "生病":[128552], "口罩":[128567],
+    "大哭":[128514], "晕":[128565], "发怒":[128127], "开心":[128516], "鬼脸":[128540],
+    "皱眉":[128542], "流感":[128546], "爱心":[10084,65039], "心碎":[128148], "钟情":[128152],
+    "星星":[11088,65039], "生气":[128162], "便便":[128169], "强":[128077], "弱":[128078],
+    "拜":[128591], "牵手":[128107], "跳舞":[128111,8205,9792,65039], "禁止":[128581,8205,9792,65039], "这边":[128129,8205,9792,65039],
+    "爱意":[128143], "示爱":[128105,8205,10084,65039,8205,128104], "嘴唇":[128068], "狗":[128054], "猫":[128049],
+    "猪":[128055], "兔子":[128048], "小鸡":[128036], "公鸡":[128020], "幽灵":[128123],
+    "圣诞":[127877], "外星":[128125], "钻石":[128142], "礼物":[127873], "男孩":[128102],
+    "女孩":[128103], "蛋糕":[127874], "18":[128286], "圈":[11093], "叉":[10060]
+  }
+  const content = s => (s ?? '').replace(/\[([^\[\]]+)\]/g, (match, n) =>
+    Object.hasOwn(symbols,n) ? String.fromCodePoint(...symbols[n]) : match)
+  return result(p.map(i => {
+    const item = onlineComment(i.commentId, content(i.content), i.user?.nickname, i.user?.avatarUrl, i.time, i.likedCount, [], undefined, i)
+    const parents = i.beReplied ?? []
+    if (!parents.length) return item
+    const [first,...rest] = parents
+    const replies = rest.map(r => onlineComment(r.beRepliedCommentId, content(r.content), r.user?.nickname,
+      r.user?.avatarUrl, r.time, r.likedCount, [], undefined, r))
+    return onlineComment(i.commentId, content(first.content), first.user?.nickname, first.user?.avatarUrl,
+      i.time, null, [...replies, item], null, first)
+  }))
 }
 """#
 }

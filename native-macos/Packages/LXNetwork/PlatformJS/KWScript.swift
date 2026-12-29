@@ -1,6 +1,54 @@
 // 纯函数沿用旧版 kw 平台的字段及计时规则，宿主只提供字节运算。
 extension PlatformScripts {
     static let kw = #"""
+const onlineSource = 'kw'
+if (op === 'boards') {
+  return result([
+    ["93","飙升榜"],
+    ["17","新歌榜"],
+    ["16","热歌榜"],
+    ["158","抖音热歌榜"],
+    ["292","铃声榜"],
+    ["284","热评榜"],
+    ["290","ACG新歌榜"],
+    ["286","台湾KKBOX榜"],
+    ["279","冬日暖心榜"],
+    ["281","巴士随身听榜"],
+    ["255","KTV点唱榜"],
+    ["280","家务进行曲榜"],
+    ["282","熬夜修仙榜"],
+    ["283","枕边轻音乐榜"],
+    ["278","古风音乐榜"],
+    ["264","Vlog音乐榜"],
+    ["242","电音榜"],
+    ["187","流行趋势榜"],
+    ["204","现场音乐榜"],
+    ["186","ACG神曲榜"],
+    ["185","最强翻唱榜"],
+    ["26","经典怀旧榜"],
+    ["104","华语榜"],
+    ["182","粤语榜"],
+    ["22","欧美榜"],
+    ["184","韩语榜"],
+    ["183","日语榜"],
+    ["145","会员畅听榜"],
+    ["153","网红新歌榜"],
+    ["64","影视金曲榜"],
+    ["176","DJ嗨歌榜"],
+    ["106","真声音"],
+    ["12","Billboard榜"],
+    ["49","iTunes音乐榜"],
+    ["180","beatport电音榜"],
+    ["13","英国UK榜"],
+    ["164","百大DJ榜"],
+    ["246","YouTube音乐排行榜"],
+    ["265","韩国Genie榜"],
+    ["14","韩国M-net榜"],
+    ["8","香港电台榜"],
+    ["15","日本公信榜"],
+    ["151","腾讯音乐人原创榜"]
+  ].map(([bangid, name]) => ({id: onlineSource + '__' + bangid, bangid, name, source: onlineSource})))
+}
 const formatSinger = value => decodeName(value).replace(/&/g, '、')
 if (op === 'tracks') {
   const bitrates = { 4000: 'flac24bit', 2000: 'flac', 320: '320k', 128: '128k' }
@@ -201,6 +249,47 @@ if (op === 'decodeLyric') {
   info.lyric = info.lyric.replace(lrcTools.rxps.wordTimeAll, '')
   if (!existTimeExp.test(info.lyric)) throw Error('无效的酷我歌词时间')
   return lyricResult(info)
+}
+if (op === 'boardTracks' || op === 'listTracks') {
+  const quality = {'128': '128k', '320': '320k', '2000': 'flac', '4000': 'flac24bit'}
+  return result(p.map(item => {
+    const board = op === 'boardTracks'
+    let types = []
+    if (item.formats != null && !board && item.N_MINFO == null) {
+      const formats = item.formats.split('|')
+      types = ['MP3128', 'MP3H', 'ALFLAC', 'HIRFLAC'].flatMap((f,i) =>
+        formats.includes(f) ? [{type: ['128k', '320k', 'flac', 'flac24bit'][i]}] : [])
+    } else if (item.audios) {
+      types = item.audios.flatMap(a => quality[a.bitrate] ? [{type: quality[a.bitrate], size: a.size?.toUpperCase()}] : []).reverse()
+    } else {
+      const seen = new Set()
+      for (const part of (board ? item.n_minfo : item.N_MINFO)?.split(';') ?? []) {
+        const m = /level:\w+,bitrate:(\d+),format:\w+,size:([\w.]+)/.exec(part)
+        if (!m || !quality[m[1]] || (board && seen.has(m[1]))) continue
+        seen.add(m[1])
+        types.push({type: quality[m[1]], size: board ? m[2].toUpperCase() : m[2]})
+      }
+      const order = ['128k','320k','flac','flac24bit']
+      if (board) types.sort((a,b) => order.indexOf(a.type) - order.indexOf(b.type))
+      else types.reverse()
+    }
+    return {name: decodeName(item.name), singer: item.artists ? formatSingerName(item.artists) : formatSinger(item.artist),
+      albumName: decodeName(item.album), interval: formatPlayTime(parseInt(item.duration)), img: item.albumPic ?? item.pic, types}
+  }))
+}
+if (op === 'tags') {
+  const tag = (i, group) => onlineTag(onlineId(i.id) + '-' + onlineId(i.digest), i.name, group?.id, group?.name)
+  return result({ tags: p.tags.flatMap(g => g.data.map(i => tag(i,g))), hotTag: p.hot.map(i => tag(i)) })
+}
+if (op === 'summaries' || op === 'sections') {
+  const rows = op === 'sections' ? p.flatMap(g => g.list.filter(i => ['songlist','list','album'].includes(i.type))) : p
+  return result(rows.map(i => onlineSummary('digest-' + onlineId(i.digest) + '__' + onlineId(i.id),
+    i.name, i.img, i.uname, i.desc, i.listencnt, i.total)))
+}
+if (op === 'comments') {
+  const map = i => onlineComment(i.id, i.msg, i.u_name, i.u_pic, i.time, i.like_num,
+    (i.child_comments ?? []).map(map), i.time == null ? null : Number(i.time) * 1000, i)
+  return result(p.map(i => map(i.mpic ? {...i, mpic: decodeURIComponent(i.mpic)} : i)))
 }
 """#
 }

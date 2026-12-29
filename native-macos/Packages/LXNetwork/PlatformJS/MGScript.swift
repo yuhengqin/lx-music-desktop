@@ -1,6 +1,21 @@
 // 纯函数沿用旧版 mg 平台的字段及计时规则，宿主只提供字节运算。
 extension PlatformScripts {
     static let mg = #"""
+const onlineSource = 'mg'
+if (op === 'boards') {
+  return result([
+    ["27553319","新歌榜"],
+    ["27186466","热歌榜"],
+    ["27553408","原创榜"],
+    ["75959118","音乐风向榜"],
+    ["76557036","彩铃分贝榜"],
+    ["76557745","会员臻爱榜"],
+    ["23189800","港台榜"],
+    ["23189399","内地榜"],
+    ["19190036","欧美榜"],
+    ["83176390","国风金曲榜"]
+  ].map(([bangid, name]) => ({id: onlineSource + '__' + bangid, bangid, name, source: onlineSource})))
+}
 const createSignature = (time, str) => {
   const deviceId = '963B7AA0D21511ED807EE5846EC87D20'
   const signatureMd5 = '6cdc72a439cef99a3418d2a78aa28c73'
@@ -8,7 +23,7 @@ const createSignature = (time, str) => {
   return { sign, deviceId }
 }
 if (op === 'createSignature') return result(createSignature(BigInt(p.time).toString(), p.query))
-if (op === 'tracks' || op === 'info') {
+if (op === 'tracks' || op === 'info' || op === 'listTracks' || op === 'boardTracks') {
   const names = { PQ: '128k', HQ: '320k', SQ: 'flac', ZQ: 'flac24bit', ZQ24: 'flac24bit' }
   return result(p.map(item => {
     const types = [], recordingBytes = {lossless: []}
@@ -21,7 +36,7 @@ if (op === 'tracks' || op === 'info') {
       if (type.startsWith('flac')) recordingBytes.lossless.push(size)
     }
     let img = item.img3 || item.img2 || item.img1 || item.albumImgs?.[0]?.img
-    if (img && img.startsWith('/')) img = 'http://d.musicapp.migu.cn' + img
+    if (op !== 'listTracks' && op !== 'boardTracks' && img && img.startsWith('/')) img = 'http://d.musicapp.migu.cn' + img
     return {
       name: item.name ?? item.songName, singer: formatSingerName(item.singerList ?? item.artists), img,
       albumName: item.album, types, recordingBytes, versionHints: [item.subName, item.version, item.songName, item.songDescs],
@@ -150,6 +165,32 @@ if (op === 'decodeMrc') {
   if (data.length >= MIN_LENGTH && (data.length % 16 || /[^0-9a-f]/i.test(data))) throw Error('无效的 MRC 数据')
   const plain = decrypt(data)
   return lyricResult({plain, ...mrcTools.parseLyric(plain)})
+}
+if (op === 'tags') {
+  const group = (g, parent) => g.content.map(({texts: [name, id]}) => onlineTag(id, name, undefined, parent))
+  return result({tags: p.slice(1).flatMap(g => group(g, g.header.title)), hotTag: group(p[0])})
+}
+if (op === 'summaries') {
+  if (!p.contents) return result(p.contentItemList[1].itemList.map(i =>
+    onlineSummary(i.logEvent.contentId, i.title, i.imageUrl, '', '', undefined, undefined, undefined, i.barList?.[0]?.title)))
+  const seen = new Set(), list = []
+  function visit(rows) {
+    for (const i of rows) {
+      if (i.contents) visit(i.contents)
+      else if (i.resType == '2021' && !seen.has(i.resId)) {
+        seen.add(i.resId)
+        list.push(onlineSummary(i.resId, i.txt, i.img, '', i.txt2))
+      }
+    }
+  }
+  visit(p.contents)
+  return result(list)
+}
+if (op === 'comments') {
+  const map = i => onlineComment(i.commentId ?? i.replyId, i.commentInfo ?? i.replyInfo,
+    i.user?.nickName, i.user?.middleIcon || i.user?.bigIcon || i.user?.smallIcon, i.commentTime ?? i.replyTime,
+    i.opNumItem?.thumbNum, (i.replyComments ?? []).map(map), undefined, i)
+  return result(p.map(map))
 }
 """#
 }

@@ -9,6 +9,8 @@ public struct PlatformHTTPRequest: Sendable, Equatable {
     public let timeout: TimeInterval
     // 只有需要判读业务错误码的搜索请求才保留 HTTP 400 正文。
     var inspectBadRequest = false
+    // 外部短链和有备用接口的歌单需要读取响应头，仍禁止传输层自动重定向。
+    var inspectOnlineStatus = false
 
     public init(url: String, method: String = "GET", headers: [String: String] = [:],
                 body: Data? = nil, timeout: TimeInterval = 30) {
@@ -137,6 +139,7 @@ public struct URLSessionPlatformTransport: PlatformHTTPTransport {
         return try await withTaskCancellationHandler {
             let result = try await transfer.perform(task, timeout: value.timeoutInterval)
             guard !Task.isCancelled else { throw PlatformError.cancelled }
+            if request.inspectOnlineStatus { return result }
             return try result.checked(inspectBadRequest: request.inspectBadRequest)
         } onCancel: {
             task.cancel()

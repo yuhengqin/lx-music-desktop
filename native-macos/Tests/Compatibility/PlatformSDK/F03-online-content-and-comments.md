@@ -1,0 +1,58 @@
+# F03 排行榜、在线歌单与评论
+
+本阶段交付 `LXNetwork` 的服务和会话、独立平台宿主中的纯函数、曲库适配契约与离线验收。调用者注入 `PlatformHTTPTransport` 和 `PlatformJSBridge`。应用整合时沿用 F01 的 XPC 桥，测试在本地使用独立的 `LXPlatformJS` 目标。未改动包清单、应用工程、用户脚本宿主或曲库。
+
+## 平台能力
+
+五平台目录沿用旧版 `getBoards()` 实际返回的内置数据。目录主键为 `平台__榜单编号`，详情同时接受同源主键和单独的 `bangid`。旧目录未给出更新频率，`updateFrequency` 保持缺省。字符串入口在联网前拒绝 `xm` 和 `bd`。
+
+| 来源 | 榜单 | 在线歌单 | 评论 |
+| --- | --- | --- | --- |
+| 酷我 kw | 43 项，WBD 签名、解码和按页加载 | 最新、最热，普通及专题标签，普通单、节点、专辑与波点分享 | 热评、最新按起始位置，递归读取子评论 |
+| 酷狗 kg | 51 项，按页加载 | 推荐、最热、最新、热藏、飙升，卡片、分享和酷狗码，按哈希分批取曲 | 按页签名，恢复被回复者和提及文本 |
+| QQ 音乐 tx | 25 项，每次取得期次后读取同一期整榜，按需切页 | 推荐、最热、最新，分类和推荐流，整单及备用详情 | 热评与最新使用不同接口，最新楼层倒序还原 |
+| 网易云 wy | 42 项，先取 ID 序列再按需分批查详情 | 最热，按分类名称查询。权限与歌曲按 ID 对齐 | 最新按游标计算方向及偏移，热评按页，保留引用楼层 |
+| 咪咕 mg | 10 项，整榜切页 | 推荐和标签模板，详情按页加载并单独读取元数据 | 热评按偏移，最新按上一页末条评论 ID，旧版权编号先查真实歌曲编号 |
+
+`getSongListSorts` 的 `id`、`tid` 使用旧排序编号的字符串形式。分类保留父类名称与平台提供的父类编号，热门标签独立返回。酷狗列表使用接口返回的页宽，咪咕浏览模板没有提供实际总数时沿用旧版 99999 的翻页上界，仅用于浏览。歌单详情与收藏从独立接口确认歌曲数量。
+
+`LeaderboardSession`、`SongListSession`、`CommentSession` 各自管理请求代次。切换目标、重新加载或关闭时取消前一任务，提交结果或报告失败前再检查代次。榜单翻页在途时刷新会重取当前请求的目标页。调用方取消会传给传输和桥接操作。评论单页失败保留已显示页，`retry()` 重试失败页，`refresh()` 重新取第一页。咪咕最新在同一首歌、页签和页宽内从最近有效游标连续补取至多 10 页，失败可复用已成功的中间游标。刷新或更换页宽失败时保留原有效位置。QQ 的并发热评和最新评论共享同一首歌的在途编号查询，失败后允许重试。评论和楼层保留平台返回的图片和属地，旧数据缺省时分别解码为无图片和无属地。显示时间随本机时间变化，黄金对照使用时间原值。
+
+## 外部入口
+
+`ExternalSongListLink.parse(source:input:)` 返回原文 `input`、可交给详情服务的 `id` 和类型。解析本身无网络操作。只允许匹配平台的 HTTP 或 HTTPS 地址，显式拒绝登录信息、非默认端口、跨源地址及无效格式。短链通过注入的传输层解析一次，检查重定向目标后才访问服务。没有开启自动重定向。
+
+- 酷我、QQ 音乐、网易云、咪咕支持数字编号和常见网页、移动分享页。网易云与咪咕同时处理片段内的歌单路由。QQ 音乐个人歌单需要公开个人主页。网易云私人雷达需要登录令牌，当前匿名入口拒绝夹带令牌的链接，不读取账号或发送 Cookie。
+- 酷狗支持普通版 `special/single`、`songlist`、`share`、`chain`、全局集合编号链接和明确标注的酷狗码，例如 `酷狗码：012345`。旧 SDK 将裸数字直接送入命令接口，无法仅凭数字区分分享码与歌单 ID。新输入拒绝裸数字，概念版按域名、路径和应用参数判定。仅更新已存的历史裸数字来源时按酷狗码读取，保留前导零与原始来源键。普通分享页遵循同一跳转限制，`share/zlist.html` 优先走固定 90 首的分页接口。内部卡片使用 `id_42`，与外部纯 ID 分开处理。短链只有在跳转后出现可识别的概念版标记时才能判定版本。
+- QQ 与酷狗分享主接口的 500、502、503、504 可触发指定备用查询。带等待提示、限流、取消、后续页失败或缺少必要数据均直接停止。QQ 主接口明确返回非零 `subcode` 时可请求备用详情。成功响应中空缺或损坏的 `cdlist` 直接报错，备用详情必须提供有效的 `total_song_num`。
+
+## 完整性与 D02 联调
+
+全量入口为 `getAllLeaderboardTracks` 和 `getAllSongListDetail`。构造服务时可用 `fullFetchTimeout` 配置全量读取的总时限，默认 10 秒。重定向、分页、补查和备用请求共享截止时间，超时终止本次读取。独立分页接口锁定首页总数及有效页宽，核对每页条数、总数和歌曲键。整榜或整单只读一份原始序列再切页，核对声明的总数、歌曲详情和权限。网易云拒收 ID 序列与内嵌歌曲、权限集合互相矛盾的响应，空单须明确声明 `trackCount` 为零。QQ 的多处总数、酷狗的 HTML 声明、分享分页与转接总数都要一致。无总数的空备用结果、重复歌曲键、漏页、未到末尾的空页和失败页不会写入收藏。返回可浏览页面不代表可以提交整单。
+
+`SourceListMerge.merge(base:local:remote:)` 以旧版歌曲键合并。酷狗使用 `songmid_hash`，其余使用 `平台_songmid`。远端输入 `SourceListRemote` 必须带已确认的总数，数量不符、混源、重复键或缺失必要发行标识均拒绝。QQ 缺少 `file.media_mid` 时可单页浏览，不能写入来源快照。基线保留上次远端顺序、实际应用顺序、手动加入和排除集合、排序意图及重置标识。
+
+- 同键保留本地歌曲元数据。未手动排序时跟随远端顺序，本地独有项按配置置顶或置底。手动重排后保留本地相对顺序，远端新增项按配置加入。手动删除的歌曲在远端删除又恢复时仍被排除，本地主动加入的歌曲不随远端退出而消失。
+- 无基线或 `hasRemoteSnapshot == false` 的历史单首次合并保留本地歌曲与顺序。曲库应在本地编辑时调用 `accountEdits`，以记录两次更新之间删除再加入的操作。显式覆盖清除本地意图，协调器为这次重置生成独立的 `resetId`。
+- D02 实现 `SourceListStore`。按平台及原始来源编号查找，优先精确匹配，酷我普通单再匹配 `digest-8__` 别名。榜单来源键为 `board__平台__编号`。创建事务要再次按来源查重，原本地 ID 被已保留歌单占用时分配新 ID。首批写曲前持久化 `isIncomplete`，失败或取消后可原地重试。重复点击不会自动覆盖已收藏单。
+- 读取返回 `SourceListRecord`。每次改名、成员变化、来源变化和删除重建都要换版。写入时在同一事务内比较预期记录、复核取消状态，冲突抛出 `SourceListError.changed`。合并只提供新增曲目，覆盖提供全部曲目，按 `snapshot.appliedIds` 写入顺序。将快照和 `source`、`sourceListId`、毫秒 `updatedAt` 组合为旧端状态，连同曲目、完成标志和更新时间原子提交。
+- 手动更新必须将确认前的记录传给 `update(_:mode:)`，发起请求前和提交事务时均复核记录。`update(listId:mode:)` 用于无需跨越确认窗口的即时更新。更新与取消收藏按本地 ID 和版本互斥，旧请求结束只释放自己所在版本的占用。批量入口接收上层已选中的本地歌单 ID，依次合并，返回含本地 ID 和错误的失败项。单项取消记录后继续，批次任务自身取消才终止。取消收藏传入确认前读取的记录，`keep` 保留歌曲并清除来源、更新设置和快照，`remove(expectedMusicIds:)` 还须在删除事务中再次核对有序歌曲键。
+
+## 复验与范围
+
+在仓库根目录执行以下离线验收。Node 脚本读取旧 SDK 和 `src/common/utils/listSync.ts`，通过固定队列执行旧函数，逐项比较 `f03-golden-fixtures.json`。Swift 测试使用同一文件，补充失败、重入、取消、迟到及重试路径。
+
+```sh
+node native-macos/Tests/Compatibility/PlatformSDK/verify_f01_fixtures.mjs
+node native-macos/Tests/Compatibility/PlatformSDK/verify_f03_fixtures.mjs
+cd native-macos
+swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXNetworkTests
+```
+
+平台脚本沿用每次独占的上下文，WebAssembly 锁定为 undefined，默认桥接输入和输出各限 1 MiB，解压限 4 MiB。测试使用固定响应和内存曲库。未接入 D02 的 SQLite 事务，未验证实际 XPC、正式应用链接、账号访问、在线接口、TLS、代理或真实限流。酷我、酷狗、QQ 评论和网易云部分接口沿用明文 HTTP，可能受 ATS 阻止。本次未修改 ATS、未发外网请求。
+
+### 本次结果
+
+- 两条 Node 核验命令均成功。Node 对 `stripTypeScriptTypes` 给出实验性 API 提示。F03 对照覆盖 171 个目录条目、五平台内容和评论以及 10 组合并快照。另用 Node 单独检查了内嵌平台纯函数与同一套预期字段。
+- 在运行 SwiftPM 前，使用 Swift 6.4.4 的 `swiftc`、`-swift-version 6 -warnings-as-errors -strict-concurrency=complete` 分别生成 LXDomain、LXNetwork、LXPlatformJS 模块，并对 LXNetworkTests 全部测试源码做类型检查，均通过。源码扫描确认 JavaScriptCore 的导入只出现在独立宿主目录。
+- 指定的 `swift test` 命令退出码为 1。模块缓存位于工程的 `.build/clang-module-cache`，SwiftPM 在包清单阶段被嵌套沙盒阻断，报错为 `sandbox-exec: sandbox_apply: Operation not permitted`。未关闭或绕过沙盒。既有 42 项和 F03 的 46 项测试声明（含本轮新增 17 项）均未运行，严格类型检查不能证明运行结果。需在允许 SwiftPM 正常创建沙盒的 macOS 环境复验，既有 TCP 回环项另需本地 `LX_HTTP_FIXTURE_URL`。
