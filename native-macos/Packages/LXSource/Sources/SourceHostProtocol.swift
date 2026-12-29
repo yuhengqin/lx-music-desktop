@@ -1,4 +1,5 @@
 import Foundation
+import os
 #if !LX_PIPE_TEST
 import LXNetwork
 #endif
@@ -166,11 +167,25 @@ func processStartTime(_ pid: Int32) throws -> UInt64? {
     return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
 }
 
-// 反向接口仅允许提交和撤回值类型请求，不传网络句柄或代理设置。
+// 同一会话重连时复用，候选会话独立。已撤销代次不能覆盖新代的记录。
+final class UpdateAlertClaims: Sendable {
+    private let last = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
+
+    func claim(_ generation: UInt64) -> Bool {
+        last.withLock { value in
+            if let value, value >= generation { return false }
+            value = generation
+            return true
+        }
+    }
+}
+
+// 反向接口只接收值类型请求和归属标识，不传网络句柄或代理设置。
 @objc(LXSourceHTTPProtocol)
 protocol SourceHTTPProtocol {
     func transfer(_ message: Data, identity: Data, withReply reply: @escaping @Sendable (Data) -> Void)
     func cancelTransfer(_ message: Data)
+    func claimAlert(_ identity: Data, withReply reply: @escaping @Sendable (Bool) -> Void)
 }
 
 struct HTTPIdentity: Codable, Hashable, Sendable {
@@ -211,6 +226,17 @@ final class RemoteHTTPExecutor: ScriptRequestExecutor, @unchecked Sendable {
         self.instanceId = instanceId
         self.generation = generation
         self.requestId = requestId
+    }
+
+    // 仅在首次发送时由独立脚本线程调用。主进程只核对在途请求并原子占位，不等待 JS 或网络。
+    func claimAlert() -> Bool {
+        let identity = HTTPIdentity(instanceId: instanceId, generation: generation, requestId: requestId, transferId: UUID())
+        guard let key = try? PropertyListEncoder().encode(identity),
+              let peer = connection?.synchronousRemoteObjectProxyWithErrorHandler({ _ in }) as? any SourceHTTPProtocol
+        else { return false }
+        let result = OSAllocatedUnfairLock(initialState: false)
+        peer.claimAlert(key) { allowed in result.withLock { $0 = allowed } }
+        return result.withLock { $0 }
     }
 
     func execute(_ request: ScriptHTTPRequest, completion: @escaping ScriptHTTPCompletion) -> ScriptHTTPCancel {

@@ -77,8 +77,8 @@ final class SourceHostConnection: HostConnection {
         return current
     }
 
-    init(executor: any ScriptRequestExecutor, onDisconnect: @escaping DisconnectHandler) {
-        broker = HTTPBroker(executor)
+    init(executor: any ScriptRequestExecutor, claims: UpdateAlertClaims, onDisconnect: @escaping DisconnectHandler) {
+        broker = HTTPBroker(executor, claims: claims)
         disconnect = { [broker] in
             broker.invalidate()
             onDisconnect()
@@ -169,7 +169,21 @@ final class HTTPBroker: NSObject, SourceHTTPProtocol, @unchecked Sendable {
         }
     }
 
-    init(_ executor: any ScriptRequestExecutor) { self.executor = executor }
+    private let claims: UpdateAlertClaims
+    init(_ executor: any ScriptRequestExecutor, claims: UpdateAlertClaims = UpdateAlertClaims()) {
+        self.executor = executor
+        self.claims = claims
+    }
+
+    func claimAlert(_ identity: Data, withReply reply: @escaping @Sendable (Bool) -> Void) {
+        guard identity.count <= HTTPMessage.identityLimit,
+              let key = try? PropertyListDecoder().decode(HTTPIdentity.self, from: identity),
+              let id = key.requestId else { return reply(false) }
+        let allowed = lock.withLock {
+            key.instanceId == instance && key.generation == generation && owners.contains(id) && claims.claim(key.generation)
+        }
+        reply(allowed)
+    }
 
     var usage: (count: Int, bytes: Int) { lock.withLock { (active.count, bytes) } }
 

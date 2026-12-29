@@ -79,14 +79,7 @@ private func verify(_ rows: [Row], test: String = #function) throws {
     let snapshot = try JSONDecoder().decode([Row].self, from: Data(contentsOf: report.appendingPathExtension("json")))
     let reference = snapshot.filter { $0.evidence == test }
     try #require(reference.count == rows.count)
-    for (observed, recorded) in zip(rows, reference) {
-        // A07 历史快照尚未重采。仅这两个观测点改变了采集时机或结果，仍核对原用例与期望。
-        if recorded.script == "alert-late" ||
-            (recorded.script == "alert-http" && recorded.networkScenario == "当前代动作回调" && recorded.status == .diff) {
-            #expect(observed.id == recorded.id && observed.expected == recorded.expected)
-            #expect(observed.status == (recorded.script == "alert-late" ? .diff : .pass))
-        } else { #expect(observed == recorded) }
-    }
+    #expect(rows == reference)
 }
 
 // 替换 XPC 传输，保留正向会话与反向 HTTP 的真实授权、撤权及请求身份。
@@ -543,7 +536,61 @@ extension ScriptCompatMatrixTests {
         try verify(rows)
     }
 
-    @Test("动作提醒遵守开关、URL 守卫和同代去重，歌词及图片结果不受影响")
+    @Test("同代并发动作只能有一个更新提醒兑现，换代恢复额度")
+    func concurrentAlerts() async throws {
+        let rig = try Rig(Held())
+        defer { rig.clean() }
+        let item = try await rig.start(script("""
+            await Promise.resolve()
+            try { await lx.send('updateAlert',{log:'唯一'}) }
+            catch (e) {
+              if (e.message !== 'The update alert can only be called once.') throw e
+              return '\(media)duplicate'
+            }
+            return '\(media)first'
+            """))
+        async let one = rig.request(song: "1")
+        async let two = rig.request(song: "2")
+        let results = try await [one, two]
+        #expect(results.map(describe).sorted() == [media + "duplicate", media + "first"])
+        #expect(describe(try await rig.request()) == media + "duplicate")
+        try await rig.manager.enable(id: item.id)
+        #expect(describe(try await rig.request()) == media + "first")
+    }
+
+    @Test("更新提醒先占用再校验，初始化重放不重复对外发送")
+    func invalidAndInitAlert() async throws {
+        let rig = try Rig(Held())
+        defer { rig.clean() }
+        try await rig.start(script("""
+            await lx.send('updateAlert',info.musicInfo.songmid == '1' ? {} : {log:'迟到'})
+            return '\(media)ok'
+            """))
+        #expect(try await rig.request(song: "1").outcome == .failure(code: .scriptException))
+        #expect(try await rig.request(song: "2").outcome == .failure(code: .scriptException))
+        #expect(await rig.manager.updateAlert == nil)
+        try await rig.start(script("await announced; return '\(media)ok'",
+                                    before: "const announced = lx.send('updateAlert',{log:'原始'})"))
+        #expect(describe(try await rig.request()) == media + "ok")
+        #expect(describe(try await rig.request()) == media + "ok")
+        #expect(await rig.manager.updateAlert?.log == "原始")
+    }
+
+    @Test("初始化成功后顶层同步异常不撤回处理器，初始化前错误仍拒绝")
+    func readyThenThrow() async throws {
+        let rig = try Rig(Held())
+        defer { rig.clean() }
+        try await rig.start(script("return '\(media)ready'", after: "throw Error('late')"))
+        #expect(describe(try await rig.request()) == media + "ready")
+        await #expect(throws: SourceHostError.scriptException) {
+            _ = try await rig.start(script("return 'never'", before: "throw Error('early')"))
+        }
+        await #expect(throws: SourceHostError.scriptException) {
+            _ = try await rig.start(script("return 'never'", before: "lx.send('inited', null); throw Error('invalid')"))
+        }
+    }
+
+    @Test("关闭显示仍占用发送次数，显式换代后恢复提醒与 URL 守卫")
     func actionAlerts() async throws {
         let rig = try Rig(Held())
         defer { rig.clean() }
@@ -555,11 +602,14 @@ extension ScriptCompatMatrixTests {
         _ = try await rig.request(.local, .pic)
         try await rig.manager.setAllowShowUpdateAlert(true, id: item.id)
         #expect(await rig.manager.updateAlert == nil)
+        #expect(try await rig.request(.local, .lyric).outcome == .failure(code: .scriptException))
+        #expect(await rig.manager.updateAlert == nil)
+        try await rig.manager.enable(id: item.id)
         let lyric = try await rig.request(.local, .lyric)
         #expect(lyric.outcome == .lyric(lyric: "text", tlyric: nil, rlyric: nil, lxlyric: nil))
         #expect(await rig.manager.updateAlert == SourceUpdateAlert(log: "lyric", updateUrl: nil))
         let pic = try await rig.request(.local, .pic)
-        #expect(pic.outcome == .pic(url: media + "cover"))
+        #expect(pic.outcome == .failure(code: .scriptException))
         #expect(await rig.manager.updateAlert?.log == "lyric")
         try await rig.manager.enable(id: item.id)
         _ = try await rig.request(.local, .pic)
@@ -676,6 +726,9 @@ extension ScriptCompatMatrixTests {
         #expect(try await rig.request().outcome == .failure(code: .scriptException))
         try await rig.manager.setAllowShowUpdateAlert(true, id: item.id)
         #expect(await rig.manager.updateAlert == nil)
+        #expect(try await rig.request().outcome == .failure(code: .scriptException))
+        #expect(await rig.manager.updateAlert == nil)
+        try await rig.manager.enable(id: item.id)
         #expect(try await rig.request().outcome == .failure(code: .scriptException))
         #expect(await rig.manager.updateAlert == SourceUpdateAlert(log: "失败前提醒", updateUrl: nil))
 

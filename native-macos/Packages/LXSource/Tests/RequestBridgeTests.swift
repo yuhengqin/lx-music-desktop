@@ -535,3 +535,24 @@ func cancelledSupersede(replace: Bool) async throws {
     try await waitForHTTP { cleaned.withLock { $0 } && stub.entries.first?.cancelled == 1 }
     #expect(stub.entries.count == 1 && broker.usage.bytes == 0)
 }
+
+@Test("已取消的请求不能领取提醒，重建连接仍沿用同代发送次数")
+func alertClaimOwnership() throws {
+    let claims = UpdateAlertClaims()
+    let replies = OSAllocatedUnfairLock(initialState: [Bool]())
+    let receive: @Sendable (Bool) -> Void = { value in replies.withLock { $0.append(value) } }
+    for _ in 0..<2 {
+        let broker = HTTPBroker(HTTPStub(), claims: claims)
+        broker.prepare(loadRequest)
+        broker.revoke(loadRequest)
+        broker.prepare(owner("A"))
+        broker.revoke(owner("A"))
+        broker.claimAlert(try identity("A"), withReply: receive)
+        broker.prepare(owner("B"))
+        broker.claimAlert(try identity("B"), withReply: receive)
+        broker.invalidate()
+    }
+    #expect(replies.withLock { $0 } == [false, true, false, false])
+    #expect(claims.claim(2))
+    #expect(!claims.claim(1))
+}

@@ -21,7 +21,9 @@ public actor SourceHostSession {
     public static func updateProxy(_ proxy: ScriptHTTPProxy?) { client.updateProxy(proxy) }
 
     @_spi(HostCheck) public init(executor: any ScriptRequestExecutor) {
-        self.init { SourceHostConnection(executor: executor, onDisconnect: $0) }
+        self.init(loadTimeout: HostCommand.defaultTimeout, factory: { claims, disconnect in
+            SourceHostConnection(executor: executor, claims: claims, onDisconnect: disconnect)
+        })
     }
 
     private enum Output: Sendable {
@@ -49,7 +51,8 @@ public actor SourceHostSession {
         }
     }
 
-    private let connect: @Sendable (@escaping DisconnectHandler) -> any HostConnection
+    private let claims = UpdateAlertClaims()
+    private let connect: @Sendable (UpdateAlertClaims, @escaping DisconnectHandler) -> any HostConnection
     private let loadTimeout: Int
     private var connection: (any HostConnection)?
     private var connectionID: UUID?
@@ -73,12 +76,17 @@ public actor SourceHostSession {
     init(loadTimeout: Int = HostCommand.defaultTimeout,
          connect: @escaping @Sendable (@escaping DisconnectHandler) -> any HostConnection) {
         self.loadTimeout = loadTimeout
-        self.connect = connect
+        self.connect = { _, disconnect in connect(disconnect) }
+    }
+
+    private init(loadTimeout: Int, factory: @escaping @Sendable (UpdateAlertClaims, @escaping DisconnectHandler) -> any HostConnection) {
+        self.loadTimeout = loadTimeout
+        self.connect = factory
     }
 
     // 两条连接的引擎和授权表独立，但可能共用 PID。正常交接只退役对应连接上的 VM。
     nonisolated func candidateSession() -> SourceHostSession {
-        SourceHostSession(loadTimeout: loadTimeout, connect: connect)
+        SourceHostSession(loadTimeout: loadTimeout, factory: connect)
     }
 
     func checkSyntax(_ source: String) async throws {
@@ -308,7 +316,7 @@ public actor SourceHostSession {
             if connection == nil {
                 let id = UUID()
                 connectionID = id
-                connection = connect { [weak self] in
+                connection = connect(claims) { [weak self] in
                     Task { await self?.disconnected(id) }
                 }
                 command = .ping

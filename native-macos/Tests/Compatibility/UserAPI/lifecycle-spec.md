@@ -70,3 +70,9 @@
 上一轮在 A06 工作树运行 `swift test`，使用任务指定的本地缓存目录、`--disable-sandbox -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXSourceTests`，105 项通过，其中生命周期测试 25 项。Release arm64 无签名构建通过，主程序未直接链接 JavaScriptCore，嵌入的服务链接该框架。运行 `node native-macos/Tests/Compatibility/UserAPI/verify_user_api_protocol.mjs`，旧版协议对照 208 项通过。另用两个独立进程验证同目录拒绝双开及持锁进程退出后可重开。未直接运行 Electron 四套 CJS 测试，未验证签名 XPC、真实第三方音源、代理隧道、外网或物理播放。
 
 第二轮在 macOS 27.0 arm64 上沿用上述严格并发和警告即错误参数，`LXSourceTests` 111 项通过，其中生命周期测试 31 项。旧版协议对照 208 项通过。Release arm64 无签名构建通过，`otool -L` 确认只有嵌入服务直接链接 JavaScriptCore。共享 PID 故障由测试替身模拟，未运行签名的 launchd XPC 双连接实测。
+
+## 同一加载代次的更新提醒
+
+`inited` 成功后，即使顶层同步抛错，也保留已注册的处理器。初始化前抛错、声明无效或动作本身抛错仍失败。动作 VM 重放初始化时复现该 VM 内的首次发送语义，进入处理器后按托管会话和加载代次裁决。首次调用在参数检查前占用次数，显示开关只控制展示。并发请求和同代 XPC 重连共享次数，换代或启用新脚本后重新计数。反向调用仅传请求归属，主进程验证当前连接、代次及在途请求。已取消的请求不能领取，已领取后取消不退回次数。
+
+运行 `SourceHost/verify_xpc.sh` 检查真实沙盒服务重连前后的 Promise 结果。无动作时的后台定时推送仍受独立 VM 生命周期限制。

@@ -101,6 +101,7 @@ final class SourceHostEngine {
     private var source: (text: String, info: HostScriptInfo?)?
     private var generation: UInt64?
     private var requestIDs = HostRequestIDs()
+    private let localClaims = UpdateAlertClaims()
     var retainedRequestIDCount: Int { requestLock.withLock { requestIDs.retainedCount } }
     // 退役 VM 仍占用名额，避免连续取消时积压执行监听器的线程。
     private let slots = DispatchSemaphore(value: 8)
@@ -268,8 +269,18 @@ final class SourceHostEngine {
         return request.executor.submit { [self, request] in
             guard !request.timeout.isCancelled else { return }
             do throws(SourceHostError) {
+                let transport = http?(current, id)
+                let claim: @convention(block) (Bool) -> Bool = { [weak self, weak request] inAction in
+                    // 每个动作都重放原文，初始化阶段只重现本 VM 的发送结果。
+                    if !inAction && text != "null" { return true }
+                    guard let self, let request, DispatchTime.now() < deadline, !request.timeout.isCancelled else { return false }
+                    if let remote = transport as? RemoteHTTPExecutor { return remote.claimAlert() }
+                    return self.requestLock.withLock {
+                        self.generation == current && self.pending[id] === request && self.localClaims.claim(current)
+                    }
+                }
                 let vm = try ScriptRuntime(executor: request.executor, policy: policy, counters: counters,
-                                           http: http?(current, id), requestTimeout: request.timeout,
+                                           http: transport, requestTimeout: request.timeout, claimAlert: claim,
                                            rejectionInstaller: rejectionInstaller,
                                            script: source.info.map { info in
                                                ["name": info.name, "description": info.description, "version": info.version,
@@ -283,7 +294,13 @@ final class SourceHostEngine {
                     throw SourceHostError.hostUnavailable
                 }
                 guard !request.timeout.isCancelled else { return }
-                _ = try Self.run(source.text, in: vm.context)
+                do throws(SourceHostError) {
+                    _ = try Self.run(source.text, in: vm.context)
+                } catch {
+                    guard error == .scriptException, source.info != nil, vm.didInitialize else { throw error }
+                    // 与旧桥保持一致，已发布的有效声明不会因后续同步异常而撤回。
+                    counters.withLock { $0.errors += 1 }
+                }
                 guard !request.timeout.isCancelled else { return }
                 guard DispatchTime.now() < deadline else { throw SourceHostError.timeout }
                 let settleBlock: @convention(block) (Bool, JSValue) -> Void = { [weak self, weak request, weak vm] ok, value in
@@ -439,6 +456,7 @@ private final class ScriptRuntime {
 
     init(executor: ScriptExecutor, policy: SourceGlobalPolicy, counters: OSAllocatedUnfairLock<RuntimeCounters>,
          http: (any ScriptRequestExecutor)? = nil, requestTimeout: DispatchSourceTimer? = nil,
+         claimAlert: @escaping @convention(block) (Bool) -> Bool = { _ in false },
          rejectionInstaller: SetUnhandledRejection? = nil,
          script: [String: String]? = nil) throws(SourceHostError) {
         executor.check()
@@ -516,7 +534,7 @@ private final class ScriptRuntime {
         defer { context.exception = nil }
         guard let bootstrap = context.evaluateScript(Self.bootstrap),
               let api = bootstrap.call(withArguments: [schedule, clear, report, random, host, policy == .probe, utility,
-                                                         http != nil, validate, begin, stop, script as Any]),
+                                                         http != nil, validate, begin, stop, script as Any, claimAlert]),
               context.exception == nil, api.isObject else { throw .hostUnavailable }
         if script != nil {
             // Promise.then 和独立 async 调用的未处理拒绝不会经过定时器或 HTTP 回调包装。
@@ -536,6 +554,10 @@ private final class ScriptRuntime {
         else { return nil }
         return unsafeBitCast(symbol, to: SetUnhandledRejection.self)
     }()
+
+    var didInitialize: Bool {
+        control.invokeMethod("didInitialize", withArguments: [])?.toBool() == true
+    }
 
     func dispatch(_ message: String, settle: @escaping @convention(block) (Bool, JSValue) -> Void) throws(SourceHostError) {
         defer { context.exception = nil }
@@ -690,10 +712,10 @@ private final class ScriptRuntime {
 
 private extension ScriptRuntime {
     static let bootstrap = #"""
-    ((schedule, clear, recordError, random, canonicalHost, probe, utility, enabled, validate, begin, stop, script) => {
+    ((schedule, clear, recordError, random, canonicalHost, probe, utility, enabled, validate, begin, stop, script, claimAlert) => {
       'use strict'
       const root = globalThis
-      let failInitialization
+      let failInitialization, initializedSuccessfully = false
       const report = () => {
         failInitialization?.()
         recordError()
@@ -867,6 +889,7 @@ private extension ScriptRuntime {
       const signal = new AbortSignal(token)
       return {
         signal,
+        didInitialize: () => initializedSuccessfully,
         receive, forgetRequest, dispatch, unhandled: () => failInitialization?.(),
         abort: () => { abortRequests?.(); abortSignal(signal) },
         async watch(value, settle) {
@@ -1812,7 +1835,7 @@ private extension ScriptRuntime {
     const charCodeAt = Function.call.bind(String.prototype.charCodeAt)
     const names = Object.freeze({request:'request', inited:'inited', updateAlert:'updateAlert'})
     Object.assign(lx, {version:'2.0.0', env:'desktop', EVENT_NAMES:names, currentScriptInfo:Object.freeze(script)})
-    let handler, initialized = false, alerted = false, alert = null, complete, fail
+    let handler, initialized = false, inAction = false, alerted = false, alert = null, complete, fail
     const ready = new Promise((resolve, reject) => { complete = resolve; fail = reject })
     failInitialization = () => {
       initialized = true
@@ -1841,11 +1864,12 @@ private extension ScriptRuntime {
                             qualitys:filter(qualitys, q => value.qualitys.includes(q))}
           }
           complete(sources)
+          initializedSuccessfully = true
         } catch (error) { fail(error) }
         return
       }
       if (eventName === 'updateAlert') {
-        if (alerted) throw new Failure('The update alert can only be called once.')
+        if (alerted || !claimAlert(inAction)) throw new Failure('The update alert can only be called once.')
         alerted = true
         if (!data || typeof data !== 'object') throw new Failure('parameter format error.')
         const log = data.log, url = data.updateUrl
@@ -1878,6 +1902,7 @@ private extension ScriptRuntime {
         if (!handler) throw new Failure('Request event is not defined')
         // 每次动作独立重放脚本。初始化阶段已产生的提醒由初始化回包负责。
         const initialAlert = alert
+        inAction = true
         const reply = value => alert && !initialAlert ? {__proto__:null, __lxAction:1, value, alert} : value
         try {
           const value = await apply(handler, lx, [request])

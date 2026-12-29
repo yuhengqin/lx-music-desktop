@@ -1,5 +1,6 @@
 import Foundation
 import LXNetwork
+import LXDomain
 @_spi(HostCheck) import LXSource
 import os
 
@@ -172,9 +173,47 @@ func checkSourceHost() async -> Never {
             _ = try await host.evaluate(generation: 3, requestId: "old", expressionOrAction: "1")
         }
         print("代次切换、卸载通过")
+        try await checkManagedAlerts()
     } catch {
         try? await Task.sleep(for: .milliseconds(100))
         fail("XPC 自检失败，\(error)")
     }
     exit(EXIT_SUCCESS)
+}
+
+private func checkManagedAlerts() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manager = try SourceManager(directory: root.appendingPathComponent("Sources"))
+    let file = root.appendingPathComponent("test.js")
+    try Data("""
+        /** @name 提醒探针 */
+        lx.on("request", async () => {
+          try { await lx.send("updateAlert", {log:"one"}) }
+          catch { return 'https://media.example.invalid/repeated' }
+          return 'https://media.example.invalid/first'
+        })
+        lx.send("inited",{sources:{kw:{type:'music',actions:['musicUrl'],qualitys:['128k']}}})
+        throw new Error("late")
+        """.utf8).write(to: file)
+    let script = try await manager.importScript(.local(file))
+    let track = try LegacyJSON(Data(#"{"source":"kw","id":"kw_6","meta":{"songId":"6"}}"#.utf8))
+    func verify(_ path: String) async throws {
+        let result = try await manager.request(musicInfo: track, action: .musicUrl, quality: .k128, accountScope: "probe")
+        guard result.outcome == .musicUrl(url: "https://media.example.invalid/" + path),
+              await manager.updateAlert?.log == "one" else { throw CheckFailed(stage: "更新提醒跨请求裁决 " + path) }
+    }
+    try await manager.enable(id: script.id)
+    try await verify("first")
+    try await verify("repeated")
+    let peer = try await SourceHostSession.shared.checkedPeer()
+    try await peer.terminate()
+    let replacement = try await SourceHostSession.shared.checkedPeer()
+    guard peer != replacement else { throw CheckFailed(stage: "更新提醒断线重连") }
+    try await verify("repeated")
+    try await manager.enable(id: script.id)
+    try await verify("first")
+    try await manager.disable()
+    print("初始化后异常、跨动作与重连提醒去重、换代恢复通过")
 }
