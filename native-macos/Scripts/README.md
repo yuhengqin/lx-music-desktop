@@ -73,7 +73,7 @@ SwiftPM、Clang 和 Xcode 缓存使用工程已忽略的路径。仅当受限环
 `bench.sh` 额外设置 `LX_NATIVE_PROBE_CONTROL=1`，以管道发送 sync、可选的 hide 和 finish。在拉起进程前取 Node 单调时钟零点，故 launch 相对时延为 0。Swift 用 DispatchTime 记录入口和可操作等原始纳秒，按十进制字符串传输。用 sync 往返中点估计两端偏移，半程为误差界，清单保留收发时间、偏移和误差。interactive 时延包含进程创建、进入 Swift 前的装载和目录检查，不包含后续握手及进程枚举。
 
 - 首次可操作、等待隐藏采样期间每秒及采样前后，用 `ps` 检查进程组、后代及应用包内进程，含由 launchd 拉起的 XPC。额外辅助进程或主 PID 缺失均判失败。清单只保存归属进程和检查时间。
-- `hidden6/footprint` 对应观测点 hidden6、指标 footprint。向 [footprint.mjs](footprint.mjs) 传入采样时的完整清单，执行一次 `/usr/bin/footprint -f bytes -j 文件 -p PID …`。按唯一 PID 加总 proc.footprint 原始字节，不重复累加分类。记录调用起止时间，除以 1048576 可换算为 MiB。
+- `hidden6/footprint` 对应观测点 hidden6、指标 footprint。向 [footprint.mjs](footprint.mjs) 传入采样时的完整清单，执行一次 `/usr/bin/footprint -f bytes -j 文件 -p PID …`。按唯一 PID 加总 proc.footprint 原始字节，不重复累加分类。C06 检查点另存同次采样的 `footprint.bytesByPID`，用来区分主程序与脚本宿主的增长，标准 BenchmarkSample 保持原格式。记录调用起止时间，除以 1048576 可换算为 MiB。
 - window 的 cpu、wakeups 取隐藏完成至采样时的计数差。仅有主进程时，CPU 为 getrusage(RUSAGE_SELF) 用户和系统毫秒增量之和除以实际间隔毫秒后乘 100%，单核满载为 100%。唤醒为 TASK_POWER_INFO 的 task_interrupt_wakeups 差值，含探针自身开销。缺少读数仅标记对应项未测。两者均不代表实测能耗。
 
 ### 文件与判定

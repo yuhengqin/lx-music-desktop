@@ -58,6 +58,8 @@ function checkFootprint() {
   const report = { processes: [{ pid: 1, footprint: 9, categories: { heap: { dirty: 8, swapped: 3 } } },
     { pid: 2, footprint: 4 }, { pid: 3, footprint: 7 }] }
   assert.deepEqual(sumFootprint(targets, report), { processes: targets.slice(0, 2), status: 'ok', value: 13 })
+  const reading = sumFootprint(targets, report, { breakdown: true })
+  assert.deepEqual(reading.bytesByPID, { 1: 9, 2: 4 })
   assert.throws(() => sumFootprint(targets, { processes: report.processes.slice(1) }), /缺失 PID/)
   assert.throws(() => sumFootprint([...targets, { pid: 1, type: 'gpu' }], report), /角色冲突/)
   assert.throws(() => sumFootprint(targets, { processes: [{ pid: 1 }] }), /无效 footprint/)

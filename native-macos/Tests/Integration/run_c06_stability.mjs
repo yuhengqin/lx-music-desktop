@@ -338,7 +338,7 @@ function openArchive(out, name) {
 async function measureMemory(ctx, processes) {
   try {
     // footprint 已将工具缺失和明确的权限错误转换为 unmeasured。
-    return await ctx.footprint(processes, ctx.work)
+    return await ctx.footprint(processes, ctx.work, { breakdown: true })
   } catch (error) {
     const reason = error.message.split('\n')[0]
     ctx.errors.push(reason)

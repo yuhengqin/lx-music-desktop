@@ -18,21 +18,23 @@ function unique(targets) {
 }
 
 // 仅取目标 PID 的整项字节数。dirty、swapped、堆等均不再加入。
-export function sumFootprint(targets, report) {
+export function sumFootprint(targets, report, { breakdown = false } = {}) {
   const processes = unique(targets)
+  const bytesByPID = {}
   let value = 0
   for (const { pid } of processes) {
     const proc = report.processes.find(item => item.pid === pid)
     if (!proc) throw new Error('footprint 缺失 PID ' + pid)
     if (!Number.isSafeInteger(proc.footprint) || proc.footprint < 0) throw new Error('无效 footprint ' + pid)
+    bytesByPID[pid] = proc.footprint
     value += proc.footprint
   }
   if (!Number.isSafeInteger(value)) throw new Error('整组 footprint 超出安全整数范围')
-  return { processes, status: 'ok', value }
+  return { processes, status: 'ok', value, ...(breakdown && { bytesByPID }) }
 }
 
 // 调用方在观测点提供完整归属清单和独占的临时目录。采样器本身不属于应用组。
-export async function footprint(targets, work) {
+export async function footprint(targets, work, options) {
   const processes = unique(targets)
   const file = join(work, 'footprint.json')
   try {
@@ -44,7 +46,7 @@ export async function footprint(targets, work) {
       }
       throw new Error('footprint 退出码 ' + result.code)
     }
-    return sumFootprint(processes, JSON.parse(readFileSync(file, 'utf8')))
+    return sumFootprint(processes, JSON.parse(readFileSync(file, 'utf8')), options)
   } catch (error) {
     if (['ENOENT', 'EPERM', 'EACCES'].includes(error.code) && error.syscall?.startsWith('spawn')) {
       return { processes, status: 'unmeasured', reason: 'footprint 不可用 ' + error.code }
