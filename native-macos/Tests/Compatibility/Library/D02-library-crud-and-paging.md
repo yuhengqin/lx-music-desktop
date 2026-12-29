@@ -72,4 +72,19 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 
 独立的临时库检查覆盖建库失败清理、来源基线与置顶及追加、非法快照和发行字段、目录删除被忽略、超界行号、旧单修复与置顶、D01 快照读取。批量移动、删除、更新和去重分别在中途触发 `RAISE(ABORT)` 和 `RAISE(IGNORE)`，8 组均保留版本与原页面，重开后数据一致。以上检查不能替代完整 SwiftPM 套件，宿主机仍需复跑。
 
-未测真实用户库、持续跨进程写入、并发替换文件路径、物理断电、低版本 macOS、在线来源完整性和端到端播放。并发约定为同一 actor 内多个任务共享连接，跨进程的锁持有时间不受该约定保证。
+## 宿主机独立复跑与 C02 真实 SQLite 复测
+
+2026-12-29 已在宿主机完成完整验证（无沙盒绕过）：
+
+- 宿主机 `swift test -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete` 独立复跑：`LXLibraryTests` **58/58 通过**（0 警告，`3.369 s`；含 D01 27 项与 D02 31 项）；全包 **575/575 通过**（0 警告）。
+- `LXInterfaceTests` 中 `SQLitePlaylistAdapter` 的 C02 真实 SQLite 50,000 首长文本复测（`SQLitePlaylistIntegrationTests.swift`，`f9902e85`，Debug 模式单次原始输出）：
+
+```text
+C02_SQLITE_50K write=646.141ms first100=18.768ms cursor100=18.840ms jump25k=19.367ms locate43210=1.146ms coldReopenFirst100=93.700ms
+```
+
+  覆盖首屏 100 行、游标续页 100 行、随机跳页 25,000、按 ID 定位 43,210、锚点校验、`staleVersion`/`invalidCursor` 错误映射、关闭后冷重开首屏一致性及旧锚点失效。
+- `SourceListSyncIntegrationTests.swift`（`f9902e85`）打通 `LXPlatformJS` + `PlatformSongListService` + `SourceListSyncCoordinator` + `LibraryDatabaseStore`（无外网固定响应），验证收藏 → 本地增删重排 → 手动 `.merge` 保留本地编辑 → 冷重开一致 → `.overwrite` 重置 → `.uncollect(.remove)` 冲突守卫与删除无残留。
+- Release `arm64` `xcodebuild` 构建成功，`LXMusicNative` 链接 `-lLXLibrary` 与 `-lsqlite3` 且零 `JavaScriptCore`/`JSContext`。
+
+未测真实用户库、持续跨进程写入、并发替换文件路径、物理断电、低版本 macOS、在线来源外网连通性、真实 `NSTableView` 20 轮 UI 探针接入真实 SQLite（当前 `C02` 探针仍以样本适配器测量）和端到端播放。并发约定为同一 actor 内多个任务共享连接，跨进程的锁持有时间不受该约定保证。
