@@ -139,6 +139,10 @@ func c06Stability(_ scenario: String) async throws {
         #expect(session.renderedFrames >= 2400 && session.streamFrames == session.renderedFrames)
         #expect((final["sourceSwitches"] as? Int ?? 0) >= 1)
         #expect((final["visibilityCycles"] as? Int ?? 0) >= 1)
-        #expect((final["searches"] as? Int ?? 0) >= 4)
+        let rounds = try #require(final["rounds"] as? Int)
+        #expect(final["searches"] as? Int == 21 * rounds)
+        #expect(final["favoritesVisits"] as? Int == rounds)
+        #expect(final["window"] as? Bool == false)
+        #expect(final["output"] as? String == "offline")
     }
 }

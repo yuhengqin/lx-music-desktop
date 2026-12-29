@@ -66,6 +66,7 @@ public final class StabilityProbe {
     private var switches = 0
     private var visibilityCycles = 0
     private var playlistSwitches = 0
+    private var favoritesVisits = 0
     private var stallCount = 0
     private var underrunCount = 0
     private var track = 0
@@ -76,6 +77,7 @@ public final class StabilityProbe {
     private let energyControl = ProcessInfo.processInfo.environment["LX_C05_CONTROL"] == "1"
     private var energyStopped = false
     private var lastMediaRequests = 0
+    private var deviceSeconds = 0.0
     private var declaredSources: [String] = []
     private var scriptHash: String?
     private var trackIDs: [String] = []
@@ -147,7 +149,7 @@ public final class StabilityProbe {
         if let failure { throw ContractError.invalidField(failure) }
     }
 
-    private func query(_ word: String, count: Int) async throws -> FixturePlaylistAdapter {
+    private func query(_ word: String, count: Int? = nil) async throws -> FixturePlaylistAdapter {
         if let panel {
             panel.list.search.stringValue = word
             await panel.list.request().value
@@ -157,7 +159,7 @@ public final class StabilityProbe {
         try Task.checkCancellation()
         if let error = model.failure { throw error }
         guard let list = model.result?.adapter, list.originalCount == 50000,
-              list.totalCount == count, list.keyword == word.lowercased() else {
+              count == nil || list.totalCount == count, list.keyword == word.lowercased() else {
             throw ContractError.invalidField("歌单或搜索结果数量")
         }
         operations += 1
@@ -229,6 +231,7 @@ public final class StabilityProbe {
                 }
                 if changed || position > lastPosition { lastProgress = .now }
                 lastPosition = position
+                deviceSeconds = Double(track * 180) + position
             } else {
                 guard ContinuousClock.now < due + .seconds(1) else { throw ContractError.invalidField("播放节拍中断") }
                 let target = tick * 800
@@ -276,57 +279,61 @@ public final class StabilityProbe {
     }
 
     private func switchPlaylist(_ original: FixturePlaylistAdapter) async throws {
-        // 两张歌单都包含 wy_1，切换时必须重新绑定歌单身份和坐标。
-        model.select(1)
-        panel?.list.picker.selectItem(at: FixtureList.releaseB.rawValue)
+        panel?.list.picker.selectItem(at: FixtureList.favorites.rawValue)
         if let panel {
             panel.list.search.stringValue = ""
             await panel.list.request().value
+            guard panel.list.table.numberOfRows == 0 else { throw ContractError.invalidField("收藏单视图") }
         } else {
-            await model.request(.releaseB, from: options.fixtures, keyword: "").value
+            await model.request(.favorites, from: options.fixtures, keyword: "").value
         }
         if let error = model.failure { throw error }
-        guard let other = model.result?.adapter, other.listId != original.listId,
-              other.listId.value == "b0_ordinary_1", other.totalCount == 12,
-              model.selectedRow == 1, model.selection == other.anchor(at: 1),
-              model.selection?.id.value == "wy_1" else { throw ContractError.invalidField("切换短歌单定位") }
-
+        guard let other = model.result?.adapter, other.listId.value == "love", other.totalCount == 0 else {
+            throw ContractError.invalidField("收藏单")
+        }
+        favoritesVisits += 1
         panel?.list.picker.selectItem(at: FixtureList.fiftyThousand.rawValue)
-        // 恢复已校验的原始快照，仍经视图模型提交并重新定位。
+        // 恢复本轮已建搜索索引的快照，避免循环切换时反复申请五万首索引。
         await model.submit(.fiftyThousand) { try PlaylistResult(original, keyword: "", fixtureLoadMs: 0) }.value
         try Task.checkCancellation()
         if let error = model.failure { throw error }
         guard let restored = model.result?.adapter, restored.listId == original.listId, restored.totalCount == 50000,
-              model.selectedRow == 1, model.selection == original.anchor(at: 1) else {
-            throw ContractError.invalidField("恢复五万首歌单定位")
+              restored.revision == original.revision, panel == nil || panel?.list.table.numberOfRows == 50000 else {
+            throw ContractError.invalidField("恢复五万首歌单")
         }
         playlistSwitches += 1
         operations += 2
     }
 
     private func interact(_ original: FixturePlaylistAdapter, id: String) async throws {
+        if let panel { panel.list.picker.addItem(withTitle: FixtureList.favorites.title) }
         start = .now
         repeat {
-            try await switchPlaylist(original)
-            for (word, count, row, sourceRow) in [("Track", 33335, 1, 2), ("星辰大海", 16665, 1, 3),
-                                                    ("Track 2", 7401, 0, 2), ("Track", 33335, 2, 4)] {
-                let result = try await query(word, count: count)
-                guard let expected = original.anchor(at: sourceRow), result.anchor(at: row) == expected else {
+            if let panel {
+                guard let window = panel.view.window, window.isVisible, window.makeFirstResponder(panel.list.search)
+                else { throw ContractError.invalidField("搜索窗口不可操作") }
+            }
+            try await Task.sleep(for: .milliseconds(180))
+            // 和 C02 一样，用 4567 预热，逐词核验 4568 至 4587 的首个命中。
+            for index in 4567...4587 {
+                let row = original.member(at: index)
+                let word = String(row.name.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
+                let result = try await query(word)
+                guard result.totalCount > 0, result.anchor(at: 0) == original.anchor(at: index),
+                      panel == nil || panel?.list.table.numberOfRows == result.totalCount else {
                     throw ContractError.invalidField("连续换词后的锚点")
                 }
             }
-            guard let filtered = model.result?.adapter else { throw ContractError.invalidField("搜索快照") }
+            let restored = try await query("", count: 50000)
             if let panel {
+                panel.view.window?.makeFirstResponder(panel.list.table)
                 panel.list.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
                 try panel.play(row: 1)
             } else {
                 model.select(1)
-                try session.play(filtered.playerQueue(localOnly: false), at: 1)
+                try session.play(restored.playerQueue(localOnly: false), at: 1)
             }
             try await ready(1)
-            let restored = try await query("", count: 50000)
-            guard model.selectedRow == 2, model.selection == original.anchor(at: 2),
-                  restored.anchor(at: 2)?.id.value == "kg_2" else { throw ContractError.invalidField("清空搜索定位") }
             try await sdk()
             // 长轮次还覆盖预载后的手动接管。短尾轮次直接切歌，仍完成隐藏、恢复和换源。
             let preload = Double(config.duration) - elapsed > 5
@@ -341,19 +348,20 @@ public final class StabilityProbe {
             let previous = events.handoffs
             try session.skip(1)
             try await ready(2)
-            guard session.snapshot.title == filtered.member(at: 2).name,
+            guard session.snapshot.title == restored.member(at: 2).name,
                   !preload || events.handoffs == previous + 1 else { throw ContractError.invalidField("手动接管目标") }
+            try await switchPlaylist(restored)
             panel?.owner?.hide()
             if panel == nil { session.setHidden(true) }
             let before = session.renderedFrames
             let remaining = max(1, Int(ceil((Double(config.duration) - elapsed) * 10)))
             try await playTicks(min(5, remaining))
-            guard session.snapshot.hidden, session.renderedFrames > before else {
+            guard session.snapshot.hidden, panel?.owner?.isVisible != true, session.renderedFrames > before else {
                 throw ContractError.invalidField("隐藏播放")
             }
             panel?.owner?.show()
             if panel == nil { session.setHidden(false) }
-            guard !session.snapshot.hidden else { throw ContractError.invalidField("恢复窗口") }
+            guard !session.snapshot.hidden, panel == nil || panel?.owner?.isVisible == true else { throw ContractError.invalidField("恢复窗口") }
             operations += 2
             visibilityCycles += 1
             try session.finishEffectBlock()
@@ -448,9 +456,9 @@ public final class StabilityProbe {
             data["scriptHash"] = scriptHash
             data["trackIDs"] = trackIDs
         }
-        if energyControl || options.outputUID != nil {
-            data["output"] = session.outputDevice
-        }
+        data["output"] = session.outputDevice
+        if options.outputUID != nil { data["deviceSeconds"] = deviceSeconds }
+        data["favoritesVisits"] = favoritesVisits
         if energyControl {
             data["hidden"] = session.snapshot.hidden
             data["energyStopped"] = energyStopped

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync,
+import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync,
   readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { Socket } from 'node:net'
@@ -31,6 +31,7 @@ function parse(args) {
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
     mode: { type: 'string' }, 'duration-seconds': { type: 'string' }, 'checkpoint-seconds': { type: 'string' },
     effects: { type: 'boolean' }, 'sdk-route2': { type: 'boolean' }, quick: { type: 'boolean' },
+    'output-uid': { type: 'string' }, headless: { type: 'boolean' },
     out: { type: 'string' }, app: { type: 'string' }, check: { type: 'boolean' },
   } })
   assert.equal(tokens.length, Object.keys(values).length, '重复参数')
@@ -49,7 +50,10 @@ function parse(args) {
   const duration = seconds('duration-seconds', 86400, quick ? 30 : mode === 'soak' ? 28800 : 1800)
   const checkpoint = seconds('checkpoint-seconds', 3600, quick ? 5 : 60)
   assert(checkpoint <= duration, 'checkpoint-seconds 不能大于 duration-seconds')
-  return { mode, duration, checkpoint, effects, route2: !!values['sdk-route2'], quick, out,
+  const outputUID = values['output-uid']
+  if (outputUID !== undefined) assert(mode === 'soak' && outputUID.trim() && !effects, '硬件连播需要明确的设备 UID，不能使用离线音效')
+  const headless = mode === 'soak' || !!values.headless
+  return { mode, duration, checkpoint, effects, headless, outputUID, route2: !!values['sdk-route2'], quick, out,
     app: app ?? join(native, '.derived-data/Build/Products/Release/LXMusic.app') }
 }
 
@@ -277,7 +281,7 @@ function stage(source, work) {
   assert.match(exec('/usr/bin/otool', ['-L', host]), /JavaScriptCore/)
   const fixtures = join(contents, 'Resources/Fixtures')
   exec(process.execPath, ['Scripts/player_fixtures.mjs', fixtures], { cwd: native })
-  return { exe, host, wav: readFileSync(join(fixtures, 'runtime/180.wav')) }
+  return { exe, host, fixtures, wav: readFileSync(join(fixtures, 'runtime/180.wav')) }
 }
 
 function checkParents(path) {
@@ -378,6 +382,10 @@ function validate(row, ctx) {
     throw Error('采样身份与探针不符')
   }
   assert(row.sourceMode === 'xpc' && row.transport === 'OnlineStreamPlayer' && row.mode === config.mode)
+  assert.equal(row.window, !config.headless, '窗口模式与计划不符')
+  if (config.outputUID) {
+    assert(row.output === 'uid:' + config.outputUID && row.directNetworkAudio && row.pcmPeak > 0, '设备流或输出设备不符')
+  } else assert.equal(row.output, 'offline')
   assert(row.effectsEnabled === config.effects && row.route2Enabled === config.route2)
   assert(Number.isFinite(row.monotonicSec) && row.monotonicSec >= (ctx.last?.monotonicSec ?? 0))
   if (row.kind === 'checkpoint') {
@@ -407,13 +415,23 @@ function validate(row, ctx) {
     assert(row.retainedMedia === 0 && row.retainedPreloads === 0)
     if (config.effects) assert.equal(row.effectFrames, row.renderedFrames)
     if (config.mode === 'soak') {
-      assert.equal(row.completedTracks, Math.floor(config.duration / 180))
       assert.equal(row.driverStarts, row.completedTracks + 1)
       assert.equal(row.trackIndex, row.completedTracks)
-      assert(Math.abs(row.streamFrames - config.duration * 8000) <= 1)
+      if (config.outputUID) {
+        // 设备实际节拍包含起播和交接，不能用目标秒数代填帧数。
+        const lag = row.monotonicSec - row.deviceSeconds
+        assert(lag >= -1 && lag <= 2 + row.completedTracks * 0.5, '设备实际媒体时钟偏离墙钟')
+        // 网络消费计数包含已送入节点的预读，最多三块。用设备实际时钟验证已播放时长。
+        const ahead = row.streamFrames - Math.round(row.deviceSeconds * 8000)
+        assert(ahead >= 0 && ahead <= 3 * 4096 && row.streamFrames >= row.completedTracks * 1440000 &&
+          row.streamFrames <= row.driverStarts * 1440000, '已交接的硬件帧数不完整')
+      } else {
+        assert.equal(row.completedTracks, Math.floor(config.duration / 180))
+        assert(Math.abs(row.streamFrames - config.duration * 8000) <= 1)
+      }
     } else {
       assert(row.rounds > 0 && row.sourceSwitches === row.rounds && row.visibilityCycles === row.rounds)
-      assert(row.playlistSwitches === row.rounds && row.searches === row.rounds * 4 && row.driverStarts === row.rounds * 2)
+      assert(row.playlistSwitches === row.rounds && row.favoritesVisits === row.rounds && row.searches === row.rounds * 21 && row.driverStarts === row.rounds * 2)
       // 每轮至少两个可见节拍、一个隐藏节拍。整段至少一半墙钟用于实际播放。
       const frames = row.streamFrames - row.driverStarts
       assert(frames % 800 === 0 && frames >= Math.max(row.rounds * 2400, config.duration * 4000), '交互播放帧数不足')
@@ -432,9 +450,11 @@ function verifyExit(code, ctx) {
 
 async function collect(ctx, runner, server, exe, host) {
   const { config, work } = ctx
-  const flags = ['--stability-probe', '--headless', '--source-mode', 'xpc', '--mode', config.mode,
+  const flags = ['--stability-probe', ...(config.headless ? ['--headless'] : []), '--source-mode', 'xpc', '--mode', config.mode,
     '--duration-seconds', String(config.duration), '--checkpoint-seconds', String(config.checkpoint),
     '--stream-port', String(server.address().port)]
+  if (ctx.library) flags.push('--fixtures', ctx.library)
+  if (config.outputUID) flags.push('--output-uid', config.outputUID)
   if (config.effects) flags.push('--effects')
   if (config.route2) flags.push('--sdk-route2')
   let registrationError
@@ -515,7 +535,17 @@ async function archive(config, runner, footprint, root, out) {
   }
   try {
     ctx.fd = openArchive(out, 'checkpoints.jsonl')
-    const { exe, host, wav } = stage(config.app, work)
+    const { exe, host, fixtures, wav } = stage(config.app, work)
+    if (config.mode === 'interact') {
+      // 标题采用冻结的 search20 语料，保留多平台身份和同一首合成音频。
+      ctx.library = join(work, 'interact')
+      for (const name of ['library', 'scripts', 'runtime']) mkdirSync(join(ctx.library, name), { recursive: true })
+      for (const name of ['scripts/valid.js', 'runtime/180.wav']) copyFileSync(join(fixtures, name), join(ctx.library, name))
+      const list = JSON.parse(readFileSync(join(fixtures, 'library/50000.json')))
+      assert.equal(list.list.length, 50000)
+      for (const [i, row] of list.list.entries()) row.name = '曲目 ' + i + ' (Acoustic Session 2025 · 海边的夏夜与清晨)'
+      writeFileSync(join(ctx.library, 'library/50000.json'), JSON.stringify(list), { flag: 'wx' })
+    }
     executableSHA256 = createHash('sha256').update(readFileSync(exe)).digest('hex')
     hostExecutableSHA256 = createHash('sha256').update(readFileSync(host)).digest('hex')
     exec('/usr/bin/clang', ['-x', 'c', '-O2', '-Wall', '-Werror', '-', '-o', ctx.helper], {
@@ -546,6 +576,9 @@ async function archive(config, runner, footprint, root, out) {
       } finally { closeSync(ctx.fd) }
     }
     const summary = { status: errors.length ? 'failed' : 'ok', errors, startedAt, endedAt: new Date().toISOString(),
+      scenario: errors.length || config.quick ? 'diagnostic'
+        : config.mode === 'soak' && config.outputUID && config.duration >= 28800 ? 'continuous8h'
+        : config.mode === 'interact' && !config.headless && config.duration >= 1800 ? 'operationLoop' : 'diagnostic',
       config, collectorCommit: runner.commit, executableSHA256, hostExecutableSHA256,
       checkpoints: ctx.checkpoints, exitCode: ctx.exitCode ?? null,
       targets: ctx.targets.map(({ pid, type, birth }) => ({ pid, type, birth })),
@@ -572,6 +605,11 @@ async function check() {
   assert.equal(parse(['--mode', 'interact']).duration, 1800)
   const config = parse(['--mode', 'interact', '--quick', '--effects', '--sdk-route2'])
   assert(config.effects && config.route2 && config.duration === 30 && config.checkpoint === 5)
+  assert.equal(config.headless, false)
+  const device = parse(['--mode', 'soak', '--output-uid', 'test'])
+  assert.equal(device.outputUID, 'test')
+  assert.throws(() => parse(['--mode', 'interact', '--output-uid', 'test']))
+  assert.throws(() => parse(['--mode', 'soak', '--effects', '--output-uid', 'test']))
   assert.throws(() => parse(['--mode', 'bad']))
   assert.throws(() => parse(['--check', '--quick']))
   for (const args of [['--quick', '--quick'], ['--duration-seconds', '0'],
@@ -631,9 +669,9 @@ async function check() {
     selectedCount: 2, streamFrames: 120002, renderedFrames: 120002, effectFrames: 120002, effectDeltaRMS: 0.01,
     playlistSwitches: 1, stallCount: 0, underrunCount: 0,
     activeTasks: 0, preloadTasks: 0, retainedMedia: 0, retainedPreloads: 0, completedTracks: 0, naturalHandoffs: 0,
-    rounds: 1, sourceSwitches: 1, visibilityCycles: 1, searches: 4 }
+    rounds: 1, sourceSwitches: 1, visibilityCycles: 1, searches: 21, window: true, favoritesVisits: 1, output: 'offline' }
   validate(row, running)
-  for (const change of [{ playlistSwitches: 0 }, { stallCount: 1 }, { underrunCount: 1 },
+  for (const change of [{ playlistSwitches: 0 }, { favoritesVisits: 0 }, { window: false }, { searches: 4 }, { stallCount: 1 }, { underrunCount: 1 },
     { streamFrames: 800, renderedFrames: 800, effectFrames: 800 }, { hostPID: 4 }, { duplicateStarts: 1 }, { activeTasks: 1 }, { effectDeltaRMS: 0 },
     { route2Calls: 0 }, { monotonicSec: 29 }, { retainedPreloads: 1 }, { status: 'failed' }]) {
     assert.throws(() => validate({ ...row, ...change }, { ...running }))
@@ -641,6 +679,15 @@ async function check() {
   const soak = { ...row, mode: 'soak', driverStarts: 1, selectedCount: 1, startedCount: 1, trackIndex: 0,
     streamFrames: 240000, renderedFrames: 240000, effectFrames: 240000 }
   validate(soak, { ...running, config: { ...config, mode: 'soak' } })
+  const hardware = { ...soak, output: 'uid:test', directNetworkAudio: true, window: false, pcmPeak: 300, deviceSeconds: 30,
+    effectsEnabled: false, effectFrames: 0, effectDeltaRMS: 0, route2Enabled: false, route2Calls: 0 }
+  const deviceRun = { ...running, config: { ...device, duration: 30 } }
+  validate(hardware, deviceRun)
+  validate({ ...hardware, streamFrames: 249152, renderedFrames: 249152 }, deviceRun)
+  for (const change of [{ output: 'offline' }, { output: 'uid:other' }, { streamFrames: 4, renderedFrames: 4 },
+    { directNetworkAudio: false }, { pcmPeak: 0 }, { deviceSeconds: 0 }, { deviceSeconds: undefined }]) {
+    assert.throws(() => validate({ ...hardware, ...change }, deviceRun))
+  }
   function timeline(times, change = {}) {
     const state = { ...ctx, final: undefined, checkpoints: 0 }
     for (const monotonicSec of times) {

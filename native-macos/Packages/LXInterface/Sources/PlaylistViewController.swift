@@ -26,7 +26,7 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
 
     override func loadView() {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
-        picker.addItems(withTitles: FixtureList.allCases.map(\.title))
+        picker.addItems(withTitles: FixtureList.allCases.filter { $0 != .favorites }.map(\.title))
         picker.setAccessibilityLabel("选择样本歌单")
         picker.target = self
         picker.action = #selector(changeList)

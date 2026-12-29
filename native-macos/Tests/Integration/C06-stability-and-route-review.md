@@ -1,8 +1,16 @@
 # C06 稳定性与第一、第二阶段技术路线评审
 
-**评审结论：先补证据或局部修正（暂不进入 D01）。** 原生 macOS 路线在独立启动、内存占用、核心播放/接管、沙盒隔离、音效 DSP 及真实 8 小时连续播放稳定性上均已取得扎实正证据。首轮合盖阶段缺少开盖音频基线、`pausedHidden` CPU 与真实瓦特/焦耳配对数据；后续开盖补证（见第 5–7 节）已补齐 `P0-04` 20 轮基线、`pausedHidden` CPU（`0.00148%` `< 0.5%`）、`A05`/`A07` 与 `B01`/`B03`/`B04`/`B07`/`C03` 缺陷修复，当前主要待闭环项为独占安静桌面下的 `C05` 3×15m 真实 `sudo /usr/bin/powermetrics` 能耗配对（≥ 30%）及正式等价负载 `hidden150` 内存判定。**本阶段严格止步于 `C06`，不启动 `D01`。**
+**评审结论：先补证据或局部修正（暂不进入 D01）。** 原生 macOS 路线在独立启动、内存占用、核心播放/接管、沙盒隔离、音效 DSP 及 8 小时离线连续播放稳定性上均已取得扎实正证据。首轮合盖阶段缺少开盖音频基线、`pausedHidden` CPU 与真实瓦特/焦耳配对数据；后续开盖补证（见第 5–7 节）已补齐 `P0-04` 20 轮基线、`pausedHidden` CPU（`0.00148%` `< 0.5%`）、`A05`/`A07` 与 `B01`/`B03`/`B04`/`B07`/`C03` 缺陷修复，当前主要待闭环项为独占安静桌面下的 `C05` 3×15m 真实 `sudo /usr/bin/powermetrics` 能耗配对（≥ 30%）及正式等价负载 `hidden150` 内存判定。**本阶段严格止步于 `C06`，不启动 `D01`。**
 
 相关报告：[A07 兼容矩阵](../Compatibility/UserAPI/script-compat-matrix.md) · [A08 平台 SDK 三路线](../Compatibility/PlatformSDK/report.md) · [B07 输出质量](../Compatibility/Audio/output-quality.md) · [C03 最小播放器](minimal-player.md) · [C04 内存对照](../Performance/C04-memory-comparison.md) · [C05 功耗对照](../Performance/C05-energy-comparison.md) · [P0-04 基线](../Performance/P0-04-electron-baseline.md)
+
+## 当前复验入口
+
+以下第 1 至 7 节是早期构建记录。原 8 小时连播采用离线 PCM，30 分钟交互没有窗口。两者均不满足 [冻结测量规范](../Compatibility/Contracts/benchmark-spec.md) 的正式场景。所有短测、无设备连播和无窗口交互均输出 `scenario: diagnostic`，退出码 0 只说明对应模式的核验通过。
+
+- 在原生目录执行 `node Tests/Integration/run_c06_stability.mjs --mode soak --output-uid '<指定的设备 UID>' --sdk-route2`。会向指定设备输出 8 小时合成信号。检查每个检查点的设备选择、直接网络流、时钟和交接帧数。末段按真实设备时钟和最多三块预读分别核实。硬件与离线音效互斥。
+- 执行 `node Tests/Integration/run_c06_stability.mjs --mode interact --effects --sdk-route2`，在空闲桌面运行 30 分钟。使用实际 AppKit 窗口，预热“曲目 4567”后核对 20 次换词，随后切歌，进入隔离的空收藏单再返回，隐藏与恢复窗口，切换音源。恢复原单时保留搜索索引。该路径仍以离线 PCM 验证音效。加 `--headless` 仅作无窗口诊断。
+- 两个入口均支持 `--quick`。本次短测验证了指定硬件直接输出，以及带窗口的 5 轮、105 次搜索、10 次起播。未据此重新判定长时内存斜率或 8 小时稳定性。
 
 ## 1. 候选身份与硬门禁核验
 

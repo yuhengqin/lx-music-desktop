@@ -5,13 +5,17 @@ import LXDomain
 import LXPlayback
 
 enum FixtureList: Int, CaseIterable, Sendable {
-    case empty, thousand, tenThousand, fiftyThousand, releaseA, releaseB
+    case empty, thousand, tenThousand, fiftyThousand, releaseA, releaseB, favorites
 
     var title: String {
-        ["空歌单", "1,000 首", "10,000 首", "50,000 首", "短歌单一", "短歌单二"][rawValue]
+        ["空歌单", "1,000 首", "10,000 首", "50,000 首", "短歌单一", "短歌单二", "我的收藏"][rawValue]
     }
 
     func read(from root: URL) throws -> FixturePlaylistAdapter {
+        if self == .favorites {
+            // 操作循环从隔离的空收藏单开始，不读取用户收藏。
+            return try FixturePlaylistAdapter.decode(Data(#"{"id":"love","list":[]}"#.utf8))[0]
+        }
         let file = ["0", "1000", "10000", "50000", "releases", "releases"][rawValue]
         let data = try PlayerFiles.read(root.appending(path: "library/\(file).json"))
         try Task.checkCancellation()
