@@ -23,6 +23,7 @@ const { values: args } = parseArgs({ options: {
   'powermetrics-file': { type: 'string' }, 'powermetrics-dir': { type: 'string' },
   out: { type: 'string' }, app: { type: 'string' }, commit: { type: 'string' },
   scenario: { type: 'string' }, 'electron-root': { type: 'string' }, 'output-uid': { type: 'string' },
+  'native-soak': { type: 'boolean' }, effects: { type: 'boolean' }, 'sdk-route2': { type: 'boolean' },
   pairs: { type: 'string' }, 'warmup-sec': { type: 'string' }, 'duration-sec': { type: 'string' },
 } })
 const exec = (cmd, argv, options = {}) => execFileSync(cmd, argv, {
@@ -37,9 +38,11 @@ const now = process.hrtime.bigint
 const noPower = '未提供 powermetrics 输入，未采集瓦特或焦耳'
 const short = '单次稳定窗口不足 900 秒，分片和冒烟不可拼成正式窗口'
 const offline = 'C03 已搜索 Track，隐藏时为本地 local_5，未实现未搜索同音源持续输出'
+const offlinePCM = '原生为离线 PCM，非硬件输出'
 const foreground = '仅循环 search20，未覆盖 operationLoop 切歌、换单、隐藏及恢复'
 const prefixGap = '暂停搜索输入前缀不同（原生 Track 或星辰大海，Electron 曲目），仅供参考'
-const knownSHA = '288f4d04c0aefd695a0be2422f4aeafe569c477160ba7ec0b73301fd40a9df62'
+const soakGap = 'Electron handoff 延迟 180/120 ms 且保留音源窗口，原生 valid.js 延迟 0 ms 且无头运行，降幅仅供参考'
+const c04SHA = '288f4d04c0aefd695a0be2422f4aeafe569c477160ba7ec0b73301fd40a9df62'
 const knownCommit = '0e1b90ff98e0c35621c2fdfeb3047515604d9c0c'
 let runner, footprint, safePath, isolated, electronCommit, scriptHash, fixture
 
@@ -53,9 +56,16 @@ function options() {
   assert(scenario === 'all' || scenarios.includes(scenario), '场景须为 all 或 ' + scenarios.join('、'))
   const config = {
     scenarios: scenario === 'all' ? scenarios : [scenario], pairs: number('pairs', args.quick ? 1 : 3, 100),
-    warmup: number('warmup-sec', args.quick ? 2 : 30, 145), duration: number('duration-sec', args.quick ? 10 : 900, 86400),
+    warmup: number('warmup-sec', args.quick ? 2 : 30, args['native-soak'] ? 86400 : 145),
+    duration: number('duration-sec', args.quick ? 10 : 900, 86400),
     quick: !!args.quick, powermetrics: args['powermetrics-file'] ? 'file' : args['powermetrics-dir'] ? 'dir' : false,
+    nativeSoak: !!args['native-soak'], effects: !!args.effects, route2: !!args['sdk-route2'],
+    outputUIDHash: args['output-uid'] && hash(args['output-uid']),
   }
+  assert(!config.nativeSoak || config.scenarios.includes('backgroundSource'), '--native-soak 仅用于 backgroundSource')
+  assert(config.nativeSoak || !(config.effects || config.route2), '--effects 和 --sdk-route2 需要 --native-soak')
+  assert(!config.effects || !config.outputUIDHash, '离线音效未接入硬件输出，--effects 与 --output-uid 互斥')
+  assert(!config.nativeSoak || config.warmup + config.duration + 15 <= 86400, 'soak 总时长不能超过 86400 秒')
   assert(!args['powermetrics-file'] || !args['powermetrics-dir'], '功率文件与目录只能指定一个')
   for (const key of ['powermetrics-file', 'powermetrics-dir', 'windows', 'out']) assert(args[key] !== '', '--' + key + ' 路径为空')
   assert(!args.windows || (args.check && config.powermetrics), '--windows 需要 --check 和功率输入')
@@ -64,7 +74,7 @@ function options() {
 }
 
 function releaseCommit(sha, commit) {
-  if (commit === undefined && sha === knownSHA) return knownCommit
+  if (commit === undefined && sha === c04SHA) return knownCommit
   assert(commit && /^[0-9a-f]{7,40}$/.test(commit), '未识别 Release 或提交无效，请传 --commit <实际构建哈希>')
   return commit
 }
@@ -112,7 +122,8 @@ function schedule(scenario, pairs) {
   return { jobs, steps: [...phase('idle-pre'), ...jobs.map(job => ({ job, phase: 'load' })), ...phase('idle-post')] }
 }
 
-function slices({ duration, warmup }) {
+function slices({ duration, warmup, nativeSoak }) {
+  if (nativeSoak) return [duration]
   const n = Math.ceil(duration / (160 - warmup - 10))
   return Array.from({ length: n }, (_, i) => Math.floor(duration / n) + Number(i < duration % n))
 }
@@ -120,23 +131,37 @@ function slices({ duration, warmup }) {
 // 只采 text。每段按工具的实际 elapsed 积分，不解析任务表中的 Energy Impact 或汇总均值。
 const header = /^\s*\**\s*Sampled system activity(?:\s+\(([^()]*)\))?\s+\((\d+(?:\.\d+)?)ms elapsed\)\s*\**\s*$/i
 const reading = /^\s*(CPU|GPU|ANE|SoC|Combined) Power(?:\s*\(CPU\s*\+\s*GPU\s*\+\s*ANE\))?\s*:\s*(\d+(?:\.\d+)?)\s*(mW|W)\s*$/i
+const sectionTitle = /^\s*\*{4}\s*(.+?)\s*\*{4}\s*$/
 function powerSamples(text) {
   const samples = []
+  let section, secondaryGPU
   for (const line of text.split(/\r?\n/)) {
     const h = header.exec(line)
     if (h) {
       assert(Number.isFinite(+h[2]) && +h[2] > 0, 'powermetrics 缺少有效间隔')
       samples.push({ ms: +h[2], stamp: h[1] })
+      section = undefined
+      secondaryGPU = false
       continue
     }
     assert(!/^\s*\**\s*Sampled system activity/i.test(line), 'powermetrics 采样头无效')
+    const title = sectionTitle.exec(line)
+    if (title) { section = title[1].trim().toLowerCase(); continue }
     const m = reading.exec(line)
     if (!m) continue
     const key = m[1].toLowerCase()
     const row = samples.at(-1)
-    assert(row && !(key in row), '功率域重复或缺少采样头 ' + key)
-    row[key] = Number(m[2]) / (m[3].toLowerCase() === 'mw' ? 1000 : 1)
-    assert(Number.isFinite(row[key]), '无效功率 ' + key)
+    const value = Number(m[2]) / (m[3].toLowerCase() === 'mw' ? 1000 : 1)
+    assert(Number.isFinite(value), '无效功率 ' + key)
+    assert(row, '功率域缺少采样头 ' + key)
+    // GPU usage 中的副读数单独查重，不能补齐 Processor usage 的缺项。
+    if (key === 'gpu' && section === 'gpu usage') {
+      assert(!secondaryGPU, '功率域重复 gpu')
+      secondaryGPU = true
+      continue
+    }
+    assert(!(key in row), '功率域重复 ' + key)
+    row[key] = value
   }
   assert(samples.length, 'powermetrics 缺少采样头')
   return samples
@@ -197,24 +222,43 @@ function readPower(path, firstOnly = false, live = false) {
         if (/^\s*\**\s*Sampled system activity/i.test(line)) {
           if (firstOnly) return wallTime(powerSamples(line)[0].stamp)
           lines.push(line)
-        } else if (reading.test(line)) lines.push(line)
+        } else if (sectionTitle.test(line) || reading.test(line)) lines.push(line)
       }
     }
     assert(!firstOnly, 'powermetrics 缺少带时间戳的采样头')
+    // 实时读取时若最后一个样本尚在写入（未出现完整功率域），丢弃该单个尾块以免整文件失败。
+    if (live) {
+      const lastHeader = lines.findLastIndex(line => /^\s*\**\s*Sampled system activity/i.test(line))
+      if (lastHeader > 0) {
+        const [row] = powerSamples(lines.slice(lastHeader).join('\n'))
+        if (!('soc' in row || 'combined' in row || ('cpu' in row && 'gpu' in row && 'ane' in row))) {
+          lines.length = lastHeader
+        }
+      }
+    }
     return lines.join('\n')
   } finally { closeSync(fd) }
 }
 
 function timeline(text) {
   const samples = powerSamples(text)
-  // 各采样头的整秒区间减去累计 elapsed，必须能指向同一个起点。拒绝断档或时钟跳变。
+  // 首个时间戳是第一段的结束整秒。逐段检查相邻间隔和从首段起的累计偏差。
+  let prevWall, origin
   let lower = -Infinity, upper = Infinity, elapsed = 0
   for (const row of samples) {
+    const wall = wallTime(row.stamp)
     elapsed += row.ms
-    const base = wallTime(row.stamp) - elapsed
-    lower = Math.max(lower, base)
-    upper = Math.min(upper, base + 1000)
-    assert(lower < upper, 'powermetrics 时间戳与 elapsed 不连续，覆盖不足或时钟发生跳变')
+    if (prevWall === undefined) origin = wall - row.ms
+    else {
+      assert(wall >= prevWall, 'powermetrics 时间戳回退')
+      assert(Math.abs((wall - prevWall) - row.ms) <= 1050, 'powermetrics 时间戳与 elapsed 不连续，覆盖不足或时钟发生跳变')
+    }
+    assert(Math.abs((wall - origin) - elapsed) <= Math.max(1000, elapsed * 0.002), 'powermetrics 墙钟与 elapsed 累计偏差过大')
+    const base = wall - elapsed
+    row.baseMs = base
+    const nlower = Math.max(lower, base), nupper = Math.min(upper, base + 1000)
+    if (nlower < nupper) { lower = nlower; upper = nupper }
+    prevWall = wall
   }
   return { samples, startWallMs: lower, endWallMs: lower + elapsed }
 }
@@ -224,12 +268,18 @@ function slicePower(series, { startWallMs, endWallMs, ms }) {
     assert(Number.isFinite(startWallMs) && Number.isFinite(endWallMs) && endWallMs > startWallMs, '缺少有效窗口时间戳')
     assert(Number.isFinite(ms) && ms > 0 && Math.abs(endWallMs - startWallMs - ms) < 100, '窗口墙钟与单调时钟不一致')
     assert(series.startWallMs <= startWallMs && series.endWallMs >= endWallMs, 'powermetrics 时间覆盖不足')
-    let cursor = 0
+    let cursor = 0, lower = -Infinity, upper = Infinity
     const rows = []
     for (const row of series.samples) {
       const next = cursor + row.ms
       const overlap = Math.min(next, endWallMs - series.startWallMs) - Math.max(cursor, startWallMs - series.startWallMs)
-      if (overlap > 0) rows.push({ ...row, ms: overlap })
+      if (overlap > 0) {
+        // 用裁剪前的采样结束时间约束共同起点，整秒区间右端开区间。
+        lower = Math.max(lower, row.baseMs)
+        upper = Math.min(upper, row.baseMs + 1000)
+        assert(lower < upper, 'powermetrics 窗口内时间戳与 elapsed 不连续')
+        rows.push({ ...row, ms: overlap })
+      }
       cursor = next
       if (cursor >= endWallMs - series.startWallMs) break
     }
@@ -579,17 +629,19 @@ async function measure(ctx, record, seconds, elapsed, child, r, control) {
   if (ended(child) || ended(control)) throw Error('采样结束前进程已退出')
 }
 
-function media(req, res, wav, log) {
+function media(req, res, wav, log, soak = false) {
   if (req.method !== 'GET' || req.headers.host !== 'media.example.invalid' ||
       !['/media.wav', 'http://media.example.invalid/media.wav'].includes(req.url)) return res.writeHead(404).end()
   const raw = req.headers.range
-  const m = /^bytes=(\d+)-(\d*)$/.exec(raw)
-  const start = m ? +m[1] : 0, end = m?.[2] ? Math.min(+m[2], wav.length - 1) : wav.length - 1
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(raw)
+  const start = !m ? 0 : m[1] ? +m[1] : Math.max(0, wav.length - Number(m[2]))
+  const end = m?.[1] && m[2] ? Math.min(+m[2], wav.length - 1) : wav.length - 1
   if (raw !== undefined && (!m || start > end)) return res.writeHead(416, { 'Content-Range': 'bytes */' + wav.length }).end()
   const headers = { 'Content-Type': 'audio/wav', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', ETag: '"C05-180"' }
   if (m) headers['Content-Range'] = `bytes ${start}-${end}/${wav.length}`
   log.push([m ? 206 : 200, start, end])
   res.writeHead(m ? 206 : 200, headers)
+  if (soak) return res.end(wav.subarray(start, end + 1))
   let cursor = start
   const timer = setInterval(() => {
     if (res.writableNeedDrain) return
@@ -640,23 +692,105 @@ async function runInteractive(command, options) {
   } finally { clearTimeout(timer) }
 }
 
+function soakFlags(config, port) {
+  const total = config.warmup + config.duration
+  return ['--stability-probe', '--headless', '--mode', 'soak', '--duration-seconds', String(total + 15),
+    '--checkpoint-seconds', String(Math.min(60, total)), '--source-mode', 'xpc', '--stream-port', String(port),
+    ...(config.effects ? ['--effects'] : []), ...(config.route2 ? ['--sdk-route2'] : [])]
+}
+
+async function measureSoak(config, r, child, measureWindow) {
+  const lines = linesFrom(child.stdout)[Symbol.asyncIterator]()
+  let stopped = false
+  r.checkpoints = 0
+  if (config.outputUIDHash) r.defaultOutput = true
+  async function read() {
+    const { value, done } = await lines.next()
+    if (done) return
+    if (r.peerError) throw Error(r.peerError)
+    const row = JSON.parse(value)
+    assert(row.status === 'ok' && !row.error, row.error ?? '长测探针失败')
+    assert(row.pid === child.pid && r.peers.length === 1 && row.hostPID === r.peers[0], '长测 XPC 身份不符')
+    assert(row.mode === 'soak' && !row.window && row.sourceMode === 'xpc' && row.transport === 'OnlineStreamPlayer' &&
+      row.searches === 0 && row.effectsEnabled === config.effects && row.route2Enabled === config.route2, '长测负载不符')
+    if (config.outputUIDHash) {
+      assert(row.output?.startsWith('uid:') && hash(row.output.slice(4)) === config.outputUIDHash, '长测输出设备不符')
+      row.output = config.outputUIDHash
+      r.defaultOutput &&= row.defaultOutput === true
+    } else assert.equal(row.output, 'offline')
+    assert(Number.isSafeInteger(row.completedTracks) && row.completedTracks >= 0 && Number.isSafeInteger(row.streamFrames) &&
+      row.streamFrames >= row.completedTracks * 1_440_000, '长测已完成曲数与累计消费帧数不符')
+    assert(row.streamFrames > 0 && row.renderedFrames === row.streamFrames && row.sourceRequests >= row.driverStarts &&
+      row.driverStarts === row.naturalHandoffs + 1 && row.completedTracks === row.naturalHandoffs &&
+      row.trackIndex === row.completedTracks && row.stallCount === 0 && row.failedEvents === 0 &&
+      row.duplicateStarts === 0 && row.invalidEvents === 0, '长测连续播放或接管无效')
+    if (row.kind === 'checkpoint') {
+      assert.equal(row.checkpointIndex, ++r.checkpoints, '检查点不连续')
+      assert.equal(row.scheduledSec, r.checkpoints * Math.min(60, config.duration + config.warmup))
+    }
+    return row
+  }
+  const first = await read()
+  assert(first?.kind === 'checkpoint' || (first?.kind === 'progress' && first.position > 0), '未收到有效起播进度')
+  r.ready = first
+  async function monitor() {
+    let last = first
+    for (let row; (row = await read());) {
+      assert(!r.report && row.monotonicSec >= last.monotonicSec && row.streamFrames >= last.streamFrames, '长测进度回退')
+      if (row.kind === 'final') {
+        assert(stopped && row.energyStopped && row.activeTasks === 0 && row.retainedMedia === 0 &&
+          row.streamFrames > first.streamFrames && row.pcmPeak > 0, '长测提前退出或未完成清理')
+        assert(row.monotonicSec >= config.warmup + r.seconds && row.completedTracks >= Math.floor(r.seconds / 180),
+          '长测实际覆盖不足')
+        r.report = row
+      } else assert.equal(row.kind, 'checkpoint')
+      last = row
+    }
+    assert(r.report, '缺少长测终态')
+  }
+  // 持续读检查点，防止长窗口写满 stdout 后阻塞播放线程。
+  await Promise.all([monitor(), measureWindow().then(() => {
+    stopped = true
+    child.stdin.end(Buffer.from([1]))
+  })])
+}
+
 async function player(ctx, r, home, elapsed) {
   const uid = args['output-uid']
+  const soak = ctx.config.nativeSoak
   r.stream = true
   r.contents = ctx.contents
-  r.hold = ctx.config.warmup + r.seconds + 10
-  assert(r.hold <= 160)
+  r.hold = ctx.config.warmup + r.seconds + (soak ? 15 : 10)
+  assert(soak || r.hold <= 160)
   r.requests = []
-  const server = createServer((req, res) => media(req, res, ctx.wav, r.requests))
+  const server = createServer((req, res) => media(req, res, ctx.wav, r.requests, soak))
+  const sockets = new Set()
+  r.peakConnections = r.remainingConnections = 0
+  server.on('connection', socket => {
+    sockets.add(socket)
+    r.remainingConnections = sockets.size
+    r.peakConnections = Math.max(r.peakConnections, sockets.size)
+    socket.once('close', () => {
+      sockets.delete(socket)
+      r.remainingConnections = sockets.size
+    })
+  })
+  if (soak) {
+    server.maxConnections = 16
+    server.maxRequestsPerSocket = 1
+    server.setTimeout(5000, socket => socket.destroy())
+  }
   try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening', { signal: AbortSignal.timeout(5000) })
-    const flags = ['--player-probe', '--headless', '--source-mode', 'xpc', '--stream-port', String(server.address().port),
-      '--hold-seconds', String(r.hold)]
+    const port = server.address().port
+    const flags = soak ? soakFlags(ctx.config, port)
+      : ['--player-probe', '--headless', '--source-mode', 'xpc', '--stream-port', String(port), '--hold-seconds', String(r.hold)]
     r.flags = [...flags]
     if (uid) { flags.push('--output-uid', uid); r.flags.push('--output-uid', hash(uid)) }
     const result = await runInteractive([ctx.exe, ...flags], {
-      timeout: (r.hold + 70) * 1000, env: { TMPDIR: home + '/', LX_NATIVE_DATA_DIR: join(home, 'data') },
+      timeout: (r.hold + 70) * 1000, env: { TMPDIR: home + '/', LX_NATIVE_DATA_DIR: join(home, 'data'),
+        ...(soak ? { LX_C05_CONTROL: '1', LX_C06_CONTROL: '0' } : {}) },
       onStderr(child, text) {
         for (const m of text.matchAll(/^LX_PLAYER_XPC_PID=(\d+)\n/gm)) {
           const pid = +m[1]
@@ -669,6 +803,7 @@ async function player(ctx, r, home, elapsed) {
       },
       async interact(child) {
         r.pid = child.pid
+        if (soak) return measureSoak(ctx.config, r, child, () => measure(ctx, r, r.seconds, elapsed, child, r))
         let text = ''
         child.stdout.setEncoding('utf8').on('data', chunk => { text += chunk })
         const lines = linesFrom(child.stderr)
@@ -686,7 +821,12 @@ async function player(ctx, r, home, elapsed) {
     })
     const m = r.report
     if (m?.hostFault === 'hostUnavailable') throw Error('真实 LXSourceHost.xpc 不可用')
-    if (result.code) throw Error(result.stderr.trim().split('\n').at(-1) || 'C03 退出码 ' + result.code)
+    if (result.code) throw Error(result.stderr.trim().split('\n').at(-1) || '播放探针退出码 ' + result.code)
+    if (soak) {
+      assert(r.peers.length === 1 && r.requests.length >= m.driverStarts && r.requests.every(([code]) => code === 206),
+        '长测未取得真实 Range 206 或 XPC 重启')
+      return
+    }
     assert(r.hidden && m?.pid === r.pid && m.loadedRows === 50000 && m.matches === 33335 &&
       m.adapterKind === 'prototypeFixtureAdapter' && m.sourceMode === 'xpc' && m.sourceRequests === 2 &&
       m.transport === 'OnlineStreamPlayer' && m.hostFault === 'killed' && m.hostPID === r.peers[0] &&
@@ -697,12 +837,16 @@ async function player(ctx, r, home, elapsed) {
     assert.deepEqual(r.requests.map(([code, start]) => [code, start]), [[200, 0], [206, 2800044], [200, 0], [206, 2800044]],
       '未取得两次预期 Range 206，硬件模式可能已缓冲整曲')
   } finally {
-    if (r.report && uid) r.report.initialOutput = r.report.output = hash(uid)
-    const closed = once(server, 'close', { signal: AbortSignal.timeout(5000) })
+    if (!soak && r.report && uid) r.report.initialOutput = r.report.output = hash(uid)
+    const signal = AbortSignal.timeout(5000)
+    const closed = once(server, 'close', { signal })
+    const drained = Array.from(sockets, socket => once(socket, 'close', { signal }))
     server.close()
     server.closeAllConnections()
-    try { await closed }
-    catch (e) {
+    try {
+      await Promise.all([closed, ...drained])
+      assert.equal(r.remainingConnections, 0, 'HTTP 连接未完全退出')
+    } catch (e) {
       ctx.blocked = 'HTTP 服务关闭未确认 ' + e.message
       throw Error(ctx.blocked)
     }
@@ -844,14 +988,55 @@ async function ui(ctx, r, home, elapsed, scenario) {
   assert(!result.code && r.cycles > 0, '原生窗口提前退出')
 }
 
+// 在隔离渲染进程里观察实际曲终及下一首起播。预载也会设置 src，不能据此提前切换时钟。
+function observeQueue(origin) {
+  const state = window.lx04 = { interrupted: false, filters: [], events: [], starts: 0, ends: 0 }
+  window.app_event.on('playbackStarted', ({ musicInfo }) => {
+    if (musicInfo.id !== 'kw_' + state.starts || state.starts !== state.ends) state.interrupted = true
+    state.starts++
+  })
+  window.app_event.on('playerEnded', () => {
+    if (++state.ends !== state.starts) state.interrupted = true
+  })
+  const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
+  Object.defineProperty(HTMLMediaElement.prototype, 'src', { ...src, set(value) {
+    if (typeof value === 'string' && value.startsWith(origin)) {
+      this.addEventListener('playing', () => {
+        if (this.duration !== 180 || this.src !== value) state.interrupted = true
+        state.audio = this
+        const attempt = new AbortController()
+        this.addEventListener('ended', () => attempt.abort(), { once: true })
+        for (const name of ['pause', 'error', 'waiting', 'stalled', 'seeking']) {
+          this.addEventListener(name, () => {
+            if (!this.ended) state.interrupted = true
+          }, { signal: attempt.signal })
+        }
+      }, { once: true })
+    }
+    src.set.call(this, value)
+  } })
+}
+
 // 从冻结的 P0-04 探针复用隔离、seed、首行、取源、暂停及非静音起播检查。
 // 仅在临时目录生成 C05 入口，改用父进程控制的结束标记，应用包及原探针不写入。
-function electronProbe() {
+function electronProbe(config = {}) {
   const original = readFileSync(new URL('electron_extra_probes.cjs', import.meta.url), 'utf8')
   const start = original.indexOf("  stage = '稳定采样'")
   assert(start > 0 && original.includes("  stage = '输出设备'") && original.includes('  async function search(archive)'),
     'P0-04 探针入口已变化')
-  return 'process.chdir(__dirname)\n' + original.slice(0, start)
+  let probe = original.slice(0, start)
+  if (config.nativeSoak) {
+    // 首曲以后的在线队列也走冻结的 kw 脚本，覆盖计量窗口及尾部预载，避免回落到本地第二首。
+    const tracks = Math.ceil((config.duration + config.warmup + 60) / 180) + 1
+    probe = probe.replace('assert.equal(data.musicInfos.length, 50000)', '$&' + '\n' +
+      '      for (let i = 1; i < ' + tracks + '; i++) Object.assign(data.musicInfos[i], { id: "kw_" + i, source: "kw", ' +
+      'meta: { songId: i, albumName: "测试", qualitys: [{ type: "128k" }], _qualitys: { "128k": {} } } })')
+      .replace('function instrumentAudio(expected) {', '$&\n  if (expected.startsWith("https://")) return (' +
+        observeQueue.toString() + ')("https://media.example.invalid/")')
+      .replace('mediaTime: audio.currentTime,', 'mediaTime: audio.currentTime + ((window.lx04.starts || 1) - 1) * 180,' +
+        ' starts: window.lx04.starts, ends: window.lx04.ends,')
+  }
+  return 'process.chdir(__dirname)\n' + probe
     .replace("'player.volume': 0.5", "'player.volume': 1")
     .replace("  stage = '输出设备'", `
   const done = () => fs.existsSync(path.join(home, 'done'))
@@ -879,18 +1064,22 @@ function electronProbe() {
   do {
     await delay(1000)
     current = await state()
+    if (current.starts && current.starts === current.ends) {
+      await wait('lx04.starts === lx04.ends + 1 && !lx04.audio.paused')
+      current = await state()
+    }
     assert(current.hidden && current.stayed && !win.isVisible() && current.volume === anchor.volume)
     if (paused) {
       assert(!current.playing && Math.abs(current.mediaTime - anchor.mediaTime) < 0.1)
     } else {
       assert(host && !host.isDestroyed() && !host.webContents.isCrashed() && host.webContents.getOSProcessId() === sourcePid)
-      if (!current.playing || !audible() || current.interrupted ||
-          current.mediaTime - anchor.mediaTime < (performance.now() - begin) / 1000 - 0.75)
+      const lag = (performance.now() - begin) / 1000 - (current.mediaTime - anchor.mediaTime)
+      if (!current.playing || !audible() || current.interrupted || lag > (current.starts ? 3 : 0.75))
         unavailable('后台音频时钟、输出或连续性核验失败')
     }
   } while (!done())
   send({ kind: 'complete', sourceRequests, mediaRequests, searches, mediaStart: anchor.mediaTime,
-    mediaEnd: current.mediaTime, elapsedMs: performance.now() - begin })
+    mediaEnd: current.mediaTime, completedTracks: current.ends, elapsedMs: performance.now() - begin })
 }
 `
 }
@@ -932,7 +1121,7 @@ function prepareElectron(ctx, root) {
   ctx.electronPath = realpathSync(ctx.electron)
   ctx.snapshot = electronSnapshot(repo, mainSHA256)
   ctx.probe = join(repo, 'c05.cjs')
-  const probe = electronProbe()
+  const probe = electronProbe(ctx.config)
   write(ctx.probe, probe)
   return { ...ctx.snapshot, probeSHA256: hash(probe), commit: electronCommit }
 }
@@ -991,6 +1180,11 @@ async function electron(ctx, r, home, elapsed, scenario) {
       assert(r.ready && r.report && r.proxy, 'Electron 缺少稳定窗口或结束事件')
       if (scenario === 'backgroundSource') assert(r.report.searches === 0 && r.report.sourceRequests > 0 &&
         r.report.mediaRequests > 0, 'Electron 请求或搜索次数不符')
+      if (scenario === 'backgroundSource' && ctx.config.nativeSoak) {
+        assert(r.report.completedTracks >= Math.floor(r.seconds / 180) &&
+          r.report.sourceRequests > r.report.completedTracks && r.report.mediaRequests > r.report.completedTracks,
+        'Electron 在线连续播放或自然接管不足')
+      }
       if (scenario === 'pausedHidden') assert.equal(r.report.searches, 21, '暂停后未完成 search20')
     }
   }
@@ -1126,14 +1320,20 @@ function rates(job, r) {
 
 function qualify(job, config) {
   delete job.gap
+  delete job.reference
   delete job.loadGap
   delete job.pausedCpu
   delete job.observedPower
   const { idle, load, scenario, side } = job
   const r = load.segments?.[0]
-  if (scenario === 'backgroundSource' && side === 'native') job.loadGap = offline
-  else if (scenario === 'operationLoop') job.loadGap = foreground
-  else if (config.quick || config.duration < 900 || load.segments?.length !== 1 || r.ms < 900000) job.loadGap = short
+  const nativeBackground = scenario === 'backgroundSource' && side === 'native'
+  if (nativeBackground && !config.nativeSoak) job.loadGap = offline
+  else if (nativeBackground && !config.outputUIDHash) job.loadGap = offlinePCM
+  else if (nativeBackground && (!load.device?.available || !r?.defaultOutput || r.report?.output !== config.outputUIDHash)) {
+    job.loadGap = '无法确认原生与 Electron 使用同一非静音默认输出设备'
+  } else if (scenario === 'operationLoop') job.loadGap = foreground
+  else if (config.quick || config.duration < 900 || load.segments?.length !== 1 || !(r.ms >= 900000)) job.loadGap = short
+  if (nativeBackground && config.nativeSoak && config.outputUIDHash) job.reference = soakGap
   if (scenario === 'pausedHidden') {
     job.reference = prefixGap
     if (load.status === 'ok' && !job.loadGap && r.proxy.cpu.status === 'ok') {
@@ -1155,7 +1355,7 @@ function qualify(job, config) {
       loadJPerMin: perMinute(joules, ms), deltaJPerMin: perMinute(joules, ms) - idleJPerMin }
   } else job.observedPower = missing(idle.power?.reason ?? powers.find(p => p?.reason)?.reason ?? '采样域不一致')
   if (job.loadGap) job.gap = job.loadGap
-  else if (idle.ms < 900000) job.gap = short
+  else if (!(idle.ms >= 900000)) job.gap = short
   else if (JSON.stringify(load.device) !== JSON.stringify(idle.device) ||
       load.environment.supply !== idle.environment.supply || load.environment.lid !== idle.environment.lid) {
     job.gap = '空载和负载的电源、开合盖或音频配置不一致'
@@ -1168,10 +1368,12 @@ function pair(a, b, metric) {
   const reasons = []
   const values = {}
   const powerDomains = new Set()
+  const reference = a.scenario === 'backgroundSource' && (a.reference || b.reference)
   for (const job of [a, b]) {
     const r = job.load.segments?.[0]
     const reading = r?.rates?.[metric]
-    const issue = job.gap || job.reference || (metric === 'energy' && (energyIssue(r) || energyIssue(job.idle))) || reading?.reason
+    const issue = job.gap || (!reference && job.reference) ||
+      (metric === 'energy' && (energyIssue(r) || energyIssue(job.idle))) || reading?.reason
     if (issue || reading?.status !== 'ok') reasons.push(job.side + ' ' + (issue || '无有效增量'))
     else {
       values[job.side] = reading.value
@@ -1190,7 +1392,8 @@ function pair(a, b, metric) {
     if (values.electron <= drift) return { ...missing('Electron 增量不高于两次空载差，证据不足'), ...values, drift }
   }
   if (values.electron <= 0 || values.native < 0) return { ...missing('增量基线非正或原生增量为负，证据不足'), ...values }
-  return { ...ok(100 * (1 - values.native / values.electron)), ...values }
+  const percent = 100 * (1 - values.native / values.electron)
+  return reference ? { ...missing(reference), ...values, referencePercent: percent } : { ...ok(percent), ...values }
 }
 function statistics(pairs) {
   const valid = pairs.filter(p => p.status === 'ok').map(p => p.value).sort((a, b) => a - b)
@@ -1235,7 +1438,9 @@ function rowsFor(job, config) {
   const { scenario, side, round, outputPath, idle, load } = job
   const r = load.segments?.[0]
   const rows = []
-  function add(point, metric, result, sample = r, actual = scenario, output = 'device') {
+  const soak = scenario === 'backgroundSource' && config.nativeSoak
+  const noDevice = soak && side === 'native' && !config.outputUIDHash
+  function add(point, metric, result, sample = r, actual = scenario, output = noDevice ? 'none' : 'device') {
     const isIdle = point === 'idle'
     const { status, reason, value } = result
     rows.push({ schemaVersion: 1, scenario: actual, build: side === 'electron' ? 'Electron v0.0.13 Release' : 'native-macos Release',
@@ -1249,7 +1454,7 @@ function rowsFor(job, config) {
   const gap = unavailable(load) ?? (job.loadGap ? missing(job.loadGap) : undefined)
   for (const [point, sample] of [['idle', idle], ['window', r]]) {
     const issue = point === 'idle' ? unavailable(idle) ??
-      (config.quick || config.duration < 900 || idle.ms < 900000 ? missing(short) : undefined) : gap
+      (noDevice ? missing(offlinePCM) : config.quick || config.duration < 900 || !(idle.ms >= 900000) ? missing(short) : undefined) : gap
     const powerGap = !config.powermetrics && issue?.status !== 'cancelled' ? missing([noPower, issue?.reason].filter(Boolean).join('，'))
       : issue ?? (energyIssue(sample) ? missing(energyIssue(sample)) : undefined)
     add(point, 'duration', issue ?? ok(powerGap ? sample.ms : sample.power.ms), sample)
@@ -1262,7 +1467,11 @@ function rowsFor(job, config) {
   if (scenario !== 'operationLoop') add('hidden150', 'footprint', gap ?? r.hidden150 ?? missing('未取得隐藏 150 秒的独立采样'), r?.hidden150)
 
   // 保留短测和不同负载的实测代理，禁止把离线 PCM 标成 device 或把 search20 标成完整操作循环。
-  if (scenario !== 'pausedHidden') {
+  if (soak && !config.outputUIDHash) {
+    const issue = side === 'electron' ? missing('Electron 未运行离线 PCM') : unavailable(load)
+    for (const metric of metrics) add('window', metric, issue ?? r.proxy[metric], r, 'controlledOnline')
+    add('steady', 'footprint', issue ?? r.footprint, r?.footprint, 'controlledOnline')
+  } else if (!soak && scenario !== 'pausedHidden') {
     const local = scenario === 'backgroundSource'
     const actual = local ? 'localPlayback' : 'search20'
     const count = local ? slices(config).length : 1
@@ -1270,7 +1479,7 @@ function rowsFor(job, config) {
       const s = load.segments?.[i]
       const issue = local && side === 'electron' ? missing('Electron 使用在线音源，未运行 C03 本地片段')
         : !s ? missing('前段失败，未启动该段') : unavailable(s)
-      const output = local && args['output-uid'] ? 'device' : 'none'
+      const output = local && config.outputUIDHash ? 'device' : 'none'
       for (const metric of metrics) add('window/' + (i + 1), metric, issue ?? s.proxy[metric], s, actual, output)
       add('steady/' + (i + 1), 'footprint', issue ?? s.footprint, s?.footprint, actual, output)
     }
@@ -1330,7 +1539,10 @@ async function check(work) {
   stream.destroy()
   await end
   await assert.rejects(wait(1000, undefined, { exitCode: 1 }), /提前退出/)
-  assert.equal(releaseCommit(knownSHA), knownCommit)
+  assert.equal(releaseCommit(c04SHA), knownCommit)
+  assert.equal(c04SHA.length, 64)
+  assert.equal(releaseCommit(c04SHA, 'abcdef0'), 'abcdef0')
+  assert.throws(() => releaseCommit(c04SHA, ''), /--commit/)
   assert.throws(() => releaseCommit('0'.repeat(64)), /--commit/)
   assert.equal(releaseCommit('0'.repeat(64), 'abcdef0'), 'abcdef0')
   checkOwner({ uid: 501, mode: 0o755 }, 501)
@@ -1375,6 +1587,15 @@ async function check(work) {
     assert.match(ctx.blocked, /停止后续启动/)
   }
   const wav = Buffer.alloc(2880044)
+  for (const range of ['bytes=0-', 'bytes=2-9', 'bytes=-31']) {
+    const log = []
+    const response = {
+      writeHead(code) { assert.equal(code, 206) },
+      end(data) { assert.equal(data.length, range === 'bytes=0-' ? wav.length : range === 'bytes=-31' ? 31 : 8) },
+    }
+    media({ method: 'GET', url: '/media.wav', headers: { host: 'media.example.invalid', range } }, response, wav, log, true)
+    assert.equal(log[0][0], 206)
+  }
   for (const [range, expected] of [[undefined, 200], ['bytes=2800044-', 206], ['bytes=2-1', 416], ['bytes=0-2,4-5', 416]]) {
     let code, headers, close
     const response = {
@@ -1387,6 +1608,21 @@ async function check(work) {
     if (code === 206) assert.equal(headers['Content-Range'], 'bytes 2800044-2880043/2880044')
   }
   const sample = (ms, body) => '*** Sampled system activity (test) (' + ms + 'ms elapsed) ***\n' + body + '\n'
+  const processor = '**** Processor usage ****\nCPU Power: 207 mW\nGPU Power: 3 mW\nANE Power: 0 mW\n'
+  const gpu = '**** GPU usage ****\nGPU Power: 3 mW'
+  const m5 = join(work, 'm5.txt')
+  write(m5, sample(1013.46, processor + gpu).repeat(2))
+  assert.equal(parsePower(readPower(m5), 2).domains.gpu.watts, 0.003)
+  assert.equal(parsePower(sample(1000, processor + gpu.replace('3 mW', '4 mW')), 1).domains.gpu.watts, 0.003)
+  assert.equal(parsePower(sample(1000, gpu.replace('3 mW', '4 mW') + '\n' + processor), 1).domains.gpu.watts, 0.003)
+  const secondaryOnly = sample(1000, processor.replace('GPU Power: 3 mW\n', '') + gpu)
+  const [incomplete] = powerSamples(secondaryOnly)
+  assert(!('gpu' in incomplete) && !('combined' in incomplete))
+  assert.throws(() => parsePower(secondaryOnly, 1), /缺完整/)
+  for (const duplicate of ['GPU Power: 3 mW', gpu + '\nCPU Power: 207 mW',
+    gpu + '\n**** Processor usage ****\nGPU Power: 3 mW', gpu + '\nGPU Power: 3 mW']) {
+    assert.throws(() => powerSamples(sample(1000, processor + duplicate)), /重复/)
+  }
   const text = sample(1000, 'CPU Power: 500 mW\nGPU Power: 0.4 W\nANE Power: 100 mW\nCombined Power (CPU + GPU + ANE): 1000 mW') +
     sample(3000, 'CPU Power: 1.5 W\nGPU Power: 0.4 W\nANE Power: 100 mW\nCombined Power (CPU + GPU + ANE): 2 W')
   const p = parsePower(text, 2)
@@ -1412,6 +1648,12 @@ async function check(work) {
   const window = { id: 'slice', startWallMs: wall + 250, endWallMs: wall + 1250, ms: 1000, seconds: 1 }
   const file = join(work, 'timed.txt')
   write(file, first + last)
+  const live = join(work, 'live.txt')
+  write(live, first + sample(1000, 'CPU Power: 1 W\nCPU Power: 2 W') + 'GPU Power: 3')
+  assert.throws(() => readPower(live, false, true), /重复 cpu/)
+  const partial = join(work, 'partial.txt')
+  write(partial, first + secondaryOnly + 'CPU Power: 2 W')
+  assert.equal(parsePower(readPower(partial, false, true), 1).joules, 1)
   assert.equal(readPower(file, true), wall + 1000)
   const empty = join(work, 'empty.txt')
   write(empty, '')
@@ -1423,6 +1665,13 @@ async function check(work) {
   assert.equal(gap.status, 'unmeasured')
   assert.match(gap.reason, /覆盖不足/)
   assert.throws(() => timeline(first + last.replace(':02', ':04')), /不连续/)
+  const stamps = seconds => seconds.map(s => first.replace(':01 2026', ':0' + s + ' 2026')).join('')
+  assert.throws(() => timeline(stamps([1, 3, 5, 7])), /累计偏差/)
+  assert.throws(() => timeline(stamps([1, 1, 1, 1])), /累计偏差/)
+  assert.throws(() => timeline(stamps([2, 1, 3])), /回退/)
+  const boundary = timeline(stamps([1, 3, 3]))
+  assert.match(slicePower(boundary, window).reason, /窗口内.*不连续/)
+  assert.equal(slicePower(boundary, { startWallMs: wall, endWallMs: wall + 1000, ms: 1000 }).joules, 1)
   const dir = join(work, 'per-window')
   mkdirSync(dir)
   const noStamp = join(dir, 'slice.txt')
@@ -1439,7 +1688,8 @@ async function check(work) {
   assert.equal(importPower({ 'powermetrics-dir': dir }, [{ ...window, id: 'timed-slice', startWallMs: undefined }])[0].status, 'unmeasured')
   assert.equal(importPower({ 'powermetrics-dir': dir }, [{ ...window, id: 'timed-slice', endWallMs: undefined }])[0].status, 'unmeasured')
   assert.equal(importPower({ 'powermetrics-dir': dir }, [{ ...window, id: 'timed-slice', endWallMs: wall + 2250, ms: 2000 }])[0].status, 'unmeasured')
-  const config = { ...options(), commit: knownCommit, scenarios, duration: 900, pairs: 3, warmup: 30, quick: false, powermetrics: true }
+  const config = { ...options(), commit: knownCommit, scenarios, duration: 900, pairs: 3, warmup: 30, quick: false,
+    nativeSoak: false, effects: false, route2: false, outputUIDHash: undefined, powermetrics: true }
   const parts = slices(config)
   assert(parts.every(s => s + 40 <= 160) && parts.reduce((n, s) => n + s) === 900)
   const { jobs, steps } = schedule('pausedHidden', 3)
@@ -1502,6 +1752,85 @@ async function check(work) {
   assert(rows.some(row => row.status === 'cancelled') && rows.some(row => row.status === 'failed'))
   assert(rows.every(row => row.status === 'ok' || !('value' in row)))
   const paused = all.filter(j => j.scenario === 'pausedHidden')
+  const soak = { ...config, scenarios: ['backgroundSource'], nativeSoak: true, outputUIDHash: hash('device') }
+  assert.deepEqual(slices(soak), [900])
+  assert.deepEqual(soakFlags(soak, 12345), ['--stability-probe', '--headless', '--mode', 'soak',
+    '--duration-seconds', '945', '--checkpoint-seconds', '60', '--source-mode', 'xpc', '--stream-port', '12345'])
+  const flags = soakFlags({ ...soak, duration: 10, warmup: 2, effects: true, route2: true }, 12345)
+  assert.equal(flags[flags.indexOf('--checkpoint-seconds') + 1], '12')
+  assert.deepEqual(flags.slice(-2), ['--effects', '--sdk-route2'])
+  const continuous = electronProbe(soak)
+  new Script(continuous)
+  assert(continuous.includes('function observeQueue(') && continuous.includes('i < 7; i++') &&
+    continuous.includes('starts: window.lx04.starts'))
+  const child = { pid: 7, stdout: new PassThrough(), stdin: new PassThrough() }
+  const progress = { kind: 'progress', pid: 7, hostPID: 9, mode: 'soak', sourceMode: 'xpc', window: false,
+    transport: 'OnlineStreamPlayer', status: 'ok', output: 'uid:device', defaultOutput: true, position: 0.1,
+    searches: 0, effectsEnabled: false, route2Enabled: false, stallCount: 0, failedEvents: 0, duplicateStarts: 0,
+    invalidEvents: 0, monotonicSec: 0.1, streamFrames: 800, renderedFrames: 800, sourceRequests: 1, driverStarts: 1,
+    naturalHandoffs: 0, trackIndex: 0, completedTracks: 0 }
+  const send = row => child.stdout.write(JSON.stringify(row) + '\n')
+  const probeRun = { peers: [9], seconds: 900 }
+  const running = measureSoak(soak, probeRun, child, async () => {
+    assert.equal(probeRun.ready.output, soak.outputUIDHash)
+    for (let i = 1; i <= 15; i++) {
+      const tracks = Math.floor(i / 3)
+      send({ ...progress, kind: 'checkpoint', checkpointIndex: i, scheduledSec: i * 60, monotonicSec: i * 60,
+        renderedFrames: i * 480000, streamFrames: i * 480000, naturalHandoffs: tracks, trackIndex: tracks,
+        completedTracks: tracks, sourceRequests: tracks + 1, driverStarts: tracks + 1 })
+    }
+  })
+  child.stdin.once('data', bytes => {
+    assert.deepEqual(bytes, Buffer.from([1]))
+    send({ ...progress, kind: 'final', monotonicSec: 931, energyStopped: true, activeTasks: 0, retainedMedia: 0,
+      pcmPeak: 300, renderedFrames: 7448000, streamFrames: 7448000, naturalHandoffs: 5, completedTracks: 5,
+      trackIndex: 5, sourceRequests: 6, driverStarts: 6 })
+    child.stdout.end()
+  })
+  send(progress)
+  await running
+  assert.equal(probeRun.checkpoints, 15)
+  assert.equal(probeRun.report.completedTracks, 5)
+  assert.equal(probeRun.report.output, soak.outputUIDHash)
+  const shortStream = new PassThrough()
+  shortStream.end(JSON.stringify({ ...progress, streamFrames: 1439999, renderedFrames: 1439999, trackIndex: 1,
+    completedTracks: 1, naturalHandoffs: 1, driverStarts: 2, sourceRequests: 2 }) + '\n')
+  await assert.rejects(measureSoak(soak, { peers: [9] }, { ...child, stdout: shortStream }, async () => {}),
+    /累计消费帧数/)
+  const paired = schedule('backgroundSource', 3).jobs.map((job, index) => {
+    const { idle, load } = paused[index]
+    const original = load.segments[0]
+    const segment = { ...original, panel: original.panel, defaultOutput: true, report: { output: soak.outputUIDHash } }
+    return { ...job, idle, load: { ...load, segments: [segment] } }
+  })
+  const reference = archive({ config: soak, out: join(work, 'soak') }, paired, { synthetic: true })
+  assert.match(paired[1].reference, /handoff.*180\/120 ms.*窗口.*valid\.js.*0 ms.*无头/)
+  assert.equal(paired[1].observedPower.deltaJPerMin, 60)
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    const { reductionPercent, pairs } = reference.comparisons.backgroundSource
+    assert.equal(reductionPercent[metric].validPairs, 0)
+    assert.equal(reductionPercent[metric].status, 'unmeasured')
+    assert.deepEqual(pairs.map(p => p[metric].referencePercent), [50, 25, 75])
+    assert(pairs.every(p => p[metric].status === 'unmeasured' && p[metric].reason === soakGap && !('value' in p[metric])))
+  }
+  assert(reference.rows.every(row => row.scenario === 'backgroundSource' && row.audioOutput === 'device'))
+  assert.equal(reference.rows.filter(row => row.point === 'steady' && row.metric === 'footprint' && row.status === 'ok').length, 6)
+  const native = paired[1]
+  const segment = native.load.segments[0]
+  segment.defaultOutput = false
+  qualify(native, soak)
+  assert.match(pair(paired[0], native, 'energy').reason, /默认输出/)
+  segment.defaultOutput = true
+  segment.ms = 899999
+  qualify(native, soak)
+  assert.equal(native.loadGap, short)
+  segment.ms = 900000
+  const pcm = archive({ config: { ...soak, outputUIDHash: undefined }, out: join(work, 'pcm') }, paired, { synthetic: true })
+  assert.equal(native.loadGap, offlinePCM)
+  assert.equal(native.reference, undefined)
+  assert.equal(pcm.comparisons.backgroundSource.reductionPercent.energy.validPairs, 0)
+  assert(pcm.rows.filter(row => row.build === 'native-macos Release').every(row =>
+    row.audioOutput === 'none' && (row.scenario === 'controlledOnline' || row.status !== 'ok')))
   const failedIdle = { ...paused[1], idle: { status: 'failed', reason: '空载失败', finishedNs: 1 },
     load: { ...paused[1].load, segments: [{ ...paused[1].load.segments[0], proxy: { ...proxy, cpu: ok(0.4) } }] } }
   qualify(failedIdle, config)

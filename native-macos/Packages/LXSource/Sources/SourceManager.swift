@@ -348,9 +348,14 @@ public actor SourceManager {
         do {
             let allowed = try await ready(for: request)
             try allowed.check(request)
-            let value = try await host.evaluateManaged(generation: token,
+            let reply = try await host.evaluateManaged(generation: token,
                 expressionOrAction: SourceActions.message(request, music: musicInfo), timeout: timeout)
-            outcome = SourceActions.outcome(value, action: action)
+            let result = try SourceActions.unpack(reply)
+            if let alert = result.alert, !Task.isCancelled, sessionGeneration == token,
+               actions?.alert == nil, index.selected?.metadata.allowShowUpdateAlert == true {
+                actions?.alert = alert
+            }
+            outcome = SourceActions.outcome(result.value, action: action)
         } catch let error as SourceHostError {
             outcome = SourceActions.failure(error)
         } catch let code as SourceErrorCode {
