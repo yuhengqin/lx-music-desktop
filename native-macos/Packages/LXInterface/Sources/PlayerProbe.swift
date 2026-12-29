@@ -59,6 +59,22 @@ public enum PlayerProbe {
         try FileHandle.standardOutput.write(contentsOf: data)
     }
 
+    static func progress(_ session: PlayerSession, to target: Double, index: Int, hardware: Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(12)
+        // 设备时钟可先于末块回调到达曲长。只有 advance 驱动的索引变化才表示会话已经交接。
+        let untilHandoff = target == session.snapshot.duration
+        while session.snapshot.index == index && (untilHandoff || session.snapshot.position < target) {
+            guard ContinuousClock.now < deadline, session.snapshot.state == .playing else {
+                throw ProbeError("媒体进度未推进")
+            }
+            let previous = session.snapshot.position
+            try await session.advance(frames: 2000)
+            if hardware || previous == session.snapshot.position {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
     public static func run(options: PlayerOptions, session: PlayerSession, panel: PlayerPanel?) async throws -> Data {
         do {
             if options.sourceMode == .xpc {
@@ -110,25 +126,11 @@ public enum PlayerProbe {
             try await session.advance()
         }
 
-        func progress(to target: Double, index: Int) async throws {
-            let deadline = ContinuousClock.now + .seconds(12)
-            while session.snapshot.index == index && session.snapshot.position < target {
-                guard ContinuousClock.now < deadline, session.snapshot.state == .playing else {
-                    throw ProbeError("媒体进度未推进")
-                }
-                let previous = session.snapshot.position
-                try await session.advance(frames: 2000)
-                if options.outputUID != nil || previous == session.snapshot.position {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-            }
-        }
-
         func preload(_ index: Int) async throws {
             let duration = session.snapshot.duration
             try await session.seek(to: duration - 5)
             guard abs(session.snapshot.position - (duration - 5)) < 0.1 else { throw ProbeError("定位错误") }
-            try await progress(to: duration - 1.75, index: index)
+            try await progress(session, to: duration - 1.75, index: index, hardware: options.outputUID != nil)
             await session.waitForPreparation()
             guard session.preloadState == .ready else { throw ProbeError("未准备好下一首") }
         }
@@ -138,7 +140,7 @@ public enum PlayerProbe {
         try session.skip(1)
         try await ready(2)
         try await preload(2)
-        try await progress(to: session.snapshot.duration, index: 2)
+        try await progress(session, to: session.snapshot.duration, index: 2, hardware: options.outputUID != nil)
         try await ready(3)
         let initialOutput = session.outputDevice
         let generation = session.outputGeneration
@@ -167,7 +169,7 @@ public enum PlayerProbe {
                 try await session.advance()
             }
         }
-        try await progress(to: initial + 0.25, index: 3)
+        try await progress(session, to: initial + 0.25, index: 3, hardware: options.outputUID != nil)
         guard session.snapshot.index == 3, session.snapshot.position > initial else { throw ProbeError("隐藏后播放中断") }
         try await session.setPaused(true)
         let paused = session.snapshot.position
@@ -179,13 +181,13 @@ public enum PlayerProbe {
         try await session.interruptHostForProbe()
         try await session.advance()
         let afterFault = session.snapshot.position
-        try await progress(to: afterFault + 0.25, index: 3)
+        try await progress(session, to: afterFault + 0.25, index: 3, hardware: options.outputUID != nil)
         guard session.snapshot.index == 3, session.snapshot.state == .playing,
               session.snapshot.position >= afterFault + 0.25 else {
             throw ProbeError("宿主中断后本地媒体没有继续推进")
         }
         try await start(12)
-        try await progress(to: 0.5, index: 12)
+        try await progress(session, to: 0.5, index: 12, hardware: options.outputUID != nil)
         guard session.sourceRequests == requests, requests == 2, session.snapshot.index == 12,
               session.snapshot.position >= 0.5 else { throw ProbeError("宿主故障影响了本地播放") }
 

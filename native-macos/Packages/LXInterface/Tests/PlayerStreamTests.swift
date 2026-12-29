@@ -152,8 +152,11 @@ func hardwareSoak() async throws {
     #expect(session.snapshot.index == 0 && session.driverStarts == 1)
     #expect(session.streamFrames == 171 * 8000)
     #expect(await stream.bufferedFrames == 9 * 8000)
+    #expect(session.snapshot.position == session.snapshot.duration)
     await stream.resume()
-    try await session.advance()
+    // 已到曲长但曲终尚未确认，C03 仍须驱动会话跨过交接点。
+    try await PlayerProbe.progress(session, to: 180, index: 0, hardware: true)
+    #expect(session.snapshot.index == 1)
     await session.waitForPreparation()
     #expect(session.streamFrames == 180 * 8000 && session.renderedFrames == session.streamFrames)
     #expect(await stream.events.contains(.ended))
