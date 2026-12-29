@@ -20,7 +20,7 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
 }
 const scenarios = ['backgroundSource', 'pausedHidden', 'operationLoop']
 const { values: args } = parseArgs({ options: {
-  check: { type: 'boolean' }, quick: { type: 'boolean' }, windows: { type: 'string' },
+  'memory-only': { type: 'boolean' }, check: { type: 'boolean' }, quick: { type: 'boolean' }, windows: { type: 'string' },
   'powermetrics-file': { type: 'string' }, 'powermetrics-dir': { type: 'string' },
   out: { type: 'string' }, app: { type: 'string' }, commit: { type: 'string' },
   scenario: { type: 'string' }, 'electron-root': { type: 'string' }, 'output-uid': { type: 'string' },
@@ -54,21 +54,28 @@ function options() {
     assert(/^[1-9]\d*$/.test(raw) && +raw <= max, '--' + key + ' 需要 1 至 ' + max + ' 的整数')
     return +raw
   }
-  const scenario = args.scenario ?? (args.quick ? 'backgroundSource' : 'all')
+  const memoryOnly = !!args['memory-only']
+  if (memoryOnly) {
+    assert(args['output-uid'] && !args.check && !args.quick && !args['headless-native'] && !args.effects &&
+      !args['sdk-route2'] && !args['duration-sec'] && !args['warmup-sec'] && !args['powermetrics-file'] &&
+      !args['powermetrics-dir'] && (!args.scenario || args.scenario === 'backgroundSource'),
+    '--memory-only 仅测有窗口的 backgroundSource，须提供 --output-uid，不能改变时长或加入其他负载')
+  }
+  const scenario = args.scenario ?? (memoryOnly || args.quick ? 'backgroundSource' : 'all')
   assert(scenario === 'all' || scenarios.includes(scenario), '场景须为 all 或 ' + scenarios.join('、'))
   const config = {
     scenarios: scenario === 'all' ? scenarios : [scenario], pairs: number('pairs', args.quick ? 1 : 3, 100),
-    warmup: number('warmup-sec', args.quick ? 2 : 30, args['native-soak'] ? 86400 : 145),
-    duration: number('duration-sec', args.quick ? 10 : 900, 86400),
+    memoryOnly, warmup: memoryOnly ? 0 : number('warmup-sec', args.quick ? 2 : 30, args['native-soak'] ? 86400 : 145),
+    duration: memoryOnly ? 0 : number('duration-sec', args.quick ? 10 : 900, 86400),
     quick: !!args.quick, powermetrics: args['powermetrics-file'] ? 'file' : args['powermetrics-dir'] ? 'dir' : false,
-    nativeSoak: !!args['native-soak'], paritySoak: !!args['native-soak'] && !args['headless-native'],
+    nativeSoak: memoryOnly || !!args['native-soak'], paritySoak: memoryOnly || (!!args['native-soak'] && !args['headless-native']),
     effects: !!args.effects, route2: !!args['sdk-route2'],
     outputUIDHash: args['output-uid'] && hash(args['output-uid']),
   }
   assert(!config.nativeSoak || config.scenarios.includes('backgroundSource'), '--native-soak 仅用于 backgroundSource')
   assert(config.nativeSoak || !(config.effects || config.route2), '--effects 和 --sdk-route2 需要 --native-soak')
   assert(!config.effects || !config.outputUIDHash, '离线音效未接入硬件输出，--effects 与 --output-uid 互斥')
-  const hiddenWait = config.nativeSoak ? hiddenDelay('backgroundSource', config.duration) : 0
+  const hiddenWait = config.nativeSoak ? hiddenDelay('backgroundSource', config.duration, config) : 0
   assert(!config.nativeSoak || hiddenWait + config.warmup + config.duration + 15 <= 86400, 'soak 总时长不能超过 86400 秒')
   assert(!args['powermetrics-file'] || !args['powermetrics-dir'], '功率文件与目录只能指定一个')
   for (const key of ['powermetrics-file', 'powermetrics-dir', 'windows', 'out']) assert(args[key] !== '', '--' + key + ' 路径为空')
@@ -607,14 +614,19 @@ async function wait(ms, child, control) {
 }
 
 async function memory(ctx, r, elapsed, point) {
-  const group = owned(table(), r).map(({ pid, type }) => ({ pid, type }))
-  assert(group.some(p => p.pid === r.pid) && (!r.stream || group.some(p => p.type === 'LXSourceHost.xpc')), 'footprint 缺少目标进程')
+  const members = () => owned(table(), r).map(({ pid, type, birth }) => ({ pid, type, birth }))
+  const initial = members()
+  const group = initial.map(({ pid, type }) => ({ pid, type }))
+  assert(group.some(p => p.pid === r.pid) && (!r.stream || group.some(p => p.type === 'LXSourceHost.xpc')) &&
+    (!r.sourcePid || group.some(p => p.pid === r.sourcePid)), 'footprint 缺少目标进程')
   rmSync(join(ctx.work, 'footprint.json'), { force: true })
   const monotonicNs = elapsed()
-  const result = await footprint(group, ctx.work)
+  const result = await footprint(group, ctx.work, { breakdown: true })
+  assert.deepEqual(new Set(members()), new Set(initial), 'footprint 采样期间进程组变化')
   return { ...result, point, monotonicNs }
 }
-function hiddenDelay(scenario, seconds) {
+function hiddenDelay(scenario, seconds, config) {
+  if (config?.memoryOnly) return 150
   return (scenario === 'pausedHidden' || scenario === 'backgroundSource') && seconds >= 150 ? 150 : 0
 }
 async function measure(ctx, record, seconds, elapsed, child, r, control, ops = {}) {
@@ -623,19 +635,6 @@ async function measure(ctx, record, seconds, elapsed, child, r, control, ops = {
   const snapshotFn = ops.snapshot ?? snapshot
   const { warmup } = ctx.config
   const hidden = elapsed()
-  if ((r?.hidden || r?.soak) && hiddenDelay(r.scenario, seconds)) {
-    const due = hidden + 150e9
-    await waitFn((due - elapsed()) / 1e6, child, control)
-    const sample = await memoryFn(ctx, r, elapsed, r?.hidden ? 'hidden150' : 'headless150')
-    sample.offsetNs = sample.monotonicNs - due
-    const bounded = Math.abs(sample.offsetNs) > 250e6 ? missing('错过 hidden150 时间点') : sample
-    if (r?.hidden) record.hidden150 = bounded
-    else record.headless150 = bounded
-  }
-  record.warmupStartNs = elapsed()
-  await waitFn(warmup * 1000, child, control)
-  if (r) record.footprint = await memoryFn(ctx, r, elapsed, 'steady')
-  if (ctx.config.powermetrics === 'dir') console.log('window=' + record.id, 'seconds=' + seconds)
   // 命令只在窗口边界发送，计入本次实际应答的往返时长，避免持久轮询。
   const sampleCounts = async () => {
     const sentNs = elapsed()
@@ -645,6 +644,32 @@ async function measure(ctx, record, seconds, elapsed, child, r, control, ops = {
     return { sourceRequests, mediaRequests, completedTracks, sentNs, receivedNs,
       ...(r.requests ? { serverMediaRequests: r.requests.length } : {}) }
   }
+  // C04 从隐藏完成开始独立计时，不借用 C05 的功率或空载窗口。
+  if (ctx.config.memoryOnly) {
+    assert(r?.hidden && r.scenario === 'backgroundSource' && ops.readCounts, '缺少真实窗口隐藏事件或请求计数')
+    record.counts = { start: await sampleCounts() }
+  }
+  if ((r?.hidden || r?.soak) && hiddenDelay(r.scenario, seconds, ctx.config)) {
+    for (const t of ctx.config.memoryOnly ? [5, 60, 150] : [150]) {
+      const due = hidden + t * 1e9
+      const point = (r.hidden ? 'hidden' : 'headless') + t
+      await waitFn((due - elapsed()) / 1e6, child, control)
+      const sample = await memoryFn(ctx, r, elapsed, point)
+      sample.offsetNs = sample.monotonicNs - due
+      record[point] = Math.abs(sample.offsetNs) > 250e6 ? missing('错过 ' + point + ' 时间点') : sample
+    }
+  }
+  if (ctx.config.memoryOnly) {
+    record.counts.end = await sampleCounts()
+    record.endNs = elapsed()
+    record.ms = (record.endNs - hidden) / 1e6
+    assert(record.ms >= 150000 && !ended(child), '未完成隐藏 150 秒的内存采样')
+    return
+  }
+  record.warmupStartNs = elapsed()
+  await waitFn(warmup * 1000, child, control)
+  if (r) record.footprint = await memoryFn(ctx, r, elapsed, 'steady')
+  if (ctx.config.powermetrics === 'dir') console.log('window=' + record.id, 'seconds=' + seconds)
   if (ops.readCounts) record.counts = { start: await sampleCounts() }
   const a = snapshotFn(ctx, r, elapsed)
   record.processes = a.processes
@@ -776,7 +801,7 @@ async function runInteractive(command, options) {
 }
 
 function soakFlags(config, port, scriptPath) {
-  const hiddenWait = hiddenDelay('backgroundSource', config.duration)
+  const hiddenWait = hiddenDelay('backgroundSource', config.duration, config)
   const total = hiddenWait + config.warmup + config.duration
   return ['--stability-probe', ...(config.paritySoak ? [] : ['--headless']), '--mode', 'soak',
     '--duration-seconds', String(total + 15),
@@ -816,7 +841,7 @@ function validParityPlayback(report) {
 
 async function measureSoak(config, r, child, measureWindow) {
   const lines = linesFrom(child.stdout)[Symbol.asyncIterator]()
-  const hiddenWait = hiddenDelay('backgroundSource', config.duration)
+  const hiddenWait = hiddenDelay('backgroundSource', config.duration, config)
   const total = hiddenWait + config.warmup + config.duration
   let stopped = false
   let receiveCounts
@@ -900,7 +925,7 @@ async function player(ctx, r, home, elapsed) {
   const uid = args['output-uid']
   const soak = ctx.config.nativeSoak
   const paritySoak = ctx.config.paritySoak
-  const hiddenWait = soak ? hiddenDelay('backgroundSource', r.seconds) : 0
+  const hiddenWait = soak ? hiddenDelay('backgroundSource', r.seconds, ctx.config) : 0
   r.stream = true
   r.contents = ctx.contents
   r.hold = hiddenWait + ctx.config.warmup + r.seconds + (soak ? 15 : 10)
@@ -1120,7 +1145,7 @@ async function ui(ctx, r, home, elapsed, scenario) {
   if (ctx.uiError) throw Error(ctx.uiError)
   const done = join(home, 'done')
   const words = Array.from({ length: 21 }, (_, i) => searchWord(i + 4567))
-  const timeout = (r.seconds + hiddenDelay(scenario, r.seconds) + ctx.config.warmup + 100) * 1000
+  const timeout = (r.seconds + hiddenDelay(scenario, r.seconds, ctx.config) + ctx.config.warmup + 100) * 1000
   const result = await runInteractive([ctx.exe, '--fixtures', ctx.searchFixtures], {
     timeout, env: { TMPDIR: home + '/', LX_NATIVE_DATA_DIR: join(home, 'data') },
     async interact(child) {
@@ -1188,7 +1213,7 @@ function electronProbe(config = {}, queue, libraryFile) {
   assert(start > 0 && probe.includes(failure) && probe.includes("  stage = '输出设备'") &&
     probe.includes('  async function search(archive)'), 'P0-04 探针入口已变化')
   if (config.nativeSoak) {
-    const hiddenWait = hiddenDelay('backgroundSource', config.duration)
+    const hiddenWait = hiddenDelay('backgroundSource', config.duration, config)
     const tracks = Math.ceil((hiddenWait + config.duration + config.warmup + 60) / 180) + 1
     let expected
     if (config.paritySoak) {
@@ -1364,7 +1389,7 @@ async function electron(ctx, r, home, elapsed, scenario) {
     r.flags ??= []
     r.flags.push([phase, '--user-data-dir=<临时目录>', 'c05.cjs', ...flags.slice(2)])
     const result = await runInteractive([ctx.electron, ...flags], {
-      env, timeout: (phase === 'seed' ? 90 : r.seconds + hiddenDelay(scenario, r.seconds) + ctx.config.warmup + 100) * 1000,
+      env, timeout: (phase === 'seed' ? 90 : r.seconds + hiddenDelay(scenario, r.seconds, ctx.config) + ctx.config.warmup + 100) * 1000,
       async interact(child) {
         r.pid = child.pid
         for await (const line of linesFrom(child.stdout)) {
@@ -1413,7 +1438,7 @@ async function electron(ctx, r, home, elapsed, scenario) {
       if (scenario === 'pausedHidden') copyFileSync(join(ctx.contents, 'Resources/Fixtures/runtime/20.wav'), join(home, 'a.wav'))
     } else {
       r.report = events().find(e => e.kind === 'complete')
-      assert(r.ready && r.report && r.proxy, 'Electron 缺少稳定窗口或结束事件')
+      assert(r.ready && r.report && (ctx.config.memoryOnly ? r.hidden150 : r.proxy), 'Electron 缺少稳定窗口或结束事件')
       if (scenario === 'backgroundSource') assert(r.report.searches === 0 && r.report.sourceRequests > 0 &&
         r.report.mediaRequests > 0, 'Electron 请求或搜索次数不符')
       if (scenario === 'backgroundSource' && ctx.config.nativeSoak) {
@@ -1573,7 +1598,12 @@ function qualify(job, config) {
   else if (nativeBackground && (!load.device?.available || !r?.defaultOutput || r.report?.output !== config.outputUIDHash)) {
     job.loadGap = '无法确认原生与 Electron 使用同一非静音默认输出设备'
   } else if (scenario === 'operationLoop') job.loadGap = foreground
-  else if (config.quick || config.duration < 900 || load.segments?.length !== 1 || !(r.ms >= 900000)) job.loadGap = short
+  else if (config.memoryOnly) {
+    // 150 秒内只有一首 180 秒媒体，不应触发第二次取址、重试或下一首接管。
+    if (!config.paritySoak || load.segments?.length !== 1 || !r.hidden || !(r.ms >= 150000) ||
+        r.report?.completedTracks !== 0 || r.report?.sourceRequests !== 1 || r.report?.mediaRequests !== 1 ||
+        (nativeBackground && r.mediaRequests !== 1)) job.loadGap = '隐藏时长、窗口或单曲请求负载不符'
+  } else if (config.quick || config.duration < 900 || load.segments?.length !== 1 || !(r.ms >= 900000)) job.loadGap = short
   if (nativeBackground && config.nativeSoak && config.outputUIDHash && !config.paritySoak) job.reference = soakGap
   else if (nativeBackground && config.nativeSoak && config.outputUIDHash && config.route2) {
     job.reference = '原生端启用了 --sdk-route2 额外负载，与 Electron 不等价，仅作参考对照'
@@ -1629,18 +1659,19 @@ function workloadCounts(job) {
     completedTracks: delta('completedTracks', seg?.report?.completedTracks),
   }
 }
+const hiddenPoints = ['hidden5', 'hidden60', 'hidden150']
 function pair(a, b, metric) {
   const reasons = []
   const values = {}
   const powerDomains = new Set()
   const reference = a.scenario === 'backgroundSource' && (a.reference || b.reference)
-  const memory = metric === 'hidden150' || metric === 'steady'
+  const memory = hiddenPoints.includes(metric) || metric === 'steady'
   if (memory && reference) return missing(reference)
   for (const job of [a, b]) {
     const r = job.load.segments?.[0]
-    const reading = memory ? (metric === 'hidden150' ? r?.hidden150 : r?.footprint) : r?.rates?.[metric]
+    const reading = memory ? (metric === 'steady' ? r?.footprint : r?.[metric]) : r?.rates?.[metric]
     const invalidMemory = memory && (job.load.status !== 'ok' || !Number.isSafeInteger(reading?.value) ||
-      reading.value <= 0 || (metric === 'hidden150' && !(Math.abs(reading.offsetNs) <= 250e6)))
+      reading.value <= 0 || (hiddenPoints.includes(metric) && !(Math.abs(reading.offsetNs) <= 250e6)))
     const issue = (memory ? job.loadGap : job.gap) || (!reference && job.reference) ||
       (invalidMemory && (reading?.reason || job.load.reason || '无有效内存读数或偏离采样时间')) ||
       (metric === 'energy' && (energyIssue(r) || energyIssue(job.idle))) || reading?.reason
@@ -1723,9 +1754,10 @@ function energyStatistics(pairs) {
     ? { status: 'ok' } : missing('没有功率域达到三对同向有效样本')
   return { ...status, byDomain }
 }
-function compare(jobs) {
+function compare(jobs, memoryOnly = false) {
   const metrics = ['energy', 'cpu', 'wakeups']
-  if (jobs[0]?.scenario === 'backgroundSource') metrics.push('hidden150', 'steady')
+  if (memoryOnly) metrics.push(...hiddenPoints)
+  else if (jobs[0]?.scenario === 'backgroundSource') metrics.push('hidden150', 'steady')
   const pairs = []
   for (let i = 0; i < jobs.length; i += 2) {
     const [a, b] = jobs.slice(i, i + 2)
@@ -1733,7 +1765,7 @@ function compare(jobs) {
     const result = { round: a.round, order: [a.side, b.side] }
     for (const metric of metrics) {
       result[metric] = pair(a, b, metric)
-      if (metric === 'hidden150' || metric === 'steady') {
+      if (hiddenPoints.includes(metric) || metric === 'steady') {
         for (const job of [a, b]) {
           job.memoryExclusions ??= {}
           if (result[metric].status !== 'ok') job.memoryExclusions[metric] = result[metric].reason
@@ -1771,6 +1803,16 @@ function rowsFor(job, config) {
   }
   const unavailable = record => record.status !== 'ok' ? { status: record.status, reason: record.reason } : undefined
   const gap = unavailable(load) ?? (job.loadGap ? missing(job.loadGap) : undefined)
+  if (config.memoryOnly) {
+    for (const point of hiddenPoints) {
+      const exclusion = job.memoryExclusions?.[point]
+      add(point, 'footprint', gap ?? (exclusion ? missing(exclusion) : r?.[point] ?? missing('缺少隐藏采样')), r?.[point])
+    }
+    for (const [point, metric] of [['window', 'energy'], ['window', 'duration'], ['idle', 'idleEnergy'], ['idle', 'duration']]) {
+      add(point, metric, missing('C04 仅测内存，未采集功率窗口'), point === 'idle' ? idle : r)
+    }
+    return rows
+  }
   for (const [point, sample] of [['idle', idle], ['window', r]]) {
     const issue = point === 'idle' ? unavailable(idle) ??
       (noDevice ? missing(offlinePCM) : config.quick || config.duration < 900 || !(idle.ms >= 900000) ? missing(short) : undefined) : gap
@@ -1819,7 +1861,7 @@ function archive(ctx, jobs, metadata) {
   for (const scenario of config.scenarios) {
     const group = jobs.filter(j => j.scenario === scenario)
     for (const job of group) qualify(job, config)
-    comparisons[scenario] = compare(group)
+    comparisons[scenario] = compare(group, config.memoryOnly)
     for (const job of group) {
       const dir = join(out, job.outputPath)
       mkdirSync(dir, { recursive: true })
@@ -1832,8 +1874,9 @@ function archive(ctx, jobs, metadata) {
   write(samples, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
   const counts = Object.fromEntries(['ok', 'failed', 'cancelled', 'unmeasured'].map(k => [k, rows.filter(r => r.status === k).length]))
   write(join(out, 'summary.json'), json({ ...metadata, config, counts, comparisons, jobs, blocked: ctx.blocked,
-    processCoverage: '仅核对窗口首尾快照和可用的创建时间，期间短命进程可能漏计。nettop 无法识别全部连接关闭。',
-    footprintTiming: 'steady 及适用的 hidden150 均在稳定计量窗口前独立采样。',
+    processCoverage: config.memoryOnly ? '逐点核对采样前后进程身份，期间短命进程可能漏计。'
+      : '仅核对窗口首尾快照和可用的创建时间，期间短命进程可能漏计。nettop 无法识别全部连接关闭。',
+    footprintTiming: config.memoryOnly ? '从隐藏就绪起独立记录 5、60 和 150 秒。' : 'steady 及适用的 hidden150 均在稳定计量窗口前独立采样。',
     finishedAt: new Date().toISOString() }))
   console.log(exec(process.execPath, [join(runner.contracts, 'validate_benchmark_jsonl.mjs'), '--paired', samples]))
   return { comparisons, rows }
@@ -2312,6 +2355,35 @@ async function check(work) {
   })
   const savings = formalParity.comparisons.backgroundSource.reductionPercent.hidden150
   assert.deepEqual([savings.validPairs, savings.min, savings.median, savings.max], [3, 25, 50, 75])
+  const memoryConfig = { ...parityConfig, memoryOnly: true, powermetrics: false, duration: 0, warmup: 0 }
+  const memoryJobs = clonePaired(job => {
+    job.idle = { ...missing('仅测内存'), finishedNs: 0 }
+    const r = job.load.segments[0]
+    r.ms = 150010
+    r.hidden = true
+    delete r.power
+    delete r.footprint
+    delete r.proxy
+    for (const time of [5, 60, 150]) r['hidden' + time] = { ...r.hidden150, monotonicNs: time * 1e9 }
+    Object.assign(r.report, { trackIDs: ['kw_0'], completedTracks: 0, sourceRequests: 1, mediaRequests: 1 })
+    if (job.side === 'native') r.mediaRequests = 1
+    for (const edge of Object.values(r.counts)) {
+      Object.assign(edge, { sourceRequests: 1, mediaRequests: 1, completedTracks: 0 })
+      if (job.side === 'native') edge.serverMediaRequests = 1
+    }
+  })
+  const only = archive({ config: memoryConfig, out: join(work, 'memory-only') }, memoryJobs, { synthetic: true })
+  assert.equal(only.comparisons.backgroundSource.reductionPercent.hidden150.median, 50)
+  assert.equal(only.comparisons.backgroundSource.reductionPercent.energy.validPairs, 0)
+  assert.equal(only.rows.filter(r => r.status === 'ok').length, 18)
+  assert(only.rows.every(r => r.status === 'unmeasured' || (r.metric === 'footprint' && /^hidden(5|60|150)$/.test(r.point))))
+  const segmentForMemory = memoryJobs[0].load.segments[0]
+  segmentForMemory.hidden150.offsetNs = 251e6
+  assert.equal(compare(memoryJobs).reductionPercent.hidden150.validPairs, 2)
+  segmentForMemory.hidden150.offsetNs = 0
+  segmentForMemory.report.mediaRequests = 2
+  qualify(memoryJobs[0], memoryConfig)
+  assert.equal(compare(memoryJobs).reductionPercent.hidden150.validPairs, 2)
   const withoutIdle = clonePaired(job => { job.gap = '空载未测' })
   assert.equal(compare(withoutIdle).reductionPercent.hidden150.validPairs, 3)
   for (const change of [
@@ -2432,7 +2504,7 @@ async function check(work) {
   const headlessRows = rowsFor(paired[1], soak)
   assert.equal(headlessRows.find(row => row.point === 'hidden150' && row.metric === 'footprint').status, 'unmeasured')
   // 以模拟单调时钟执行真实 measure()，验证隐藏/无头两条路径的采样顺序、窗口及归档字段。
-  async function checkMeasureTimeline({ hidden, lateMs = 0, edgeMs = 0 }) {
+  async function checkMeasureTimeline({ hidden, lateMs = 0, edgeMs = 0, memoryOnly = false }) {
     let clockNs = 0
     const events = []
     const elapsed = () => clockNs
@@ -2456,9 +2528,18 @@ async function check(work) {
     }
     const rec = { id: 'synth', status: 'ok' }
     const run = { scenario: 'backgroundSource', seconds: 900, soak: true, hidden, defaultOutput: true }
-    await measure({ config: { warmup: 30, powermetrics: false } }, rec, 900, elapsed, fakeChild, run, null, ops)
+    const settings = memoryOnly ? memoryConfig : { warmup: 30, powermetrics: false, duration: 900 }
+    await measure({ config: settings }, rec, settings.duration, elapsed, fakeChild, run, null, ops)
     return { rec, events }
   }
+  const timelineOnly = await checkMeasureTimeline({ hidden: true, memoryOnly: true })
+  assert.deepEqual(timelineOnly.events, [
+    ['wait', 5000], ['memory', 'hidden5', 5],
+    ['wait', 55000], ['memory', 'hidden60', 60],
+    ['wait', 90000], ['memory', 'hidden150', 150],
+  ])
+  assert.equal(timelineOnly.rec.counts.end.sourceRequests, 1)
+  await assert.rejects(checkMeasureTimeline({ hidden: false, memoryOnly: true }), /窗口/)
   const winTimeline = await checkMeasureTimeline({ hidden: true })
   assert.deepEqual(winTimeline.events, [
     ['wait', 150000], ['memory', 'hidden150', 150],
@@ -2594,8 +2675,10 @@ async function main() {
     ctx.eRoot = mkdtempSync('/private/tmp/lx04.')
     const electronBuild = optional(() => prepareElectron(ctx, resolve(args['electron-root'] ?? main)))
     ctx.eError = electronBuild.reason
-    ctx.counter = join(ctx.work, 'counters')
-    ctx.counterError = optional(() => exec('/usr/bin/clang', ['-x', 'c', '-', '-o', ctx.counter], { input: counters })).reason
+    if (!config.memoryOnly) {
+      ctx.counter = join(ctx.work, 'counters')
+      ctx.counterError = optional(() => exec('/usr/bin/clang', ['-x', 'c', '-', '-o', ctx.counter], { input: counters })).reason
+    }
     if (config.scenarios.some(s => s !== 'backgroundSource')) {
       ctx.ui = join(ctx.work, 'controls')
       const compiled = optional(() => exec('/usr/bin/swiftc', ['-module-cache-path', join(ctx.work, 'modules'), '-', '-o', ctx.ui],
@@ -2618,6 +2701,10 @@ async function main() {
       for (const { job, phase } of plan.steps) {
         const zero = now()
         job.elapsed ??= () => Number(now() - zero)
+        if (config.memoryOnly && phase !== 'load') {
+          job.idle = { ...missing('C04 不采空载'), finishedNs: job.elapsed() }
+          continue
+        }
         metadata.order.push([scenario, job.round, job.side, phase])
         await step(ctx, job, phase)
       }
@@ -2632,14 +2719,17 @@ async function main() {
         }
       }
     }
-    const windows = measuredWindows(jobs)
+    const windows = config.memoryOnly ? [] : measuredWindows(jobs)
     if (config.powermetrics && windows.length && !runner.cancellation) {
       if (config.powermetrics === 'file' && !ctx.headerError) await delay(2200)
       const results = ctx.headerError ? windows.map(() => missing(ctx.headerError)) : importPower(args, windows, true)
       windows.forEach((record, i) => { record.power = results[i] })
     }
-    archive(ctx, jobs, metadata)
-    if (ctx.blocked || jobs.some(j => j.idle.status !== 'ok') ||
+    const result = archive(ctx, jobs, metadata)
+    const incomplete = config.memoryOnly
+      ? result.comparisons.backgroundSource.reductionPercent.hidden150.validPairs !== config.pairs
+      : jobs.some(j => j.idle.status !== 'ok')
+    if (ctx.blocked || incomplete ||
         jobs.some(j => j.load.status === 'failed' || j.load.segments?.some(s => s.status === 'failed')) ||
         !jobs.some(j => j.load.status === 'ok') ||
         jobs.some(j => j.side === 'native' && j.scenario === 'backgroundSource' && j.load.status !== 'ok') ||

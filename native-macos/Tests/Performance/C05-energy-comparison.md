@@ -4,6 +4,8 @@
 
 [对照方法](../../../doc/macos-native-rewrite-plan.md#性能对照与验收目标) · [P0-05 契约](../Compatibility/Contracts/benchmark-spec.md) · [P0-04 基线](P0-04-electron-baseline.md) · [C03 探针](../Integration/minimal-player.md) · [C04 内存](C04-memory-comparison.md)
 
+单独复测 [C04 后台内存](C04-memory-comparison.md#独立测量后台内存) 可用 `--memory-only`。该模式固定使用有窗口的连续硬件播放，只采隐藏后 5、60 和 150 秒，不计能耗样本。
+
 ## 运行条件
 
 在同一台 Mac 的仓库根目录执行。保持普通用户桌面已登录，关闭其他播放器、构建、基准和调试器。固定电源、热状态、屏幕亮度及刷新率、开合盖、网络、输出设备和系统音量。先确认合成信号可安全播放。脚本不改变系统音量。远程终端须能访问相同桌面会话。正式长测须在规划审定后启动。

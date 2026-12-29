@@ -6,6 +6,17 @@
 
 [计划与验收目标](../../../doc/macos-native-rewrite-plan.md#性能对照与验收目标) · [P0-05 测量规范](../Compatibility/Contracts/benchmark-spec.md) · [P0-04 Electron 基线](P0-04-electron-baseline.md) · [C03 播放器](../Integration/minimal-player.md)
 
+## 独立测量后台内存
+
+在仓库根执行以下命令，传入已打包的 Release 对应的提交号。例子使用当前 HEAD 和内置扬声器，须核对它是当前非静音默认设备。会向设备输出合成信号。
+
+```sh
+node native-macos/Tests/Performance/run_c05_energy.mjs --memory-only \
+  --output-uid BuiltInSpeakerDevice --pairs 3 --commit "$(git rev-parse HEAD)"
+```
+
+复用 C05 的隔离生产构建、同一份五万首快照、单平台脚本、受控延迟与 180 秒媒体。两端按轮轮换先后顺序。以实际窗口隐藏就绪为起点，独立取第 5、60、150 秒的整组占用。每个时间点都核对进程身份，超出 250 ms 的点不参与统计。每端应只起播一次 `kw_0`，取址和媒体请求各一次。双端按轮计算降幅，再取中位数。缺少窗口、设备、同一脚本或相同负载时排除该对。原始记录含各 PID 的字节数，标准 JSONL 只报整组值。此入口不采功率，保留四个 `unmeasured` 能耗窗口位置。C05 短测仍只作诊断。
+
 ## 宿主机复测
 
 在仓库根目录使用同一台 Mac、已登录桌面、无调试器的 arm64 Release 包。停止其他基准与构建，固定电源、温度、屏幕及输出设备条件，不操作窗口。各次运行使用仓库外不同的空目录。
