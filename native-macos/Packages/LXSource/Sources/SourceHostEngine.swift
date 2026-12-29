@@ -409,7 +409,8 @@ private final class IsolatedRequest {
         timeout.cancel()
         let outcome = DispatchTime.now() < deadline ? result : .failure(.timeout)
         let shouldAbort = outcome == .failure(.timeout) || outcome == .failure(.cancelled)
-        DispatchQueue.global().async { [completion] in completion(outcome) }
+        // 优先派发用户请求的终态。取消监听器仍由原 VM 线程处理，不能阻塞回包。
+        DispatchQueue.global(qos: .userInitiated).async { [completion] in completion(outcome) }
         executor.async { [self] in
             guard let vm = runtime else { return }
             runtime = nil
