@@ -132,6 +132,10 @@ func c06Stability(_ scenario: String) async throws {
     #expect(final["stallCount"] as? Int == 0 && final["underrunCount"] as? Int == 0)
     if scenario == "soak" {
         #expect(final["scriptHash"] as? String == PlayerSource.fixtureRevision)
+        #expect(final["libraryCount"] as? Int == 50000)
+        let manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: root.appending(path: "manifest.json"))) as? [String: Any])
+        let hashes = try #require(manifest["sha256"] as? [String: String])
+        #expect(final["libraryHash"] as? String == hashes["library/50000.json"])
         #expect(final["trackIDs"] as? [String] == ["kw_0"])
         #expect(session.renderedFrames == 8000 && session.streamFrames == 8000)
     } else {

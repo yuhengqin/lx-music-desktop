@@ -91,7 +91,7 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
 
 | 契约场景 | 实际执行与核验 | 入选条件与限制 |
 | --- | --- | --- |
-| `pausedHidden` | 五万首，播放 20 秒版合成 WAV，确认时钟推进后暂停，预热 4567 并搜索 4568–4587，清除搜索后隐藏。原生正常窗口通过辅助功能操作，Electron 核验暂停与媒体位置。 | 原生搜索前缀为 Track 或星辰大海，Electron 为曲目。标记 `reference`，排除正式配对。独立有效长窗保留 `pausedCpu` 整组原始平均 CPU，空载失败只影响增量。 |
+| `pausedHidden` | 五万首，播放 20 秒版合成 WAV，确认时钟推进后暂停，预热 4567 并搜索 4568–4587，清除搜索后隐藏。原生通过辅助功能保存暂停标签和播放时间，隐藏期间每秒和退出前复核，读取失败时拒收。Electron 核验暂停与媒体位置。 | 原生搜索前缀为 Track 或星辰大海，Electron 为曲目。标记 `reference`，排除正式配对。独立有效长窗保留 `pausedCpu` 整组原始平均 CPU，空载失败只影响增量。 |
 | `backgroundSource` | 两端打开五万首未搜索歌单，保持音源服务，播放后隐藏主窗口并采集 `hidden150`。连续硬件模式使用同一单平台 `kw` 脚本，取址延迟 180 ms，媒体首字节延迟 120 ms。原生通过沙盒 `LXSourceHost.xpc` 取址，使用 `OnlineAudioDevicePlayer` 播放回环服务器的 Range 206 流。 | 默认分片仅用于诊断。正式配对要求真实窗口、同一非静音设备、相同脚本与起播顺序，满足下文的请求数、曲数和时长要求。无头或额外 SDK 负载仅作参考。 |
 | `operationLoop` | 两端循环预热搜索和连续换词，逐次核对首行，原生按样本真实前缀 Track 或星辰大海，Electron 使用曲目。 | 归入 `search20` 参考读数。完整的切歌、切换收藏与原单、隐藏和恢复至少 30 分钟待 C06，正式场景未测。 |
 
@@ -101,12 +101,14 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
 
 ### 连续硬件对照
 
-- 指定 `--native-soak --output-uid '<当前默认输出设备 UID>'` 后，采集器从已核验摘要的 `library/50000.json` 顺序取出 `kw` 条目。Electron 只替换本轮播放和预载需要的前几行。原生从同一份样本按平台筛选。两端从 `kw_0 → kw_6 → kw_12` 开始，保留曲名、歌手和文本歌曲 ID，均请求 `128k`。
+- 指定 `--native-soak --output-uid '<当前默认输出设备 UID>'` 后，采集器从冻结样本生成完整的五万首隔离副本，稳定地将 kw 条目前移并统一音质元数据。Electron 整表导入，原生直接读取同一文件。二者须上报相同的文件摘要和 50000 个条目。两端从 `kw_0 → kw_6 → kw_12` 开始，保留曲名、歌手和文本歌曲 ID，均请求 `128k`。
 - Electron 的脚本上下文持续存在，原生每次请求会重建上下文。C05 统一按 `songmid` 生成受控媒体地址，避免依赖脚本调用计数。历史 P0-04 基线和无头参考模式沿用原入口。两端校验 `runtime/180.wav` 摘要。原生每曲从字节 0 请求，随设备时钟核对 1,440,000 帧后才自然接管。
 - 查看 `summary.json` 的 `jobs[].load.segments[0].report`。两端 `scriptHash` 都必须等于共享脚本的 SHA-256。原生从已起播请求读取实际脚本版本，Electron 从传给导入接口的脚本计算摘要。`trackIDs` 按起播顺序记录，长度必须等于 `completedTracks + 1`。两端共同起播的曲目逐项一致。摘要或序列缺失、重复起播、顺序不同均不能计入有效配对。
-- 只有完整的 900 秒稳定窗口才参与正式判定。为容纳停止指令落在预载或交接两侧的情况，两端 `sourceRequests`、`mediaRequests` 和 `completedTracks` 各允许相差 1。原生还须核对服务端实际请求数、单平台声明和直接网络输出。`--headless-native` 和 `--sdk-route2` 仅作 `reference`，保留 `observedPower` 与 `referencePercent`。`--effects` 与 `--output-uid` 互斥，仅用于离线诊断。
+- 稳定窗口首尾各读取一次进程内累计计数，单次往返及相对窗口边界的偏移上限均为 500 ms。按差值核算，排除隐藏等待、预热和收尾。只有完整的 900 秒稳定窗口才参与正式判定。为容纳采样落在预载或交接两侧的情况，两端 `sourceRequests`、`mediaRequests` 和 `completedTracks` 各允许相差 1。原生还须核对服务端实际请求数、单平台声明和直接网络输出。`--headless-native` 和 `--sdk-route2` 仅作 `reference`，保留 `observedPower` 与 `referencePercent`。`--effects` 与 `--output-uid` 互斥，仅用于离线诊断。
 
-2026-12-29 在 macOS 27.0 arm64 上完成双端功能复测。使用同一低电平 180 秒 WAV 并行播放约 185 秒，两端均从 `kw_0` 自然切到 `kw_6`，脚本摘要一致，各有 2 次取址和 2 次媒体请求。原生 `stallCount=0`。本次并行验证未测功耗，不计入正式配对。
+正式配对同时生成 hidden150 和 steady 的内存降幅、有效对数和范围，缺少空载功率不影响内存。偏离隐藏 150 秒超过 250 ms、曲库或起播顺序不同、窗口内请求数不符时不采纳对应对照。五秒双端硬件短测已核对相同曲库摘要、首曲和两次独立计数应答，仅验证采集链路。
+
+历史记录。2026-12-29 在 macOS 27.0 arm64 上完成双端功能复测。使用同一低电平 180 秒 WAV 并行播放约 185 秒，两端均从 `kw_0` 自然切到 `kw_6`，脚本摘要一致，各有 2 次取址和 2 次媒体请求。原生 `stallCount=0`。本次并行验证未测功耗，不计入正式配对。
 
 ## 计算与归档
 

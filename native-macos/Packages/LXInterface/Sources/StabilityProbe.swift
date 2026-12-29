@@ -79,6 +79,8 @@ public final class StabilityProbe {
     private var lastMediaRequests = 0
     private var deviceSeconds = 0.0
     private var declaredSources: [String] = []
+    private var libraryHash: String?
+    private var libraryCount = 0
     private var scriptHash: String?
     private var trackIDs: [String] = []
     private var elapsed: Double {
@@ -117,6 +119,8 @@ public final class StabilityProbe {
             }
             declaredSources = session.selectedSource?.declaredSources.map(\.rawValue) ?? []
             let original = try await query("", count: 50000)
+            libraryHash = Data(base64Encoded: original.revision)?.map { String(format: "%02x", $0) }.joined()
+            libraryCount = original.originalCount
             switch config.mode {
             case .soak: try await soak(original)
             case .interact: try await interact(original, id: id)
@@ -257,7 +261,7 @@ public final class StabilityProbe {
                     try report(final: false, error: nil, progress: true)
                     announced = true
                 }
-                if try energyStopRequested() {
+                if try await energyStopRequested() {
                     energyStopped = true
                     return
                 }
@@ -267,15 +271,22 @@ public final class StabilityProbe {
     }
 
     // C05 的计量窗口由父进程按单调时钟截取。确认停止后仍执行完整校验和 shutdown。
-    private func energyStopRequested() throws -> Bool {
+    private func energyStopRequested() async throws -> Bool {
         var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
         let result = poll(&input, 1, 0)
         if result == 0 || (result < 0 && errno == EINTR) { return false }
         var byte: UInt8 = 0
-        guard result == 1, read(STDIN_FILENO, &byte, 1) == 1, byte == 1 else {
+        guard result == 1, read(STDIN_FILENO, &byte, 1) == 1, byte == 1 || byte == 2 else {
             throw ContractError.invalidField("C05 计量控制管道中断")
         }
-        return true
+        if byte == 1 { return true }
+        events.consume(session.drainEvents())
+        let sample: [String: Any] = ["kind": "counts", "pid": getpid(), "sourceRequests": session.sourceRequests,
+                                     "mediaRequests": await session.totalMediaRequests(), "completedTracks": events.ended]
+        var line = try JSONSerialization.data(withJSONObject: sample)
+        line.append(10)
+        try emit(line)
+        return false
     }
 
     private func switchPlaylist(_ original: FixturePlaylistAdapter) async throws {
@@ -453,6 +464,8 @@ public final class StabilityProbe {
             "status": error == nil ? "ok" : "failed", "error": error as Any,
         ]
         if let scriptHash {
+            data["libraryHash"] = libraryHash
+            data["libraryCount"] = libraryCount
             data["scriptHash"] = scriptHash
             data["trackIDs"] = trackIDs
         }

@@ -635,6 +635,16 @@ async function measure(ctx, record, seconds, elapsed, child, r, control, ops = {
   await waitFn(warmup * 1000, child, control)
   if (r) record.footprint = await memoryFn(ctx, r, elapsed, 'steady')
   if (ctx.config.powermetrics === 'dir') console.log('window=' + record.id, 'seconds=' + seconds)
+  // 命令只在窗口边界发送，计入本次实际应答的往返时长，避免持久轮询。
+  const sampleCounts = async () => {
+    const sentNs = elapsed()
+    const { sourceRequests, mediaRequests, completedTracks } = await ops.readCounts()
+    const receivedNs = elapsed()
+    assert(receivedNs - sentNs <= 500e6, '请求计数采样延迟超过 500 ms')
+    return { sourceRequests, mediaRequests, completedTracks, sentNs, receivedNs,
+      ...(r.requests ? { serverMediaRequests: r.requests.length } : {}) }
+  }
+  if (ops.readCounts) record.counts = { start: await sampleCounts() }
   const a = snapshotFn(ctx, r, elapsed)
   record.processes = a.processes
   record.startNs = a.at
@@ -642,6 +652,11 @@ async function measure(ctx, record, seconds, elapsed, child, r, control, ops = {
   record.power = missing(ctx.config.powermetrics ? '未完成功率对齐' : noPower)
   await waitFn(Math.max(0, seconds * 1000 - (elapsed() - a.at) / 1e6), child, control)
   const b = snapshotFn(ctx, r, elapsed)
+  if (ops.readCounts) {
+    record.counts.end = await sampleCounts()
+    assert(a.at - record.counts.start.sentNs <= 500e6 && record.counts.end.receivedNs - b.at <= 500e6,
+      '请求计数与稳定窗口边界相差超过 500 ms')
+  }
   record.endNs = b.at
   record.endWallMs = b.wallMs
   record.endProcesses = b.processes
@@ -693,6 +708,19 @@ function media(req, res, wav, log, soak = false, delayMs = 0) {
   } else respond()
 }
 
+// 两端共用一份完整快照。只做稳定分组，让旧版顺序播放与原生单平台队列一致。
+function parityLibrary(input) {
+  assert.equal(input.list.length, 50000)
+  assert.equal(new Set(input.list.map(row => row.id)).size, 50000)
+  const kw = [], others = []
+  for (const row of input.list) {
+    if (row.source === 'kw') kw.push({ ...row, meta: { ...row.meta,
+      qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } } })
+    else others.push(row)
+  }
+  return { ...input, list: [...kw, ...others] }
+}
+
 function stage(ctx, source) {
   assert.equal(basename(source), 'LXMusic.app', '请指定已打包 Release LXMusic.app')
   const app = join(ctx.work, 'LXMusic.app')
@@ -705,6 +733,14 @@ function stage(ctx, source) {
   assert.deepEqual(entitlements, { 'com.apple.security.app-sandbox': true })
   const fixtures = join(ctx.contents, 'Resources/Fixtures')
   exec(process.execPath, ['Scripts/player_fixtures.mjs', fixtures], { cwd: runner.native })
+  if (ctx.config.paritySoak) {
+    ctx.library = join(ctx.work, 'parity')
+    for (const folder of ['library', 'runtime']) mkdirSync(join(ctx.library, folder), { recursive: true })
+    const shared = JSON.stringify(parityLibrary(JSON.parse(readFileSync(join(fixtures, 'library/50000.json')))))
+    ctx.config.libraryHash = hash(shared)
+    write(join(ctx.library, 'library/50000.json'), shared)
+    copyFileSync(join(fixtures, 'runtime/180.wav'), join(ctx.library, 'runtime/180.wav'))
+  }
   ctx.wav = readFileSync(join(fixtures, 'runtime/180.wav'))
   return { executableSHA256: hash(readFileSync(ctx.exe)), wavSHA256: hash(ctx.wav),
     manifestSHA256: hash(readFileSync(join(runner.native, 'Tests/Fixtures/manifest.json'))) }
@@ -776,6 +812,12 @@ async function measureSoak(config, r, child, measureWindow) {
   const hiddenWait = hiddenDelay('backgroundSource', config.duration)
   const total = hiddenWait + config.warmup + config.duration
   let stopped = false
+  let receiveCounts
+  const readCounts = () => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('原生请求计数超时')), 2000)
+    receiveCounts = row => { clearTimeout(timer); resolve(row) }
+    child.stdin.write(Buffer.from([2]))
+  })
   r.checkpoints = 0
   if (config.outputUIDHash) r.defaultOutput = true
   async function read() {
@@ -783,6 +825,12 @@ async function measureSoak(config, r, child, measureWindow) {
     if (done) return
     if (r.peerError) throw Error(r.peerError)
     const row = JSON.parse(value)
+    if (row.kind === 'counts') {
+      assert(receiveCounts && row.pid === child.pid, '意外的原生请求计数')
+      receiveCounts(row)
+      receiveCounts = undefined
+      return read()
+    }
     assert(row.status === 'ok' && !row.error, row.error ?? '长测探针失败')
     assert(row.pid === child.pid && r.peers.length === 1 && row.hostPID === r.peers[0], '长测 XPC 身份不符')
     assert(row.mode === 'soak' && (config.paritySoak ? row.window === true && row.hidden === true : !row.window) &&
@@ -794,6 +842,7 @@ async function measureSoak(config, r, child, measureWindow) {
       r.defaultOutput &&= row.defaultOutput === true
     } else assert.equal(row.output, 'offline')
     if (config.paritySoak) {
+      assert(row.libraryHash === config.libraryHash && row.libraryCount === 50000, '原生五万首快照不符')
       assert(validParityPlayback(row), '原生实际音源脚本或起播队列不符')
       assert(Array.isArray(row.declaredSources) && row.declaredSources.length === 1 && row.declaredSources[0] === 'kw',
         '长测未限定单平台 kw 音源声明')
@@ -834,7 +883,7 @@ async function measureSoak(config, r, child, measureWindow) {
     assert(r.report, '缺少长测终态')
   }
   // 持续读检查点，防止长窗口写满 stdout 后阻塞播放线程。
-  await Promise.all([monitor(), measureWindow().then(() => {
+  await Promise.all([monitor(), measureWindow(config.paritySoak ? { readCounts } : {}).then(() => {
     stopped = true
     child.stdin.end(Buffer.from([1]))
   })])
@@ -875,6 +924,7 @@ async function player(ctx, r, home, elapsed) {
     const scriptPath = paritySoak ? writeParityScript(home) : undefined
     const flags = soak ? soakFlags(ctx.config, port, scriptPath)
       : ['--player-probe', '--headless', '--source-mode', 'xpc', '--stream-port', String(port), '--hold-seconds', String(r.hold)]
+    if (paritySoak) flags.push('--fixtures', ctx.library)
     r.flags = [...flags]
     if (uid) { flags.push('--output-uid', uid); r.flags.push('--output-uid', hash(uid)) }
     const result = await runInteractive([ctx.exe, ...flags], {
@@ -892,7 +942,7 @@ async function player(ctx, r, home, elapsed) {
       },
       async interact(child) {
         r.pid = child.pid
-        if (soak) return measureSoak(ctx.config, r, child, () => measure(ctx, r, r.seconds, elapsed, child, r))
+        if (soak) return measureSoak(ctx.config, r, child, ops => measure(ctx, r, r.seconds, elapsed, child, r, null, ops))
         let text = ''
         child.stdout.setEncoding('utf8').on('data', chunk => { text += chunk })
         const lines = linesFrom(child.stderr)
@@ -1032,8 +1082,17 @@ func cycle() {
     input("")
 }
 cycle()
+var pausedFields = [(AXUIElement, String)]()
+func checkPaused() {
+    guard !visible(), pausedFields.count == 2, pausedFields.allSatisfy({ text($0.0, "AXValue") == $0.1 })
+        else { fail("暂停期间窗口重开、状态或进度变化，或无法读取") }
+}
 if paused {
-    guard label("已暂停") else { fail("搜索后暂停状态丢失") }
+    for token in ["已暂停", " / 00:20"] {
+        guard let field = find(app, { text($0, "AXRole") == "AXStaticText" && text($0, "AXValue").contains(token) })
+            else { fail("搜索后暂停状态或播放时间丢失") }
+        pausedFields.append((field, text(field, "AXValue")))
+    }
     press("隐藏窗口")
     until("窗口仍可见") { !visible() }
 }
@@ -1042,10 +1101,11 @@ fflush(stdout)
 var count = 1
 while !FileManager.default.fileExists(atPath: ProcessInfo.processInfo.environment["C05_DONE"]!) {
     if paused {
-        if visible() { fail("暂停期间窗口重开") }
+        checkPaused()
         usleep(1000000)
     } else { cycle(); count += 1 }
 }
+if paused { checkPaused() }
 print(count)
 `
 
@@ -1113,7 +1173,7 @@ function observeQueue(origin, expected) {
 
 // 从冻结的 P0-04 探针复用隔离、seed、首行、取源、暂停及非静音起播检查。
 // 仅在临时目录生成 C05 入口，改用父进程控制的结束标记，应用包及原探针不写入。
-function electronProbe(config = {}, queue) {
+function electronProbe(config = {}, queue, libraryFile) {
   const original = readFileSync(new URL('electron_extra_probes.cjs', import.meta.url), 'utf8')
   const start = original.indexOf("  stage = '稳定采样'")
   const failure = "stage + ' 失败 ' + error.name"
@@ -1125,7 +1185,9 @@ function electronProbe(config = {}, queue) {
     const tracks = Math.ceil((hiddenWait + config.duration + config.warmup + 60) / 180) + 1
     let expected
     if (config.paritySoak) {
-      // 使用已验摘要的原生五万首样本，按 playerQueue 的顺序只取计量窗口和尾部预载需要的 kw 曲目。
+      // 只嵌入本轮需要核验的起播 ID。大歌单只在隔离的 seed 进程内载入。
+      const libraryHash = hash(readFileSync(libraryFile))
+      if (config.libraryHash) assert.equal(libraryHash, config.libraryHash)
       const rows = queue.filter(row => row.source === 'kw').slice(0, tracks).map(row => ({
         id: row.id, name: row.name, singer: row.singer, source: row.source, interval: row.interval,
         meta: { songId: row.meta.songId, albumName: row.meta.albumName, qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } },
@@ -1136,7 +1198,12 @@ function electronProbe(config = {}, queue) {
       // P0-04 以“曲目 0”定位首行。对照队列替换了标题，仍需同时核对 DOM 和实际查询结果。
       const firstName = JSON.stringify(rows[0].name)
       probe = probe.replace(/      Object\.assign\(data\.musicInfos\[0\], [^\n]+\n[^\n]+/, () =>
-        '      Object.assign(data.musicInfos, ' + JSON.stringify(rows) + ')')
+        `      const snapshot = fs.readFileSync(${JSON.stringify(libraryFile)})
+      const libraryHash = createHash('sha256').update(snapshot).digest('hex')
+      assert.equal(libraryHash, '${libraryHash}', '五万首快照摘要不符')
+      data.musicInfos = JSON.parse(snapshot).list
+      assert.equal(data.musicInfos.length, 50000)
+      send({ kind: 'library', libraryHash, libraryCount: data.musicInfos.length })`)
         .replace("const word = '曲目 ' + (index ?? 0)", () =>
           "const word = open && firstID === 'kw_0' ? " + firstName + " : '曲目 ' + (index ?? 0)")
         .replace("result.name.startsWith(word + ' (Acoustic')",
@@ -1182,6 +1249,13 @@ function electronProbe(config = {}, queue) {
   assert(anchor.stayed, 'anchor-stayed')
   assert(anchor.volume > 0, 'anchor-volume')
   const begin = performance.now()
+  if (id === 'backgroundSource' && ${Boolean(config.paritySoak)}) {
+    process.stdin.on('data', async bytes => {
+      if (bytes.length !== 1 || bytes[0] !== 2) throw Error('错误的计数命令')
+      const result = await state()
+      send({ kind: 'counts', sourceRequests, mediaRequests, completedTracks: result.ends })
+    })
+  }
   send({ kind: 'ready', sourcePid, scriptHash, volume: anchor.volume })
   const sample = async () => {
     const current = await state()
@@ -1257,9 +1331,9 @@ function prepareElectron(ctx, root) {
   ctx.electronPath = realpathSync(ctx.electron)
   ctx.snapshot = electronSnapshot(repo, mainSHA256)
   ctx.probe = join(repo, 'c05.cjs')
-  const queue = ctx.config.paritySoak
-    ? JSON.parse(readFileSync(join(ctx.contents, 'Resources/Fixtures/library/50000.json'), 'utf8')).list : undefined
-  const probe = electronProbe(ctx.config, queue)
+  const file = ctx.library && join(ctx.library, 'library/50000.json')
+  const queue = file && JSON.parse(readFileSync(file, 'utf8')).list
+  const probe = electronProbe(ctx.config, queue, file)
   write(ctx.probe, probe)
   return { ...ctx.snapshot, probeSHA256: hash(probe), commit: electronCommit }
 }
@@ -1296,7 +1370,19 @@ async function electron(ctx, r, home, elapsed, scenario) {
             assert(mark.scriptHash === (ctx.config.paritySoak ? parityHash : scriptHash) && mark.sourcePid > 0, 'Electron 音源脚本或进程不符')
             r.sourcePid = mark.sourcePid
           }
-          try { await measure(ctx, r, r.seconds, elapsed, child, r) }
+          const readCounts = async () => {
+            const before = events().filter(e => e.kind === 'counts').length
+            child.stdin.write(Buffer.from([2]))
+            const deadline = now() + 2000000000n
+            while (!ended(child) && now() < deadline) {
+              await delay(10)
+              const samples = events().filter(e => e.kind === 'counts')
+              if (samples.length === before + 1) return samples.at(-1)
+            }
+            throw Error('Electron 请求计数超时')
+          }
+          const ops = scenario === 'backgroundSource' && ctx.config.paritySoak ? { readCounts } : {}
+          try { await measure(ctx, r, r.seconds, elapsed, child, r, null, ops) }
           finally { write(join(home, 'done'), '') }
         }
       },
@@ -1310,6 +1396,11 @@ async function electron(ctx, r, home, elapsed, scenario) {
     if (result.code) throw Error('Electron ' + phase + ' 退出码 ' + result.code)
     if (phase === 'seed') {
       r.pid = undefined
+      if (scenario === 'backgroundSource' && ctx.config.paritySoak) {
+        const seeds = events().filter(row => row.kind === 'library')
+        assert.deepEqual(seeds, [{ kind: 'library', libraryHash: ctx.config.libraryHash, libraryCount: 50000 }])
+        r.library = { libraryHash: seeds[0].libraryHash, libraryCount: seeds[0].libraryCount }
+      }
       assert.equal(hash(readFileSync(join(home, 'a.wav'))), hash(ctx.wav), '两端 WAV 不一致')
       // 正常窗口不带 hold，C03 此时使用 20 秒版本。只替换隔离的 seed 媒体。
       if (scenario === 'pausedHidden') copyFileSync(join(ctx.contents, 'Resources/Fixtures/runtime/20.wav'), join(home, 'a.wav'))
@@ -1319,7 +1410,10 @@ async function electron(ctx, r, home, elapsed, scenario) {
       if (scenario === 'backgroundSource') assert(r.report.searches === 0 && r.report.sourceRequests > 0 &&
         r.report.mediaRequests > 0, 'Electron 请求或搜索次数不符')
       if (scenario === 'backgroundSource' && ctx.config.nativeSoak) {
-        if (ctx.config.paritySoak) assert(validParityPlayback(r.report), 'Electron 实际音源脚本或起播队列不符')
+        if (ctx.config.paritySoak) {
+          Object.assign(r.report, r.library)
+          assert(validParityPlayback(r.report), 'Electron 实际音源脚本或起播队列不符')
+        }
         assert(r.report.completedTracks >= Math.floor(r.seconds / 180) &&
           r.report.sourceRequests > r.report.completedTracks && r.report.mediaRequests > r.report.completedTracks,
         'Electron 在线连续播放或自然接管不足')
@@ -1462,6 +1556,7 @@ function qualify(job, config) {
   delete job.reference
   delete job.loadGap
   delete job.pausedCpu
+  delete job.memoryExclusions
   delete job.observedPower
   const { idle, load, scenario, side } = job
   const r = load.segments?.[0]
@@ -1514,12 +1609,17 @@ function energyIssue(r) {
 }
 function workloadCounts(job) {
   const seg = job.load?.segments?.[0]
-  const report = seg?.report
+  const start = seg?.counts?.start, end = seg?.counts?.end
+  const delta = (key, total) => {
+    const lo = start?.[key], hi = end?.[key]
+    return [lo, hi, total].every(n => Number.isSafeInteger(n) && n >= 0) && lo <= hi && hi <= total
+      ? hi - lo : undefined
+  }
   return {
-    sourceRequests: report?.sourceRequests,
-    reportMediaRequests: report?.mediaRequests,
-    serverMediaRequests: job.side === 'native' ? (seg?.mediaRequests ?? seg?.requests?.length) : undefined,
-    completedTracks: report?.completedTracks,
+    sourceRequests: delta('sourceRequests', seg?.report?.sourceRequests),
+    reportMediaRequests: delta('mediaRequests', seg?.report?.mediaRequests),
+    serverMediaRequests: delta('serverMediaRequests', seg?.mediaRequests ?? seg?.requests?.length),
+    completedTracks: delta('completedTracks', seg?.report?.completedTracks),
   }
 }
 function pair(a, b, metric) {
@@ -1527,10 +1627,15 @@ function pair(a, b, metric) {
   const values = {}
   const powerDomains = new Set()
   const reference = a.scenario === 'backgroundSource' && (a.reference || b.reference)
+  const memory = metric === 'hidden150' || metric === 'steady'
+  if (memory && reference) return missing(reference)
   for (const job of [a, b]) {
     const r = job.load.segments?.[0]
-    const reading = r?.rates?.[metric]
-    const issue = job.gap || (!reference && job.reference) ||
+    const reading = memory ? (metric === 'hidden150' ? r?.hidden150 : r?.footprint) : r?.rates?.[metric]
+    const invalidMemory = memory && (job.load.status !== 'ok' || !Number.isSafeInteger(reading?.value) ||
+      reading.value <= 0 || (metric === 'hidden150' && !(Math.abs(reading.offsetNs) <= 250e6)))
+    const issue = (memory ? job.loadGap : job.gap) || (!reference && job.reference) ||
+      (invalidMemory && (reading?.reason || job.load.reason || '无有效内存读数或偏离采样时间')) ||
       (metric === 'energy' && (energyIssue(r) || energyIssue(job.idle))) || reading?.reason
     if (issue || reading?.status !== 'ok') reasons.push(job.side + ' ' + (issue || '无有效增量'))
     else {
@@ -1547,8 +1652,7 @@ function pair(a, b, metric) {
            n.sourceRequests, n.reportMediaRequests, n.completedTracks].every(isCount)) {
       return missing('缺少两端请求数或完成曲数核验字段')
     }
-    if (n.serverMediaRequests !== undefined &&
-        (!isCount(n.serverMediaRequests) || Math.abs(n.serverMediaRequests - n.reportMediaRequests) > 1)) {
+    if (!isCount(n.serverMediaRequests) || Math.abs(n.serverMediaRequests - n.reportMediaRequests) > 1) {
       return missing(`原生媒体请求报告与服务端冲突：report=${n.reportMediaRequests} server=${n.serverMediaRequests}`)
     }
     const diffs = []
@@ -1566,6 +1670,8 @@ function pair(a, b, metric) {
     }
     const left = a.load.segments[0].report
     const right = b.load.segments[0].report
+    if (!/^[a-f0-9]{64}$/.test(left.libraryHash) || left.libraryHash !== right.libraryHash ||
+        left.libraryCount !== 50000 || right.libraryCount !== 50000) diffs.push('两端完整曲库快照缺失或不符')
     if (!validParityPlayback(left) || !validParityPlayback(right)) {
       diffs.push('脚本摘要或实际起播队列缺失或不符')
     } else {
@@ -1612,12 +1718,22 @@ function energyStatistics(pairs) {
 }
 function compare(jobs) {
   const metrics = ['energy', 'cpu', 'wakeups']
+  if (jobs[0]?.scenario === 'backgroundSource') metrics.push('hidden150', 'steady')
   const pairs = []
   for (let i = 0; i < jobs.length; i += 2) {
     const [a, b] = jobs.slice(i, i + 2)
     assert(a.side !== b.side && a.round === b.round && a.scenario === b.scenario)
     const result = { round: a.round, order: [a.side, b.side] }
-    for (const metric of metrics) result[metric] = pair(a, b, metric)
+    for (const metric of metrics) {
+      result[metric] = pair(a, b, metric)
+      if (metric === 'hidden150' || metric === 'steady') {
+        for (const job of [a, b]) {
+          job.memoryExclusions ??= {}
+          if (result[metric].status !== 'ok') job.memoryExclusions[metric] = result[metric].reason
+          else delete job.memoryExclusions[metric]
+        }
+      }
+    }
     pairs.push(result)
   }
   const reductionPercent = {}
@@ -1659,12 +1775,13 @@ function rowsFor(job, config) {
   }
   const metrics = ['cpu', 'wakeups', 'networkBytes', 'gpu']
   for (const metric of metrics) add('window', metric, gap ?? r.proxy[metric])
-  add('steady', 'footprint', gap ?? r.footprint, r?.footprint)
+  const memoryGap = point => job.memoryExclusions?.[point] ? missing(job.memoryExclusions[point]) : undefined
+  add('steady', 'footprint', gap ?? memoryGap('steady') ?? r.footprint, r?.footprint)
   if (scenario !== 'operationLoop') {
     const headlessNoWindow = soak && side === 'native' && !config.paritySoak
     const hiddenValue = headlessNoWindow
       ? missing('无头模式无窗口隐藏事件，仅作参考')
-      : gap ?? r.hidden150 ?? missing('未取得隐藏 150 秒的独立采样')
+      : gap ?? memoryGap('hidden150') ?? r.hidden150 ?? missing('未取得隐藏 150 秒的独立采样')
     add('hidden150', 'footprint', hiddenValue, headlessNoWindow ? undefined : r?.hidden150)
   }
 
@@ -1694,13 +1811,14 @@ function archive(ctx, jobs, metadata) {
   const comparisons = {}
   for (const scenario of config.scenarios) {
     const group = jobs.filter(j => j.scenario === scenario)
+    for (const job of group) qualify(job, config)
+    comparisons[scenario] = compare(group)
     for (const job of group) {
-      qualify(job, config)
       const dir = join(out, job.outputPath)
       mkdirSync(dir, { recursive: true })
       write(join(dir, 'raw.json'), json(job))
     }
-    comparisons[scenario] = compare(group)
+
   }
   const rows = jobs.flatMap(job => rowsFor(job, config))
   const samples = join(out, 'samples.jsonl')
@@ -1737,25 +1855,32 @@ function checkSources() {
 async function checkParityProbe(work, parityConfig) {
   const parityScriptFile = writeParityScript(work)
   const parityScriptText = readFileSync(parityScriptFile, 'utf8')
-  const queue = Array.from({ length: 8 }, (_, i) => ({
-    id: 'kw_' + i * 6, source: 'kw', name: '星辰大海 ' + i, singer: '歌手', meta: { songId: String(i * 6) },
-  }))
-  const parityProbe = electronProbe(parityConfig, [
-    queue[0], { id: 'wy_1', source: 'wy' }, { id: 'local_5', source: 'local' }, ...queue.slice(1),
-  ])
+  const sourceList = fixture.b0List(50000)
+  const snapshot = parityLibrary(sourceList)
+  const file = join(work, '50000.json')
+  write(file, JSON.stringify(snapshot))
+  const queue = snapshot.list
+  const parityProbe = electronProbe({ ...parityConfig, libraryHash: hash(readFileSync(file)) }, queue, file)
   new Script(parityProbe)
   const data = { id: 'default', musicInfos: Array.from({ length: 50000 }, () => ({})) }
   const seed = parityProbe.slice(parityProbe.indexOf("if (phase === 'seed' && source"),
     parityProbe.indexOf("if (name === 'winMain_request_user_api'"))
-  new Script(seed).runInNewContext({ assert, data, phase: 'seed', source: true, name: 'player_list_music_add' })
-  assert.deepEqual(data.musicInfos.slice(0, 3).map(m => m.id), ['kw_0', 'kw_6', 'kw_12'])
+  const load = () => new Script(seed).runInNewContext({ assert, data, fs: { readFileSync }, createHash,
+    phase: 'seed', source: true, name: 'player_list_music_add', send() {} })
+  load()
+  assert.deepEqual(data.musicInfos.slice(0, 3).map(m => m.id).join(','), 'kw_0,kw_6,kw_12')
+  assert.deepEqual(JSON.stringify(data.musicInfos), JSON.stringify(queue))
+  assert.deepEqual(new Set(queue.map(r => r.id)), new Set(sourceList.list.map(r => r.id)))
+  assert.equal(data.musicInfos.at(-1).name, sourceList.list.at(-1).name)
+  writeFileSync(file, JSON.stringify({ ...snapshot, list: queue.slice(0, -1) }))
+  assert.throws(load, /快照/)
   // 用与 P0-04 不同的首行标题，验证生成的渲染端探针仍同时核对查询与显示结果。
   const listTools = parityProbe.slice(parityProbe.indexOf('function listTools('), parityProbe.indexOf('function scroll('))
   const renderer = {}
   const ipcRenderer = { invoke: async () => ({ rows: data.musicInfos, total: data.musicInfos.length }) }
   let updated
   const panel = { querySelector: () => ({
-    offsetHeight: 1, textContent: '星辰大海 0',
+    offsetHeight: 1, textContent: queue[0].name,
     async click() {
       await ipcRenderer.invoke('player_list_query', { listId: 'default', type: 'page', offset: 0 })
       updated()
@@ -1784,7 +1909,7 @@ async function checkParityProbe(work, parityConfig) {
     assert.equal(await request({ action: 'musicUrl', info: { musicInfo: { songmid } } }),
       'https://media.example.invalid/media.wav?id=' + songmid)
   }
-  return queue.map(row => row.id)
+  return queue.filter(r => r.source === 'kw').map(row => row.id)
 }
 
 async function check(work) {
@@ -2059,7 +2184,7 @@ async function check(work) {
   assert.deepEqual(slices(soak), [900])
   assert.deepEqual(soakFlags(soak, 12345), ['--stability-probe', '--headless', '--mode', 'soak',
     '--duration-seconds', '1095', '--checkpoint-seconds', '60', '--source-mode', 'xpc', '--stream-port', '12345'])
-  const parityConfig = { ...soak, paritySoak: true }
+  const parityConfig = { ...soak, paritySoak: true, libraryHash: hash('50k') }
   assert.deepEqual(soakFlags(parityConfig, 12345, '/tmp/p.js'), ['--stability-probe', '--mode', 'soak',
     '--duration-seconds', '1095', '--checkpoint-seconds', '60', '--source-mode', 'xpc', '--stream-port', '12345',
     '--script', '/tmp/p.js'])
@@ -2104,14 +2229,22 @@ async function check(work) {
   assert.equal(probeRun.report.output, soak.outputUIDHash)
   const parityChild = { pid: 8, stdout: new PassThrough(), stdin: new PassThrough() }
   const parityProgress = { ...progress, pid: 8, window: true, hidden: true, scriptHash: parityHash, trackIDs: ['kw_0'],
-    declaredSources: ['kw'], directNetworkAudio: true, mediaRequests: 1 }
+    declaredSources: ['kw'], directNetworkAudio: true, mediaRequests: 1, libraryHash: parityConfig.libraryHash, libraryCount: 50000 }
   const parityRun = { peers: [9], seconds: 900 }
-  const parityRunning = measureSoak(parityConfig, parityRun, parityChild, async () => {
+  let countSamples = 0
+  const parityRunning = measureSoak(parityConfig, parityRun, parityChild, async ({ readCounts }) => {
+    for (const expected of [1, 6]) assert.equal((await readCounts()).sourceRequests, expected)
     assert.equal(parityRun.soak, true)
     assert.equal(parityRun.hidden, true)
     assert.equal((parityRun.hidden || parityRun.soak) && hiddenDelay('backgroundSource', parityRun.seconds), 150)
   })
-  parityChild.stdin.once('data', () => {
+  parityChild.stdin.on('data', bytes => {
+    if (bytes[0] === 2) {
+      parityChild.stdout.write(JSON.stringify({ pid: 8, kind: 'counts', sourceRequests: ++countSamples === 1 ? 1 : 6 }) + '\n')
+      return
+    }
+    assert.deepEqual(bytes, Buffer.from([1]))
+    assert.equal(countSamples, 2)
     parityChild.stdout.write(JSON.stringify({ ...parityProgress, kind: 'final', monotonicSec: 1081,
       energyStopped: true, activeTasks: 0, retainedMedia: 0, pcmPeak: 300, renderedFrames: 8648000,
       streamFrames: 8648000, naturalHandoffs: 6, completedTracks: 6, trackIndex: 6, sourceRequests: 7,
@@ -2134,9 +2267,16 @@ async function check(work) {
           sourceRequests: 7, mediaRequests: 7, completedTracks: 6 }
       : { sourceRequests: 7, mediaRequests: 7, completedTracks: 6 }
     report.scriptHash = parityHash
+    report.libraryHash = hash('50k')
+    report.libraryCount = 50000
     report.trackIDs = expectedIDs.slice(0, 7)
     const segment = { ...original, panel: original.panel, defaultOutput: true, report,
       ...(job.side === 'native' ? { mediaRequests: 7 } : {}) }
+    const sample = (n, m, c) => ({ sourceRequests: n, mediaRequests: m, completedTracks: c,
+      ...(job.side === 'native' ? { serverMediaRequests: m } : {}) })
+    segment.counts = { start: sample(1, 1, 1), end: sample(7, 7, 6) }
+    const value = job.side === 'electron' ? 200 : [100, 150, 50][job.round - 1]
+    segment.hidden150 = { ...ok(value), processes: group, offsetNs: 0 }
     return { ...job, idle, load: { ...load, segments: [segment] } }
   })
   const reference = archive({ config: soak, out: join(work, 'soak') }, paired, { synthetic: true })
@@ -2163,6 +2303,22 @@ async function check(work) {
     mutate(copy)
     return copy
   })
+  const savings = formalParity.comparisons.backgroundSource.reductionPercent.hidden150
+  assert.deepEqual([savings.validPairs, savings.min, savings.median, savings.max], [3, 25, 50, 75])
+  const withoutIdle = clonePaired(job => { job.gap = '空载未测' })
+  assert.equal(compare(withoutIdle).reductionPercent.hidden150.validPairs, 3)
+  for (const change of [
+    s => { delete s.counts.start }, s => { s.counts.end.sourceRequests = 0 },
+    s => { s.counts.start.sourceRequests += 3 }, s => { s.counts.start.mediaRequests += 3 },
+    s => { s.counts.start.serverMediaRequests += 3 }, s => { s.counts.start.completedTracks += 3 },
+    s => { s.report.libraryHash = hash('other') }, s => { s.report.libraryCount = 49999 },
+  ]) {
+    const jobs = clonePaired(job => { if (job.side === 'native') change(job.load.segments[0]) })
+    for (const metric of ['energy', 'hidden150']) assert.equal(compare(jobs).reductionPercent[metric].validPairs, 0)
+  }
+  const late = clonePaired(job => { if (job.round === 2) job.load.segments[0].hidden150.offsetNs = 3e8 })
+  assert.equal(compare(late).reductionPercent.hidden150.validPairs, 2)
+  assert.equal(compare(late).reductionPercent.energy.validPairs, 3)
   for (const defect of ['different-script', 'different-order', 'missing-ids']) {
     const jobs = clonePaired(job => {
       if (job.side !== 'native') return
@@ -2178,6 +2334,7 @@ async function check(work) {
   }
   const mismatchReq = clonePaired(job => {
     if (job.side === 'native') {
+      Object.assign(job.load.segments[0].counts.end, { sourceRequests: 10, mediaRequests: 10, serverMediaRequests: 10 })
       job.load.segments[0].report.sourceRequests = 10
       job.load.segments[0].report.mediaRequests = 10
       job.load.segments[0].mediaRequests = 10
@@ -2187,16 +2344,19 @@ async function check(work) {
   for (const metric of ['energy', 'cpu', 'wakeups']) {
     assert.equal(reqArchive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
     assert.equal(reqArchive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
-    assert(reqArchive.comparisons.backgroundSource.pairs.every(p => /sourceRequests Electron=7 Native=10/.test(p[metric].reason)))
+    assert(reqArchive.comparisons.backgroundSource.pairs.every(p => /sourceRequests Electron=6 Native=9/.test(p[metric].reason)))
   }
   const mismatchTracks = clonePaired(job => {
-    if (job.side === 'native') job.load.segments[0].report.completedTracks = 8
+    if (job.side === 'native') {
+      job.load.segments[0].report.completedTracks = 8
+      job.load.segments[0].counts.end.completedTracks = 8
+    }
   })
   const trackArchive = archive({ config: parityConfig, out: join(work, 'mismatch-tracks') }, mismatchTracks, { synthetic: true })
   for (const metric of ['energy', 'cpu', 'wakeups']) {
     assert.equal(trackArchive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
     assert.equal(trackArchive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
-    assert(trackArchive.comparisons.backgroundSource.pairs.every(p => /completedTracks Electron=6 Native=8/.test(p[metric].reason)))
+    assert(trackArchive.comparisons.backgroundSource.pairs.every(p => /completedTracks Electron=5 Native=7/.test(p[metric].reason)))
   }
   const multiSource = clonePaired(job => {
     if (job.side === 'native') job.load.segments[0].report.declaredSources = ['kw', 'kg']
@@ -2218,6 +2378,7 @@ async function check(work) {
   const conflict1 = clonePaired(job => {
     if (job.side === 'electron') job.load.segments[0].report.mediaRequests = 10
     if (job.side === 'native') {
+      job.load.segments[0].counts.end.serverMediaRequests = 10
       job.load.segments[0].report.mediaRequests = 7
       job.load.segments[0].mediaRequests = 10
     }
@@ -2230,6 +2391,8 @@ async function check(work) {
   const conflict2 = clonePaired(job => {
     if (job.side === 'electron') job.load.segments[0].report.mediaRequests = 7
     if (job.side === 'native') {
+      job.load.segments[0].counts.end.mediaRequests = 9
+      job.load.segments[0].counts.end.serverMediaRequests = 8
       job.load.segments[0].report.mediaRequests = 9
       job.load.segments[0].mediaRequests = 8
     }
@@ -2262,12 +2425,13 @@ async function check(work) {
   const headlessRows = rowsFor(paired[1], soak)
   assert.equal(headlessRows.find(row => row.point === 'hidden150' && row.metric === 'footprint').status, 'unmeasured')
   // 以模拟单调时钟执行真实 measure()，验证隐藏/无头两条路径的采样顺序、窗口及归档字段。
-  async function checkMeasureTimeline({ hidden, lateMs = 0 }) {
+  async function checkMeasureTimeline({ hidden, lateMs = 0, edgeMs = 0 }) {
     let clockNs = 0
     const events = []
     const elapsed = () => clockNs
     const fakeChild = { exitCode: null, signalCode: null, pid: 7 }
     const ops = {
+      readCounts: async () => ({ sourceRequests: Math.floor(clockNs / 180e9) + 1, mediaRequests: 1, completedTracks: 0 }),
       wait: async ms => { events.push(['wait', ms]); clockNs += Math.round(ms * 1e6) },
       memory: async (_ctx, _r, nowFn, point) => {
         if (lateMs && (point === 'hidden150' || point === 'headless150')) clockNs += lateMs * 1e6
@@ -2278,6 +2442,7 @@ async function check(work) {
       snapshot: (_ctx, _r, nowFn) => {
         const at = nowFn()
         events.push(['snapshot', at / 1e9])
+        clockNs += edgeMs * 1e6
         return { group: [], processes: [{ pid: 7, type: 'main' }], wallMs: Math.round(at / 1e6),
           systemGpuPercent: missing('stub'), network: [], usage: new Map(), at }
       },
@@ -2294,6 +2459,9 @@ async function check(work) {
     ['snapshot', 180], ['wait', 900000], ['snapshot', 1080],
   ])
   assert.equal(winTimeline.rec.ms, 900000)
+  const { counts } = winTimeline.rec
+  assert.deepEqual([counts.start.sourceRequests, counts.end.sourceRequests], [2, 7])
+  await assert.rejects(checkMeasureTimeline({ hidden: true, edgeMs: 501 }), /稳定窗口边界/)
   assert.equal(winTimeline.rec.hidden150.status, 'ok')
   assert.equal(winTimeline.rec.headless150, undefined)
   const winJob = { ...paired[1], load: { ...paired[1].load, segments: [{ ...paired[1].load.segments[0], hidden150: winTimeline.rec.hidden150, footprint: winTimeline.rec.footprint }] } }
@@ -2317,7 +2485,7 @@ async function check(work) {
   for (const key of Object.keys(args)) delete args[key]
   Object.assign(args, prevArgs)
   assert(reference.rows.every(row => row.scenario === 'backgroundSource' && row.audioOutput === 'device'))
-  assert.equal(reference.rows.filter(row => row.point === 'steady' && row.metric === 'footprint' && row.status === 'ok').length, 6)
+  assert.equal(reference.rows.filter(row => row.point === 'steady' && row.metric === 'footprint' && row.status === 'ok').length, 0)
   const native = paired[1]
   const segment = native.load.segments[0]
   segment.defaultOutput = false
