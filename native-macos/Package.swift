@@ -9,7 +9,7 @@ let moduleDependencies: [String: [String]] = [
     "LXAudio": ["LXDomain", "LXNetwork", "LXAudioGuard"],
     "LXLibrary": ["LXDomain"],
     "LXPlayback": ["LXDomain", "LXAudio", "LXSource", "LXLibrary"],
-    "LXInterface": ["LXDomain", "LXPlayback", "LXAudio", "LXSource"],
+    "LXInterface": ["LXDomain", "LXPlayback", "LXAudio", "LXSource", "LXLibrary"],
 ]
 
 let modules = [
@@ -32,7 +32,11 @@ let package = Package(
     ] + modules.flatMap { name -> [Target] in
         let deps = moduleDependencies[name] ?? []
         let targetDeps = deps.map { Target.Dependency.target(name: $0) }
-        let extraTestDeps: [Target.Dependency] = name == "LXNetwork" ? [.target(name: "LXPlatformJS")] : []
+        let extraTestDeps: [Target.Dependency] = switch name {
+        case "LXNetwork": [.target(name: "LXPlatformJS")]
+        case "LXInterface": [.target(name: "LXNetwork"), .target(name: "LXPlatformJS")]
+        default: []
+        }
         let testDeps = ([name] + deps).map { Target.Dependency.target(name: $0) } + extraTestDeps
         return [
             .target(name: name, dependencies: targetDeps, path: "Packages/\(name)/Sources"),
