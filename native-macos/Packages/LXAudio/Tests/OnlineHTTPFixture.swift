@@ -247,6 +247,10 @@ final class OnlineMemoryHTTP: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didLoad: body.dropFirst(13).prefix(180_000))
             return
         }
+        if url.query == "loseAll" || (url.query == "loseFirst" && range == nil) {
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         if let cut = route.cutAfter, range == nil || url.query == "repeat" || url.query == "changed206Tag" {
             client?.urlProtocol(self, didLoad: body.prefix(effects ? cut + 1 : cut))
             if url.query == "eof" { client?.urlProtocolDidFinishLoading(self) }

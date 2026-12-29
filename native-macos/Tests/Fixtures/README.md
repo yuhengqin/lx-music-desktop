@@ -58,7 +58,7 @@ node "$F/http_fixture_server.mjs" "$out"
 
 脚本只引用 `.invalid`。双端重放时在 URL 校验通过后由测试传输层把 `media.example.invalid`、`source.example.invalid` 的路径和查询交给本地服务。不要让脚本直连回环地址，保留 `requestGuard`。直连 API 样本及非法地址只在禁网宿主中检查，不转发。
 
-- `/media.wav` 返回完整 WAV 或单段 Range 206，非法范围返回 416。`/delayed` 延迟首字节，`/slow` 逐块发送，`/interrupted` 提前结束并允许按偏移续传，`/timeout` 延迟 61 秒。自检用 100 ms 客户端中止验证等待路径。
+- `/media.wav` 返回完整 WAV 或单段 Range 206，非法范围返回 416。`/delayed` 延迟首字节，`/slow` 逐块发送，`/interrupted` 先写出 8192 字节，50 ms 后断连，允许按实际偏移续传。`/interrupted?immediate` 立即断连，用于覆盖首块尚未交付的竞态，`/timeout` 延迟 61 秒。自检用 100 ms 客户端中止验证等待路径。
 - `/redirect301`、`/redirect302` 指向媒体，禁止自动跟随。`/expired403`、`/missing`、`/expired410`、`/error` 分别返回 403、404、410、500。
 - `/limit` 恰好 5 MiB，`/oversize` 多 1 字节且声明长度，`/chunked` 同样超限且无长度头。自检调用旧版地址、超时和响应大小校验函数。
 - `/source/{preload,play}` 返回固定取址文本，`/cover.png` 返回封面。脚本取址与媒体请求分开统计。

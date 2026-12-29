@@ -40,7 +40,7 @@ function request(transport, path, range, timeout = 5000) {
         if (!size.addChunk(chunk).ok) bodyOK = false
       })
       res.on('error', err => {
-        if (path !== '/interrupted' || range || err.code !== 'ECONNRESET') reject(err)
+        if (path.split('?')[0] !== '/interrupted' || range || err.code !== 'ECONNRESET') reject(err)
       })
       res.on('close', () => resolve({
         status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks),
@@ -94,6 +94,9 @@ export async function verifyHTTP(dir) {
           assert.equal(headers['transfer-encoding'], 'chunked')
         } else assert.equal(Number(headers['content-length']), route.bytes)
       } else if (route.cutAfter) {
+        const immediate = await fetchPath('/interrupted?immediate')
+        assert.equal(immediate.complete, false)
+        assert.deepEqual(immediate.body, media.subarray(0, route.cutAfter))
         assert.equal(body.length, route.cutAfter)
         assert.equal(Number(headers['content-length']), media.length)
         const rest = await fetchPath(path, 'bytes=' + body.length + '-')

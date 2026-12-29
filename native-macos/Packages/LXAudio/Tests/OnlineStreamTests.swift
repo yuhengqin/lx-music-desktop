@@ -387,6 +387,17 @@ struct OnlineStreamTests {
         try await fullAndSeek(.init(port: port))
         try await slow(.init(port: port))
         try await interrupted(.init(port: port))
+        for _ in 0..<5 {
+            let http = OnlineHTTPFixture(port: port)
+            let player = http.player()
+            try await player.load("/interrupted?immediate")
+            #expect(await player.failure == nil)
+            #expect(http.requests.count == 2)
+            let received = await player.metrics
+            #expect(received.resumeRangeRequests == 1 && received.bytesReceived == wave.count)
+            #expect(received.duplicateBytes == 0 && received.skippedBytes == 0)
+            #expect(try await player.drain() == wave.dropFirst(44))
+        }
         try await statuses(.init(port: port))
         try await source(.init(port: port))
         let player = OnlineHTTPFixture(port: port).player()
@@ -394,6 +405,25 @@ struct OnlineStreamTests {
         options.timeoutMs = 100
         try await player.load("/timeout", options: options)
         #expect(await player.failure == .request(.timeout))
+    }
+
+    @Test("首块送达前断流从零续传，仍受重试上限约束", arguments: [0, 1, 2])
+    func interruptedBeforeFirstByte(limit: Int) async throws {
+        let http = OnlineHTTPFixture()
+        let player = http.player()
+        var options = OnlinePlaybackOptions()
+        options.maxResumes = limit
+        try await player.load("/interrupted?loseAll", options: options)
+        #expect(await player.failure == .interrupted)
+        #expect(http.requests.map(\.range) == [nil] + Array(repeating: "bytes=0-", count: limit))
+        #expect(await player.metrics.bytesReceived == 0)
+        guard limit > 0 else { return }
+        try await player.load("/interrupted?loseFirst", options: options)
+        #expect(await player.failure == nil)
+        #expect(http.requests.suffix(2).map(\.range) == [nil, "bytes=0-"])
+        #expect(try await player.drain() == wave.dropFirst(44))
+        #expect(await player.metrics.sourceRequests == 1)
+        #expect(await player.metrics.duplicateBytes == 0)
     }
 
     @Test("首次 206 获得 ETag 后第二次续传携带 If-Range 并拒绝变更实体")

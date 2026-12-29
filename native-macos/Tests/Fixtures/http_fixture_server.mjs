@@ -56,7 +56,12 @@ export function fixtureServer(dir) {
       // 首次中断后，允许客户端在同一 URL 按偏移继续下载。
       if (route.cutAfter && !req.headers.range) {
         res.setHeader('Connection', 'close')
-        return res.end(body.subarray(0, route.cutAfter))
+        // 即刻断连时 URLSession 可以丢弃尚未交付的首块。分开验证该竞态和明确的部分续传。
+        const prefix = body.subarray(0, route.cutAfter)
+        if (req.url === '/interrupted?immediate') return res.end(prefix)
+        res.write(prefix)
+        timer = setTimeout(() => res.end(), 50)
+        return
       }
       if (!route.chunkBytes) return res.end(body)
       let offset = 0

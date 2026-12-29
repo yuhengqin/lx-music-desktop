@@ -372,7 +372,8 @@ public actor OnlineStreamPlayer {
                 return
             } catch OnlinePlaybackError.interrupted {
                 try check(token)
-                guard attempt < options.maxResumes, wav.nextByte > 0, wav.nextByte != wav.length
+                // URLSession 可能在交付第一块前报告断连，此时只能从 0 开始，仍复核 206 和实体标识。
+                guard attempt < options.maxResumes, wav.nextByte != wav.length
                 else { throw OnlinePlaybackError.interrupted }
                 range = wav.nextByte
                 try await Task.sleep(for: .milliseconds(50 << attempt))
