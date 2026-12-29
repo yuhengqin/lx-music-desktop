@@ -36,7 +36,7 @@
 ```
 
 - `LX_AUDIO_REPORT=1` 会覆盖本目录的 JSON，最后一步据此重建 Markdown。保留当前证据时，请先保存原有两份报告。在受限环境生成 Markdown 时使用 `--sandbox`。只运行测试时去掉报告变量和最后一条命令。无夹具时 Swift Testing 跳过依赖夹具的测试。
-- `--disable-sandbox` 用于 SwiftPM，外层进程的权限仍然有效。AVAudioEngine 在设备模式等待输出节点的采样时钟推进。macOS 27 起使用 `try node.playAudio()`。macOS 14–26 的设备模式在 Objective-C 异常保护接入前拒绝节点起播，离线手动渲染仍沿用原调用。详见 [B03 输出设备与旧版迁移](output-devices.md)。AVAudioFile 的原生 Seek 始终由独立的 `Seek.swift` 进程执行，防止异常终止整批验证。
+- `--disable-sandbox` 用于 SwiftPM，外层进程的权限仍然有效。AVAudioEngine 在设备模式等待输出节点的采样时钟推进。macOS 27 起使用 `try node.playAudio()`。macOS 14–26 通过 Objective-C 捕获旧版节点的起播异常，设备与离线共用。详见 [B03 输出设备与旧版迁移](output-devices.md)。AVAudioFile 的原生 Seek 始终由独立的 `Seek.swift` 进程执行，防止异常终止整批验证。
 - 测试通过表示数据校验及断言通过。每种系统 API 的兼容性以报告中的逐项结果为准。核对 `file.length`、`full.frames`、`full.matchesFixture`、`seek`、`engine`、`device`。特别检查 OGG 和 OGA 的三档 FLAC。设备节点的采样时钟和 AVPlayer 的处理链均不能证明扬声器实际出声。物理听测或回环采集需单独记录。
 - 普通播放使用 `LocalPlayer`。实验用 `LocalPCMPlayer` 将实际解码的短片段保存在内存，按帧重新排程，上限 64 MiB PCM。它与设置 `AVAudioFile.framePosition` 的探测分开。长音轨的流式处理和设备路由不在 B01 范围内。
 

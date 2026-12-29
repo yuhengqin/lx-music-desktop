@@ -73,7 +73,8 @@ function session() {
   const product = join(native, '.build/release')
   const exe = join(work, 'session')
   run('swiftc', ['-swift-version', '6', '-warnings-as-errors', '-O', '-parse-as-library',
-    '-I', product, '-I', join(product, 'Modules'), join(import.meta.dirname, 'b07_session.swift'),
+    '-I', product, '-I', join(product, 'Modules'), '-I', join(native, 'Packages/LXAudio/Guard/include'),
+    join(import.meta.dirname, 'b07_session.swift'),
     join(product, 'libLXPlayback.a'), '-o', exe])
   const file = join(work, '20.wav')
   writeFileSync(file, wave)

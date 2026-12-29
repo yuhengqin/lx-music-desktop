@@ -303,7 +303,7 @@ public final class OnlineAudioDevicePlayer {
                 schedule(buffer, token: token)
             }
             try startEngineIfNeeded()
-            try AudioNodePlayback.play(node, offline: false)
+            try AudioNodePlayback.play(node)
             isPlaying = true
             startRefillIfNeeded(token: token)
         }

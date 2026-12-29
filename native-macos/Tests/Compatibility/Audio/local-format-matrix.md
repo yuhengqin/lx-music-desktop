@@ -12,7 +12,7 @@ macOS Version 27.0 (Build 26A428)，arm64，宿主机。已请求默认设备输
 修复方案（零第三方依赖、零临时文件）：
 
 - `LocalPlayer` 对 `wav`/`mp3`/`flac`/`m4a` 继续使用 `AVPlayer`。
-- `LocalPlayer` 对 `.ogg`/`.oga` 在 **`macOS 27.0+`** 改为有界内存流式 `AVAudioEngine` + `AVAudioPlayerNode`（在途最多 3×4096 帧，调用 `AudioNodePlayback.play(node, offline: false)`）：Vorbis/Opus 使用 `AVAudioFile`（仅 `baseFrame == 0` 时严格校验精确帧数，避免定位后已知 granule 舍入误报），OGG FLAC 使用 `OggFLACDecoder`（按已校验的 Ogg 页偏移表通过 `pread` 构造零拷贝虚拟原生 `fLaC` 流，并在 `declared == 0` 时修补 `STREAMINFO` 36 位 `total_samples`，经 `AudioFileOpenWithCallbacks(..., kAudioFileFLACType, ...)` + `ExtAudioFileWrapAudioFileID` 解码）。macOS 14–26 在阶段三接入 Objective-C `@try/@catch` 桥接前保留 `AVPlayer` 默认路径，避免缺失异常保护时被拒绝起播。
+- `LocalPlayer` 对 `.ogg`/`.oga` 使用有界内存流式 `AVAudioEngine` + `AVAudioPlayerNode`（在途最多 3×4096 帧，调用 `AudioNodePlayback.play(node)`）：Vorbis/Opus 使用 `AVAudioFile`（仅 `baseFrame == 0` 时严格校验精确帧数，避免定位后已知 granule 舍入误报），OGG FLAC 使用 `OggFLACDecoder`（按已校验的 Ogg 页偏移表通过 `pread` 构造零拷贝虚拟原生 `fLaC` 流，并在 `declared == 0` 时修补 `STREAMINFO` 36 位 `total_samples`，经 `AudioFileOpenWithCallbacks(..., kAudioFileFLACType, ...)` + `ExtAudioFileWrapAudioFileID` 解码）。macOS 14–26 通过 [Objective-C 保护](output-devices.md) 调用旧节点接口。这里的格式实测仍仅覆盖 macOS 27。
 
 开盖实测结果（`local-format-matrix.json` 已同步更新）：
 

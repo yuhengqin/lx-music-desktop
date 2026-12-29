@@ -28,6 +28,34 @@ private func knownAlignment(_ delta: Int64, ext: String, encoder: String) -> Boo
 }
 
 extension AudioIntegration {
+    @Test("旧版节点未连接时把 Objective-C 异常转为播放错误")
+    func legacyNodeFailure() {
+        let node = AVAudioPlayerNode()
+        #expect(throws: AudioDeviceError.nodePlaybackException) {
+            try AudioNodePlayback.playLegacy(node)
+        }
+        #expect(!node.isPlaying)
+    }
+
+    @Test("旧版节点桥接可在离线图中起播，不连接物理设备")
+    func legacyNodeOffline() throws {
+        let engine = AVAudioEngine(), node = AVAudioPlayerNode()
+        engine.attach(node)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        buffer.frameLength = 512
+        for channel in 0..<2 { buffer.floatChannelData![channel].update(repeating: 0.125, count: 512) }
+        node.scheduleBuffer(buffer)
+        try engine.start()
+        defer { node.stop(); engine.stop() }
+        try AudioNodePlayback.playLegacy(node)
+        let output = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        #expect(try engine.renderOffline(512, to: output) == .success)
+        #expect(output.frameLength == 512 && output.floatChannelData![0][256] > 0)
+    }
+
     @Test("双音调 Reader 帧差按容器和编码隔离")
     func readerAlignment() {
         for (ext, encoder, frames) in [("flac", "flac", 24_128), ("mp3", "libmp3lame", 24_576),
@@ -168,16 +196,14 @@ extension AudioIntegration {
         #expect(abs(seeked - 5.0) < 0.02)
         player.player.isMuted = true
         try await player.play()
-        if #available(macOS 27.0, *) {
-            let pcm = try #require(player.scheduledOggPCM)
-            #expect(pcm.frames >= 4096)
-            let toneHz = try #require(pcm.toneHz)
-            #expect(abs(toneHz - 880) < 25)
-            if ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1" {
-                try await Task.sleep(for: .milliseconds(250))
-                let after = try #require(player.currentTime)
-                #expect(after > 5.05 && after < 6.0)
-            }
+        let pcm = try #require(player.scheduledOggPCM)
+        #expect(pcm.frames >= 4096)
+        let toneHz = try #require(pcm.toneHz)
+        #expect(abs(toneHz - 880) < 25)
+        if ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1" {
+            try await Task.sleep(for: .milliseconds(250))
+            let after = try #require(player.currentTime)
+            #expect(after > 5.05 && after < 6.0)
         }
     }
 
@@ -225,10 +251,8 @@ extension AudioIntegration {
         player.stop()
         try await player.prepare()
         try await player.play()
-        if #available(macOS 27.0, *) {
-            let pcm = try #require(player.scheduledOggPCM)
-            #expect(pcm.frames >= 4096)
-        }
+        let pcm = try #require(player.scheduledOggPCM)
+        #expect(pcm.frames >= 4096)
     }
 
     @Test("B01 OGG FLAC 预填充失败、异步解码失败与正常 EOF 传播")
@@ -249,23 +273,21 @@ extension AudioIntegration {
         try FileManager.default.copyItem(at: prefillURL, to: asyncURL)
 
         #if DEBUG
-        if #available(macOS 27.0, *) {
-            // 1. 首个缓冲（4096 帧）成功后注入第 2 块解码失败（inFlight == 1）：play() 必须抛出错误且不得起播。
-            let prefillPlayer = LocalPlayer(try LocalAudio(prefillURL), timeout: .seconds(2))
-            defer { prefillPlayer.stop() }
-            prefillPlayer.player.isMuted = true
-            prefillPlayer.debugFailOggReadAfterChunks = 1
-            try await prefillPlayer.prepare()
-            var prefillFailed = false
-            do {
-                try await prefillPlayer.play()
-            } catch {
-                prefillFailed = true
-            }
-            #expect(prefillFailed)
-            #expect((prefillPlayer.scheduledOggPCM?.frames ?? 0) == 4096)
-            #expect(throws: (any Error).self) { try prefillPlayer.checkFailure() }
+        // 1. 首个缓冲（4096 帧）成功后注入第 2 块解码失败（inFlight == 1）：play() 必须抛出错误且不得起播。
+        let prefillPlayer = LocalPlayer(try LocalAudio(prefillURL), timeout: .seconds(2))
+        defer { prefillPlayer.stop() }
+        prefillPlayer.player.isMuted = true
+        prefillPlayer.debugFailOggReadAfterChunks = 1
+        try await prefillPlayer.prepare()
+        var prefillFailed = false
+        do {
+            try await prefillPlayer.play()
+        } catch {
+            prefillFailed = true
         }
+        #expect(prefillFailed)
+        #expect((prefillPlayer.scheduledOggPCM?.frames ?? 0) == 4096)
+        #expect(throws: (any Error).self) { try prefillPlayer.checkFailure() }
         #endif
 
         // 2. 打开完整 2s 文件后截断至 120 KB（远大于 3x4096 预填充）：
@@ -304,10 +326,8 @@ extension AudioIntegration {
         while eofPlayer.isOggPlaying == true && ContinuousClock.now < eofDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }
-        if #available(macOS 27.0, *) {
-            #expect(eofPlayer.isOggPlaying == false)
-            #expect((eofPlayer.currentTime ?? 0) >= 0.19)
-        }
+        #expect(eofPlayer.isOggPlaying == false)
+        #expect((eofPlayer.currentTime ?? 0) >= 0.19)
         try eofPlayer.checkFailure()
 
         // 4. 正常 OGG Vorbis 定位至中点后播放至 EOF：不得因 granule 舍入误差误判为 .incomplete。
@@ -324,16 +344,13 @@ extension AudioIntegration {
         while vorbisPlayer.isOggPlaying == true && ContinuousClock.now < vorbisDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }
-        if #available(macOS 27.0, *) {
-            #expect(vorbisPlayer.isOggPlaying == false)
-        }
+        #expect(vorbisPlayer.isOggPlaying == false)
         try vorbisPlayer.checkFailure()
     }
 
     @Test("B01 OGG 三编码播放中重调 play() 不回退且 beforeStart 内 stop() 不重新起播")
     @MainActor
     func oggReplayAndBeforeStartStop() async throws {
-        guard #available(macOS 27.0, *) else { return }
         let codecs: [(String, [String])] = [
             ("flac", ["-c:a", "flac"]),
             ("opus", ["-c:a", "libopus"]),
@@ -379,7 +396,6 @@ extension AudioIntegration {
     @Test("C05 OnlineAudioDevicePlayer 直接消费网络 PCM16 流并支持幂等起播与 beforeStart 取消")
     @MainActor
     func onlineAudioDevicePlayerStreamsWithoutLocalFile() async throws {
-        guard #available(macOS 27.0, *) else { return }
         final class ToneWAVProtocol: URLProtocol, @unchecked Sendable {
             override class func canInit(with request: URLRequest) -> Bool { true }
             override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

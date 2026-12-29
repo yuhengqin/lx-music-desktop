@@ -240,7 +240,7 @@ private final class OfflineEngine {
     func start() throws {
         engine.prepare()
         try engine.start()
-        try AudioNodePlayback.play(node, offline: true)
+        try AudioNodePlayback.play(node)
     }
 
     func render(to output: AVAudioPCMBuffer) throws {

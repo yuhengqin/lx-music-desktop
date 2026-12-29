@@ -60,7 +60,7 @@ public struct AudioOutputPreference: Codable, Equatable, Sendable {
 
 public enum AudioDeviceError: LocalizedError, Equatable, Sendable {
     case requiresReselection, disconnected, noDefault, invalidFormat, routeChanged, sleeping, notReady
-    case noIOCycle, exceptionGuardUnavailable, requiresMixer
+    case noIOCycle, nodePlaybackException, requiresMixer
     case system(stage: String, code: Int)
 
     public var failureReason: PlaybackFailureReason {
@@ -80,7 +80,7 @@ public enum AudioDeviceError: LocalizedError, Equatable, Sendable {
         case .sleeping: "系统正在睡眠，已暂停播放"
         case .notReady: "输出设备尚未就绪"
         case .noIOCycle: "输出设备采样时钟未推进，已阻止起播"
-        case .exceptionGuardUnavailable: "当前系统缺少音频节点异常保护，已阻止设备起播"
+        case .nodePlaybackException: "音频节点启动失败，请检查输出设备"
         case .requiresMixer: "最大输出声道数需要使用音频引擎混音器"
         case let .system(stage, code): "\(stage)失败，错误码 \(code)"
         }

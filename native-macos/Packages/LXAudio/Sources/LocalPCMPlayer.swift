@@ -1,4 +1,5 @@
 import AVFoundation
+private import LXAudioGuard
 
 protocol PCMDeviceGraph: AnyObject {
     var renderedPosition: Int64? { get }
@@ -101,7 +102,7 @@ public actor LocalPCMPlayer {
             do {
                 try graph.schedule(from: frame)
                 try graph.startEngine()
-                try AudioNodePlayback.play(graph.node, offline: true)
+                try AudioNodePlayback.play(graph.node)
             } catch {
                 graph.stop()
                 throw LocalAudioError.system("离线引擎启动或节点起播", error)
@@ -246,21 +247,17 @@ public actor LocalPCMPlayer {
     }
 }
 
-/// 设备起播的异常边界。macOS 14–26 的 NSException 无法用 Swift catch 捕获。
-/// 后续统一调整 Package.swift 时在此接入 Objective-C @try/@catch 桥接，缺少保护时拒绝设备起播。
+/// 离线音效、OGG 和在线设备播放共用同一异常边界。
 enum AudioNodePlayback {
-    typealias LegacyGuard = (AVAudioPlayerNode) throws -> Void
-
-    static func play(_ node: AVAudioPlayerNode, offline: Bool = false, legacyGuard: LegacyGuard? = nil) throws {
+    static func play(_ node: AVAudioPlayerNode) throws {
         if #available(macOS 27, *) {
             try node.playAudio()
-        } else if let legacyGuard {
-            try legacyGuard(node)
-        } else if offline {
-            // 保留 B01 离线手动渲染，不连接物理设备。
-            node.play()
         } else {
-            throw AudioDeviceError.exceptionGuardUnavailable
+            try playLegacy(node)
         }
+    }
+
+    static func playLegacy(_ node: AVAudioPlayerNode) throws {
+        guard LXPlayLegacyAudioNode(node) else { throw AudioDeviceError.nodePlaybackException }
     }
 }

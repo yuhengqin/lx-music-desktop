@@ -309,7 +309,7 @@ private final class OggStream {
             throw streamError ?? LocalAudioError.noFrames
         }
         try startEngineIfNeeded(muted: muted)
-        try AudioNodePlayback.play(node, offline: false)
+        try AudioNodePlayback.play(node)
         isPlaying = true
     }
 
@@ -379,7 +379,7 @@ private final class OggStream {
                 throw streamError ?? LocalAudioError.noFrames
             }
             try startEngineIfNeeded(muted: muted)
-            try AudioNodePlayback.play(node, offline: false)
+            try AudioNodePlayback.play(node)
             isPlaying = true
         }
         return Double(targetFrame) / rate
@@ -426,7 +426,7 @@ public final class LocalPlayer {
         self.timeout = timeout
         item = AVPlayerItem(url: audio.url)
         player = AVPlayer()
-        if #available(macOS 27.0, *), !forceAVPlayer, (audio.ext == "ogg" || audio.ext == "oga"), backend == nil {
+        if !forceAVPlayer, (audio.ext == "ogg" || audio.ext == "oga"), backend == nil {
             let stream = OggStream(audio)
             ogg = stream
             devices = AudioDeviceManager(

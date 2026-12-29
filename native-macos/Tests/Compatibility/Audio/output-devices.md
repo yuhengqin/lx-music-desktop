@@ -61,7 +61,9 @@
 
 设备引擎启动后最多等 750 ms，每 10 ms 检查输出采样时钟。超时返回 `.noIOCycle`，不编造系统错误码。节点实际返回的 `-10863`（含底层错误）保留数值并提示排查 IO 周期。此码也可表示当前上下文无法执行操作，不能仅凭错误码认定合盖。硬件绑定错误保留阶段和错误码，诊断不含用户设备标识。
 
-macOS 27 起使用 `try node.playAudio()`。**macOS 14–26 的 Objective-C 保护待接入。** Swift 无法捕获 `node.play()` 抛出的 NSException。已预留 `AudioNodePlayback.LegacyGuard`，后续统一调整 `Package.swift` 时增加 Objective-C `@try/@catch` 包装并转换成可抛出的错误。本次未修改清单。包装缺失时拒绝设备节点起播并返回 `.exceptionGuardUnavailable`。B01 旧系统离线手动渲染保留原调用，仍需随桥接一起验证。
+macOS 27 起使用 [`try node.playAudio()`](https://developer.apple.com/documentation/avfaudio/avaudioplayernode/playaudio%28%29)。macOS 14–26 由 [LXAudioGuard](../../../Packages/LXAudio/Guard/LXAudioGuard.m) 在 Objective-C 栈内执行 `[node play]`，将 `NSException` 转为 `.nodePlaybackException`。本地 PCM、OGG/OGA、在线 PCM 和离线音效共用此边界。起播前仍核对路由、设备代次和当前请求。此保护只覆盖起播调用，不能代替旧系统的解码器和设备实测。
+
+在 macOS 27.0 上直接执行旧接口分支。未连接节点的异常已转换为 Swift 播放错误，离线图起播后渲染 512 帧并检出非零信号。arm64 Release 的最低部署版本仍为 14.0，主程序含桥接实现，XPC 不依赖该目标。
 
 ## 与旧版测试对照
 
@@ -97,4 +99,4 @@ done
 - 本轮修复后的宿主机枚举复测，内置扬声器、有线耳机、蓝牙、USB 和多声道硬件的实际绑定、回读及听测。
 - 真实拔插、同 UID 重连、系统默认变化、采样率变化、引擎配置通知以及切换期间是否有瞬时外放。
 - 合盖无 IO 周期、开盖、系统睡眠和唤醒后的设备时钟及播放状态。
-- macOS 14–26 节点异常转换、旧系统离线渲染和物理设备回归。
+- macOS 14–26 实机的节点异常转换、离线渲染和物理设备回归。

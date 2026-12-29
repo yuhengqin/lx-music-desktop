@@ -352,8 +352,8 @@ final class PlayerAudio: PlaybackHandoffDriver {
             guard case .musicUrl(let url) = result.outcome, let song = intent.target.songId,
                   url == PlayerSource.address(song) else { throw OnlinePlaybackError.invalidSource }
         }
-        if #available(macOS 27.0, *), online, let port, case .hardware(let preference) = output, !usesCustomDevice {
-            // macOS 27+ 正式硬件在线播放直接消费网络 PCM16 流；macOS 14-26 保留 AVPlayer 路径避免缺少 ObjC 异常保护。
+        if online, let port, case .hardware(let preference) = output, !usesCustomDevice {
+            // 硬件输出直接消费网络 PCM，避免播放本地副本时误报在线流已起播。
             if case .device(let uid) = preference.selection {
                 guard try CoreAudioBackend.outputDevices().contains(where: { $0.uid == uid }) else {
                     throw AudioDeviceError.disconnected

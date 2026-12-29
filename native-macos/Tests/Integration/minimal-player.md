@@ -76,7 +76,7 @@ LX_NATIVE_DATA_DIR="$work/source" "$exe" --player-probe --source-mode xpc --hold
 | `--source-mode memory` | 探针默认。校验固定脚本摘要，内存协议替身提供同一取址结果，不执行 JS。故障时撤销替身服务 |
 | `--source-mode xpc` | 真实导入、选择、取址。仅在显式探针中使用 A06 已核验进程身份的接口强杀当前验证宿主。若一开始就无法连接，另测本地播放并输出 `status=failed` 和 `localIsolation`，完整流程退出码仍为 1 |
 | `--stream-port 端口` | 使用 B02 和显式的 127.0.0.1 固定响应代理，支持 200、分块和 Range 206。验证脚本的 `--stream` 自动开启临时端口、核对请求并关闭，不转发上游。省略端口时使用对应的内存 WAV |
-| `--output-uid UID` | 指定真实设备 UID，启用 AudioDeviceManager；在线流在 macOS 27.0+ 由 OnlineAudioDevicePlayer 直接消费网络 PCM16 流，macOS 14–26 沿用 LocalPlayer（AVPlayer）。省略时探针使用离线 PCM 消费端，普通界面使用硬件 |
+| `--output-uid UID` | 指定真实设备 UID，启用 AudioDeviceManager；在线流由 OnlineAudioDevicePlayer 直接消费网络 PCM16 流。省略时探针使用离线 PCM 消费端，普通界面使用硬件 |
 | `--switch-output-uid UID` | 与 `--output-uid` 配合，指定另一个真实 UID。可直接给 `verify_player.mjs` 传这两个参数。省略时只重绑原设备，不能作为跨设备验证 |
 | `--hold-seconds 0…160` | 默认 0，按消费帧推进。正数使用 180 秒信号并在隐藏时向标准错误写一行含 PID 和单调纳秒的 JSON，随后按实际时长驻留。独立回环服务也需提供相同时长的文件。验证脚本的 `--stream` 使用默认 20 秒信号 |
 
@@ -93,6 +93,6 @@ AVPlayer 到达本地曲尾或设备播完网络流末块后，界面可能尚�
 - 物理起播前后均复核地址有效期、请求归属、选曲代次和输出，确认首轮 IO 后再发布 started。若等待中到期，立即暂停并释放媒体，不发布 started。`AudioDeviceManager.start(generation:beforePlay:play:)`、`LocalPlayer.play(beforeStart:)` 与 `OnlineAudioDevicePlayer.play(beforeStart:)` 均已在最后一次同步业务校验与实际起播之间消除 `await` 空窗，校验期间若调用 `stop()`/`pause()` 会立即取消起播。
 - 本轮宿主机仅有 1 台内置扬声器。A 到 B 的不同 UID 切换、暂停恢复、旧预载失效和失效选择不回退由可控双设备替身覆盖，真实双硬件切换未测。
 - C02 的 prototypeFixtureAdapter 仍使用只读摘要。播放时按合成样本构造发行信封，队列仅展开当前与相邻曲目。未接入 D02 数据库。
-- B02 离线消费端按块读取并校验 PCM，可在下载尚未完成时开始消费。真实设备在线播放路径在 macOS 27.0+ 由 `OnlineAudioDevicePlayer` 直接消费 `OnlineStreamPlayer` 网络 PCM16 流（无需先读取本地 WAV 或比对整段 PCM）；macOS 14–26 因尚缺 ObjC `@try/@catch` 桥接，沿用 `LocalPlayer` 缓冲完整固定 WAV。B06 实时流式设备音效链、B07 数字回环和物理无缝程度尚待验证。
+- B02 离线消费端按块读取并校验 PCM，可在下载尚未完成时开始消费。真实设备在线播放路径由 `OnlineAudioDevicePlayer` 直接消费 `OnlineStreamPlayer` 网络 PCM16 流（无需先读取本地 WAV 或比对整段 PCM）。macOS 14–26 使用 [节点起播异常保护](../Compatibility/Audio/output-devices.md)，仍需实机验证。B06 实时流式设备音效链、B07 数字回环和物理无缝程度尚待验证。
 - C06 用 `--sdk-route2` 通过已有的沙盒 XPC 执行 A08 路线二，单独统计调用次数和失败。当前主程序没有平台 JS 引擎。
 - 沙盒无图形会话、XPC 不可连接或禁止监听时，分别记为未测。Debug 集成测试使用 URLProtocol 驱动真实 B02；Release 回环、真实 XPC 强杀、物理听测、合盖输出、C04 整组内存与 C05 功耗均需在具备条件的宿主机复验。
