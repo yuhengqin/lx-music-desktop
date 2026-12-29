@@ -327,10 +327,10 @@ public final class StabilityProbe {
             try await Task.sleep(for: .milliseconds(180))
             // 和 C02 一样，用 4567 预热，逐词核验 4568 至 4587 的首个命中。
             for index in 4567...4587 {
-                let row = original.member(at: index)
+                let row = try original.member(at: index)
                 let word = String(row.name.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
                 let result = try await query(word)
-                guard result.totalCount > 0, result.anchor(at: 0) == original.anchor(at: index),
+                guard result.totalCount > 0, try result.anchor(at: 0) == original.anchor(at: index),
                       panel == nil || panel?.list.table.numberOfRows == result.totalCount else {
                     throw ContractError.invalidField("连续换词后的锚点")
                 }
@@ -359,7 +359,7 @@ public final class StabilityProbe {
             let previous = events.handoffs
             try session.skip(1)
             try await ready(2)
-            guard session.snapshot.title == restored.member(at: 2).name,
+            guard try session.snapshot.title == restored.member(at: 2).name,
                   !preload || events.handoffs == previous + 1 else { throw ContractError.invalidField("手动接管目标") }
             try await switchPlaylist(restored)
             panel?.owner?.hide()

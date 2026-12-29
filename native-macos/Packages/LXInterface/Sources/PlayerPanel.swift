@@ -26,7 +26,7 @@ public final class PlayerPanel: NSViewController {
     init(options: PlayerOptions, session: PlayerSession) {
         self.options = options
         self.session = session
-        list = PlaylistViewController(directory: options.fixtures)
+        list = PlaylistViewController(directory: options.playlistDirectory)
         super.init(nibName: nil, bundle: nil)
     }
 

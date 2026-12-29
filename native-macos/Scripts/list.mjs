@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import fixture from '../../tests/library-perf-fixture.cjs'
+import { searchWord } from './playlist_fixture.mjs'
 import { app, native, run } from './runner.mjs'
 import { scrollFrames } from '../Tests/Performance/electron_to_jsonl.mjs'
 
@@ -46,7 +47,7 @@ function timestamp(value) {
 export function listReadings(scenario, record, received) {
   const { mark, pid, calibration } = record
   check(mark.pid === pid && mark.scenario === scenario && mark.round === record.round &&
-    mark.adapterKind === adapterKind, '进程、场景、轮号或适配器不匹配')
+    mark.adapterKind === adapterKind && mark.paged === true, '进程、场景、轮号或适配器不匹配')
   check(mark.loadedRows === 50000 && mark.lastID === fixture.b0Track(49999).id &&
     Number.isSafeInteger(mark.cancelled) && mark.cancelled >= 3 && mark.selectionStatus === 'valid' &&
     [mark.reusedRows, mark.reusedCells].every(n => Number.isSafeInteger(n) && n > 0) &&
@@ -61,9 +62,9 @@ export function listReadings(scenario, record, received) {
   let previous = 0n
   function row(event, point, index) {
     const target = fixture.b0Track(index, true)
-    const word = index ? target.name.split(' (')[0] : ''
+    const word = index ? searchWord(index) : ''
     check(event.point === point && event.firstID === target.id && event.keyword === word &&
-      Number.isSafeInteger(event.matches) && event.matches > 0 && event.matches <= 50000, '首行或关键词错误 ' + point)
+      event.matches === (index ? 11 : 50000), '首行或关键词错误 ' + point)
     const start = timestamp(event.startNs), ready = timestamp(event.firstRowNs)
     relative(start)
     check(start >= previous && ready > start && event.firstRow === Number(ready - start) / 1e6 &&

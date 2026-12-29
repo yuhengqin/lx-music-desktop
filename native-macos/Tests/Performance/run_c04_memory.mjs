@@ -12,6 +12,7 @@ import { Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { footprint, sumFootprint } from '../../Scripts/footprint.mjs'
+import { preparePlaylist } from '../../Scripts/playlist_fixture.mjs'
 import { adapterKind, listReadings } from '../../Scripts/list.mjs'
 import { cancellation, commit, contracts, native, run } from '../../Scripts/runner.mjs'
 import { commit as electronCommit, footprint as electronBytes, safePath } from './electron_to_jsonl.mjs'
@@ -218,7 +219,7 @@ async function startup(ctx) {
   }
 }
 
-// 列表探针在报告后立即退出。并行读取本进程的报告，采样器始终只有一个实例。
+// 首开在报告后保留窗口，等待驻留采样。换词仍仅在操作期间取样。
 async function list(ctx) {
   const { child, record, elapsed } = ctx
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
@@ -226,7 +227,9 @@ async function list(ctx) {
   if (first.done) return
   assert.equal(first.value, '准备就绪')
   const sent = elapsed()
-  child.stdin.end('sync\n')
+  const retain = record.id === 'open50k'
+  if (retain) child.stdin.write('sync-memory\n')
+  else child.stdin.end('sync\n')
   const sync = await lines.next()
   record.calibration = calibrate(sent, elapsed(), sync.value)
   let done
@@ -244,6 +247,15 @@ async function list(ctx) {
   const relative = t => Number(BigInt(t) + BigInt(record.calibration.offsetNs))
   record.window = { startNs: relative(record.mark.opening.firstRowNs), endNs: done.received,
     warmupNs: record.mark.warmup && relative(record.mark.warmup.startNs) }
+  if (retain) {
+    record.window.residentNs = elapsed()
+    for (let i = 0; i < 3; i++) {
+      await waitUntil(ctx, record.window.residentNs + i * 200e6)
+      await sample(ctx, 'foreground50k')
+    }
+    record.window.endNs = elapsed()
+    child.stdin.end('finish\n')
+  }
   record.frameReason = record.mark.frameReason
 }
 
@@ -256,14 +268,16 @@ function listStats(record, beforeSearch = false) {
     const absent = missing('首行就绪后到探针退出前没有完整采样窗口')
     return { peak: absent, steady: absent }
   }
-  const sorted = window.sort((a, b) => a.value - b.value)
+  const peak = window.reduce((a, b) => a.value > b.value ? a : b)
+  const sorted = window.filter(s => s.monotonicNs >= (record.window.residentNs ?? startNs))
+    .sort((a, b) => a.value - b.value)
   // 稳定值使用同一窗口的中位数。偶数时保留两个原始点，派生字节取整。
   const a = sorted[Math.floor((sorted.length - 1) / 2)], b = sorted[Math.floor(sorted.length / 2)]
-  const steady = sorted.length < 2 ? missing('仅一个完整采样点，稳定值证据不足')
+  const steady = sorted.length < 2 ? missing('完整驻留采样点不足两个，稳定值证据不足')
     : { status: 'ok', processes: b.processes, monotonicNs: b.monotonicNs,
       value: Math.round((a.value + b.value) / 2), rssBytes: Math.round((a.rssBytes + b.rssBytes) / 2),
       middleFiles: [a.file, b.file] }
-  return { count: sorted.length, peak: sorted.at(-1), steady }
+  return { count: sorted.length, peak, steady }
 }
 
 function observe(child, stderr, ctx) {
@@ -341,7 +355,7 @@ async function measure(record, work, out, contents) {
       flags = ['--startup-probe', '--hide-seconds', '6']
     } else if (record.id === 'open50k' || record.id === 'search20') {
       probe = list
-      flags = ['--list-probe', '--scenario', record.id, '--round', '1', '--fixtures', fixtures]
+      flags = ['--list-probe', '--scenario', record.id, '--round', '1', '--fixtures', join(work, 'pages')]
     } else {
       probe = player
       flags = ['--player-probe', '--source-mode', record.xpc ? 'xpc' : 'memory', '--hold-seconds', String(hold)]
@@ -354,7 +368,7 @@ async function measure(record, work, out, contents) {
         flags.push('--stream-port', String(server.address().port))
       }
     }
-    record.flags = flags.map(arg => arg === fixtures ? 'Resources/Fixtures' : arg)
+    record.flags = flags.map(arg => arg === join(work, 'pages') ? 'pages' : arg)
     const start = now()
     ctx.elapsed = () => Number(now() - start)
     const result = await run([join(contents, 'MacOS/LXMusicNative'), ...flags], {
@@ -579,6 +593,13 @@ async function check(work, electron) {
   runs[2].stats = listStats(runs[2])
   assert.equal(runs[2].stats.steady.value, 5)
   assert.equal(runs[2].stats.peak.value, 12)
+  const open = { ...runs[2], window: { startNs: 0, residentNs: 3, endNs: 10 }, shots: [...runs[2].shots] }
+  assert.equal(listStats(open).steady.status, 'unmeasured')
+  open.shots.push({ ...total, monotonicNs: 4, endNs: 5, value: 6, rssBytes: 30 })
+  assert.equal(listStats(open).steady.status, 'unmeasured')
+  open.shots.push({ ...total, monotonicNs: 6, endNs: 7, value: 8, rssBytes: 30 })
+  assert.equal(listStats(open).steady.value, 7)
+  assert.equal(listStats(open).peak.value, 12)
   const { comparisons } = summarize(runs, electron, work)
   assert(comparisons.find(c => c.name === 'playingNoSearch' && c.point === 'hidden150').savingPercent > 50)
   const rows = archive(work, runs, electron, { synthetic: true })
@@ -609,6 +630,7 @@ async function main() {
       executableSHA256: hash(join(contents, 'MacOS/LXMusicNative')),
       fixtureManifestSHA256: hash(join(native, 'Tests/Fixtures/manifest.json')),
       node: process.version, kernel: release(), arch: arch(), macOS: exec('/usr/bin/sw_vers', '-productVersion'),
+      pageManifestSHA256Base64: preparePlaylist(join(contents, 'Resources/Fixtures'), join(work, 'pages')),
       adapterKind, holdSeconds: hold, quick: Boolean(args.quick),
       clock: '各进程拉起前 hrtime.bigint 取零点。播放器按 stderr 完整行到达起算，单向管道延迟未知。',
       output: '离线 PCM，无设备输出。隐藏前已搜索 Track 并切换至本地 local_5。',

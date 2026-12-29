@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
+import { preparePlaylist, searchWord } from '../../Scripts/playlist_fixture.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -41,7 +42,7 @@ const short = '单次稳定窗口不足 900 秒，分片和冒烟不可拼成正
 const offline = 'C03 已搜索 Track，隐藏时为本地 local_5，未实现未搜索同音源持续输出'
 const offlinePCM = '原生为离线 PCM，非硬件输出'
 const foreground = '仅循环 search20，未覆盖 operationLoop 切歌、换单、隐藏及恢复'
-const prefixGap = '暂停搜索输入前缀不同（原生 Track 或星辰大海，Electron 曲目），仅供参考'
+const pausedGap = '暂停前起播的歌曲身份与媒体元数据不同，仅供参考'
 const soakGap = 'Electron handoff 延迟 180/120 ms 且保留音源窗口，原生 valid.js 延迟 0 ms 且无头运行，降幅仅供参考'
 const c04SHA = '288f4d04c0aefd695a0be2422f4aeafe569c477160ba7ec0b73301fd40a9df62'
 const knownCommit = '0e1b90ff98e0c35621c2fdfeb3047515604d9c0c'
@@ -741,6 +742,12 @@ function stage(ctx, source) {
     write(join(ctx.library, 'library/50000.json'), shared)
     copyFileSync(join(fixtures, 'runtime/180.wav'), join(ctx.library, 'runtime/180.wav'))
   }
+  if (ctx.config.scenarios.some(id => id !== 'backgroundSource')) {
+    ctx.searchFixtures = join(ctx.work, 'search')
+    ctx.config.pageManifestSHA256Base64 = preparePlaylist(fixtures, ctx.searchFixtures)
+    mkdirSync(join(ctx.searchFixtures, 'runtime'))
+    copyFileSync(join(fixtures, 'runtime/20.wav'), join(ctx.searchFixtures, 'runtime/20.wav'))
+  }
   ctx.wav = readFileSync(join(fixtures, 'runtime/180.wav'))
   return { executableSHA256: hash(readFileSync(ctx.exe)), wavSHA256: hash(ctx.wav),
     manifestSHA256: hash(readFileSync(join(runner.native, 'Tests/Fixtures/manifest.json'))) }
@@ -1112,9 +1119,9 @@ print(count)
 async function ui(ctx, r, home, elapsed, scenario) {
   if (ctx.uiError) throw Error(ctx.uiError)
   const done = join(home, 'done')
-  const words = Array.from({ length: 21 }, (_, i) => fixture.b0Track(i + 4567, true).name.split(' (')[0])
+  const words = Array.from({ length: 21 }, (_, i) => searchWord(i + 4567))
   const timeout = (r.seconds + hiddenDelay(scenario, r.seconds) + ctx.config.warmup + 100) * 1000
-  const result = await runInteractive([ctx.exe], {
+  const result = await runInteractive([ctx.exe, '--fixtures', ctx.searchFixtures], {
     timeout, env: { TMPDIR: home + '/', LX_NATIVE_DATA_DIR: join(home, 'data') },
     async interact(child) {
       r.pid = child.pid
@@ -1578,7 +1585,7 @@ function qualify(job, config) {
     }
   }
   if (scenario === 'pausedHidden') {
-    job.reference = prefixGap
+    job.reference = pausedGap
     if (load.status === 'ok' && !job.loadGap && r.proxy.cpu.status === 'ok') {
       job.pausedCpu = { percent: r.proxy.cpu.value, belowHalfCorePercent: r.proxy.cpu.value < 0.5 }
     }
@@ -2174,7 +2181,7 @@ async function check(work) {
   const { comparisons, rows } = archive({ config, out: work }, all, { synthetic: true })
   for (const metric of ['energy', 'cpu', 'wakeups']) {
     assert.equal(comparisons.pausedHidden.reductionPercent[metric].status, 'unmeasured')
-    assert.match(comparisons.pausedHidden.pairs[0][metric].reason, /前缀/)
+    assert.match(comparisons.pausedHidden.pairs[0][metric].reason, /歌曲身份/)
     assert.equal(comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
   }
   assert(rows.some(row => row.status === 'cancelled') && rows.some(row => row.status === 'failed'))
@@ -2509,7 +2516,7 @@ async function check(work) {
   assert.equal(rowsFor(failedIdle, config).find(row => row.metric === 'cpu').value, 0.4)
   assert.equal(failedIdle.observedPower, undefined)
   assert.equal(failedIdle.load.segments[0].rates, undefined)
-  // 仅在合成统计用例中假设前缀已对齐。
+  // 仅在合成统计用例中假设暂停前歌曲身份已对齐。
   for (const job of paused) delete job.reference
   const reductions = compare(paused).reductionPercent
   for (const stats of [reductions.energy.byDomain.combined, reductions.cpu, reductions.wakeups]) {

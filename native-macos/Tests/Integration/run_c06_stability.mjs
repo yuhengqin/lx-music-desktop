@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
+import { preparePlaylist } from '../../Scripts/playlist_fixture.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -541,10 +542,7 @@ async function archive(config, runner, footprint, root, out) {
       ctx.library = join(work, 'interact')
       for (const name of ['library', 'scripts', 'runtime']) mkdirSync(join(ctx.library, name), { recursive: true })
       for (const name of ['scripts/valid.js', 'runtime/180.wav']) copyFileSync(join(fixtures, name), join(ctx.library, name))
-      const list = JSON.parse(readFileSync(join(fixtures, 'library/50000.json')))
-      assert.equal(list.list.length, 50000)
-      for (const [i, row] of list.list.entries()) row.name = '曲目 ' + i + ' (Acoustic Session 2025 · 海边的夏夜与清晨)'
-      writeFileSync(join(ctx.library, 'library/50000.json'), JSON.stringify(list), { flag: 'wx' })
+      preparePlaylist(fixtures, ctx.library)
     }
     executableSHA256 = createHash('sha256').update(readFileSync(exe)).digest('hex')
     hostExecutableSHA256 = createHash('sha256').update(readFileSync(host)).digest('hex')

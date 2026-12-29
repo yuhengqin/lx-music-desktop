@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { preparePlaylist } from './playlist_fixture.mjs'
 import { copyFileSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -26,4 +27,5 @@ if (destination) {
     copyFileSync(join(root, name), target)
   }
   verify(destination)
+  preparePlaylist(root, join(destination, 'Paged'), { benchmark: false })
 }

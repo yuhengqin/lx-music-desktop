@@ -56,7 +56,7 @@ func c06SearchSample() throws {
 @MainActor
 func c05Queue() throws {
     let adapter = try FixtureList.fiftyThousand.read(from: #require(fixtures))
-    let queue = adapter.playerQueue(localOnly: false, onlineLoop: true, sources: [.kw])
+    let queue = try adapter.playerQueue(localOnly: false, onlineLoop: true, sources: [.kw])
     let tracks = try (0..<3).map { try queue.track($0) }
     #expect(tracks.map { $0.target.track.id?.value } == ["kw_0", "kw_6", "kw_12"])
     #expect(tracks.map { $0.target.songId?.value } == ["0", "6", "12"])
@@ -77,7 +77,7 @@ func c06Handoff() async throws {
         clip: root.appending(path: "runtime/180.wav"), sourceMode: .memory, output: .offline)
     let id = try await session.importSource(root.appending(path: "scripts/valid.js"))
     try await session.selectSource(id)
-    let queue = adapter.playerQueue(localOnly: false, onlineLoop: true)
+    let queue = try adapter.playerQueue(localOnly: false, onlineLoop: true)
     try session.play(queue, at: 4)
     await session.waitForPreparation()
     let first = session.drainEvents()

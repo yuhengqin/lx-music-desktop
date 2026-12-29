@@ -57,7 +57,7 @@ func sourceFaultDuringLocalPlayback() async throws {
     let session = try options.session(directory: FileManager.default.temporaryDirectory)
     let id = try await session.importSource(root.appending(path: "scripts/valid.js"))
     try await session.selectSource(id)
-    let queue = adapter.playerQueue(localOnly: false)
+    let queue = try adapter.playerQueue(localOnly: false)
     try session.play(queue, at: 5)
     await session.waitForPreparation()
     try await session.interruptHostForProbe()

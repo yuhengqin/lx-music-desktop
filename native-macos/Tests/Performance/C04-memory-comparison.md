@@ -1,5 +1,7 @@
 # C04 整组物理内存对照
 
+当前 `open50k` 与 `search20` 使用 [C02 分页样本](../../Scripts/README.md#c02-原生大列表)，记录分页清单摘要，统一使用“曲目”搜索词。下列历史值来自整表 JSON 适配器。主场景按相同整表快照、脚本、媒体和窗口进行的配对统计见 [C05](C05-energy-comparison.md)。
+
 **宿主机安静窗口串行实测已完成**（归档 `perf-raw/C04/`，`24` 行 JSONL 通过 `validate_benchmark_jsonl.mjs` 契约校验，0 错误，无残留进程）。因 `P0-04` Electron 合盖时 `hidden=false, trims=0` 且 `C03` 探针先搜 `Track` 再切至本地 `local_5` 后隐藏，当前用于正式配对判定的样本数仍为 `0`；以下为同口径参考对照。
 
 [计划与验收目标](../../../doc/macos-native-rewrite-plan.md#性能对照与验收目标) · [P0-05 测量规范](../Compatibility/Contracts/benchmark-spec.md) · [P0-04 Electron 基线](P0-04-electron-baseline.md) · [C03 播放器](../Integration/minimal-player.md)
@@ -57,7 +59,7 @@ P0-04 的三组 legacy 进程在合盖环境下均为 `hidden=false`、`trims=0`
 
 每点按主进程组、临时包路径、`LX_PLAYER_XPC_PID` 和父子关系递归枚举，含专用 GPU、音频与其他辅助进程。仅凭系统服务名无法归属的进程不计入。采样器和 HTTP 服务在应用组之外。按唯一 PID 一次调用 [footprint.mjs](../../Scripts/footprint.mjs)，只加 `proc.footprint` 后除以 1048576（注：全部 7 个双进程点中，唯一 PID 求和均比 `footprint` 工具报告的去重 `total footprint` 高 `49,152 B / 0.047 MiB` 共享 dirty 页，例如 `stream hidden150` 为 `109.14` vs `109.10 MiB`、`xpc hidden150` 为 `78.36` vs `78.31 MiB`；此处按 P0-05 冻结口径与 Electron 保持一致）。缺 PID 时该点失败。共享页、压缩页、堆及分类不再累加。RSS 为枚举时的旁证，可能重复计算共享页。
 
-- 启动探针在可交互和确认隐藏 6 秒后分别采样。列表探针用管道往返中点校准，复用 `listReadings` 验证五万首、跨页浏览、预热 4567 及 4568 至 4587 的 20 次换词。采样完成后间隔 25 ms 再取下一点。只统计首行就绪至收到完成报告间的完整采样，峰值取最大，稳定取中位数，少于两点时稳定值未测。探针随报告立即退出，短窗口可能漏掉瞬时峰值。缺显示回调时保留 `frameReason`，不能据此确认画面呈现。原型使用 `prototypeFixtureAdapter` 全量 JSON 适配器，D02 正式 SQLite 需另测。
+- 启动探针在可交互和确认隐藏 6 秒后分别采样。列表探针用管道往返中点校准，复用 `listReadings` 验证五万首、跨页浏览、预热 4567 及 4568 至 4587 的 20 次换词。操作期间每次采样后间隔 25 ms 取下一点。`open50k` 通过 `sync-memory` 握手在时延报告后继续保留窗口，按 200 ms 间隔取三次驻留值再发出 `finish`，避免首开加速后只取到一个完整点。峰值覆盖首行就绪至最后一次完整采样，稳定值取报告后驻留样本的中位数。`search20` 仍以首行至收到报告为窗口。完整点少于两个时稳定值未测。缺显示回调时保留 `frameReason`，不能据此确认画面呈现。D02 正式 SQLite 需另测。
 - 播放器收到 stderr 的完整 `hidden` 标记后，按采集器单调时钟独立定时，提前约 50 ms 枚举进程。保存标记原值、接收时间、实际调用时间、偏差与结束时间。单向管道传递延迟未知，偏离接收端目标 250 ms 及以上记失败。避免跨时钟原点相减。
 - 受控服务仅监听 `127.0.0.1` 随机端口，只响应固定域名的 `/media.wav`，使用随包 `runtime/180.wav`。每首先 200，再从字节 2800044 定位至最后 5 秒并返回 206。传输中另采整组，采样跨出 Range 窗口时该项未测。
 

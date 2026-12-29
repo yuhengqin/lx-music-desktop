@@ -77,7 +77,7 @@ final class PlaylistViewModel {
             pending = nil
             do {
                 let next = try response.get()
-                let position = selection.map(next.adapter.locate)
+                let position = try selection.map(next.adapter.locate)
                 selectionStatus = position?.status
                 selection = position?.anchor
                 selectedRow = position?.row
@@ -91,7 +91,15 @@ final class PlaylistViewModel {
     }
 
     func select(_ row: Int) {
-        selection = result?.adapter.anchor(at: row)
+        do { selection = try result?.adapter.anchor(at: row) }
+        catch {
+            failure = error
+            selection = nil
+            selectedRow = nil
+            selectionStatus = nil
+            onChange?()
+            return
+        }
         selectedRow = selection == nil ? nil : row
         selectionStatus = selection == nil ? nil : .valid
     }

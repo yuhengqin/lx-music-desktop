@@ -37,6 +37,7 @@ private struct ListReport: Encodable {
     let round: Int
     let loadedRows: Int
     let fixtureLoadMs: Double
+    let paged: Bool
     let opening: Observation
     let firstFrameNs: String?
     let firstFrame: Double?
@@ -240,12 +241,12 @@ private extension PlaylistViewController {
             if let screen = window.screen, let hz = ScrollObserver.frequency(screen), abs(hz - target) < 1,
                let viewport = table.enclosingScrollView, frame != nil {
                 scroll = try await ScrollObserver(window: window, scroll: viewport, screen: screen, hz: hz).run()
-                _ = try visibleRow(0)
+                if scroll?.reason == nil { _ = try visibleRow(0) }
             } else {
                 scroll = ScrollReport(reason: "没有可用的固定 \(Int(target)) Hz 屏幕或可见窗口")
             }
         } else if scenario != .open50k {
-            // 固定样本使用 Track 或星辰大海，按规范中的序号取真实标题前缀，保留实际输入。
+            // 读取实际标题。正式脚本另行核验词表与首行，直接传入旧版原始 JSON 时仅作诊断。
             let targets = try (4567...(scenario == .search20 ? 4587 : 4567)).map { index in
                 guard let row = try model.row(at: index), let id = row.release.track.id,
                       let word = row.name.components(separatedBy: " (").first, word.hasSuffix(" \(index)")
@@ -288,7 +289,7 @@ private extension PlaylistViewController {
         else { throw CheckFailure("换单取消、选中保持或视图复用校验失败") }
         let report = ListReport(
             scenario: scenario.rawValue, round: round, loadedRows: opening.matches, fixtureLoadMs: opened.fixtureLoadMs,
-            opening: opening, firstFrameNs: frame.map(String.init), firstFrame: frame.map { Double($0 - start) / 1e6 },
+            paged: opened.adapter.isPaged, opening: opening, firstFrameNs: frame.map(String.init), firstFrame: frame.map { Double($0 - start) / 1e6 },
             frameReason: frame == nil ? "窗口不可见或绘制后未收到有效显示刷新回调" : nil,
             scroll: scroll, warmup: warmup, searches: searches, lastID: last, cancelled: model.cancelled,
             selectionStatus: PlaylistPositionStatus.valid.rawValue, createdRows: rowCount.created,

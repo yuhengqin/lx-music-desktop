@@ -84,12 +84,12 @@ async function checkListContracts(work) {
   for (const [scenario, points] of listPoints) {
     const event = (index, point, start) => {
       const track = fixture.b0Track(index, true)
-      return { point, keyword: index ? track.name.split(' (')[0] : '', firstID: track.id,
+      return { point, keyword: index ? '曲目 ' + index : '', firstID: track.id,
         startNs: String(start), firstRowNs: String(start + 2000000), firstRow: 2,
-        queryMs: 0.25, matches: index ? 1 : 50000 }
+        queryMs: 0.25, matches: index ? 11 : 50000 }
     }
     const mark = {
-      scenario, pid: 42, round: 1, adapterKind, loadedRows: 50000, lastID: 'wy_49999', fixtureLoadMs: 1,
+      scenario, pid: 42, round: 1, adapterKind, paged: true, loadedRows: 50000, lastID: 'wy_49999', fixtureLoadMs: 1,
       cancelled: 3, selectionStatus: 'valid', createdRows: 16, createdCells: 64, reusedRows: 8, reusedCells: 32,
       opening: event(0, 'firstRow', 1000000), firstFrame: 4, firstFrameNs: '5000000',
       warmup: scenario === 'search20' ? event(4567, 'firstRow', 200000000) : undefined,
@@ -128,6 +128,14 @@ async function checkListContracts(work) {
       delete mark.firstFrameNs
       assert.equal(convert().firstFrame.status, 'unmeasured')
     } else {
+      const row = mark.searches.at(-1)
+      row.matches--
+      assert.throws(convert, /首行/)
+      row.matches++
+      const original = row.keyword
+      row.keyword = 'Track 4567'
+      assert.throws(convert, /首行/)
+      row.keyword = original
       mark.searches.at(-1).firstID = '旧结果'
       assert.throws(convert, /首行/)
       mark.searches.pop()

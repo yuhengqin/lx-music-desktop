@@ -198,10 +198,13 @@ private extension AppDelegate {
                 try await Task.sleep(for: .milliseconds(5))
             }
             let output = FileHandle.standardOutput
+            var commands = FileHandle.standardInput.bytes.lines.makeAsyncIterator()
+            var sampleMemory = false
             if ProcessInfo.processInfo.environment["LX_NATIVE_PROBE_CONTROL"] == "1" {
                 try output.write(contentsOf: Data("准备就绪\n".utf8))
-                var commands = FileHandle.standardInput.bytes.lines.makeAsyncIterator()
-                guard try await commands.next() == "sync" else { fail("列表探针时钟握手失败") }
+                let request = try await commands.next()
+                sampleMemory = request == "sync-memory" && options.scenario == .open50k
+                guard request == "sync" || sampleMemory else { fail("列表探针时钟握手失败") }
                 try output.write(contentsOf: Data("\(DispatchTime.now().uptimeNanoseconds)\n".utf8))
             }
             if var data = try await window.runPlaylist(
@@ -209,6 +212,10 @@ private extension AppDelegate {
             ) {
                 data.append(0x0A)
                 try output.write(contentsOf: data)
+                // C04 在首行和刷新时间均已上报后采集驻留值。普通时延探针不等待。
+                if sampleMemory {
+                    guard try await commands.next() == "finish", window.isVisible else { fail("首开内存采样中断") }
+                }
                 requestTerminate()
             }
         } catch {

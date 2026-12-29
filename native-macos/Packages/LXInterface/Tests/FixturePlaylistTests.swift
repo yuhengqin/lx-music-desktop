@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LXDomain
 @testable import LXInterface
@@ -57,7 +58,7 @@ func fixturePages() async throws {
                 let target = try #require(try model.row(at: index))
                 let word = try #require(target.name.components(separatedBy: " (").first)
                 filtered = try filtered.filtering(word)
-                #expect(filtered.anchor(at: 0)?.id == target.release.track.id)
+                #expect(try filtered.anchor(at: 0)?.id == target.release.track.id)
             }
         }
     }
@@ -81,19 +82,19 @@ func searchBoundaries() throws {
     ] {
         filtered = try filtered.filtering(word)
         #expect(filtered.totalCount == 1, "关键词 \(word)")
-        #expect(filtered.anchor(at: 0)?.id.value == id, "关键词 \(word)")
+        #expect(try filtered.anchor(at: 0)?.id.value == id, "关键词 \(word)")
     }
     for word in ["行尾行首", "行尾\n行首", "行尾\0行首", "\u{307}", "cafe", "不存在"] {
         filtered = try filtered.filtering(word)
         #expect(filtered.totalCount == 0, "关键词 \(word)")
-        #expect(filtered.anchor(at: 0) == nil)
+        #expect(try filtered.anchor(at: 0) == nil)
     }
     for word in ["", " \t\n　"] {
         let restored = try filtered.filtering(word)
         #expect(restored.totalCount == original.totalCount)
         #expect(restored.version == original.version)
-        #expect(restored.anchor(at: 0) == original.anchor(at: 0))
-        #expect(restored.anchor(at: 1) == original.anchor(at: 1))
+        #expect(try restored.anchor(at: 0) == original.anchor(at: 0))
+        #expect(try restored.anchor(at: 1) == original.anchor(at: 1))
     }
     #expect(try sample([]).filtering("空单").totalCount == 0)
 }
@@ -118,7 +119,7 @@ func fixtureSearchParity() throws {
         let expected = fields.filter { $0.text.contains(keyword) }
         filtered = try filtered.filtering(word)
         #expect(filtered.totalCount == expected.count, "关键词 \(word)")
-        #expect(filtered.anchor(at: 0)?.id == expected.first?.id, "关键词 \(word)")
+        #expect(try filtered.anchor(at: 0)?.id == expected.first?.id, "关键词 \(word)")
     }
 }
 
@@ -166,8 +167,8 @@ func releases() throws {
         a = try FixtureList.releaseA.read(from: fixtures)
         b = try FixtureList.releaseB.read(from: fixtures)
         #expect(a.totalCount == 12 && b.totalCount == 12)
-        #expect(a.anchor(at: 0)?.id.value == "kw_0" && a.anchor(at: 11)?.id.value == "local_11")
-        #expect(b.anchor(at: 0)?.id.value == "mg_100000" && b.anchor(at: 11)?.id.value == "tx_100011")
+        #expect(try a.anchor(at: 0)?.id.value == "kw_0" && a.anchor(at: 11)?.id.value == "local_11")
+        #expect(try b.anchor(at: 0)?.id.value == "mg_100000" && b.anchor(at: 11)?.id.value == "tx_100011")
     } else {
         a = try sample([0, 1])
         b = try sample([2, 1], id: "乙")
@@ -176,7 +177,7 @@ func releases() throws {
     let second = try b.loadPage(listId: b.listId, expectedVersion: b.version, offset: 1).rows[0].release
     #expect(first.track == second.track && first.track.id?.value == "wy_1")
     #expect(first.albumName != second.albumName)
-    #expect(b.locate(try #require(a.anchor(at: 1))).status == .needsRelocation)
+    #expect(try b.locate(try #require(try a.anchor(at: 1))).status == .needsRelocation)
 }
 
 @Test("原始坐标、缺省字段和非法成员")
@@ -185,7 +186,7 @@ func originalCoordinates() throws {
     {"id":7,"list":[{"id":2,"name":"短","singer":"甲","source":"kw","order":-20,"rowid":91,"meta":{"songId":2}}]}
     """
     let a = try #require(FixturePlaylistAdapter.decode(Data(json.utf8)).first)
-    let anchor = try #require(a.anchor(at: 0))
+    let anchor = try #require(try a.anchor(at: 0))
     #expect(anchor.coordinate == PlaylistCoordinate(order: -20, rowid: 91))
     #expect(anchor.id.kind == .integer)
     #expect(throws: ContractError.self) {
@@ -284,4 +285,54 @@ func requestLifecycle() async throws {
     #expect(model.failure != nil && !model.isLoading)
     await model.request(.thousand, from: directory, keyword: "曲目").value
     #expect(model.failure == nil && model.selectedRow == 0)
+}
+
+@Test("只读分片按需加载，复核页摘要、跨页坐标、定位、搜索和损坏索引")
+func pagedPlaylist() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    func write(_ file: String, data: Data) throws -> String {
+        try data.write(to: directory.appending(path: file))
+        return Data(SHA256.hash(data: data)).base64EncodedString()
+    }
+    func makePage(_ number: Int) throws -> String {
+        let names = (0..<200).map { offset in
+            let index = number * 200 + offset
+            return #"{"id":"kw_\#(index)","name":"曲目 \#(index)","singer":"歌手","source":"kw","meta":{"songId":"\#(index)"}}"#
+        }
+        return try write("page-\(number).json", data: Data("[\(names.joined(separator: ","))]".utf8))
+    }
+    let first = try makePage(0)
+    var pages = Array(repeating: first, count: 250)
+    pages[1] = try makePage(1)
+    pages[249] = try makePage(249)
+    let ids = (0..<50000).map { "kw_\($0)" }
+    let keys = try write("ids.json", data: JSONEncoder().encode(ids))
+    let text = (0..<50000).map { "曲目 \($0)\n歌手\n\0" }.joined()
+    let fields = try write("search.utf8", data: Data(text.utf8))
+    let manifest: [String: Any] = ["format": "lx-fixture-pages-1", "id": "list", "count": 50000,
+                                   "ids": keys, "pages": pages, "fields": fields]
+    let raw = try JSONSerialization.data(withJSONObject: manifest)
+    let list = try FixturePlaylistAdapter.paged(raw, directory: directory)
+    #expect(list.isPaged && list.totalCount == 50000)
+    let open = try PlaylistResult(list, keyword: "", fixtureLoadMs: 0)
+    #expect(open.adapter.originalCount == 50000)
+    let page = try list.loadPage(listId: list.listId, expectedVersion: list.version, offset: 199)
+    #expect(page.rows.first?.name == "曲目 199" && page.rows.last?.name == "曲目 398")
+    let last = try #require(try list.anchor(at: 49999))
+    let filtered = try list.filtering("曲目 49999")
+    #expect(filtered.totalCount == 1)
+    #expect(try filtered.anchor(at: 0) == last)
+    let old = PlaybackAnchor(listId: last.listId, id: last.id, orderRevision: "old", coordinate: last.coordinate)
+    #expect(try filtered.locate(old).status == .staleVersion)
+    #expect(try filtered.locate(last).row == 0)
+    #expect(try filtered.filtering("").locate(last).row == 49999)
+    #expect(throws: ContractError.self) { try list.member(at: 400) }
+    _ = try write("page-0.json", data: Data("[]".utf8))
+    #expect(throws: ContractError.self) { try list.member(at: 0) }
+    _ = try write("search.utf8", data: Data("伪造\0".utf8))
+    #expect(throws: ContractError.self) { try list.filtering("曲目") }
+    _ = try write("ids.json", data: Data("[]".utf8))
+    #expect(throws: ContractError.self) { try list.locate(old) }
 }

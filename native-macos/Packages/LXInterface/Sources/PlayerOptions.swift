@@ -16,6 +16,7 @@ public struct StabilityOptions: Sendable {
 public struct PlayerOptions: Sendable {
     public let stability: StabilityOptions?
     public let fixtures: URL
+    let playlistDirectory: URL
     public let sourceMode: PlayerSourceMode
     public let probe: Bool
     public let headless: Bool
@@ -82,6 +83,7 @@ public struct PlayerOptions: Sendable {
             streamPort = port
         } else { streamPort = nil }
         fixtures = values["--fixtures"].map { URL(filePath: $0, directoryHint: .isDirectory) } ?? bundled
+        playlistDirectory = !probe && values["--fixtures"] == nil ? bundled.appending(path: "Paged") : fixtures
         try PlayerFiles.checkDirectory(fixtures)
     }
 
@@ -102,14 +104,20 @@ public struct PlayerOptions: Sendable {
 extension FixturePlaylistAdapter {
     /// C02 保存摘要。仅为 P0-03 构造合成播放信封，不把摘要当作正式曲库的完整发行。
     @MainActor func playerQueue(localOnly: Bool, onlineLoop: Bool = false,
-                                sources: Set<MusicSource>? = nil) -> PlayerQueue {
+                                sources: Set<MusicSource>? = nil) throws -> PlayerQueue {
         // 只保留在线成员的位置，不展开五万份播放信封。逻辑索引单调递增，绕回时仍由 B04 接管。
-        let online = onlineLoop ? (0..<totalCount).filter {
-            let source = member(at: $0).release.track.source
-            return source != .local && (sources == nil || sources!.contains(source))
-        } : []
+        var online = [Int]()
+        if onlineLoop {
+            for offset in stride(from: 0, to: totalCount, by: Self.pageSize) {
+                let page = try loadPage(listId: listId, expectedVersion: version, offset: offset)
+                for (i, row) in page.rows.enumerated() {
+                    let source = row.release.track.source
+                    if source != .local && (sources?.contains(source) ?? true) { online.append(offset + i) }
+                }
+            }
+        }
         return PlayerQueue(count: onlineLoop ? (online.isEmpty ? 0 : Int.max) : totalCount) { index in
-            let row = member(at: onlineLoop ? online[index % online.count] : index)
+            let row = try member(at: onlineLoop ? online[index % online.count] : index)
             let release = row.release
             guard let id = release.track.id, id.kind == .text, let song = release.songId else {
                 throw ContractError.invalidField("样本标识")
