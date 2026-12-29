@@ -24,6 +24,7 @@ protocol PlayerDevice: AnyObject {
     var directStreamFrames: Int? { get }
     var directStreamPeak: Int? { get }
     var directStreamEnded: Bool { get }
+    var awaitingFilePlayback: Bool { get }
 }
 
 extension PlayerDevice {
@@ -31,6 +32,7 @@ extension PlayerDevice {
     var directStreamFrames: Int? { nil }
     var directStreamPeak: Int? { nil }
     var directStreamEnded: Bool { false }
+    var awaitingFilePlayback: Bool { false }
 }
 
 extension OnlineAudioDevicePlayer: PlayerDevice {
@@ -77,6 +79,7 @@ extension OnlineAudioDevicePlayer: PlayerDevice {
 }
 
 extension LocalPlayer: PlayerDevice {
+    var awaitingFilePlayback: Bool { isFilePlaying == true }
     var selection: AudioDeviceSelection? { devices.preference.selection }
     var deviceState: AudioDeviceState { devices.state }
     var readyGeneration: UInt64? {
@@ -305,7 +308,7 @@ final class PlayerAudio: PlaybackHandoffDriver {
                 throw AudioDeviceError.disconnected
             }
         }
-        return LocalPlayer(audio, output: preference)
+        return LocalPlayer(pcmFile: audio, output: preference)
     }
 
     var outputDevice: String {
@@ -445,13 +448,11 @@ final class PlayerAudio: PlaybackHandoffDriver {
             }
         }
         try Task.checkCancellation()
-        // 将 AVPlayer 的路由绑定放在预载阶段，避免切歌后才等待设备协商。
-        // 此时不调用 play，接管时仍须复核设备、代次、业务意图和实际 IO 时钟。
         if intent.preloadId != nil, let player = item.local as? LocalPlayer {
-            _ = try await player.devices.prepareForPlayback()
-            try Task.checkCancellation()
+            try await player.prepareStandby()
+        } else {
+            try await item.local?.prepare()
         }
-        try await item.local?.prepare()
     }
 
     func prepareForPlayback() async throws -> UInt64 {
@@ -562,9 +563,9 @@ final class PlayerAudio: PlaybackHandoffDriver {
 
     func deviceReachedEnd(_ id: String) -> Bool {
         guard let item = media[id], let device = item.local else { return false }
-        // 网络时钟可能先于末块回调到顶。AVPlayer 则在曲终停在最后一个时间点。
+        // 网络和本地分块播放的时钟均可能先于末块回调到顶。AVPlayer 只检查时间。
         if item.directNetwork || device.directStreamEnded { return device.directStreamEnded }
-        guard let time = device.currentTime, time.isFinite else { return false }
+        guard !device.awaitingFilePlayback, let time = device.currentTime, time.isFinite else { return false }
         return item.duration > 0 && time >= item.duration
     }
 
@@ -619,7 +620,8 @@ final class PlayerAudio: PlaybackHandoffDriver {
         // 设备时钟到顶后仍按原游标补读短块。尾帧未核对完时保留当前流，由下一拍继续。
         let ended = item.directNetwork
             ? (item.local?.directStreamEnded == true)
-            : (item.frame == item.frames && (item.hardwareConsumed == nil || item.hardwareConsumed == item.frames))
+            : (item.frame == item.frames && item.local?.awaitingFilePlayback != true &&
+               (item.hardwareConsumed == nil || item.hardwareConsumed == item.frames))
         return (item.position, item.duration, ended)
     }
 

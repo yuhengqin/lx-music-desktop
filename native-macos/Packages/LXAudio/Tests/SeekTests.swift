@@ -196,7 +196,7 @@ extension AudioIntegration {
         #expect(abs(seeked - 5.0) < 0.02)
         player.player.isMuted = true
         try await player.play()
-        let pcm = try #require(player.scheduledOggPCM)
+        let pcm = try #require(player.scheduledFilePCM)
         #expect(pcm.frames >= 4096)
         let toneHz = try #require(pcm.toneHz)
         #expect(abs(toneHz - 880) < 25)
@@ -251,7 +251,7 @@ extension AudioIntegration {
         player.stop()
         try await player.prepare()
         try await player.play()
-        let pcm = try #require(player.scheduledOggPCM)
+        let pcm = try #require(player.scheduledFilePCM)
         #expect(pcm.frames >= 4096)
     }
 
@@ -286,7 +286,7 @@ extension AudioIntegration {
             prefillFailed = true
         }
         #expect(prefillFailed)
-        #expect((prefillPlayer.scheduledOggPCM?.frames ?? 0) == 4096)
+        #expect((prefillPlayer.scheduledFilePCM?.frames ?? 0) == 4096)
         #expect(throws: (any Error).self) { try prefillPlayer.checkFailure() }
         #endif
 
@@ -323,10 +323,10 @@ extension AudioIntegration {
         eofPlayer.player.isMuted = true
         try await eofPlayer.play()
         let eofDeadline = ContinuousClock.now + .milliseconds(1500)
-        while eofPlayer.isOggPlaying == true && ContinuousClock.now < eofDeadline {
+        while eofPlayer.isFilePlaying == true && ContinuousClock.now < eofDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }
-        #expect(eofPlayer.isOggPlaying == false)
+        #expect(eofPlayer.isFilePlaying == false)
         #expect((eofPlayer.currentTime ?? 0) >= 0.19)
         try eofPlayer.checkFailure()
 
@@ -341,10 +341,10 @@ extension AudioIntegration {
         _ = try await vorbisPlayer.seek(to: 0.5)
         try await vorbisPlayer.play()
         let vorbisDeadline = ContinuousClock.now + .milliseconds(2000)
-        while vorbisPlayer.isOggPlaying == true && ContinuousClock.now < vorbisDeadline {
+        while vorbisPlayer.isFilePlaying == true && ContinuousClock.now < vorbisDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }
-        #expect(vorbisPlayer.isOggPlaying == false)
+        #expect(vorbisPlayer.isFilePlaying == false)
         try vorbisPlayer.checkFailure()
     }
 
@@ -385,9 +385,9 @@ extension AudioIntegration {
             await #expect(throws: CancellationError.self) {
                 try await player.play(beforeStart: { player.stop() })
             }
-            #expect(player.isOggPlaying == false)
+            #expect(player.isFilePlaying == false)
             try await Task.sleep(for: .milliseconds(150))
-            #expect(player.isOggPlaying == false)
+            #expect(player.isFilePlaying == false)
             #expect((player.currentTime ?? -1) == 0)
         }
     }

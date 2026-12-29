@@ -57,7 +57,7 @@ node Scripts/verify_player.mjs --xpc --stream --headless
 
 1. 默认窗口从包内 `Fixtures/Paged` 按需加载五万首。原始 JSON、独立的播放探针和显式指定的样本目录保持可用。打开音源菜单前只读取脚本索引，不恢复上次启用的脚本。没有播放或切换设备时不创建播放器。选“本地合成音频”可直接点选任意样本，样本路径不会用作本机文件路径。
 2. 点“导入音源”，选择 `$LX_FIXTURES_DIR/scripts/valid.js`，再在音源菜单选择“LX 合成测试 valid”。导入使用 A06 语法检查，只有选择后才初始化脚本。切源时先停止依赖旧脚本的在线队列。导入、选源等待期间仍可播放、暂停、继续、停止和重选本地曲目。切源成功时停止未变动的旧队列，等待期间的新播放操作优先，迟到的启用会被撤销。自定义脚本的媒体结果只接受 P0-03 固定地址和对应 songId，其余地址报告失败。
-3. 输入 `Track`，点击 Track 2。拖动进度、暂停恢复、上一首和下一首，检查播放标题及进度。用 Track 4 定位到剩余 5 秒，等待自然进入本地 Track 5。B04 在剩余不足 10 秒且上次定位后已经走满 3 秒时预载。列表筛选不会改变已选播放队列。
+3. 输入 `Track`，点击 Track 2。拖动进度、暂停恢复、上一首和下一首，检查播放标题及进度。用 Track 4 定位到剩余 5 秒，等待自然进入本地 Track 5。B04 在剩余不足 10 秒且上次定位后已经走满 3 秒时预载。已校验的本地 PCM16 WAV 由分块引擎播放。预载时只绑定设备和启动空引擎，接管并确认播放意图后才向节点排程音频。列表筛选不会改变已选播放队列。
 4. 从输出菜单选择可用设备。切换先暂停，确认后点“继续”。拔掉选定设备或使用失效 UID 时禁止外放。使用旧 MediaDevice 哈希构造的偏好须重选。合盖时若 HAL 采样时间和媒体时间没有同时推进，设备起播失败，不计入成功。
 5. 隐藏或按 Command-W 关窗。通过 Dock 或 Command-0 重开，确认进度继续推进。Command-Q 退出时等待播放准备、流取消和脚本卸载。核对应用 PID 以及对应 XPC 已退出。旧三个探针没有图形会话时仍返回 77。
 
@@ -86,12 +86,12 @@ LX_NATIVE_DATA_DIR="$work/source" "$exe" --player-probe --source-mode xpc --hold
 
 C03 探针在 mg_4 曲尾继续推进会话，直到索引切换到 local_5，再核对下一首是否正常起播。进度先到曲长时仍等待末块播放回调，沿用 12 秒进度超时。
 
-AVPlayer 到达本地曲尾或设备播完网络流末块后，界面可能尚未更新曲目。此时暂停会保留当前曲，恢复时才自然接管下一首，队尾则停止。向前拖回曲中时，播放状态下从新位置继续，暂停状态下只更新位置。设备拒绝起播后可直接切换音源。设置 `LX_AUDIO_DEVICE=1` 运行 `LXPlaybackTests.localDeviceEndBeforePoll`，使用全零 WAV 复验设备曲尾交接。
+本地播放器到达曲尾或设备播完网络流末块后，界面可能尚未更新曲目。此时暂停会保留当前曲，恢复时才自然接管下一首，队尾则停止。向前拖回曲中时，播放状态下从新位置继续，暂停状态下只更新位置。设备拒绝起播后可直接切换音源。设置 `LX_AUDIO_DEVICE=1` 运行 `LXPlaybackTests.localDeviceEndBeforePoll`，使用全零 WAV 分别复验 AVPlayer 和本地分块 PCM 的设备曲尾交接。
 
 ## 证据边界
 
 - 物理起播前后均复核地址有效期、请求归属、选曲代次和输出，确认首轮 IO 后再发布 started。若等待中到期，立即暂停并释放媒体，不发布 started。`AudioDeviceManager.start(generation:beforePlay:play:)`、`LocalPlayer.play(beforeStart:)` 与 `OnlineAudioDevicePlayer.play(beforeStart:)` 均已在最后一次同步业务校验与实际起播之间消除 `await` 空窗，校验期间若调用 `stop()`/`pause()` 会立即取消起播。
-- 本轮宿主机仅有 1 台内置扬声器。A 到 B 的不同 UID 切换、暂停恢复、旧预载失效和失效选择不回退由可控双设备替身覆盖，真实双硬件切换未测。
+- 初测仅有内置扬声器。可控双设备替身覆盖不同 UID 切换、暂停恢复、旧预载失效和失效选择不回退。后续的内置扬声器到外接显示器切换记录见 [C06 开盖补测](C06-stability-and-route-review.md)。
 - C02 的 prototypeFixtureAdapter 仍使用只读摘要。播放时按合成样本构造发行信封，队列仅展开当前与相邻曲目。未接入 D02 数据库。
 - B02 离线消费端按块读取并校验 PCM，可在下载尚未完成时开始消费。真实设备在线播放路径由 `OnlineAudioDevicePlayer` 直接消费 `OnlineStreamPlayer` 网络 PCM16 流（无需先读取本地 WAV 或比对整段 PCM）。macOS 14–26 使用 [节点起播异常保护](../Compatibility/Audio/output-devices.md)，仍需实机验证。B06 实时流式设备音效链、B07 数字回环和物理无缝程度尚待验证。
 - C06 用 `--sdk-route2` 通过已有的沙盒 XPC 执行 A08 路线二，单独统计调用次数和失败。当前主程序没有平台 JS 引擎。

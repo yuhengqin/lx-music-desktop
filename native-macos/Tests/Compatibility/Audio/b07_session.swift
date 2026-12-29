@@ -82,7 +82,7 @@ struct SessionProbe {
         let data = try Data(contentsOf: file)
         guard data.count == 320044, data.dropFirst(44).allSatisfy({ $0 == 0 }) else { throw Failure.ownership }
         let device = try route()
-        var ms = [Double](), positions = [Double]()
+        var ms = [Double](), positions = [Double](), dispatchMs = [Double](), startedMs = [Double]()
         func wait(_ index: Int, position: Double) async throws {
             let deadline = ContinuousClock.now + .seconds(6)
             repeat {
@@ -102,13 +102,20 @@ struct SessionProbe {
             try await session.seek(to: 12)
             try await wait(i - 1, position: 15.1)
             await session.waitForPreparation()
-            guard session.preloadState == .ready, try route() == device else { throw Failure.preparation(i) }
+            // 等待预载期间旧曲仍在播放，重新读取实际切换位置。
+            try await session.advance()
+            guard session.snapshot.index == i - 1, session.preloadState == .ready, try route() == device
+            else { throw Failure.preparation(i) }
             positions.append(session.snapshot.position)
             let start = DispatchTime.now().uptimeNanoseconds
             try session.skip(1)
+            let dispatched = DispatchTime.now().uptimeNanoseconds
             await session.waitForPreparation()
+            let started = DispatchTime.now().uptimeNanoseconds
             try await wait(i, position: 0.05)
             ms.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+            dispatchMs.append(Double(dispatched - start) / 1e6)
+            startedMs.append(Double(started - start) / 1e6)
             let events = session.drainEvents()
             let starts = events.filter { $0.phase == .started }
             guard starts.count == 1, let next = starts.first, next.intent.preloadId != nil,
@@ -122,6 +129,7 @@ struct SessionProbe {
         try await session.shutdown()
         guard session.driverStarts == 21, try route() == device else { throw Failure.ownership }
         let result: [String: Any] = ["ms": ms, "positions": positions, "device": device,
+            "dispatchMs": dispatchMs, "startedMs": startedMs,
             "sha256": SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
             "starts": session.driverStarts, "thresholdMs": 50, "pollMs": 10, "output": "default"]
         print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))

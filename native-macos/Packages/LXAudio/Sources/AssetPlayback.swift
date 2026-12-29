@@ -84,7 +84,7 @@ extension LocalAudio {
 }
 
 @MainActor
-private final class OggStream {
+private final class LocalFileStream {
     private static let chunkFrames: AVAudioFrameCount = 4096
     private static let maxInFlight = 3
 
@@ -175,7 +175,7 @@ private final class OggStream {
     func prepare() throws {
         if let openError { throw openError }
         try reopenIfNeeded()
-        guard (flacDecoder != nil || file != nil), rate > 0 else { throw LocalAudioError.failed("OGG 音频文件未就绪") }
+        guard (flacDecoder != nil || file != nil), rate > 0 else { throw LocalAudioError.failed("音频文件未就绪") }
         guard totalFrames > 0 else { throw LocalAudioError.noFrames }
         if !connected {
             engine.connect(node, to: engine.mainMixerNode, format: format)
@@ -183,7 +183,7 @@ private final class OggStream {
         }
     }
 
-    private func startEngineIfNeeded(muted: Bool) throws {
+    func startEngineIfNeeded(muted: Bool) throws {
         engine.mainMixerNode.outputVolume = muted ? 0 : 1
         if !engine.isRunning {
             engine.prepare()
@@ -198,14 +198,14 @@ private final class OggStream {
         } else if let file {
             file.framePosition = frame
         } else {
-            throw openError ?? LocalAudioError.failed("OGG 音频文件未就绪")
+            throw openError ?? LocalAudioError.failed("音频文件未就绪")
         }
     }
 
     private func recordEOF() {
         reachedEOF = true
         // OGG FLAC 与从头顺序读取严格校验精确帧数；Vorbis/Opus 定位后（baseFrame > 0）存在已知 granule 舍入误差。
-        if (flacDecoder != nil || baseFrame == 0) && totalFrames > 0 && nextReadFrame < totalFrames && streamError == nil {
+        if (flacDecoder != nil || audio.ext == "wav" || baseFrame == 0) && totalFrames > 0 && nextReadFrame < totalFrames && streamError == nil {
             streamError = LocalAudioError.incomplete(expected: totalFrames, actual: nextReadFrame)
         }
     }
@@ -249,7 +249,7 @@ private final class OggStream {
                 if file != nil && LocalAudio.isEOF(error) {
                     recordEOF()
                 } else {
-                    streamError = LocalAudioError.decoding("OggStream.read", error)
+                    streamError = LocalAudioError.decoding("LocalFileStream.read", error)
                 }
                 finishIfDrained()
                 return
@@ -288,7 +288,7 @@ private final class OggStream {
             syncPaused()
         }
         try reopenIfNeeded()
-        guard flacDecoder != nil || file != nil else { throw openError ?? LocalAudioError.failed("OGG 音频文件未就绪") }
+        guard flacDecoder != nil || file != nil else { throw openError ?? LocalAudioError.failed("音频文件未就绪") }
         let startFrame = max(0, min(pausedFrame, max(0, totalFrames - 1)))
         // CoreAudioBackend.bind/pause 可能已清空节点缓冲，每次起播均按当前进度重新排程。
         generation &+= 1
@@ -349,7 +349,7 @@ private final class OggStream {
 
     func seek(to seconds: Double, muted: Bool) throws -> Double {
         try reopenIfNeeded()
-        guard flacDecoder != nil || file != nil else { throw openError ?? LocalAudioError.failed("OGG 音频文件未就绪") }
+        guard flacDecoder != nil || file != nil else { throw openError ?? LocalAudioError.failed("音频文件未就绪") }
         guard seconds.isFinite, seconds >= 0, totalFrames > 0, rate > 0 else {
             throw LocalAudioError.invalidSeek
         }
@@ -389,7 +389,7 @@ private final class OggStream {
 @MainActor
 public final class LocalPlayer {
     private let audio: LocalAudio
-    private let ogg: OggStream?
+    private let fileStream: LocalFileStream?
     private var playGeneration = 0
     private var seekGeneration = 0
     private var session = 0
@@ -399,20 +399,20 @@ public final class LocalPlayer {
     let player: AVPlayer
     public let devices: AudioDeviceManager
     public var duration: Double? {
-        if let ogg { return ogg.duration }
+        if let fileStream { return fileStream.duration }
         return item.duration.isNumeric ? item.duration.seconds : nil
     }
     public var currentTime: Double? {
-        if let ogg { return ogg.currentTime }
+        if let fileStream { return fileStream.currentTime }
         let time = player.currentTime()
         return time.isNumeric ? time.seconds : nil
     }
-    package var scheduledOggPCM: PCMStatistics? { ogg?.scheduledPCM }
-    package var isOggPlaying: Bool? { ogg?.isPlaying }
+    package var scheduledFilePCM: PCMStatistics? { fileStream?.scheduledPCM }
+    package var isFilePlaying: Bool? { fileStream?.isPlaying }
     #if DEBUG
     var debugFailOggReadAfterChunks: Int? {
-        get { ogg?.debugFailAfterChunks }
-        set { ogg?.debugFailAfterChunks = newValue }
+        get { fileStream?.debugFailAfterChunks }
+        set { fileStream?.debugFailAfterChunks = newValue }
     }
     #endif
 
@@ -420,32 +420,37 @@ public final class LocalPlayer {
         self.init(audio, timeout: timeout, output: output, backend: nil)
     }
 
+    // 播放会话已校验 WAV 容器及 PCM16 帧布局。普通文件仍按原有容器能力选择解码路径。
+    package convenience init(pcmFile audio: LocalAudio, output: AudioOutputPreference) {
+        self.init(audio, timeout: .seconds(3), output: output, backend: nil, streamPCM: true)
+    }
+
     init(_ audio: LocalAudio, timeout: Duration, output: AudioOutputPreference,
-         backend: (any AudioDeviceBackend)?, forceAVPlayer: Bool = false) {
+         backend: (any AudioDeviceBackend)?, forceAVPlayer: Bool = false, streamPCM: Bool = false) {
         self.audio = audio
         self.timeout = timeout
         item = AVPlayerItem(url: audio.url)
         player = AVPlayer()
-        if !forceAVPlayer, (audio.ext == "ogg" || audio.ext == "oga"), backend == nil {
-            let stream = OggStream(audio)
-            ogg = stream
+        if !forceAVPlayer, backend == nil, streamPCM || audio.ext == "ogg" || audio.ext == "oga" {
+            let stream = LocalFileStream(audio)
+            fileStream = stream
             devices = AudioDeviceManager(
                 backend: CoreAudioBackend(.engine(stream.engine, stream.node, stream.format),
                                           onPause: { [weak stream] in stream?.syncPaused() }),
                 preference: output
             )
         } else {
-            ogg = nil
+            fileStream = nil
             devices = AudioDeviceManager(backend: backend ?? CoreAudioBackend(.player(player)), preference: output)
         }
     }
 
     public func prepare() async throws {
         let current = session
-        if let ogg {
+        if let fileStream {
             try Task.checkCancellation()
             guard current == session else { throw CancellationError() }
-            try ogg.prepare()
+            try fileStream.prepare()
             validated = true
             return
         }
@@ -465,9 +470,28 @@ public final class LocalPlayer {
         }
     }
 
+    // 候选只绑定设备、预热空引擎，不排程样本。接管时仍需复核路由和业务意图。
+    package func prepareStandby() async throws {
+        let token = session, play = playGeneration, seek = seekGeneration
+        let route = try await devices.prepareForPlayback()
+        func validate() throws {
+            try Task.checkCancellation()
+            guard token == session, play == playGeneration, seek == seekGeneration,
+                  devices.switchGeneration == route else { throw CancellationError() }
+        }
+        try validate()
+        try await prepare()
+        try validate()
+        if let fileStream {
+            try devices.start(generation: route, beforePlay: validate) {
+                try fileStream.startEngineIfNeeded(muted: self.player.isMuted)
+            }
+        }
+    }
+
     public func checkFailure() throws {
-        if let ogg {
-            if let error = ogg.streamError { throw error }
+        if let fileStream {
+            if let error = fileStream.streamError { throw error }
             return
         }
         if let error = item.error ?? player.error { throw LocalAudioError.decoding("AVPlayer", error) }
@@ -492,8 +516,8 @@ public final class LocalPlayer {
             guard request == playGeneration, currentSession == session else { throw CancellationError() }
         }
         let startAction: () throws -> Void = { [self] in
-            if let ogg {
-                try ogg.beginPlayback(muted: player.isMuted)
+            if let fileStream {
+                try fileStream.beginPlayback(muted: player.isMuted)
             } else {
                 player.play()
             }
@@ -509,7 +533,7 @@ public final class LocalPlayer {
 
     public func pause() {
         playGeneration &+= 1
-        if let ogg { ogg.pause() }
+        if let fileStream { fileStream.pause() }
         else { player.pause() }
     }
 
@@ -517,8 +541,8 @@ public final class LocalPlayer {
         pause()
         session &+= 1
         seekGeneration &+= 1
-        if let ogg {
-            ogg.stop()
+        if let fileStream {
+            fileStream.stop()
         } else {
             item.cancelPendingSeeks()
             player.replaceCurrentItem(with: nil)
@@ -533,11 +557,11 @@ public final class LocalPlayer {
         guard seconds.isFinite, seconds >= 0 else { throw LocalAudioError.invalidSeek }
         seekGeneration &+= 1
         let request = seekGeneration
-        if let ogg {
+        if let fileStream {
             try await prepare()
             try Task.checkCancellation()
             guard request == seekGeneration else { throw CancellationError() }
-            return try ogg.seek(to: seconds, muted: player.isMuted)
+            return try fileStream.seek(to: seconds, muted: player.isMuted)
         }
         item.cancelPendingSeeks()
         try await prepare()

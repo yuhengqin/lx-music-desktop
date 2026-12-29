@@ -520,6 +520,64 @@ extension OutputDeviceTests {
     }
 
     #if DEBUG
+    @Test("本地 PCM 候选在接管前不播放、不推进帧，取消接管后仍能正常起播",
+          .enabled(if: (try? inventory.get().isEmpty) == false))
+    func preparedPCM() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        try OnlineMemoryHTTP.wave.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let local = LocalPlayer(pcmFile: try LocalAudio(url), output: .init())
+        local.player.isMuted = true
+        defer { local.stop() }
+        try await local.prepareStandby()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(local.currentTime == 0 && local.isFilePlaying == false && local.scheduledFilePCM?.frames == 0)
+        await #expect(throws: CancellationError.self) {
+            try await local.play { throw CancellationError() }
+        }
+        #expect(local.isFilePlaying == false)
+        try await local.play()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(local.isFilePlaying == true && (local.currentTime ?? 0) > 0)
+        #expect((local.scheduledFilePCM?.frames ?? 0) > 0)
+    }
+
+    @Test("本地预载完成时没有提前播放，接管仍要验证用户意图")
+    func preparedHandoff() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        try OnlineMemoryHTTP.wave.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let backend = TestBackend()
+        let local = LocalPlayer(try LocalAudio(url), timeout: .seconds(3),
+                                output: .init(selection: .device(uid: "B")), backend: backend)
+        local.player.isMuted = true
+        defer { local.stop() }
+        try await local.prepareStandby()
+        #expect(local.player.status == .readyToPlay && local.player.rate == 0 && local.currentTime == 0)
+        await #expect(throws: CancellationError.self) {
+            try await local.play { throw CancellationError() }
+        }
+        #expect(local.player.rate == 0 && local.currentTime == 0)
+        try await local.play()
+        #expect(local.player.rate == 1 && backend.bindings.count == 1)
+    }
+
+    @Test("预载绑定中被撤销，迟到的设备回执不装载旧曲")
+    func revokedHandoff() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        try OnlineMemoryHTTP.wave.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let backend = TestBackend()
+        let local = LocalPlayer(try LocalAudio(url), timeout: .seconds(3),
+                                output: .init(selection: .device(uid: "B")), backend: backend)
+        local.player.isMuted = true
+        let preloading = await backend.holdConfirmation { try await local.prepareStandby() }
+        local.stop()
+        try backend.receipt("B").resume()
+        await #expect(throws: CancellationError.self) { try await preloading.value }
+        #expect(local.player.currentItem == nil && local.player.rate == 0)
+    }
+
     @Test("首次绑定期间重复播放或暂停再播放，只允许最新请求起播", arguments: [false, true])
     func sharedPreparation(_ pause: Bool) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")

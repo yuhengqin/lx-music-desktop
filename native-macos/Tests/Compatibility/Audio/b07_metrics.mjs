@@ -30,6 +30,13 @@ export function mediaComparison(native, electron, route, sha256) {
     return { ...sample, ...summary(sample.ms) }
   }
   const a = profile(native), b = profile(electron)
+  if (a.dispatchMs !== undefined || a.startedMs !== undefined) {
+    assert.equal(a.dispatchMs?.length, 20)
+    assert.equal(a.startedMs?.length, 20)
+    a.dispatch = summary(a.dispatchMs)
+    a.started = summary(a.startedMs)
+    assert(a.ms.every((end, i) => a.dispatchMs[i] <= a.startedMs[i] && a.startedMs[i] <= end), '切换阶段时序错误')
+  }
   return { status: 'ok', boundary: 'manualPreloadedToClock50ms', native: a, electron: b,
     p95DeltaMs: a.p95 - b.p95, noWorse: a.p95 <= b.p95 }
 }

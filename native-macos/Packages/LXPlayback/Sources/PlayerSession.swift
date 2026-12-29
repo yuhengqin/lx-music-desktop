@@ -183,7 +183,7 @@ public final class PlayerSession {
         handoff.drainEvents()
     }
 
-    /// 物理输出读取 AVPlayer 时钟。离线验证只按消费的 PCM 帧推进，不靠 sleep 猜测曲尾。
+    /// 物理输出读取播放器时钟并等待分块播放的末块回调。离线验证只按消费的 PCM 帧推进，不靠 sleep 猜测曲尾。
     public func advance(frames: Int = 800) async throws {
         refresh()
         guard frames > 0, !ticking, !controlling, snapshot.state == .playing,

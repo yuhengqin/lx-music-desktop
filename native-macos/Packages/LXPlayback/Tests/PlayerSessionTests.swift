@@ -227,6 +227,7 @@ private final class ControlledDevice: PlayerDevice {
     var playing = false
     var stopped = false
     var directStreamEnded = false
+    var awaitingFilePlayback = false
     var starts: [AudioDeviceSelection] = []
     var selections: [AudioDeviceSelection] = []
     var startFailure: AudioDeviceError?
@@ -283,6 +284,12 @@ func controlsBeforeEndPoll(_ action: String, network: Bool) async throws {
     try await player.advance()
     await player.waitForPreparation()
     first.currentTime = 20
+    if !network {
+        first.awaitingFilePlayback = true
+        try await player.advance()
+        try #require(player.snapshot.index == 0 && !first.stopped)
+        first.awaitingFilePlayback = false
+    }
     first.playing = false
     first.directStreamEnded = network
     if action != "seek" {
@@ -516,9 +523,10 @@ func deviceDisconnectAndReconnectResumesProgress() async throws {
     try await player.shutdown()
 }
 
-@Test("AVPlayer 真机曲尾暂停恢复、回拖和正常交接", .enabled(if: ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1"))
+@Test("AVPlayer 与本地分块 PCM 真机曲尾暂停恢复、回拖和正常交接",
+      .enabled(if: ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1"), .serialized, arguments: [false, true])
 @MainActor
-func localDeviceEndBeforePoll() async throws {
+func localDeviceEndBeforePoll(_ pcm: Bool) async throws {
     let file = try sampleClip()
     defer { try? FileManager.default.removeItem(at: file) }
     var silent = try Data(contentsOf: file)
@@ -528,7 +536,7 @@ func localDeviceEndBeforePoll() async throws {
         var devices = [LocalPlayer]()
         let player = try PlayerSession(directory: file.deletingLastPathComponent(), clip: file, sourceMode: .memory,
             output: .hardware(.init()), streamPort: nil, makeDevice: { audio, preference in
-                let device = LocalPlayer(audio, output: preference)
+                let device = pcm ? LocalPlayer(pcmFile: audio, output: preference) : LocalPlayer(audio, output: preference)
                 devices.append(device)
                 return device
             }, makeStream: OnlineStreamPlayer.init)
@@ -546,12 +554,12 @@ func localDeviceEndBeforePoll() async throws {
         let candidate = try #require(devices.dropFirst().first)
         #expect(candidate.readyGeneration != nil)
         #expect(candidate.currentTime == 0 && player.driverStarts == 1)
-        while (first.currentTime ?? 0) < 20 && ContinuousClock.now < deadline {
+        while ((first.currentTime ?? 0) < 20 || first.isFilePlaying == true) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         // 媒体时钟可短暂越过曲长，和播放器使用同一个终点条件。
         let finalTime = try #require(first.currentTime)
-        try #require(finalTime.isFinite && finalTime >= 20)
+        try #require(finalTime.isFinite && finalTime >= 20 && first.isFilePlaying != true)
         try #require(player.snapshot.index == 0)
         if action == "resume" {
             try await player.setPaused(true)
