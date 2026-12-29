@@ -224,6 +224,7 @@ private final class ControlledDevice: PlayerDevice {
     var pending: Gate?
     var playing = false
     var stopped = false
+    var directStreamEnded = false
     var starts: [AudioDeviceSelection] = []
     var selections: [AudioDeviceSelection] = []
     var startFailure: AudioDeviceError?
@@ -242,6 +243,7 @@ private final class ControlledDevice: PlayerDevice {
     }
     func startPlayback(validate: () throws -> Void) async throws -> UInt64 {
         try validate()
+        if directStreamEnded { throw OnlinePlaybackError.interrupted }
         if let startFailure { throw startFailure }
         let generation = try #require(readyGeneration)
         starts.append(try #require(selection))
@@ -252,7 +254,62 @@ private final class ControlledDevice: PlayerDevice {
     }
     func pause() { playing = false }
     func stop() { pause(); stopped = true }
-    func seek(to seconds: Double) async throws -> Double { currentTime = seconds; return seconds }
+    func seek(to seconds: Double) async throws -> Double {
+        directStreamEnded = false
+        currentTime = seconds
+        return seconds
+    }
+}
+
+@Test("网络设备已播完、会话尚未轮询时，恢复只交接一次，回拖遵循暂停状态",
+      arguments: ["resume", "last", "seek", "pausedSeek"])
+@MainActor
+func controlsBeforeEndPoll(_ action: String) async throws {
+    let file = try sampleClip()
+    defer { try? FileManager.default.removeItem(at: file) }
+    var devices: [ControlledDevice] = []
+    let player = try PlayerSession(directory: file.deletingLastPathComponent(), clip: file, sourceMode: .memory,
+        output: .hardware(.init()), streamPort: nil, makeDevice: { _, preference in
+            let device = ControlledDevice(preference)
+            devices.append(device)
+            return device
+        }, makeStream: OnlineStreamPlayer.init)
+    try player.play(list(action == "last" ? ["one"] : ["one", "two"]), at: 0)
+    await player.waitForPreparation()
+    let first = try #require(devices.first)
+    first.currentTime = 19.95
+    try await player.advance()
+    await player.waitForPreparation()
+    first.currentTime = 20
+    first.playing = false
+    first.directStreamEnded = true
+    if action != "seek" {
+        try await player.setPaused(true)
+        #expect(player.snapshot.state == .paused && player.snapshot.index == 0)
+    }
+    if action == "resume" || action == "last" {
+        try await player.setPaused(false)
+        await player.waitForPreparation()
+        if action == "last" {
+            #expect(player.snapshot.state == .idle && player.driverStarts == 1)
+        } else {
+            #expect(player.snapshot.index == 1 && player.snapshot.state == .playing)
+            #expect(player.driverStarts == 2)
+        }
+        let events = player.drainEvents()
+        #expect(events.filter { $0.phase == .ended }.count == 1)
+    } else {
+        try await player.seek(to: 0.25)
+        if action == "pausedSeek" {
+            #expect(player.snapshot.state == .paused && !first.playing)
+            try await player.setPaused(false)
+        }
+        #expect(first.playing && player.snapshot.state == .playing)
+        #expect(player.snapshot.index == 0 && player.snapshot.position == 0.25)
+        #expect(player.driverStarts == 1 && player.preloadState == .idle)
+        #expect(!player.drainEvents().contains { $0.phase == .ended })
+    }
+    try await player.shutdown()
 }
 
 @Test("设备 A 切换到 B 后保持暂停、淘汰旧预载，失效选择禁止扬声器回退")

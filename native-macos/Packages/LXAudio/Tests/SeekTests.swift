@@ -450,9 +450,12 @@ extension AudioIntegration {
         }
         #expect(await stream.totalFrames == 8000)
 
+        // 保留设备时钟与 dataPlayedBack 回调，静音仅施加到本次测试的混音器。
+        let engine = AVAudioEngine()
+        engine.mainMixerNode.outputVolume = 0
         let player = try OnlineAudioDevicePlayer(stream: stream, sampleRate: 8000, channels: 1, totalFrames: 8000,
                                                  output: .init(selection: .device(uid: "null-uid")),
-                                                 backend: NullBackend())
+                                                 backend: NullBackend(), engine: engine)
         defer { player.stop() }
         try player.prepare()
         // 准备阶段不得提前消费网络流。
@@ -467,6 +470,7 @@ extension AudioIntegration {
         // 直接从网络流播放，确认暂停/恢复推进、定位中停止不重起播及完整 EOF。
         try await player.play()
         try await player.play() // 幂等
+        #expect(engine.mainMixerNode.outputVolume == 0)
         let toneHz = try #require(player.scheduledPCM.toneHz)
         #expect(abs(toneHz - 440) < 25)
 
@@ -500,6 +504,18 @@ extension AudioIntegration {
         #expect(player.reachedEOF)
         #expect(!player.isPlaying)
         #expect(player.peakInt16 > 10000)
+        player.pause()
+        #expect(player.reachedEOF)
+        _ = try await player.seek(to: 0.25)
+        #expect(!player.isPlaying && !player.reachedEOF)
+        try await player.play()
+        let clockDeadline = ContinuousClock.now + .seconds(3)
+        while (player.currentTime ?? 0) < player.duration && ContinuousClock.now < clockDeadline {
+            try player.checkFailure()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        player.pause()
+        #expect(player.reachedEOF)
     }
     #endif
 }

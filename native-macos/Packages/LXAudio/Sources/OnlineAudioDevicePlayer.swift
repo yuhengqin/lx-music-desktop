@@ -14,7 +14,7 @@ public final class OnlineAudioDevicePlayer {
     public let totalFrames: Int
     public let devices: AudioDeviceManager
 
-    private let engine = AVAudioEngine()
+    private let engine: AVAudioEngine
     private let node = AVAudioPlayerNode()
     private let format: AVAudioFormat
     private var connected = false
@@ -56,12 +56,13 @@ public final class OnlineAudioDevicePlayer {
     }
 
     init(stream: OnlineStreamPlayer, sampleRate: Int, channels: Int, totalFrames: Int,
-         output: AudioOutputPreference, backend: (any AudioDeviceBackend)?) throws {
+         output: AudioOutputPreference, backend: (any AudioDeviceBackend)?, engine: AVAudioEngine = AVAudioEngine()) throws {
         guard (8000...192_000).contains(sampleRate), (1...2).contains(channels), totalFrames > 0,
               let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate),
                                          channels: AVAudioChannelCount(channels)) else {
             throw OnlinePlaybackError.invalidWAV
         }
+        self.engine = engine
         self.stream = stream
         self.sampleRate = sampleRate
         self.channels = channels
@@ -94,7 +95,6 @@ public final class OnlineAudioDevicePlayer {
     }
 
     private func startEngineIfNeeded() throws {
-        engine.mainMixerNode.outputVolume = 1
         if !engine.isRunning {
             engine.prepare()
             try engine.start()
@@ -313,6 +313,10 @@ public final class OnlineAudioDevicePlayer {
         if isPlaying, let last = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: last),
            playerTime.sampleTime >= 0 {
             pausedFrame = min(totalFrames, baseFrame + Int(playerTime.sampleTime))
+            // 暂停会废弃尚未送达的 dataPlayedBack。已走到末帧时没有可恢复的 Range。
+            if pausedFrame == totalFrames && cursorFrame == totalFrames && streamError == nil {
+                reachedEOF = true
+            }
         }
         isPlaying = false
         generation &+= 1

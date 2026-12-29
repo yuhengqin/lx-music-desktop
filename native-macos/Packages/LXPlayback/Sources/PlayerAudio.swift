@@ -554,6 +554,10 @@ final class PlayerAudio: PlaybackHandoffDriver {
         }
     }
 
+    func directStreamEnded(_ id: String) -> Bool {
+        media[id]?.local?.directStreamEnded == true
+    }
+
     func pause(_ id: String) async {
         guard let item = media[id] else { return }
         item.local?.pause()

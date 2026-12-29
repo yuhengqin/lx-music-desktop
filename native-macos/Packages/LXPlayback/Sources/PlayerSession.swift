@@ -195,14 +195,7 @@ public final class PlayerSession {
             snapshot.position = reading.position
             snapshot.duration = reading.duration
             try handoff.progress(cursor, position: reading.position, duration: reading.duration)
-            if reading.ended, let index = snapshot.index {
-                if let next {
-                    try select(next, at: index + 1, next: queue?.item(index + 2), ending: cursor)
-                } else {
-                    _ = try handoff.naturalEnd(cursor)
-                    stop()
-                }
-            }
+            if reading.ended { try finishTrack(cursor) }
         } catch let deviceError as AudioDeviceError where [
             .disconnected, .routeChanged, .sleeping, .requiresReselection, .notReady
         ].contains(deviceError) {
@@ -224,6 +217,15 @@ public final class PlayerSession {
         }
     }
 
+    private func finishTrack(_ cursor: PlaybackCursor) throws {
+        if let next, let index = snapshot.index {
+            try select(next, at: index + 1, next: queue?.item(index + 2), ending: cursor)
+        } else {
+            _ = try handoff.naturalEnd(cursor)
+            stop()
+        }
+    }
+
     public func seek(to seconds: Double) async throws {
         guard !controlling, let cursor = handoff.cursor, let current = handoff.current else {
             throw LocalAudioError.invalidSeek
@@ -231,7 +233,11 @@ public final class PlayerSession {
         controlling = true
         defer { controlling = false }
         revision += 1
-        let actual = try await audio.seek(current.request.requestId, to: seconds)
+        let id = current.request.requestId
+        // 设备可能已播放完最后一块，而会话仍在等下一次轮询。回拖应遵从会话的播放意图。
+        let restart = snapshot.state == .playing && audio.directStreamEnded(id)
+        let actual = try await audio.seek(id, to: seconds)
+        if restart { try await audio.resume(id) }
         guard handoff.seek(cursor, to: actual, duration: snapshot.duration) != nil else {
             throw SourceErrorCode.superseded
         }
@@ -244,8 +250,16 @@ public final class PlayerSession {
         controlling = true
         defer { controlling = false }
         revision += 1
-        if paused { await audio.pause(current.request.requestId) }
-        else { try await audio.resume(current.request.requestId) }
+        let id = current.request.requestId
+        if paused {
+            await audio.pause(id)
+        } else if audio.directStreamEnded(id) {
+            // 保留用户的暂停，直到明确恢复时才接管下一首或结束队列。
+            try finishTrack(cursor)
+            return
+        } else {
+            try await audio.resume(id)
+        }
         guard cursor == handoff.cursor else { throw SourceErrorCode.superseded }
         snapshot.state = paused ? .paused : .playing
         if !paused { snapshot.error = nil }
