@@ -139,6 +139,52 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
 | `operationLoop` `--quick`（10s） | `41.12%` / `5,874` 唤醒 / `421.91 MiB` | **`31.38%`** / **`104`** 唤醒 / **`190.14 MiB`** | CPU `-23.7%` / 唤醒 `-98.2%` / 内存 `-54.9%` | `30` 行 `--paired` 0 错误、`NO_LEFTOVER` |
 | **`pausedHidden` 正式窗 `1×15m`**（`900.06s`，`openlid-paused-1x15m/`） | `0.2266%` / `1,630` 唤醒 / `hidden150` `219.63 MiB` / `steady` `219.77 MiB` | **`0.00148%`**（`3.89 + 9.40 ms`）/ **`175`** 唤醒 / `hidden150` **`157.83 MiB`** / `steady` **`157.83 MiB`** | **CPU `-99.3%`**（**达标 `< 0.5%`**）/ **唤醒 `-89.3%`** / 内存 **`-28.1%`**（搜索前缀不同保留 `reference`） | `22` 行 `--paired` 0 错误、`NO_LEFTOVER` |
 
-> 待用户重启 `sudo /usr/bin/powermetrics`（建议加 `2>/dev/null` 静默无害 warning）后，即可使用已修复的 `run_c05_energy.mjs --native-soak --output-uid BuiltInSpeakerDevice --powermetrics-file "$POWER"` 补跑 `3×15` 分钟真实瓦特/焦耳配对对照。
+> 当前结论：暂停驻留单核 CPU 硬门槛已达标（15 分钟正式窗原生 **`0.00148%` < `0.5%`**）；后台播放代理指标全面大幅下降（235s 与 900s 实测原生 CPU `0.84%–0.86%`、内存 `87.91–98.44 MiB`，降幅 `67.2%–73.3%`）；但**后台播放每分钟增量能耗下降 `≥ 30%` 的 3×15 分钟正式真实瓦特/焦耳配对受活跃桌面背景波动与外部中断阻塞，仍诚实保留 `blocked / unmeasured`**。
+
+### `45ce589e` 修复与两轮正式功率对照记录（`2026-12-28`–`2026-12-29`）
+
+在 `8e3133ed` 基础上，提交 `45ce589e`（主程序 SHA-256 `84dc9eaf404ef5230c1041e6d9b4aaaf8185e93ec75ff903525d916d697b6228`，沙盒 XPC SHA-256 `2abcec2e0af1e027f70078d12595ec280d36b10d94de6666dc09ec9bae797cd1`）修复了三个实测阻塞并通过独立只读 Codex 复审 `PASS`、`verify_xpc.sh`、`swift test`（145/145）、`verify_scripts.mjs`（19/19）及临时副本 4 模式播放探针：
+
+1. `SourceHost/main.swift` 连接接收时调用 `xpc_transaction_begin()` 并在 `invalidationHandler` 内通过 `OSAllocatedUnfairLock` 一次性释放，消除 180 秒单曲静默期间 `LXSourceHost.xpc` 被 `launchd` 提前回收的问题。
+2. `run_c05_energy.mjs` 的 `timeline()` 与 `slicePower()` 升级为全时间线精确整秒段连续性校验（含紧邻窗后样本与漂移容差上限），通过全部对抗用例及真实 M5 5/5 个 900 秒空载窗口时间戳对齐。
+3. `electronProbe()` 拆分白名单断言标签并覆盖曲终至下一曲起播的过渡态等待（未放宽任何原有断言门槛）。
+
+#### 235 秒硬件切歌与 XPC 保活预检（`perf-raw/C05/verify-handoff-235s/`）
+
+条件：`45ce589e`、`BuiltInSpeakerDevice`（音量 `50%` 非静音）、AC 供电、开盖（`AppleClamshellState=No`）、无功率文件。双端 `idle`、`load` 全部 `ok`，22 行双端配对契约校验 0 错误（因窗口 `< 900s` 且未接功率文件，契约行按规则标 `unmeasured`），`NO_LEFTOVER`。
+
+| 指标（235.05s 实测窗） | Electron v0.0.13 | 原生 macOS（`45ce589e`） | 参考降幅 |
+| --- | --- | --- | --- |
+| 进程数 / `footprint` | 7 进程 / `328.96 MiB` | 2 进程 / **`87.91 MiB`** | **`-73.3%`** |
+| 整组 CPU | `1.971%` | **`0.857%`** | **`-56.5%`** |
+| 整组唤醒次数 | `1,612` | **`859`** | **`-46.7%`** |
+| 自然切歌与 XPC 稳定性 | `completedTracks=1`、`sourceRequests=2`、`mediaEnd=246.51s` | `completedTracks=1`、`naturalHandoffs=1`、`sourceRequests=2`、`stallCount=0`、`duplicateStarts=0`、单个 XPC PID `45778` 跨 4 检查点未重启 | 通过 |
+
+#### 两轮正式 3×15 分钟尝试（`formal-bg-3x15m/` 与 `formal-bg-3x15m-v2/`）
+
+两轮均接入用户终端实时 `sudo /usr/bin/powermetrics`（首轮 `8e3133ed` 对应 `/private/tmp/C05-power.5EfCXZdz/samples.txt`，次轮 `45ce589e` 对应 `/private/tmp/C05-power.2JfYi6iT/samples.txt`），5/5 个已完成的 900 秒空载窗口全部通过 `alignment: "timestamp"` 对齐：
+
+| 轮次 / 窗口 | 时长（ms） | 状态 | 样本数 | `Combined Power`（W） | 总能量（J） | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 首轮 `backgroundSource-2-native-idle-pre` | `900,058.27` | `ok` | `874` | `1.024` | `922.04` | 离线回放 `slicePower()` 通过（`alignment=timestamp`） |
+| 首轮 `backgroundSource-3-electron-idle-pre` | `900,063.84` | `ok` | `876` | `2.775` | `2,497.35` | 离线回放 `slicePower()` 通过（`alignment=timestamp`） |
+| 次轮 `backgroundSource-1-electron-idle-pre` | `900,078.24` | `ok` | `881` | `3.181` | `2,863.16` | 实时 `alignment=timestamp` |
+| 次轮 `backgroundSource-2-native-idle-pre` | `900,067.48` | `ok` | `882` | `6.699` | `6,029.38` | 实时 `alignment=timestamp` |
+| 次轮 `backgroundSource-3-electron-idle-pre` | `900,066.66` | `ok` | `880` | `1.918` | `1,726.75` | 实时 `alignment=timestamp` |
+
+次轮 **`r1 native load`**（`900.07s` 完整真实硬件连续播放，`BuiltInSpeakerDevice` 音量 `50%` 非静音）独立验收 **`status: "ok"`**：`15/15` 检查点、`5` 首完整播放、`5` 次自然无缝接管、单个 XPC PID **`71881`** 全程保活未重启、`stallCount=0`、`duplicateStarts=0`、`exitVerified=true`、`NO_LEFTOVER`；2 进程 `footprint` **`98.44 MiB`**（对比同轮 `r1 electron load` `steady` `300.23 MiB` 降 **`-67.2%`**），整组平均 CPU **`0.844%`**，唤醒 `1,789` 次。
+
+两轮正式尝试的阻塞与中止原因：
+
+1. **首轮（`8e3133ed`，`formal-bg-3x15m/`）**：暴露 XPC 空闲回收（`28367`）、旧版 `slicePower()` 漂移误拒与 Electron `AssertionError` 缺标签（均已在 `45ce589e` 修复）；另 `r1 idle-pre` 遇音量 `31% → 50%` 变化。
+2. **次轮（`45ce589e`，`formal-bg-3x15m-v2/`）**：
+   - `powermetrics`（PID `48455`）于本地 `22:50:38 PST` 停止（覆盖 49m29s），致使 `r1 native load`（`23:00:52–23:15:52`）功率记为 `powermetrics 时间覆盖不足`。
+   - `r1 electron load` 在 `startNs` 后 `659.4s` 触发白名单标签 **`AssertionError hidden`**（窗口隐藏状态变化，非 `kw_0 -> kw_1` 切歌错误）。
+   - 外部桌面启动 `/Applications/WorkBuddy AI.app`（主进程名 `Electron`，PID `76509`），触发 `checkIdle` 安全护栏（`空载冲突，停止后续启动，保留已有实例 PID 76509`），其余步骤安全中止且无目标进程残留。
+   - **活跃桌面噪声底**：同一轮内 3 个 900 秒空载窗口波动达 **`4.78 W`（`286.8 J/min`）**（首轮两窗差亦达 `1.75 W`）；因尚无有效 Electron 播放增量功率配对，在当前活跃桌面波动下客观无法形成有效信噪比并判定增量能耗降幅。
+
+按重构计划“最多两轮针对性优化和补证”约束，停止第 3 轮 3 小时 15 分钟重试；如需正式闭环 `≥ 30%` 真实瓦特/焦耳硬门槛，须**先对齐双端脚本延迟与窗口条件（消除现有 `--native-soak` 的 `reference` 差异限制）及采集契约**，再在独占静置桌面环境下重跑 1 次完整 `3×15` 分钟 `formal-bg-3x15m`（并保持 `sudo /usr/bin/powermetrics` 持续运行约 3.5 小时、勿启动其他名为 `Electron` 的应用或操作正式版 LX Music）。
+
+注：次轮期间正式版数据目录 `~/Library/Application Support/lx-music-desktop` 的 `mtime` 于 `22:13:53` 发生变化（原始功率日志显示外部 `lx-music-desktop` PID `51092` 于 `22:13:46–22:13:53` 活跃；本隔离脚本全程仅使用 `/private/tmp/lx04.*` 与 `LX_NATIVE_DATA_DIR`，未单独取证具体文件写入者）。
 
 音效、频谱以及 A08 路线二（系统 JavaScriptCore 复用 JS）的最终功耗仍待补跑。

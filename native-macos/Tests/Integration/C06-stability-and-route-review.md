@@ -79,5 +79,25 @@
 4. **`C05` 开盖三场景冒烟与 `pausedHidden 1×15m` 正式窗口通过**（`perf-raw/C05/openlid-*`，全过 `--paired` 0 错误、`NO_LEFTOVER`）：
    - 原生 `pausedHidden` 正式 **900.06 秒**整组平均 CPU **`0.00148%`**（`3.89 + 9.40 ms`，较 Electron `0.2266%` 低 **`99.3%`**，远优于 `< 0.5%` 目标）、唤醒 `175`（vs `1,630`，`-89.3%`）、`footprint` `157.83 MiB`（vs `219.63 MiB`，`-28.1%`，0 字节增长）。
    - 3 场景 `10s` 短窗：`backgroundSource`（真实扬声器 + `--native-soak`）原生 CPU `0.823%` / `139.49 MiB` vs Electron `1.964%` / `332.87 MiB`；`operationLoop` 原生唤醒 `104` vs Electron `5,874`（`-98.2%`）。
-5. **M5 真实 `powermetrics` 解析修复完毕**：已实测通过 `699/699` 真实样本（`Processor usage` 权威读数，忽略 `GPU usage` 异步副读数）。因用户先前启动的 `powermetrics`（PID `4857`）已于本地 `17:30:15` 停止，**“后台播放每分钟增量能耗下降 ≥ 30%”的真实瓦特/焦耳正式判定仍为 `unmeasured`**，待用户重启 `powermetrics` 后补跑 `3×15` 分钟对照。
+5. **M5 真实 `powermetrics` 解析修复完毕**：已实测通过 `699/699` 真实样本（`Processor usage` 权威读数，忽略 `GPU usage` 异步副读数）。
 6. **其余未解除项**：`B07` Electron 仍报 `无可用的静默 Web Audio 输出`（需虚拟静音设备）；`scroll60`/`scroll120` 因外接显示器刷新率 `74.97 Hz` 未测；`interact-30m` 高频切源/搜索 `+18.73–24.67 MiB/h` 增量待专项定位。
+
+## 6. `C05-round2` 收口与最终技术路线评审建议（`2026-12-29`，`45ce589e`）
+
+提交 `45ce589e`（主程序 SHA-256 `84dc9eaf404ef5230c1041e6d9b4aaaf8185e93ec75ff903525d916d697b6228`，沙盒 XPC SHA-256 `2abcec2e0af1e027f70078d12595ec280d36b10d94de6666dc09ec9bae797cd1`）完成 `SourceHost` XPC 事务保活、`slicePower()` 全时间线精确整秒段连续性校验与 `electronProbe()` 白名单断言标签修复，通过独立只读 Codex 复审 **`PASS`** 及本地门禁（`verify_xpc.sh`、`swift test` 145/145、`verify_scripts.mjs` 19/19、临时副本 4 模式播放探针）。
+
+最新实证（详见 [C05 功耗对照](../Performance/C05-energy-comparison.md)）：
+- **`verify-handoff-235s`**（235.05s 真实扬声器预检，双端全 `ok`，`NO_LEFTOVER`）：Electron vs 原生 `footprint` `328.96` vs **`87.91 MiB`**（`-73.3%`）、CPU `1.971%` vs **`0.857%`**（`-56.5%`）、唤醒 `1,612` vs **`859`**（`-46.7%`），原生 XPC PID `45778` 跨 4 检查点稳定保活。
+- **`formal-bg-3x15m-v2` 原生 `r1 native load`（900.07s 完整硬件长测）`status: "ok"`**：`15/15` 检查点、`5` 首完整播放、`5` 次自然无缝接管、单个 XPC PID `71881` 全程未重启、`stallCount=0`、`duplicateStarts=0`、`footprint` **`98.44 MiB`**（较同轮 Electron `steady` `300.23 MiB` 降 **`-67.2%`**）、CPU **`0.844%`**、唤醒 `1,789`、`exitVerified=true`、`NO_LEFTOVER`。
+- **真实 900s M5 `powermetrics` 噪声底验证**：两轮共 5/5 个 900s 空载窗口通过 `alignment: "timestamp"` 对齐，读数分别为首轮 `1.024 W` / `2.775 W`、次轮 `3.181 W` / `6.699 W` / `1.918 W`（单轮波动高达 `4.78 W` / `286.8 J/min`），加上次轮 `powermetrics`（PID `48455`）于 `22:50:38 PST` 停止、Electron `r1 load` 在 `659.4s` 触发 `AssertionError hidden`、以及外部启动 `/Applications/WorkBuddy AI.app`（PID `76509`）触发空载冲突护栏，**`C05` 真实瓦特/焦耳增量降幅 `≥ 30%` 仍诚实保留 `blocked / unmeasured`**。
+
+### 更新后最终技术路线评审建议（严禁未经授权启动 `D01`）
+
+**27 项授权任务已完成 `25/27 verified`**（仅 `P0-04` 与 `C05` 因上述外部环境与显示器刷新率保留 `blocked`）。对照阶段一/二全部实证结果：
+
+- **内存与启动**：空窗 `17.74` vs `189.04 MiB`（`-90.6%`）；冷启动 `89.22` vs `428.47 ms`（`-79.2%`）；`search20` `6.55` vs `38.50 ms`（`-83.0%`）；后台播放参考降幅为 **`-64.2%` 至 `-67.2%`**（`88.30–98.44` vs `246.84–300.23 MiB`，**参考降幅超过 `≥ 50%` 门槛，但因采样时点不同且次轮 Electron 负载失败，正式等价负载 `hidden150` 判定仍为未测**）。
+- **暂停与后台 CPU**：`pausedHidden` 15 分钟正式窗原生整组平均 CPU **`0.00148%`**（较 Electron `0.2266%` 降 **`-99.3%`**，远优于 `< 0.5%`）；900s 后台硬件播放原生 **`0.844%`**。
+- **稳定性与架构隔离**：8 小时连播 `160` 首零异常（`-0.07 MiB/h`）；900s 硬件连播 XPC 单 PID 零重启；主程序零 `JavaScriptCore`、`LXSourceHost.xpc` 严格 App Sandbox、`A08` 路线二实测通过、`A07` `alert-http` 真缺陷已修复。
+- **未闭环硬门槛**：正式等价负载 `hidden150` 整组内存判定（当前参考降幅已超 `50%`）、非独占桌面噪声下的 **`C05` 3×15m 真实瓦特/焦耳 `≥ 30%`**，以及 `P0-04` 的 60/120 Hz 固定刷新率滚动。
+
+**建议**：原生 macOS 技术路线工程可行性已得到充分验证，**建议在用户明确确认后进入第三阶段（`D01` 起正式迁移）**；若要求在进入 `D01` 前正式闭环 `≥ 50%` 等价负载内存与 `≥ 30%` 真实瓦特/焦耳硬门槛，则须先对齐双端脚本延迟、窗口条件及采集契约（消除现有 `--native-soak` 的 `reference` 限制），再在独占静置桌面补跑 1 次完整 3.5 小时 `formal-bg-3x15m` 复验后再启动 `D01`。阶段三需持续跟踪四项已知事项：`interact-30m` 高频切源/搜索 `+18.73–24.67 MiB/h` 内存斜率归因、`alert-late` 40 ms 无在途动作异步提示、`B07` Electron 虚拟静音输出设备对照、`P0-04` 60/120 Hz 固定刷新率滚动对照。
