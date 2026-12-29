@@ -23,6 +23,13 @@ public enum LibraryError: LocalizedError, Equatable, Sendable {
     case schemaMismatch(String)
     case invalidValue(String)
     case invalidLyric(rowid: Int64, encoding: String)
+    case databaseClosed
+    case staleVersion
+    case invalidCursor
+    case playlistNotFound
+    case playlistAlreadyExists
+    case sourceListConflict
+    case unexpectedRowCount(expected: Int, actual: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -46,6 +53,13 @@ public enum LibraryError: LocalizedError, Equatable, Sendable {
         case .schemaMismatch(let name): "核心对象 \(name) 缺失或定义不匹配。"
         case .invalidValue(let column): "字段 \(column) 缺失、类型错误或内容无效。"
         case .invalidLyric(let rowid, let encoding): "歌词第 \(rowid) 行的 \(encoding) 编码无效。"
+        case .databaseClosed: "曲库已关闭。"
+        case .staleVersion: "歌单版本已变化，请重新读取。"
+        case .invalidCursor: "分页位置或游标与当前歌单不符。"
+        case .playlistNotFound: "歌单不存在。"
+        case .playlistAlreadyExists: "歌单标识已存在。"
+        case .sourceListConflict: "来源、歌单名称或歌曲列表已变化，请重新核对。"
+        case .unexpectedRowCount(let expected, let actual): "曲库写入应影响 \(expected) 行，实际影响 \(actual) 行。"
         }
     }
 }
@@ -108,8 +122,9 @@ final class SQLiteDatabase {
         return try body(statement)
     }
 
-    func rows<T>(_ sql: String, _ transform: (SQLiteRow) throws -> T) throws -> [T] {
+    func rows<T>(_ sql: String, _ parameters: [SQLiteValue] = [], _ transform: (SQLiteRow) throws -> T) throws -> [T] {
         try statement(sql) { statement in
+            try bind(parameters, to: statement)
             var values: [T] = []
             while true {
                 let result = sqlite3_step(statement)
@@ -121,6 +136,68 @@ final class SQLiteDatabase {
             }
         }
     }
+
+    // 批量编辑时复用预编译语句，每轮完整绑定，文本按实际字节数复制。
+    func bind(_ values: [SQLiteValue], to statement: OpaquePointer) throws {
+        guard sqlite3_bind_parameter_count(statement) == values.count else {
+            throw LibraryError.invalidValue("数据库参数数量")
+        }
+        try check(sqlite3_reset(statement), "重置数据库语句")
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            let code: Int32
+            switch value {
+            case .integer(let number):
+                code = sqlite3_bind_int64(statement, index, number)
+            case .text(nil):
+                code = sqlite3_bind_null(statement, index)
+            case .text(let string?):
+                guard let size = Int32(exactly: string.utf8.count) else { throw LibraryError.invalidValue("文本长度") }
+                code = string.withCString {
+                    sqlite3_bind_text(statement, index, $0, size, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                }
+            }
+            try check(code, "绑定数据库参数")
+        }
+    }
+
+    func next(_ statement: OpaquePointer, _ values: [SQLiteValue]) throws -> SQLiteRow? {
+        try bind(values, to: statement)
+        let result = sqlite3_step(statement)
+        if result == SQLITE_ROW { return SQLiteRow(statement: statement) }
+        guard result == SQLITE_DONE else { throw LibraryError.sqlite("查询数据库", result) }
+        return nil
+    }
+
+    @discardableResult
+    func run(_ statement: OpaquePointer, _ values: [SQLiteValue], expecting expected: Int? = nil) throws -> Int {
+        try bind(values, to: statement)
+        let result = sqlite3_step(statement)
+        if result != SQLITE_DONE { try check(result, "写入曲库") }
+        // BEFORE 触发器的 RAISE(IGNORE) 也返回 SQLITE_DONE，必须另核对实际影响行数。
+        let changed = Int(sqlite3_changes(handle))
+        if let expected, changed != expected {
+            throw LibraryError.unexpectedRowCount(expected: expected, actual: changed)
+        }
+        return changed
+    }
+
+    @discardableResult
+    func run(_ sql: String, _ values: [SQLiteValue], expecting expected: Int? = nil) throws -> Int {
+        try statement(sql) { try run($0, values, expecting: expected) }
+    }
+
+    func scalar(_ sql: String, _ values: [SQLiteValue] = []) throws -> Int64 {
+        try statement(sql) {
+            guard let row = try next($0, values) else { throw LibraryError.invalidValue("数据库标量") }
+            return try row.integer(0)
+        }
+    }
+}
+
+enum SQLiteValue {
+    case text(String?)
+    case integer(Int64)
 }
 
 struct SQLiteRow {

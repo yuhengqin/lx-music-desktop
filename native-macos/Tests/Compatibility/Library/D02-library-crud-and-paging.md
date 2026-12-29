@@ -1,0 +1,75 @@
+# D02 曲库读写和分页
+
+## 使用范围
+
+`LibraryDatabaseStore(at:pathGuard:)` 接收父目录已存在的隔离文件路径。每个文件共用一个 actor，调用方通过 `await` 读写并在使用结束后调用 `close()`。测试仅使用 `FileManager.default.temporaryDirectory` 下的独立样本。没有接入正式数据、应用启动、C02 界面或 F03 网络请求。
+
+```swift
+let store = try LibraryDatabaseStore(at: isolatedURL)
+let first = try await store.loadPage(listId: "love", limit: 100)
+if let cursor = first.cursor {
+    let next = try await store.loadPage(
+        listId: "love", expectedVersion: first.version,
+        offset: cursor.offset, limit: 100, cursor: cursor
+    )
+    // 使用 next.rows 更新下一页。
+}
+try await store.close()
+```
+
+## 数据库与版本
+
+- 沿用 D01 的 `LegacyPathGuard`。正式目录及其子树始终禁用。可写入口将系统的 /tmp、/var 映射到 /private，逐级拒绝其他软链接。主库和日志必须是单链接普通文件，回滚日志或无主库的残留侧车会阻止打开。额外样本的只读放行不授予写权限。
+- 新库独占创建，直接执行 `SQLiteV7Schema.definitions` 的 12 张表、7 个索引及唯一的文本版本记录。初始化失败时核对设备号和文件号，清理本次新建的主库及日志。已有文件先只读检查 v7、核心 DDL 和 `integrity_check`。错误、缺表或已有空文件均拒绝，绝不原地升级。可写连接使用 WAL、5000 毫秒忙等待和 NORMAL 同步。
+- 关闭连接后系统仍可保留空的 `-wal` 和 `-shm`。D01 离线读取会拒绝任何带 `-wal` 或 `-journal` 的主文件。需要离线核对时，先用 `SQLiteSnapshotService.snapshot(from:to:requireV7:)` 生成独立快照，再用 `LibrarySnapshotReader` 读取快照。禁止直接丢弃日志。
+- 读操作使用同一连接上的读事务。写操作从 `BEGIN IMMEDIATE` 到提交之间没有挂起点。语句失败和提交失败都会回滚。在受控写入口返回实际变更分类且提交成功后，才发布会话 UUID 加单调序号。未命中、原位移动、重复添加和无异常的去重均保留原版本。外部连接提交后，下一次事务根据 `data_version` 保守地使已有版本与缓存全部失效。
+- 改名与目录调序只改目录和曲库版本。临时歌单只改自身版本。来源快照、成员和字段变化会使该单旧页失效。受控删除、非空歌单首尾增补和元数据编辑保留原排序版本。歌单新建、删除、整单归中及实际移动会使旧锚点过期。
+- 目录拖动时用 `reorderPlaylists(orderedIds:movedIds:)` 传入主动移动的歌单，只有这些歌单更新 `locationUpdateTime`。只提供最终顺序时，用序列差异推断最少移动项。相邻交换等情况无法仅凭结果还原用户的实际选区。
+- 必须命中一行的操作与整单清理都核对影响行数。条件更新影响零行时复核实际数据，区分等值写入和触发器静默跳过。写入不完整时抛出 `unexpectedRowCount` 并回滚。
+
+## 排序、分页与定位
+
+`SparseOrderPlanner` 从 1024 起按 1024 递增，边界为正负 2 的 50 次方。区间等分用 `multipliedFullWidth` 与 `dividingFullWidth`。批量移动按选中 ID 首次出现的顺序，在移除选区后计算目标位置，负值从尾部起算。按 0、64、256、1024 扩窗，只更新位置发生变化的行。无可用区间时仅重建排序关联。旧单缺行优先，重复关联取最早坐标，孤立行忽略。只读查询不修复，显式去重和需要可用排序的编辑才在事务内重建。修复同时置顶时按去重后的新增数量预留位置，整单仍从 1024 开始。
+
+页长为 1 至 500，偏移允许等于总数。首次读取既有歌单时检查成员与排序覆盖索引，之后复用已验证的行数和最近 64 个页边界。游标通过 `PlaylistCursor.status` 校验同一快照下的歌单、版本、偏移和前行坐标。连续翻页由 `idx_playlist_order_range` 驱动，按 `(order, rowid) > (?, ?)` 续读。随机跳页只在排序索引上查分界。定位先按成员键找坐标，再在索引上数前驱，返回从零开始的 `rowIndex`。旧单排序不可靠时，使用兼容查询按偏移读取，省略游标与播放锚点。验证锚点同时返回当前可定位的行。
+
+提交前按整数主键范围检查该单的排序行号。`rowid` 超过正负 9,007,199,254,740,991 时，即使此前顺序已验证，也改为按偏移读取，不发出游标与播放锚点。
+
+与 [D01](D01-backup-and-read.md) 和[冻结契约](../Contracts/README.md)一致，歌单和成员参数为 SQLite 的 TEXT 键，按 UTF-8 字节区分。文本键 `7`、`7.0` 各自保留，不从后缀猜测原始类型。`meta.songId`、专辑及平台发行标识使用 `LegacyJSON` 与 `RawID` 保留数字原文。写入和分页共用 `LibraryReleaseFields` 校验，只有读页时构造摘要，省略完整播放用的 `releaseKey`。读取损坏元数据会报告目标行错误，不影响其他页或按 ID 定位。
+
+## 来源歌单
+
+`SourceListRepository` 是供 F03 使用的公开 actor 协议。原始快照以 `LegacyJSON` 读写。合并和本地编辑使用旧版的 `remoteIds`、`appliedIds`、`localAddedIds`、`localRemovedIds` 与 `preserveLocalOrder`。来源、歌曲、排序和编辑意图在同一事务内核对或写入。
+
+- `saveSourceListSync` 保存前与后续编辑共用来源、必填字段、时间和成员集合校验，合法快照保留原文字节。
+- `.merge` 可传 `baseIds`，省略时使用已保存的远端基线。首次传入基线只补推未记录的差异，已明确删除后又加回的歌曲仍受保护。没有基线的旧单首次合并保留本地顺序与本地独有成员。
+- `location` 由调用方传入实际的 `list.addMusicLocationType`，省略时沿用旧版默认值 `.top`。保留本地顺序时，远端新增歌曲按设置置顶或追加。跟随远端顺序时，本地独有歌曲按设置放在远端歌曲之前或之后。两种方向都保留共有歌曲的本地元数据。
+- `.overwrite` 以去重后的远端为准，更新基线并重置手动意图。调用方应只提交已获取完整的远端结果。
+- 取消收藏时事务内复核来源、来源歌单标识和名称。`.keep` 只解除关联并删除快照。`.remove` 额外逐一比较完整有序成员键，确认后发生变化则抛出 `sourceListConflict`。
+
+## 五万首测量
+
+2026-12-29 在 arm64 macOS 27.0、Swift 6.4.4 上，用 `swiftc -O` 单独编译 LXDomain、LXLibrary 和计时入口，调用 `LibraryPerformanceTests.swift` 的 `libraryLargePlaylist()`。使用同一临时 SQLite 文件与 50,000 条合成歌曲，样本准备时间不计入写入。三个 TEMP 计数器分别覆盖歌曲、排序和来源表的 INSERT、UPDATE、DELETE。先断言两张业务表各写入 50,000 次，再清零、反向选择置顶入口重复添加全部成员，核对曲库、歌单和排序版本。以下为定向修复后的单次原始输出。
+
+```text
+D02 五万首（毫秒） 初次写入=225.602 重复添加=51.834 首屏100=8.910 游标续页100=8.565 定位43210=1.170 重开校验=61.697 冷读首屏100=15.527
+D02 重复添加 歌曲写入=0 排序写入=0 来源写入=0 版本保持=true
+```
+
+重开校验包括重新建立连接、版本、DDL 和物理完整性检查。冷读首屏另计首次排序核对与摘要读取。重开前后核对首屏、续页、坐标和定位下标。没有清空系统文件缓存。数据是单次曲库层测量，不能推算点击至首帧、界面滚动耗时或多轮分位数。
+
+## 自检与限制
+
+在 `native-macos` 下执行以下自检。
+
+```sh
+swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXLibraryTests
+```
+
+本次自检在包清单阶段退出，退出码为 1。首次执行时默认 Clang 模块缓存目录不可写。仅在当前进程将 `CLANG_MODULE_CACHE_PATH` 和 `SWIFTPM_MODULECACHE_OVERRIDE` 指向测试临时目录后，SwiftPM 报出 `sandbox-exec: sandbox_apply: Operation not permitted`。按约束停止，未关闭或绕过沙盒。需要允许 SwiftPM 正常创建子沙盒的环境才能完成自检。
+
+定向修复后，已用 `swiftc` 按 Swift 6、完整严格并发和警告视为错误编译 LXDomain 与 LXLibrary，对 D01 的 27 项和 D02 的 31 项测试做类型检查，均通过。五万首断言先解包坐标，再以两个 `Int64` 比较，避免测试宏将可选值与乘法表达式转为 `AnyHashable` 比较。
+
+独立的临时库检查覆盖建库失败清理、来源基线与置顶及追加、非法快照和发行字段、目录删除被忽略、超界行号、旧单修复与置顶、D01 快照读取。批量移动、删除、更新和去重分别在中途触发 `RAISE(ABORT)` 和 `RAISE(IGNORE)`，8 组均保留版本与原页面，重开后数据一致。以上检查不能替代完整 SwiftPM 套件，宿主机仍需复跑。
+
+未测真实用户库、持续跨进程写入、并发替换文件路径、物理断电、低版本 macOS、在线来源完整性和端到端播放。并发约定为同一 actor 内多个任务共享连接，跨进程的锁持有时间不受该约定保证。

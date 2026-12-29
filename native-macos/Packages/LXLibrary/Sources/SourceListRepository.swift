@@ -1,0 +1,273 @@
+import Foundation
+import LXDomain
+
+public enum SourceListUpdateMode: Sendable {
+    case merge, overwrite
+}
+
+public enum SourceListUncollectMode: Sendable {
+    case keep
+    case remove(expectedMusicIds: [String])
+}
+
+/// 调用方只提交完整的远端结果。网络请求和用户确认均在数据库事务之外进行。
+public protocol SourceListRepository: Actor {
+    func readSourceListState(listId: String) throws -> LegacyJSON?
+    func saveSourceListSync(listId: String, source: String, sourceListId: String, state: LegacyJSON) throws
+    func updateSourceList(
+        listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
+        mode: SourceListUpdateMode, baseIds: [String]?, location: LibraryTrackLocation
+    ) throws
+    func uncollectSourceList(
+        listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
+        mode: SourceListUncollectMode
+    ) throws
+}
+
+public extension SourceListRepository {
+    /// 未提供应用设置时沿用旧版默认的置顶策略。
+    func updateSourceList(
+        listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
+        mode: SourceListUpdateMode, baseIds: [String]? = nil
+    ) throws {
+        try updateSourceList(
+            listId: listId, source: source, sourceListId: sourceListId, musicInfos: musicInfos,
+            mode: mode, baseIds: baseIds, location: .top
+        )
+    }
+}
+
+extension LibraryDatabaseStore: SourceListRepository {
+    public func readSourceListState(listId: String) throws -> LegacyJSON? {
+        try read { try sourceState(listId) }
+    }
+
+    private func sourceState(_ id: String) throws -> LegacyJSON? {
+        try db.rows("""
+            SELECT s.state FROM my_list_source_sync s JOIN my_list l
+                ON l.id = s.listId AND l.source = s.source AND l.sourceListId = s.sourceListId
+            WHERE s.listId = ?
+            """, [.text(id)]) { try $0.json(0, "my_list_source_sync.state") }.first
+    }
+
+    private func requireSource(_ id: String, _ source: String, _ sourceListId: String) throws -> LibraryList {
+        guard !source.isEmpty, !sourceListId.isEmpty, let list = try directoryEntry(id),
+              list.source?.utf8.elementsEqual(source.utf8) == true,
+              list.sourceListId?.utf8.elementsEqual(sourceListId.utf8) == true else {
+            throw LibraryError.sourceListConflict
+        }
+        return list
+    }
+
+    public func saveSourceListSync(
+        listId: String, source: String, sourceListId: String, state: LegacyJSON
+    ) throws {
+        try write {
+            _ = try requireSource(listId, source, sourceListId)
+            _ = try validatedSnapshot(state, source, sourceListId)
+            let changed = try storeState(listId, source, sourceListId, bytes: state.bytes)
+            return changed ? Change(listId: listId) : nil
+        }
+    }
+
+    @discardableResult
+    private func storeState(_ id: String, _ source: String, _ sourceListId: String, bytes: Data) throws -> Bool {
+        let changed = try db.run("""
+            INSERT INTO my_list_source_sync(listId, source, sourceListId, state) VALUES (?, ?, ?, ?)
+            ON CONFLICT(listId) DO UPDATE SET
+                source = excluded.source, sourceListId = excluded.sourceListId, state = excluded.state
+            WHERE source IS NOT excluded.source OR sourceListId IS NOT excluded.sourceListId OR state IS NOT excluded.state
+            """, [.text(id), .text(source), .text(sourceListId), .text(String(decoding: bytes, as: UTF8.self))])
+        if changed == 0, try sourceState(id)?.bytes != bytes {
+            throw LibraryError.unexpectedRowCount(expected: 1, actual: 0)
+        }
+        return changed > 0
+    }
+
+    private func snapshot(_ id: String, _ source: String, _ sourceListId: String) throws -> SourceSnapshot? {
+        guard let json = try sourceState(id) else { return nil }
+        return try validatedSnapshot(json, source, sourceListId)
+    }
+
+    private func validatedSnapshot(_ json: LegacyJSON, _ source: String, _ sourceListId: String) throws -> SourceSnapshot {
+        let state: SourceSnapshot
+        do {
+            state = try JSONDecoder().decode(SourceSnapshot.self, from: json.bytes)
+        } catch {
+            throw LibraryError.invalidValue("my_list_source_sync.state")
+        }
+        guard state.source.utf8.elementsEqual(source.utf8), state.sourceListId.utf8.elementsEqual(sourceListId.utf8) else {
+            throw LibraryError.sourceListConflict
+        }
+        let applied = Set(state.appliedIds)
+        guard state.updatedAt > 0,
+              [state.remoteIds, state.appliedIds, state.localAddedIds, state.localRemovedIds].allSatisfy({
+                  Set($0).count == $0.count
+              }),
+              state.localAddedIds.allSatisfy(applied.contains), applied.isDisjoint(with: state.localRemovedIds) else {
+            throw LibraryError.invalidValue("my_list_source_sync.state")
+        }
+        return state
+    }
+
+    @discardableResult
+    private func persist(_ id: String, _ state: SourceSnapshot) throws -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try storeState(id, state.source, state.sourceListId, bytes: encoder.encode(state))
+    }
+
+    func sourceOrder(_ list: LibraryList?) throws -> [String]? {
+        guard let list, list.source?.isEmpty == false, list.sourceListId?.isEmpty == false else { return nil }
+        return try orderedIDs(list.id)
+    }
+
+    // 增删与移动的意图必须随本地编辑落盘，不能等下一次更新时才根据净差额推断。
+    func recordSourceEdit(
+        _ list: LibraryList?, before: [String]?, location: LibraryTrackLocation = .bottom, moved: Bool = false
+    ) throws {
+        guard let list, let source = list.source, let sourceListId = list.sourceListId, let before else { return }
+        let previous = before.map(LibraryKey.init)
+        var state = try snapshot(list.id, source, sourceListId) ?? SourceSnapshot(
+            source: source, sourceListId: sourceListId, appliedIds: previous,
+            preserveLocalOrder: !before.isEmpty, hasRemoteSnapshot: false
+        )
+        state.account(previous, location: location)
+        state.account(try orderedIDs(list.id).map(LibraryKey.init), location: location)
+        if moved { state.preserveLocalOrder = true }
+        try persist(list.id, state)
+    }
+
+    public func updateSourceList(
+        listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
+        mode: SourceListUpdateMode, baseIds: [String]? = nil, location: LibraryTrackLocation
+    ) throws {
+        try write {
+            _ = try requireSource(listId, source, sourceListId)
+            let remote = try Self.distinctTracks(musicInfos)
+            let remoteIDs = remote.map { LibraryKey($0.id) }
+            var state: SourceSnapshot
+            var rewrite = true
+            switch mode {
+            case .overwrite:
+                state = SourceSnapshot(
+                    source: source, sourceListId: sourceListId, remoteIds: remoteIDs, appliedIds: remoteIDs,
+                    resetId: UUID().uuidString
+                )
+                try clearRows(in: "my_list_music_info", listId: listId)
+                try insertMusic(listId, tracks: remote)
+            case .merge:
+                let valid = try orderSummary(listId).reliable
+                let local = try (valid ? orderedIDs(listId) : legacyIDs(listId)).map(LibraryKey.init)
+                let saved = try snapshot(listId, source, sourceListId)
+                state = saved ?? SourceSnapshot(
+                    source: source, sourceListId: sourceListId, appliedIds: local, hasRemoteSnapshot: false
+                )
+                if let baseIds {
+                    for id in baseIds { try Self.validateID(id) }
+                    let base = baseIds.map(LibraryKey.init)
+                    guard base.count == Set(base).count else { throw LibraryError.invalidValue("baseIds") }
+                    if state.hasRemoteSnapshot == false {
+                        // 基线只用于补推差异。即便成员也在基线中，删后重新加入的意图仍有效。
+                        state.appliedIds = base
+                    }
+                    state.hasRemoteSnapshot = nil
+                    state.remoteIds = base
+                }
+                state.merge(local: local, remote: remoteIDs, location: location)
+                let retained = Set(state.appliedIds)
+                let existing = Set(local)
+                // 保留共有歌曲的本地元数据，不解析也不回写整单旧歌曲。
+                try deleteMusic(listId, ids: local.filter { !retained.contains($0) }.map(\.value), rebuildingOrder: true)
+                try insertMusic(listId, tracks: remote.filter {
+                    let id = LibraryKey($0.id)
+                    return retained.contains(id) && !existing.contains(id)
+                })
+                rewrite = !valid || local != state.appliedIds
+            }
+            if rewrite { try recenter(listId, ids: state.appliedIds.map(\.value)) }
+            state.updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+            let saved = try persist(listId, state)
+            guard rewrite || saved else { return nil }
+            return Change(listId: listId, rewrite: rewrite, verifiedCount: state.appliedIds.count)
+        }
+    }
+
+    public func uncollectSourceList(
+        listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
+        mode: SourceListUncollectMode
+    ) throws {
+        try write {
+            let list = try requireSource(listId, expectedSource, expectedSourceListId)
+            guard list.name.utf8.elementsEqual(expectedName.utf8) else { throw LibraryError.sourceListConflict }
+            switch mode {
+            case .keep:
+                try db.run("UPDATE my_list SET source = NULL, sourceListId = NULL WHERE id = ?", [.text(listId)], expecting: 1)
+                try clearRows(in: "my_list_source_sync", listId: listId)
+                return Change(listId: listId, directory: true)
+            case .remove(let expectedMusicIds):
+                let actual = try orderSummary(listId).reliable ? orderedIDs(listId) : legacyIDs(listId)
+                guard actual.elementsEqual(expectedMusicIds, by: { $0.utf8.elementsEqual($1.utf8) }) else {
+                    throw LibraryError.sourceListConflict
+                }
+                try deletePlaylist(listId)
+                return .identity(listId)
+            }
+        }
+    }
+}
+
+private struct SourceSnapshot: Codable {
+    let source: String
+    let sourceListId: String
+    var updatedAt: Int64 = 1
+    var remoteIds: [LibraryKey] = []
+    var appliedIds: [LibraryKey]
+    var localAddedIds: [LibraryKey] = []
+    var localRemovedIds: [LibraryKey] = []
+    var preserveLocalOrder = false
+    var hasRemoteSnapshot: Bool?
+    var resetId: String?
+
+    mutating func account(_ local: [LibraryKey], location: LibraryTrackLocation = .bottom) {
+        if appliedIds == local { return }
+        let previous = Set(appliedIds)
+        let current = Set(local)
+        let additions = local.filter { !previous.contains($0) }
+        let removals = previous.subtracting(current)
+        localAddedIds = Self.sorted(Set(localAddedIds).union(additions).subtracting(removals))
+        localRemovedIds = Self.sorted(Set(localRemovedIds).union(removals).subtracting(additions))
+        let retained = appliedIds.filter(current.contains)
+        let expected = location == .top ? additions + retained : retained + additions
+        preserveLocalOrder = preserveLocalOrder || local != expected
+        appliedIds = local
+    }
+
+    mutating func merge(local: [LibraryKey], remote: [LibraryKey], location: LibraryTrackLocation) {
+        account(local, location: location)
+        let cloud = Set(remote)
+        if hasRemoteSnapshot == false {
+            // 无远端基线时不能把旧单独有的成员当作远端删除。
+            localAddedIds = Self.sorted(Set(localAddedIds).union(local.filter { !cloud.contains($0) }))
+            preserveLocalOrder = preserveLocalOrder || !local.isEmpty
+        }
+        let baseline = hasRemoteSnapshot == false ? [] : Set(remoteIds).subtracting(localAddedIds)
+        let removed = Set(localRemovedIds)
+        let current = Set(local)
+        let retained = local.filter { !baseline.contains($0) || cloud.contains($0) }
+        let eligible = remote.filter { !removed.contains($0) && (!baseline.contains($0) || current.contains($0)) }
+        if preserveLocalOrder {
+            let remoteOnly = eligible.filter { !current.contains($0) }
+            appliedIds = location == .top ? remoteOnly + retained : retained + remoteOnly
+        } else {
+            let localOnly = retained.filter { !cloud.contains($0) }
+            appliedIds = location == .top ? localOnly + eligible : eligible + localOnly
+        }
+        remoteIds = remote
+        hasRemoteSnapshot = nil
+    }
+
+    private static func sorted(_ ids: Set<LibraryKey>) -> [LibraryKey] {
+        ids.sorted { $0.value.utf16.lexicographicallyPrecedes($1.value.utf16) }
+    }
+}

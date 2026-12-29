@@ -45,6 +45,31 @@ public struct LegacyPathGuard: Sendable {
         return file
     }
 
+    /// 可写库只允许普通目录与独占的普通文件。逐级拒绝软链接，避免沿别名探测正式库。
+    func writableDatabaseURL(_ url: URL) throws -> URL {
+        let path = try Self.filePath(url)
+        try Self.excludeProduction(path)
+        guard !url.hasDirectoryPath, path != "/" else { throw LibraryError.invalidDestination }
+        var current = ""
+        for part in path.split(separator: "/") {
+            guard part != ".", part != ".." else { throw LibraryError.invalidPath }
+            if current.isEmpty && (part == "var" || part == "tmp") { current = "/private" }
+            current += "/" + part
+            try Self.excludeProduction(current)
+            if let status = try fileStatus(current), status.st_mode & S_IFMT == S_IFLNK {
+                throw LibraryError.protectedPath
+            }
+        }
+        let file = try checkedURL(URL(fileURLWithPath: current, isDirectory: false), writing: true)
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            guard let status = try fileStatus(file.path + suffix) else { continue }
+            guard status.st_mode & S_IFMT != S_IFLNK, status.st_nlink == 1 else { throw LibraryError.protectedPath }
+            guard status.st_mode & S_IFMT == S_IFREG else { throw LibraryError.invalidDestination }
+            if suffix == "-journal" { throw LibraryError.pendingJournal }
+        }
+        return file
+    }
+
     func checkedURL(_ url: URL, writing: Bool) throws -> URL {
         let path = try Self.filePath(url)
         try Self.excludeProduction(path)
