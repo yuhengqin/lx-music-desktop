@@ -11,7 +11,7 @@
 | P0 | 5/6 | P0-04 已有开盖基线、20 轮时延与 60 Hz 双端轨迹，缺 120 Hz、可靠功率和实际输出采集。 |
 | A | 8/8 | A07 的 116 条记录为 97 条符合预期、5 条有差异、5 条依赖不可用、9 条未测。合成探针中有 80 条符合预期。已覆盖动作中的提醒与同代去重，空闲定时提醒仍有差异。真实第三方样本数为 0，宿主仍有[两项非公开 API 依赖](../Compatibility/UserAPI/script-compat-matrix.md#gap-store)。 |
 | B | 6/7 | B07 最终同设备媒体时钟 P95 原生 100.31 ms、Electron 155.50 ms。未取得数字回环或物理录音，不能断言无缝。B06 的 9 组压缩流已通过增量解码与音效试验，在线音效入口仍限 PCM16 WAV。 |
-| C | 4/6 | C04 后台内存 3 对降幅中位数 61.92%，重开 20 次 P95 为 23.62 ms。原生后台中位数仍高于 100 MiB。C05 无有效净能耗对，C06 缺 8 小时硬件连播。 |
+| C | 4/6 | C04 后台内存 3 对降幅中位数 61.92%，重开 20 次 P95 为 23.62 ms。原生后台中位数仍高于 100 MiB。C05 无有效净能耗对。C06 一层稳定性门禁（30 分钟带窗口交互 + 7 分钟真机硬件直出）均已通过，8 小时硬件连播归入二层可选补测。 |
 
 ### 路线决定
 
@@ -56,7 +56,13 @@ macOS 27.0 arm64，硬件短测及双端后台内存使用 `358f41b8`，打包�
 
 - 在原生目录执行 `node Tests/Integration/run_c06_stability.mjs --mode soak --output-uid '<指定的设备 UID>' --sdk-route2`。会向指定设备输出 8 小时合成信号。检查每个检查点的设备选择、直接网络流、时钟和交接帧数。末段按真实设备时钟和最多三块预读分别核实。硬件与离线音效互斥。
 - 执行 `node Tests/Integration/run_c06_stability.mjs --mode interact --effects --sdk-route2`，在空闲桌面运行 30 分钟。使用实际 AppKit 窗口，预热“曲目 4567”后核对 20 次换词，随后切歌，进入隔离的空收藏单再返回，隐藏与恢复窗口，切换音源。恢复原单时保留搜索索引。计划超过 5 秒时首轮必须完成预载接管，首次搜索耗时不能改变该覆盖条件。该路径仍以离线 PCM 验证音效。加 `--headless` 仅作无窗口诊断。
-- 两个入口均支持 `--quick`。本次硬件短测为 30.08 秒、6 个检查点，内置扬声器直接消费网络流 249856 帧，含末段预读。起播 1 次，路线二 2 次均成功，停滞、欠载和残留进程均为 0。此项记录为 `diagnostic`。8 小时真实设备连播仍待测。
+- 两个入口均支持 `--quick`。早期硬件短测为 30.08 秒、6 个检查点，内置扬声器直接消费网络流 249856 帧，含末段预读。起播 1 次，路线二 2 次均成功，停滞、欠载和残留进程均为 0。此项记录为 `diagnostic`。
+- **7 分钟真机硬件直出（`2026-12-29`，构建 `30e49b13` / 采集器 `ac0ec28e`，主程序 SHA-256 前缀 `578ee324`，XPC `d1db1719`）**：
+  - 预检：`node native-macos/Tests/Integration/run_c06_stability.mjs --mode soak --quick --output-uid BuiltInSpeakerDevice --sdk-route2 --out /private/tmp/c06-hw-precheck.LWr7GoSY`（首次运行遇瞬时 `inspect ETIMEDOUT`，确认无残留后重跑通过：`EXIT=0`、`status: "ok"`、6 个检查点、`249,856` 帧直连网络流、路线二 `2/0`、`zeroResidual: true`）。
+  - 正式 7 分钟：`node native-macos/Tests/Integration/run_c06_stability.mjs --mode soak --duration-seconds 420 --checkpoint-seconds 60 --output-uid BuiltInSpeakerDevice --sdk-route2 --out /private/tmp/c06-hw-soak-7m.DBGGULRo`（`AppleClamshellState=No`，系统音量 `50%` 非静音，`EXIT=0`、`status: "ok"`、`7/7` 检查点、`monotonicSec=420.12 s`、`deviceSeconds=419.69 s`）。
+  - 核心指标：完成 `2` 首 180 秒曲目（`trackIndex=2`）、`2` 次自然接管、`3` 次起播（`0` 次重复起播）、`3,367,424` 帧直连网络流（`directNetworkAudio: true`、`OnlineStreamPlayer`）、HTTP 206 `3/3`（`8,640,132` 字节、`peakConnections=1`、`remainingConnections=0`）、路线二 `15/0`、单个沙盒 XPC PID `5320` 全程保活未重启、`stallCount=0`、`underrunCount=0`、`failedEvents=0`、`activeTasks=0`、`zeroResidual=true`（`pgrep` 零残留）。
+  - 整组 `footprint`（7 个 60 秒检查点）：首 `77.38 MiB`（主 `71.81` + XPC `5.56`）、中 `80.02 MiB`、末 `76.99 MiB`（主 `71.13` + XPC `5.86`）、峰值 `85.56 MiB`（`t=360s`），线性拟合斜率 `+23.25 MiB/h`（主进程首末 `71.81 → 71.13 MiB`，主要由 `t=360s` 单点瞬时峰值拉高，末点已回落至首点以下）。
+  - 结论：按[分层验收口径](../../../doc/macos-native-rewrite-plan.md#分层验收与长测预检)，C06 自身的一层稳定性门禁（30 分钟带窗口高频交互 + 7 分钟真机硬件直出）均已通过；8 小时硬件连播保留为二层可选人工夜间补测。仍待随 C05 代理指标复核与用户确认后统一勾选 `P0-04`/`B07`/`C05`/`C06` 并放行 `D01`。
 
 ## 历史测量与修正记录
 
