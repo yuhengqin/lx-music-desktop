@@ -1,5 +1,7 @@
 import Foundation
 import Security
+import XPC
+import os
 
 private func hasSandbox() -> Bool {
     var code: SecCode?
@@ -118,11 +120,33 @@ private final class Service: NSObject, SourceHostProtocol {
     }
 }
 
+// 两次请求之间可能整曲都没有消息，事务与连接同寿命。
+private final class ConnectionTransaction: Sendable {
+    private let active = OSAllocatedUnfairLock(initialState: true)
+
+    init() { xpc_transaction_begin() }
+
+    func end() {
+        active.withLock { active in
+            guard active else { return }
+            active = false
+            xpc_transaction_end()
+        }
+    }
+
+    deinit { end() }
+}
+
 private final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.exportedInterface = NSXPCInterface(with: SourceHostProtocol.self)
         connection.remoteObjectInterface = NSXPCInterface(with: SourceHTTPProtocol.self)
         connection.exportedObject = Service(connection: connection)
+        let transaction = ConnectionTransaction()
+        connection.invalidationHandler = { [weak connection] in
+            connection?.exportedObject = nil
+            transaction.end()
+        }
         connection.resume()
         return true
     }

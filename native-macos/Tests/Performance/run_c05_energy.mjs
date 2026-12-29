@@ -260,7 +260,18 @@ function timeline(text) {
     if (nlower < nupper) { lower = nlower; upper = nupper }
     prevWall = wall
   }
-  return { samples, startWallMs: lower, endWallMs: lower + elapsed }
+  // 在整条时间线上求起点区间的交集，交集为空时另起一段。
+  const segments = []
+  for (let i = 0; i < samples.length; i++) {
+    const b = samples[i].baseMs
+    const current = segments.at(-1)
+    if (current) {
+      const nl = Math.max(current.lower, b), nu = Math.min(current.upper, b + 1000)
+      if (nl < nu) { current.lower = nl; current.upper = nu; current.end = i; continue }
+    }
+    segments.push({ start: i, end: i, lower: b, upper: b + 1000 })
+  }
+  return { samples, segments, startWallMs: lower, endWallMs: lower + elapsed }
 }
 
 function slicePower(series, { startWallMs, endWallMs, ms }) {
@@ -268,20 +279,34 @@ function slicePower(series, { startWallMs, endWallMs, ms }) {
     assert(Number.isFinite(startWallMs) && Number.isFinite(endWallMs) && endWallMs > startWallMs, '缺少有效窗口时间戳')
     assert(Number.isFinite(ms) && ms > 0 && Math.abs(endWallMs - startWallMs - ms) < 100, '窗口墙钟与单调时钟不一致')
     assert(series.startWallMs <= startWallMs && series.endWallMs >= endWallMs, 'powermetrics 时间覆盖不足')
-    let cursor = 0, lower = -Infinity, upper = Infinity
+    let cursor = 0, firstIdx, lastIdx
     const rows = []
-    for (const row of series.samples) {
+    for (const [i, row] of series.samples.entries()) {
       const next = cursor + row.ms
       const overlap = Math.min(next, endWallMs - series.startWallMs) - Math.max(cursor, startWallMs - series.startWallMs)
       if (overlap > 0) {
-        // 用裁剪前的采样结束时间约束共同起点，整秒区间右端开区间。
-        lower = Math.max(lower, row.baseMs)
-        upper = Math.min(upper, row.baseMs + 1000)
-        assert(lower < upper, 'powermetrics 窗口内时间戳与 elapsed 不连续')
+        firstIdx ??= i
+        lastIdx = i
         rows.push({ ...row, ms: overlap })
       }
       cursor = next
       if (cursor >= endWallMs - series.startWallMs) break
+    }
+    assert(rows.length > 0, '功率样本覆盖不足')
+    const discontinuity = 'powermetrics 窗口内时间戳与 elapsed 不连续'
+    const maxDrift = Math.min(150, Math.floor((endWallMs - startWallMs) * 0.0002))
+    const checkEnd = maxDrift > 0 ? Math.min(series.samples.length - 1, lastIdx + 1) : lastIdx
+    const upTo = series.segments.filter(s => s.start <= checkEnd)
+    const inWin = series.segments.filter(s => s.end >= firstIdx && s.start <= checkEnd)
+    // 窗口对齐依赖时间线起点，窗前的跳变也会影响单段窗口。
+    for (let k = 0; k + 1 < upTo.length; k++) {
+      const a = upTo[k], b = upTo[k + 1]
+      assert(Math.max(a.upper, b.upper) - Math.min(a.lower, b.lower) <= 150, discontinuity)
+    }
+    if (inWin.length > 1) {
+      const minLower = Math.min(...inWin.map(s => s.lower))
+      const maxUpper = Math.max(...inWin.map(s => s.upper))
+      assert(maxDrift > 0 && maxUpper - minLower <= maxDrift, discontinuity)
     }
     // 墙钟确定交集比例，按单调时长积分，避免整毫秒取整改变 900 秒资格。
     const scale = ms / (endWallMs - startWallMs)
@@ -1022,9 +1047,10 @@ function observeQueue(origin) {
 function electronProbe(config = {}) {
   const original = readFileSync(new URL('electron_extra_probes.cjs', import.meta.url), 'utf8')
   const start = original.indexOf("  stage = '稳定采样'")
-  assert(start > 0 && original.includes("  stage = '输出设备'") && original.includes('  async function search(archive)'),
-    'P0-04 探针入口已变化')
+  const failure = "stage + ' 失败 ' + error.name"
   let probe = original.slice(0, start)
+  assert(start > 0 && probe.includes(failure) && probe.includes("  stage = '输出设备'") &&
+    probe.includes('  async function search(archive)'), 'P0-04 探针入口已变化')
   if (config.nativeSoak) {
     // 首曲以后的在线队列也走冻结的 kw 脚本，覆盖计量窗口及尾部预载，避免回落到本地第二首。
     const tracks = Math.ceil((config.duration + config.warmup + 60) / 180) + 1
@@ -1034,9 +1060,13 @@ function electronProbe(config = {}) {
       .replace('function instrumentAudio(expected) {', '$&\n  if (expected.startsWith("https://")) return (' +
         observeQueue.toString() + ')("https://media.example.invalid/")')
       .replace('mediaTime: audio.currentTime,', 'mediaTime: audio.currentTime + ((window.lx04.starts || 1) - 1) * 180,' +
-        ' starts: window.lx04.starts, ends: window.lx04.ends,')
+        ' starts: window.lx04.starts, ends: window.lx04.ends,' +
+        ' ended: audio.ended, muted: audio.muted, rate: audio.playbackRate,')
   }
   return 'process.chdir(__dirname)\n' + probe
+    .replace(failure, `$& + (stage === '稳定采样' && error.name === 'AssertionError' &&
+            ['anchor-hidden', 'anchor-stayed', 'anchor-volume', 'hidden', 'stayed', 'visible', 'volume',
+              'source-host', 'paused', 'paused-time'].includes(error.message) ? ' ' + error.message : '')`)
     .replace("'player.volume': 0.5", "'player.volume': 1")
     .replace("  stage = '输出设备'", `
   const done = () => fs.existsSync(path.join(home, 'done'))
@@ -1057,22 +1087,37 @@ function electronProbe(config = {}) {
     .replace('    wc.setBackgroundThrottling(true)', "    stage = '隐藏窗口'\n    wc.setBackgroundThrottling(true)") + `
   stage = '稳定采样'
   const anchor = await state()
-  assert(anchor.hidden && anchor.stayed && anchor.volume > 0)
+  assert(anchor.hidden, 'anchor-hidden')
+  assert(anchor.stayed, 'anchor-stayed')
+  assert(anchor.volume > 0, 'anchor-volume')
   const begin = performance.now()
   send({ kind: 'ready', sourcePid, scriptHash, volume: anchor.volume })
+  const sample = async () => {
+    const current = await state()
+    assert(current.hidden, 'hidden')
+    assert(current.stayed, 'stayed')
+    assert(!win.isVisible(), 'visible')
+    assert(current.volume === anchor.volume, 'volume')
+    if (!paused) assert(host && !host.isDestroyed() && !host.webContents.isCrashed() &&
+      host.webContents.getOSProcessId() === sourcePid, 'source-host')
+    return current
+  }
   let current
   do {
     await delay(1000)
-    current = await state()
-    if (current.starts && current.starts === current.ends) {
-      await wait('lx04.starts === lx04.ends + 1 && !lx04.audio.paused')
-      current = await state()
+    current = await sample()
+    // 媒体可先到达终点，再派发 ended。只等待本曲结束及紧邻下一曲起播，接管前后均核验窗口和音量。
+    if (current.starts && !current.interrupted && !current.muted && current.rate === 1 &&
+        (current.starts === current.ends || (current.ended && current.starts === current.ends + 1))) {
+      if (wc.isAudioMuted() || app.commandLine.hasSwitch('mute-audio')) unavailable('切歌时应用静音')
+      await wait('lx04.ends === ' + current.starts +
+        ' && lx04.starts === lx04.ends + 1 && !lx04.audio.paused && !lx04.audio.ended')
+      current = await sample()
     }
-    assert(current.hidden && current.stayed && !win.isVisible() && current.volume === anchor.volume)
     if (paused) {
-      assert(!current.playing && Math.abs(current.mediaTime - anchor.mediaTime) < 0.1)
+      assert(!current.playing, 'paused')
+      assert(Math.abs(current.mediaTime - anchor.mediaTime) < 0.1, 'paused-time')
     } else {
-      assert(host && !host.isDestroyed() && !host.webContents.isCrashed() && host.webContents.getOSProcessId() === sourcePid)
       const lag = (performance.now() - begin) / 1000 - (current.mediaTime - anchor.mediaTime)
       if (!current.playing || !audible() || current.interrupted || lag > (current.starts ? 3 : 0.75))
         unavailable('后台音频时钟、输出或连续性核验失败')
@@ -1641,10 +1686,17 @@ async function check(work) {
   assert.throws(() => parsePower(sample(1000, 'CPU Power: 1 W\nEnergy Impact: 9'), 1), /缺完整/)
   assert.throws(() => parsePower(sample(0, 'SoC Power: 1 W'), 1), /有效间隔/)
   assert.throws(() => parsePower(sample(1, 'SoC Power: 1 W\nSoC Power: 2 W'), 1), /重复/)
-  const first = sample(1000, 'SoC Power: 1 W').replace('test', 'Sun Dec 27 12:00:01 2026 +0000')
-  const last = sample(1000, 'SoC Power: 3 W').replace('test', 'Sun Dec 27 12:00:02 2026 +0000')
-  const wall = Date.UTC(2026, 11, 27, 12)
-  assert.equal(wallTime('Sun Dec 27 12:00:01 2026'), +new Date(2026, 11, 27, 12, 0, 1))
+  // 让 900 秒样本跨过 UTC 午夜，日期、星期和时刻均取自实际采样结束时间。
+  const wall = Date.UTC(2026, 11, 27, 23, 55)
+  const stamp = end => {
+    const [weekday, day, month, year, time] = new Date(wall + end).toUTCString().split(' ')
+    return [weekday.slice(0, 3), month, day, time, year].join(' ')
+  }
+  const timedSample = (elapsed, end, watts = 2) => sample(elapsed, 'SoC Power: ' + watts + ' W')
+    .replace('test', stamp(end) + ' +0000')
+  const first = timedSample(1000, 1000, 1)
+  const last = timedSample(1000, 2000, 3)
+  assert.equal(wallTime(stamp(1000)), +new Date(2026, 11, 27, 23, 55, 1))
   const window = { id: 'slice', startWallMs: wall + 250, endWallMs: wall + 1250, ms: 1000, seconds: 1 }
   const file = join(work, 'timed.txt')
   write(file, first + last)
@@ -1664,14 +1716,54 @@ async function check(work) {
   assert.equal(aligned.ms, 1000)
   assert.equal(gap.status, 'unmeasured')
   assert.match(gap.reason, /覆盖不足/)
-  assert.throws(() => timeline(first + last.replace(':02', ':04')), /不连续/)
-  const stamps = seconds => seconds.map(s => first.replace(':01 2026', ':0' + s + ' 2026')).join('')
+  const stamps = seconds => seconds.map(s => timedSample(1000, s * 1000, 1)).join('')
+  assert.throws(() => timeline(stamps([1, 4])), /不连续/)
   assert.throws(() => timeline(stamps([1, 3, 5, 7])), /累计偏差/)
   assert.throws(() => timeline(stamps([1, 1, 1, 1])), /累计偏差/)
   assert.throws(() => timeline(stamps([2, 1, 3])), /回退/)
   const boundary = timeline(stamps([1, 3, 3]))
   assert.match(slicePower(boundary, window).reason, /窗口内.*不连续/)
   assert.equal(slicePower(boundary, { startWallMs: wall, endWallMs: wall + 1000, ms: 1000 }).joules, 1)
+  // 样本从 1 开始编号。窗前留 10 ms 容纳起点推算误差，丢样时在末尾补足覆盖。
+  function longWindow(interval, phase, { drop, duplicate, shift = 0, at = Math.ceil(450000 / interval), pre = 0 }) {
+    const startWallMs = wall + phase + 10
+    const endWallMs = startWallMs + 900000
+    const count = Math.ceil(900010 / interval) + (pre ? 100 : Number(drop !== undefined))
+    const samples = []
+    for (let n = 1 - pre; n <= count; n++) {
+      if (n === drop) continue
+      const row = timedSample(interval, phase + n * interval + (n >= at ? shift : 0))
+      samples.push(row)
+      if (n === duplicate) samples.push(row)
+    }
+    const series = timeline(samples.join(''))
+    assert(series.startWallMs <= startWallMs && series.endWallMs >= endWallMs)
+    return slicePower(series, { startWallMs, endWallMs, ms: 900000 })
+  }
+  function rejectWindow(result) {
+    assert.equal(result.status, 'unmeasured')
+    assert.match(result.reason, /窗口内.*不连续/)
+  }
+  rejectWindow(longWindow(1000, 0, { drop: 451 }))
+  for (const at of [891, 450]) {
+    rejectWindow(longWindow(1010, 990, { drop: at }))
+    rejectWindow(longWindow(990, at === 891 ? 100 : 0, { duplicate: at }))
+    rejectWindow(longWindow(1010, 990, { at, shift: 1000 }))
+  }
+  rejectWindow(longWindow(1019, 500, { shift: -160 }))
+  // 倒数第二个样本才回拨，末段尚未绕秒，无法锁定起点。
+  rejectWindow(longWindow(1019, 230, { at: Math.ceil(900010 / 1019) - 1, shift: -65 }))
+  for (const [phase, shift] of [[500, -65], [630, -65], [650, -65], [670, -65], [630, 65]]) {
+    const alignedDrift = longWindow(1019, phase, { shift })
+    assert.equal(alignedDrift.status, 'ok')
+    assert.equal(alignedDrift.ms, 900000)
+    assert(Math.abs(alignedDrift.joules - 1800) < 1e-9)
+  }
+  // 保留窗前历史和窗后 100 个样本，覆盖窗首与窗尾的跳变。
+  rejectWindow(longWindow(1010, 0, { pre: 600, drop: 1 }))
+  rejectWindow(longWindow(1010, 0, { pre: 600, at: 1, shift: 1000 }))
+  rejectWindow(longWindow(990, 90, { pre: 100, duplicate: 909 }))
+  assert.equal(longWindow(990, 90, { pre: 100 }).status, 'ok')
   const dir = join(work, 'per-window')
   mkdirSync(dir)
   const noStamp = join(dir, 'slice.txt')
