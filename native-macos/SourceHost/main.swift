@@ -1,4 +1,5 @@
 import Foundation
+import LXNetwork
 import Security
 import XPC
 import os
@@ -156,7 +157,10 @@ if CommandLine.arguments.contains("--check-sandbox-refusal") {
     let service = Service()
     let load = HostCommand.loadScript(generation: 1, scriptId: "test", source: "1")
     let evaluate = HostCommand.evaluate(generation: 1, requestId: "test", expressionOrAction: "1", timeout: 300)
-    for command in [HostCommand.ping, load, evaluate, .platformSDK(inputJSON: "[]")] {
+    for command in [
+        HostCommand.ping, load, evaluate, .platformSDK(inputJSON: "[]"),
+        .platformBridge(.init(platform: .tx, operation: "zzcSign", payload: Data("{}".utf8)))
+    ] {
         let request = HostRequest(command: command, expectedInstanceId: nil)
         guard service.execute(request).result == .failure(.sandboxRequired) else { exit(EXIT_FAILURE) }
     }

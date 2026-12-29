@@ -5,6 +5,7 @@ import Foundation
 import JavaScriptCore
 #if !LX_PIPE_TEST
 import LXNetwork
+import LXPlatformJS
 #endif
 import Security
 import os
@@ -172,6 +173,16 @@ final class SourceHostEngine {
                 return .pid(getpid(), startTime: start)
             case .platformSDK(let input):
                 return .json(try Self.txSearch(input))
+            #if !LX_PIPE_TEST
+            case .platformBridge(let invocation):
+                do {
+                    return .json(try PlatformJSEngine.evaluate(invocation, limit: HostCommand.platformBridgeLimit))
+                } catch PlatformError.responseTooLarge {
+                    throw SourceHostError.responseTooLarge
+                } catch {
+                    throw SourceHostError.scriptException
+                }
+            #endif
             case .checkSyntax(let text):
                 guard let context = JSContext() else { throw SourceHostError.hostUnavailable }
                 let script = JSStringCreateWithCFString(text as CFString)

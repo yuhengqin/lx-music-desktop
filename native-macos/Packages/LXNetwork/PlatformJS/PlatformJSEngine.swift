@@ -1,5 +1,6 @@
 import Foundation
 import JavaScriptCore
+import LXNetwork
 import os
 
 /// 只在平台宿主和测试中构造。队列只传递纯值，每次计算独占上下文，离开队列前销毁。
@@ -72,7 +73,10 @@ public final class PlatformJSEngine: PlatformJSBridge, Sendable {
         return context
     }
 
-    private static func evaluate(_ invocation: PlatformBridgeInvocation, limit: Int) throws -> Data {
+    public static func evaluate(_ invocation: PlatformBridgeInvocation, limit: Int = 1024 * 1024) throws -> Data {
+        guard invocation.payload.count <= limit, invocation.operation.utf8.count <= 64 else {
+            throw PlatformError.responseTooLarge
+        }
         guard let json = String(data: invocation.payload, encoding: .utf8) else {
             throw PlatformError.invalidResponse("桥接输入不是 UTF-8")
         }

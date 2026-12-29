@@ -49,11 +49,15 @@ enum HostCommand: Codable, Sendable, Equatable {
     case checkSandbox(UUID)
     case checkSyntax(String)
     case platformSDK(inputJSON: String)
+    #if !LX_PIPE_TEST
+    case platformBridge(PlatformBridgeInvocation)
+    #endif
     case loadScript(generation: UInt64, scriptId: String, source: String, info: HostScriptInfo? = nil)
     case unloadScript(generation: UInt64)
     case evaluate(generation: UInt64, requestId: String, expressionOrAction: String, timeout: Int)
 
     static let platformLimit = 16 * 1024
+    static let platformBridgeLimit = 1024 * 1024
     static let defaultTimeout = 20_000
     static let scriptLimit = 2 * 1024 * 1024
     static let expressionLimit = 256 * 1024
@@ -65,6 +69,9 @@ enum HostCommand: Codable, Sendable, Equatable {
         switch self {
         case .loadScript(let value, _, _, _), .unloadScript(let value), .evaluate(let value, _, _, _): value
         case .ping, .checkSandbox, .checkSyntax, .platformSDK: nil
+        #if !LX_PIPE_TEST
+        case .platformBridge: nil
+        #endif
         }
     }
 
@@ -93,6 +100,13 @@ enum HostCommand: Codable, Sendable, Equatable {
         case .platformSDK(let input):
             guard !input.isEmpty else { throw .invalidRequest }
             guard input.utf8.count <= Self.platformLimit else { throw .expressionTooLarge }
+        #if !LX_PIPE_TEST
+        case .platformBridge(let invocation):
+            guard (1...64).contains(invocation.operation.utf8.count), !invocation.payload.isEmpty else {
+                throw .invalidRequest
+            }
+            guard invocation.payload.count <= Self.platformBridgeLimit else { throw .expressionTooLarge }
+        #endif
         case .ping, .checkSandbox, .unloadScript: break
         }
     }

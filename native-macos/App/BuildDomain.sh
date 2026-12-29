@@ -10,7 +10,7 @@ if [ "${SWIFTPM_SANDBOX_OPTION:-}" = "--disable-sandbox" ]; then
 fi
 products="LXDomain LXSource LXInterface"
 if [ "${TARGET_NAME:-}" = "LXSourceHost" ]; then
-    products=LXNetwork
+    products="LXDomain LXNetwork LXPlatformJS"
 fi
 for product in $products; do
     swift build --product "$product" --arch arm64 -c "${DOMAIN_PRODUCTS##*/}" \

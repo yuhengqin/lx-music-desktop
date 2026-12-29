@@ -18,6 +18,13 @@ public actor SourceHostSession {
         return result
     }
 
+    package func platformBridge(_ invocation: PlatformBridgeInvocation) async throws -> Data {
+        let command = HostCommand.platformBridge(invocation)
+        try command.validate()
+        guard case .json(let result) = try await submit(command) else { throw SourceHostError.invalidResponse }
+        return result.bytes
+    }
+
     public static func updateProxy(_ proxy: ScriptHTTPProxy?) { client.updateProxy(proxy) }
 
     @_spi(HostCheck) public init(executor: any ScriptRequestExecutor) {
@@ -426,6 +433,7 @@ public actor SourceHostSession {
         case (.checkSandbox, .accessDenied(let code)) where code == EPERM || code == EACCES:
             outcome = .success(.accessDenied(code))
         case (.platformSDK, .json(let data)) where data.count <= HostCommand.platformLimit,
+             (.platformBridge, .json(let data)) where data.count <= HostCommand.platformBridgeLimit,
              (.evaluate, .json(let data)) where data.count <= HostCommand.resultLimit:
             parsing[job.id] = jobs.removeFirst()
             parse(data, id: job.id, deadline: job.deadline)
@@ -595,5 +603,11 @@ public actor SourceHostSession {
         jobs.removeAll()
         parsing.removeAll()
         return terminate ? nil : previous
+    }
+}
+
+extension SourceHostSession: PlatformJSBridge {
+    public func invoke(_ invocation: PlatformBridgeInvocation) async throws -> Data {
+        try await platformBridge(invocation)
     }
 }

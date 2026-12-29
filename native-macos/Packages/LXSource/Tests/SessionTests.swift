@@ -89,7 +89,7 @@ private final class ControlledHost: HostConnection {
             }
             loaded = nil
             reply(.done)
-        case .checkSandbox, .checkSyntax, .platformSDK: reply(.failure(.invalidRequest))
+        case .checkSandbox, .checkSyntax, .platformSDK, .platformBridge: reply(.failure(.invalidRequest))
         case .evaluate where delayAfterReply:
             // 故意阻塞模拟传输，让已投递的成功回调和超时处理都晚于截止时间。
             reply(.json(Data("1".utf8)))

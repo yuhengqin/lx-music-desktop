@@ -218,13 +218,16 @@ func platformInflateLimit() async throws {
 
 @Test("平台实现和脚本引擎按目录隔离，主网络源码不引用引擎")
 func platformLinkBoundary() throws {
-    let root = PlatformFixtures.sources
-    let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+    let packageRoot = PlatformFixtures.sources.deletingLastPathComponent()
+    let targets = [packageRoot.appendingPathComponent("Sources"), packageRoot.appendingPathComponent("PlatformJS")]
     var imports = [String]()
-    for case let file as URL in files where file.pathExtension == "swift" {
-        let source = try String(contentsOf: file, encoding: .utf8)
-        if source.contains("import JavaScriptCore") { imports.append(file.deletingLastPathComponent().lastPathComponent) }
-        if !file.path.contains("/PlatformJS/") { #expect(!source.contains("PlatformJSEngine")) }
+    for root in targets {
+        let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            if source.contains("import JavaScriptCore") { imports.append(file.deletingLastPathComponent().lastPathComponent) }
+            if !file.path.contains("/PlatformJS/") { #expect(!source.contains("PlatformJSEngine")) }
+        }
     }
     #expect(!imports.isEmpty && imports.allSatisfy { $0 == "PlatformJS" })
 }

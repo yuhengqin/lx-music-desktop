@@ -157,7 +157,7 @@
 			buildActionMask = 2147483647;
 			files = ();
 			name = "构建 LXNetwork";
-			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXNetwork.a");
+			outputPaths = ("$(DOMAIN_PRODUCTS)/libLXNetwork.a", "$(DOMAIN_PRODUCTS)/libLXPlatformJS.a");
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh App/BuildDomain.sh";
@@ -258,7 +258,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXNetwork");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXPlatformJS", "-lLXNetwork", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;
@@ -276,7 +276,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				DOMAIN_PRODUCTS = "$(PROJECT_DIR)/.build/xcode/$(CONFIGURATION:lower)";
-				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXNetwork");
+				OTHER_LDFLAGS = ("-L$(DOMAIN_PRODUCTS)", "-lLXPlatformJS", "-lLXNetwork", "-lLXDomain");
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;

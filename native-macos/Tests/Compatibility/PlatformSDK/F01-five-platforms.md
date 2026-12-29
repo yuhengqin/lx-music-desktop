@@ -8,8 +8,7 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 - `PlatformJS/` 内嵌五个平台的纯 JS。`PlatformJSEngine` 在独占串行队列上为每次调用创建独立的 `JSContext`，结束时清空异常。排队任务与取消回调通过锁竞争一次性执行权。排队取消立即恢复调用方，跳过上下文创建。已执行的同步计算结束后再检查取消。
 - 摘要、AES、RSA、随机字节、编码和 zlib 仅通过局部闭包提供。平台上下文与用户脚本完全分离，不提供网络、文件、账号凭据或 `lx`。`WebAssembly` 固定为不可写、不可配置的 `undefined`。桥接输入和输出默认各限 1 MiB，单次解压按块检查 4 MiB 上限。
 - 每个 HTTP 请求独占临时 `URLSession`，关闭缓存、凭据存储、Cookie 存储和自动设置 Cookie，不跟随重定向。每次请求采用独立的代理配置与请求头。正文上限 5 MiB，声明长度和实际接收量均校验。429 和带 `Retry-After` 的 503 在响应头到达时立即终止传输，优先于正文超限和超时。等待时间支持非负整数秒和 HTTP 日期。
-- 当前 `Package.swift` 仍将 `PlatformJS/` 递归编入 `LXNetwork`。整合时应从网络目标排除该目录，将其建为依赖 `LXNetwork` 公开契约的独立静态库 `LXPlatformJS`，在需要桥接类型的文件导入 `LXNetwork`，仅由 `LXSourceHost.xpc` 和测试链接。`LXMusicNative` 通过桥接代理调用，禁止链接 JavaScriptCore。
-- 本次额外用 `swiftc` 分别编译不含 `PlatformJS/` 的网络库和独立宿主静态库。`otool -L` 未发现该网络库依赖 JavaScriptCore。独立程序通过公开协议调用宿主并得到 A08 签名，测试源码也通过分离模块类型检查。此结果仅覆盖模拟拆分。
+- 整合阶段已将 `PlatformJS/` 从 `LXNetwork/Sources/` 移至 `Packages/LXNetwork/PlatformJS/`，在 `Package.swift` 中拆为独立静态库 `LXPlatformJS`（依赖 `LXDomain`、`LXNetwork`），并接入 `LXSourceHost.xpc`（`HostCommand.platformBridge` + `SourceHostSession: PlatformJSBridge`）。`LXNetwork` 编译期不再依赖或链接 `JavaScriptCore`；`LXMusicNative` 仅链接 `LXDomain`/`LXNetwork`/`LXSource`/`LXInterface`，`otool -L` 与 `nm -u` 均零 `JavaScriptCore` 依赖。
 
 ## 能力矩阵
 
@@ -54,7 +53,7 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 
 ```sh
 node native-macos/Tests/Compatibility/PlatformSDK/verify_f01_fixtures.mjs
-grep -rn "import JavaScriptCore" native-macos/Packages/LXNetwork/Sources/
+grep -rn "import JavaScriptCore" native-macos/Packages/LXNetwork/Sources/ native-macos/Packages/LXNetwork/PlatformJS/
 cd native-macos
 swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXNetworkTests
 ```

@@ -1250,3 +1250,39 @@ func c06PlatformSDK() async throws {
     #expect(try await host.platformSDK(inputJSON: input) == result)
     #expect(executor.entries.isEmpty)
 }
+
+@Test("F01 平台桥接走独立宿主命令，验证 QRC 非标准解密并与用户脚本代次隔离")
+func f01PlatformBridge() async throws {
+    let executor = Transfers(), replies = Replies()
+    let host = SourceHostSession { TestConnection(executor, replies, disconnect: $0) }
+    let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "Tests/Compatibility/PlatformSDK")
+    let f01 = try LegacyJSON(Data(contentsOf: root.appending(path: "f01-golden-fixtures.json")))
+    guard case .string(let cipher) = f01["input"]?["tx"]?["hex"]?.value,
+          case .string(let expectedPacked) = f01["output"]?["tx"]?["packed"]?.value,
+          case .string(let expectedXML) = f01["output"]?["tx"]?["xml"]?.value else {
+        throw SourceHostError.invalidRequest
+    }
+    try await host.loadScript(generation: 9, scriptId: "u", source: "let marker = 42; JSON.parse = () => { throw Error('polluted') }")
+    let payload = try JSONSerialization.data(withJSONObject: ["lyric": cipher, "includeBytes": true])
+    let invocation = PlatformBridgeInvocation(platform: .tx, operation: "decodeQrc", payload: payload)
+    let command = HostCommand.platformBridge(invocation)
+    #expect(command.generation == nil && command.requestId == nil)
+    let encoded = try PropertyListEncoder().encode(command)
+    #expect(try PropertyListDecoder().decode(HostCommand.self, from: encoded) == command)
+
+    let response = try await host.invoke(invocation)
+    let decoded = try LegacyJSON(response)
+    guard case .string(let actualPacked) = decoded["packed"]?.value,
+          case .string(let actualXML) = decoded["xml"]?.value else {
+        throw SourceHostError.invalidResponse
+    }
+    #expect(actualPacked == expectedPacked)
+    #expect(actualXML == expectedXML)
+    let probe = try await host.evaluate(generation: 9, requestId: "keep", expressionOrAction: "[marker, typeof decodeQrc]")
+    #expect(probe.bytes == Data(#"[42,"undefined"]"#.utf8))
+    try await host.unloadScript(generation: 9)
+    #expect(try await host.invoke(invocation) == response)
+    #expect(executor.entries.isEmpty)
+}
