@@ -105,7 +105,22 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
         }
         displayError = nil
         updating = true
-        table.reloadData()
+        // reloadData 会丢弃所有行视图。连续换词时仅调整末尾行数，保留并重填在用视图。
+        let count = model.result?.adapter.totalCount ?? 0
+        if table.numberOfRows != count {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                table.noteNumberOfRowsChanged()
+            }
+        }
+        table.enumerateAvailableRowViews { [self] rowView, row in
+            guard (0..<count).contains(row) else { return }
+            let item = displayedRow(at: row)
+            for (index, column) in table.tableColumns.enumerated() {
+                guard let field = rowView.view(atColumn: index) as? NSTextField else { continue }
+                populate(field, column: column, row: row, item: item)
+            }
+        }
         if let row = model.selectedRow {
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         } else {
@@ -152,17 +167,17 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
         return view
     }
 
-    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let column else { return nil }
-        let item: PlaylistPage.Row
-        do {
-            guard let value = try model.row(at: row) else { return nil }
-            item = value
-        } catch {
+    private func displayedRow(at row: Int) -> PlaylistPage.Row? {
+        do { return try model.row(at: row) }
+        catch {
             displayError = error
             updateStatus()
             return nil
         }
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        guard let column, let item = displayedRow(at: row) else { return nil }
         let field: NSTextField
         let cached = tableView.makeView(withIdentifier: column.identifier, owner: self) as? NSTextField
         cellCount.record(reusing: cached != nil)
@@ -179,6 +194,17 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
                 field.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             }
         }
+        populate(field, column: column, row: row, item: item)
+        return field
+    }
+
+    private func populate(_ field: NSTextField, column: NSTableColumn, row: Int, item: PlaylistPage.Row?) {
+        guard let item else {
+            field.stringValue = ""
+            field.setAccessibilityLabel(nil)
+            field.toolTip = nil
+            return
+        }
         switch column.title {
         case "序号": field.stringValue = String(row + 1)
         case "歌曲名": field.stringValue = item.name
@@ -187,7 +213,6 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
         }
         field.setAccessibilityLabel("\(column.title)，\(field.stringValue)")
         field.toolTip = field.stringValue
-        return field
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

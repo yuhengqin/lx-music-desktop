@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import LXDomain
@@ -335,4 +336,40 @@ func pagedPlaylist() throws {
     #expect(throws: ContractError.self) { try list.filtering("曲目") }
     _ = try write("ids.json", data: Data("[]".utf8))
     #expect(throws: ContractError.self) { try list.locate(old) }
+}
+
+@Test("列表切换就地更新已有行和辅助文案，清空后不残留旧内容")
+@MainActor
+func refreshPlaylistRows() async throws {
+    _ = NSApplication.shared
+    let panel = PlaylistViewController(directory: FileManager.default.temporaryDirectory)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentViewController = panel
+    let table = panel.table
+    func show(_ ids: [Int]) async throws {
+        let list = try sample(ids)
+        await panel.model.submit(.fiftyThousand) { try result(list) }.value
+        panel.view.layoutSubtreeIfNeeded()
+        table.layoutSubtreeIfNeeded()
+        #expect(table.numberOfRows == ids.count)
+    }
+    try await show(Array(0..<40))
+    let original = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+    #expect(original.stringValue == "长曲目 0 Acoustic")
+    for ids in [Array(40..<80), Array(1..<30), Array(20..<80)] {
+        try await show(ids)
+        let current = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        let title = "长曲目 \(ids[0]) Acoustic"
+        #expect(current === original)
+        #expect(current.stringValue == title)
+        #expect(current.toolTip == title)
+        #expect(current.accessibilityLabel() == "歌曲名，" + title)
+        #expect((table.view(atColumn: 2, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue ==
+                "歌手 Artist \(ids[0] % 3)")
+    }
+    try await show([])
+    #expect(table.selectedRow == -1)
+    try await show([7])
+    #expect((table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue == "长曲目 7 Acoustic")
 }
