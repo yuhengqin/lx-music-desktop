@@ -75,6 +75,43 @@ public enum PlayerProbe {
         }
     }
 
+    // C04 两次握手分别固定窗口销毁、重新显示后的采样时点。采集器耗时不计入重开延迟。
+    private static func measureReopen(_ panel: PlayerPanel) async throws {
+        guard let owner = panel.owner else { throw ProbeError("缺少窗口控制器") }
+        var commands = FileHandle.standardInput.bytes.lines.makeAsyncIterator()
+        func mark(_ point: String, duration: UInt64? = nil) throws {
+            var fields = ["point": point, "pid": String(getpid())]
+            if let duration { fields["durationNs"] = String(duration) }
+            var data = try JSONEncoder().encode(fields)
+            data.append(0x0A)
+            try FileHandle.standardOutput.write(contentsOf: data)
+        }
+
+        while true {
+            let released = { [weak old = panel.view.window] in old == nil }
+            guard !released(), panel.session.snapshot.hidden else { throw ProbeError("未隐藏待释放窗口") }
+            owner.releaseHiddenWindow()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !released(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard released(), panel.view.window == nil else { throw ProbeError("旧窗口未释放") }
+            try mark("released")
+            guard try await commands.next() == "reopen" else { throw ProbeError("缺少重开指令") }
+            let start = DispatchTime.now().uptimeNanoseconds
+            owner.show()
+            panel.view.window?.displayIfNeeded()
+            guard owner.isInteractive, panel.view.window?.isVisible == true, !panel.session.snapshot.hidden,
+                  panel.session.snapshot.state == .playing, panel.session.snapshot.index == 3,
+                  panel.list.table.numberOfRows == 33335 else { throw ProbeError("重开未恢复列表或播放状态") }
+            try mark("reopen", duration: DispatchTime.now().uptimeNanoseconds - start)
+            let command = try await commands.next()
+            if command == "finish" { return }
+            guard command == "hide" else { throw ProbeError("重开测量指令无效") }
+            owner.hide()
+        }
+    }
+
     public static func run(options: PlayerOptions, session: PlayerSession, panel: PlayerPanel?) async throws -> Data {
         do {
             if options.sourceMode == .xpc {
@@ -171,6 +208,10 @@ public enum PlayerProbe {
         }
         try await progress(session, to: initial + 0.25, index: 3, hardware: options.outputUID != nil)
         guard session.snapshot.index == 3, session.snapshot.position > initial else { throw ProbeError("隐藏后播放中断") }
+        if options.holdSeconds > 0, let panel,
+           ProcessInfo.processInfo.environment["LX_NATIVE_PROBE_CONTROL"] == "1" {
+            try await measureReopen(panel)
+        }
         try await session.setPaused(true)
         let paused = session.snapshot.position
         try await session.advance()

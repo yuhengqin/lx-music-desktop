@@ -164,9 +164,9 @@ async function sample(ctx, point, dueNs) {
     shot.endNs = elapsed()
     if (shot.status === 'ok') {
       const report = JSON.parse(readFileSync(raw))
-      if (point.startsWith('hidden')) {
+      if (/^(hidden|released|reopen)/.test(point)) {
         const after = owned(processTable(), record, contents, ctx.tracked)
-        assert.deepEqual(new Set(after.map(p => p.pid)), new Set(group.map(p => p.pid)), '隐藏采样期间进程组发生变化')
+        assert.deepEqual(new Set(after.map(p => p.pid)), new Set(group.map(p => p.pid)), '内存采样期间进程组发生变化')
       }
       shot.details = group.map(p => ({ ...p, bytes: report.processes.find(row => row.pid === p.pid).footprint }))
       shot.rssBytes = group.reduce((sum, p) => sum + p.rssBytes, 0)
@@ -302,8 +302,7 @@ function observe(child, stderr, ctx) {
 
 async function player(ctx) {
   const { record, child, elapsed } = ctx
-  let stdout = ''
-  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   while (!record.hidden && !ctx.markerError && child.exitCode === null && !child.signalCode && !cancellation) {
     const range = record.requests.find(r => r.status === 206 && !r.closed)
     if (range && !record.streaming) {
@@ -323,8 +322,28 @@ async function player(ctx) {
       assert(elapsed() < record.hidden.receivedNs + hold * 1e9, '采样超出驻留窗口')
     }
   }
-  if (!child.stdout.readableEnded && !child.stdout.destroyed) await once(child.stdout, 'close')
-  if (stdout.trim()) record.mark = JSON.parse(stdout)
+  if (record.withWindow && record.hidden) {
+    record.reopens = []
+    const next = async point => {
+      const { done, value } = await lines.next()
+      assert(!done, '窗口在 ' + point + ' 前退出')
+      const mark = JSON.parse(value)
+      assert(mark.point === point && Number(mark.pid) === child.pid, '窗口标记无效')
+      return mark
+    }
+    for (let i = 1; i <= 20; i++) {
+      await next('released')
+      const released = await sample(ctx, 'released/' + i)
+      child.stdin.write('reopen\n')
+      const mark = await next('reopen')
+      assert(/^\d+$/.test(mark.durationNs) && Number.isSafeInteger(+mark.durationNs), '窗口重开时长无效')
+      const visible = await sample(ctx, 'reopen/' + i)
+      record.reopens.push({ released, visible, latencyMs: +mark.durationNs / 1e6 })
+      child.stdin.write(i === 20 ? 'finish\n' : 'hide\n')
+    }
+  }
+  const { value } = await lines.next()
+  if (value) record.mark = JSON.parse(value)
 }
 
 function verifyPlayer(record) {
@@ -433,7 +452,7 @@ function summarize(runs, electron, out) {
     const { status, value, reason } = reading(record, shot)
     rows.push({ schemaVersion: 1, scenario, build: 'native-macos Release', commit: args.commit, round: 1,
       point, monotonicNs: shot?.monotonicNs ?? record.elapsedNs ?? 0,
-      cache: scenario === 'search20' ? 'warm' : 'cold', audioOutput: 'none',
+      cache: scenario === 'search20' || point.startsWith('reopen/') ? 'warm' : 'cold', audioOutput: 'none',
       outputPath: basename(out), processGroup: 'C04-' + record.id, processes: shot?.processes ?? [],
       metric, unit: metric === 'footprint' ? 'bytes' : 'ms', status,
       ...(status === 'ok' ? { value } : { reason }) })
@@ -499,8 +518,18 @@ function summarize(runs, electron, out) {
     add(stream, 'backgroundSource', point, missing(gap))
     add(stream, 'pausedHidden', point, missing('探针短暂停后立即恢复，无暂停隐藏驻留窗口'))
   }
-  for (const metric of ['footprint', 'latency']) {
-    add(window ?? stream, 'localPlayback', 'reopen', missing('resumedNs 是恢复播放，探针未执行窗口释放与重开'), metric)
+  if (window?.reopens?.length) {
+    for (const [index, { released, visible, latencyMs }] of window.reopens.entries()) {
+      const point = 'reopen/' + (index + 1)
+      add(window, 'localPlayback', point, visible)
+      add(window, 'localPlayback', point, { status: 'ok', value: latencyMs,
+        processes: visible.processes, monotonicNs: visible.monotonicNs }, 'latency')
+      delta(point, reading(window, visible), reading(window, released))
+    }
+  } else {
+    for (const metric of ['footprint', 'latency']) {
+      add(window ?? stream, 'localPlayback', 'reopen', missing('未完成带窗口的释放重开测量'), metric)
+    }
   }
   const targets = {}
   for (const [scenario, point, limitMiB] of [['emptyStartup', 'hidden6', 60], ['search20', 'steady', 150],
@@ -601,6 +630,15 @@ async function check(work, electron) {
   assert.equal(listStats(open).steady.value, 7)
   assert.equal(listStats(open).peak.value, 12)
   const { comparisons } = summarize(runs, electron, work)
+  const window = { ...runs[5], id: 'window', withWindow: true,
+    reopens: [{ released: { ...total, rssBytes: 77 }, visible: { ...total, value: 90 * MiB, rssBytes: 88 },
+      latencyMs: 7.25 }] }
+  const reopened = summarize([...runs.slice(0, 6), window], electron, work)
+  const points = reopened.rows.filter(row => row.point === 'reopen/1')
+  assert.deepEqual(points.map(row => [row.metric, row.value]), [['footprint', 90 * MiB], ['latency', 7.25]])
+  assert.equal(reopened.differences['reopen/1'].footprintBytes, 10 * MiB)
+  assert(summarize(runs.slice(0, 6), electron, work).rows.filter(row => row.point === 'reopen')
+    .every(row => row.status === 'unmeasured'))
   assert(comparisons.find(c => c.name === 'playingNoSearch' && c.point === 'hidden150').savingPercent > 50)
   const rows = archive(work, runs, electron, { synthetic: true })
   assert(rows.filter(row => row.scenario === 'backgroundSource').every(row => row.status === 'unmeasured'))

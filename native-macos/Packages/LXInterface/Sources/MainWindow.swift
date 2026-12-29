@@ -25,27 +25,45 @@ public struct MainWindowModel: Sendable {
 
 @MainActor
 public final class MainWindowController: NSObject, NSWindowDelegate {
-    private let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
-        styleMask: [.titled, .closable, .miniaturizable, .resizable],
-        backing: .buffered, defer: false
-    )
+    private var currentWindow: NSWindow?
+    private var window: NSWindow {
+        if let currentWindow { return currentWindow }
+        let created = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        created.title = "LX Music 原生验证版"
+        created.delegate = self
+        created.isReleasedWhenClosed = false
+        created.isRestorable = false
+        created.center()
+        currentWindow = created
+        if let panel { attach(panel, to: created) }
+        return created
+    }
+
     public private(set) var model = MainWindowModel()
     private weak var panel: PlayerPanel?
     public var onClose: (() -> Void)?
-    public var isVisible: Bool { window.isVisible }
+    public var isVisible: Bool { currentWindow?.isVisible == true }
     public var isInteractive: Bool {
         // 命令行或合盖启动时 macOS 未必授予前台激活焦点，因此不强求 isKeyWindow/isActive。
-        NSApp.isRunning && window.isVisible && !window.isMiniaturized && window.contentView != nil
+        guard let window = currentWindow else { return false }
+        return NSApp.isRunning && window.isVisible && !window.isMiniaturized && window.contentView != nil
     }
 
     public override init() {
         super.init()
-        window.title = "LX Music 原生验证版"
-        window.delegate = self
-        window.isReleasedWhenClosed = false
-        window.isRestorable = false
-        window.center()
+        _ = window
+    }
+
+    // 单独释放隐藏窗口，保留正在使用的播放器面板、歌单和会话。
+    func releaseHiddenWindow() {
+        guard model.state == .hidden, !isVisible, panel != nil else { return }
+        currentWindow?.contentViewController = nil
+        currentWindow?.close()
+        currentWindow = nil
     }
 
     public func show() {
@@ -57,12 +75,13 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     public func hide() {
+        guard let window = currentWindow else { return }
         window.orderOut(nil)
         if !window.isVisible { model.hide(); panel?.visibility(true) }
     }
 
     public func close() {
-        window.performClose(nil)
+        currentWindow?.performClose(nil)
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -75,9 +94,13 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
         let controller = PlayerPanel(options: options, session: session)
         controller.owner = self
         panel = controller
+        attach(controller, to: window)
+        return controller
+    }
+
+    private func attach(_ controller: PlayerPanel, to window: NSWindow) {
         window.contentViewController = controller
         window.contentMinSize = NSSize(width: 700, height: 360)
-        return controller
     }
 
     public func terminate() {
