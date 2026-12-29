@@ -71,12 +71,17 @@ private final class PlayerMedia {
     let pcm: Data
     var effects: PlayerEffects?
     var frame = 0
+    // 长测硬件时钟与已核对的在线 PCM 分开计数，短读后从原字节位置继续。
+    var hardwareConsumed: Int?
     var revision = 0
     var route: UInt64?
     var started = false
     var frames: Int { (pcm.count - 44) / 2 }
     var duration: Double { Double(frames) / 8000 }
-    var position: Double { local?.currentTime ?? Double(frame) / 8000 }
+    var position: Double {
+        if hardwareConsumed != nil { return Double(frame) / 8000 }
+        return local?.currentTime ?? Double(frame) / 8000
+    }
     var lastProgress = ContinuousClock.now
     var lastTime: Double = 0
     var peak = 0
@@ -109,11 +114,17 @@ private final class PlayerMedia {
             guard let current = local.currentTime, current.isFinite else { throw AudioDeviceError.noIOCycle }
             if current != lastTime { lastTime = current; lastProgress = .now }
             guard lastProgress.duration(to: .now) < .seconds(3) else { throw AudioDeviceError.noIOCycle }
-            frame = min(frames, Int(current * 8000))
-            return 0
+            if hardwareConsumed == nil {
+                frame = min(frames, Int(current * 8000))
+                return 0
+            }
+            guard current >= 0 else { throw AudioDeviceError.noIOCycle }
+            frame = Int((min(duration, current) * 8000).rounded())
         }
-        let take = min(count, frames - frame)
-        let offset = 44 + frame * 2
+        let cursor = hardwareConsumed ?? frame
+        let take = hardwareConsumed == nil ? min(count, frames - frame) : frame - cursor
+        guard take > 0 else { return 0 }
+        let offset = 44 + cursor * 2
         let expected = pcm[offset..<(offset + take * 2)]
         let block: Data
         if let stream {
@@ -140,7 +151,8 @@ private final class PlayerMedia {
                 }
             }
         }
-        frame += block.count / 2
+        if hardwareConsumed != nil { hardwareConsumed = cursor + block.count / 2 }
+        else { frame += block.count / 2 }
         return block.count / 2
     }
 }
@@ -246,6 +258,7 @@ final class PlayerAudio: PlaybackHandoffDriver {
         }
         let stream = online && port != nil ? makeStream() : nil
         let item = PlayerMedia(local: local, pcm: data, online: online, stream: stream)
+        if rangeStream && local != nil && online { item.hardwareConsumed = 0 }
         item.effects = try effects?.makeRenderer()
         media[id] = item
         if let stream, let port {
@@ -270,8 +283,8 @@ final class PlayerAudio: PlaybackHandoffDriver {
                 guard await stream.metrics.rangeRequests == 1 else { throw OnlinePlaybackError.invalidRange }
             }
             guard await stream.sampleRate == 8000, await stream.channels == 1 else { throw OnlinePlaybackError.invalidWAV }
-            // B01 的设备播放器要求完整文件。物理模式先核对全部样本，离线模式按播放时钟拉流。
-            if item.local != nil {
+            // 原探针保留整曲校验。长测由设备时钟逐块核对同一夹具的 Range 流。
+            if item.local != nil && !rangeStream {
                 await stream.waitForDownload()
                 try Task.checkCancellation()
                 if let error = await stream.failure { throw error }
@@ -294,7 +307,7 @@ final class PlayerAudio: PlaybackHandoffDriver {
         guard generation == switchGeneration, let item = media[requestId], !item.started else {
             throw SourceErrorCode.superseded
         }
-        if item.local != nil, let stream = item.stream {
+        if !rangeStream, item.local != nil, let stream = item.stream {
             // render 会产生 B02 起播事件，预载只能下载，接管后才允许消费。
             try validateBeforeStart()
             guard try await stream.render(maxFrames: item.frames).elementsEqual(item.pcm.dropFirst(44))
@@ -431,7 +444,9 @@ final class PlayerAudio: PlaybackHandoffDriver {
         let count = try await item.advance(frames: frames)
         guard media[id] === item else { throw CancellationError() }
         record(item, count: count)
-        return (item.position, item.duration, item.frame == item.frames)
+        // 设备时钟到顶后仍按原游标补读短块。尾帧未核对完时保留当前流，由下一拍继续。
+        let ended = item.frame == item.frames && (item.hardwareConsumed == nil || item.hardwareConsumed == item.frames)
+        return (item.position, item.duration, ended)
     }
 
     private func record(_ item: PlayerMedia, count: Int) {

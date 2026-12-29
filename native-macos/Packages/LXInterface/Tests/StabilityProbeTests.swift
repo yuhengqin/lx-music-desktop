@@ -16,6 +16,17 @@ func c06Options() throws {
     let config = try #require(options.stability)
     #expect(config.duration == 86400 && config.checkpoint == 3600 && config.effects && config.route2)
     #expect(options.sourceMode == .xpc && options.probe && options.headless)
+    let hardware = ["--output-uid", "BuiltInSpeakerDevice"]
+    let physical = try PlayerOptions(arguments: base + ["945", "--headless", "--sdk-route2"] + hardware, bundled: dir)
+    #expect(physical.outputUID == hardware.last && physical.stability?.route2 == true)
+    #expect(physical.stability?.effects == false && options.outputUID == nil)
+    #expect(throws: ContractError.self) {
+        try PlayerOptions(arguments: base + ["945", "--effects"] + hardware, bundled: dir)
+    }
+    #expect(throws: ContractError.self) {
+        try PlayerOptions(arguments: ["--stability-probe", "--mode", "interact", "--duration-seconds", "1"] + hardware,
+                          bundled: dir)
+    }
     for extra in [["0"], ["86401"], ["1", "--checkpoint-seconds", "3601"], ["1", "--checkpoint-seconds", "0"],
                   ["1", "--effects", "--effects"], ["1", "--hold-seconds", "2"], ["1", "--player-probe"],
                   ["1", "--stream-port", "65536"]] {

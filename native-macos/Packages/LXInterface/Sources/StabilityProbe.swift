@@ -1,4 +1,5 @@
 import AppKit
+import LXAudio
 import LXDomain
 import LXPlayback
 import LXSource
@@ -72,6 +73,8 @@ public final class StabilityProbe {
     private var checkpointIndex = 1
     private var nextCheckpoint: Int { checkpointIndex * config.checkpoint }
     private let controlled = ProcessInfo.processInfo.environment["LX_C06_CONTROL"] == "1"
+    private let energyControl = ProcessInfo.processInfo.environment["LX_C05_CONTROL"] == "1"
+    private var energyStopped = false
     private var elapsed: Double {
         let time = start.duration(to: .now).components
         return Double(time.seconds) + Double(time.attoseconds) / 1e18
@@ -120,7 +123,7 @@ public final class StabilityProbe {
             if let peer, options.sourceMode == .xpc {
                 _ = try await SourceHostSession.shared.pingForProbe(expecting: peer)
             }
-            guard elapsed >= Double(config.duration), session.renderedFrames > 0, session.pcmPeak > 0,
+            guard energyStopped || elapsed >= Double(config.duration), session.renderedFrames > 0, session.pcmPeak > 0,
                   session.sourceRequests >= session.driverStarts,
                   !config.route2 || routeCalls > 0 else { throw ContractError.invalidField("长测覆盖不足") }
         } catch { failure = String(describing: error) }
@@ -184,19 +187,68 @@ public final class StabilityProbe {
         try session.play(list.playerQueue(localOnly: false, onlineLoop: true), at: 0)
         try await ready(0)
         start = .now
-        // 首帧已由驱动消费。每次只读到当前节拍对应的帧，不按墙钟直接改媒体位置。
+        let hardware = options.outputUID != nil
+        var lastPosition = 0.0
+        var lastProgress = start
+        var announced = false
+        // 硬件以设备时钟为准。离线首帧已由驱动消费，每次只读到当前节拍对应的帧。
         for tick in 1...(config.duration * 10) {
             let due = start + .milliseconds(tick * 100)
             try await Task.sleep(until: due, tolerance: .milliseconds(2), clock: .continuous)
-            guard ContinuousClock.now < due + .seconds(1) else { throw ContractError.invalidField("播放节拍中断") }
-            let target = tick * 800
-            try await advance(target - session.renderedFrames)
-            if session.snapshot.state == .loading { try await ready(track + 1) }
-            guard session.snapshot.state == .playing, (target...target + 1).contains(session.renderedFrames),
-                  session.preloadState != .failed else { throw ContractError.invalidField("连续 PCM 或预载中断") }
+            if hardware {
+                try await session.advance()
+                let changed = session.snapshot.state == .loading
+                if changed {
+                    guard session.streamFrames == (track + 1) * 180 * 8000 else {
+                        throw ContractError.invalidField("硬件自然接管时在线 PCM 帧数不符")
+                    }
+                    try await ready(track + 1)
+                }
+                let position = session.snapshot.position
+                guard position.isFinite, position >= 0, changed || position >= lastPosition,
+                      lastProgress.duration(to: .now) < .seconds(3), events.natural == track else {
+                    stallCount += 1
+                    throw ContractError.invalidField("硬件时钟回退、停滞或自然接管失败")
+                }
+                if changed || position > lastPosition { lastProgress = .now }
+                lastPosition = position
+            } else {
+                guard ContinuousClock.now < due + .seconds(1) else { throw ContractError.invalidField("播放节拍中断") }
+                let target = tick * 800
+                try await advance(target - session.renderedFrames)
+                if session.snapshot.state == .loading { try await ready(track + 1) }
+                guard (target...target + 1).contains(session.renderedFrames) else {
+                    throw ContractError.invalidField("连续 PCM 节拍中断")
+                }
+            }
+            guard session.snapshot.state == .playing, session.preloadState != .failed else {
+                throw ContractError.invalidField("连续 PCM 或预载中断")
+            }
             if tick.isMultiple(of: 300) { try await sdk() }
+            if energyControl {
+                if !announced && session.streamFrames > 0 && session.snapshot.position > 0 {
+                    try report(final: false, error: nil, progress: true)
+                    announced = true
+                }
+                if try energyStopRequested() {
+                    energyStopped = true
+                    return
+                }
+            }
             try await checkpoint()
         }
+    }
+
+    // C05 的计量窗口由父进程按单调时钟截取。确认停止后仍执行完整校验和 shutdown。
+    private func energyStopRequested() throws -> Bool {
+        var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        let result = poll(&input, 1, 0)
+        if result == 0 || (result < 0 && errno == EINTR) { return false }
+        var byte: UInt8 = 0
+        guard result == 1, read(STDIN_FILENO, &byte, 1) == 1, byte == 1 else {
+            throw ContractError.invalidField("C05 计量控制管道中断")
+        }
+        return true
     }
 
     private func switchPlaylist(_ original: FixturePlaylistAdapter) async throws {
@@ -340,7 +392,7 @@ public final class StabilityProbe {
         else { throw ContractError.invalidField("播放事件、预载接管或音效差值") }
     }
 
-    private func report(final: Bool, error: String?) throws {
+    private func report(final: Bool, error: String?, progress: Bool = false) throws {
         events.consume(session.drainEvents())
         var data: [String: Any] = [
             "kind": final ? "final" : "checkpoint", "monotonicSec": elapsed, "pid": getpid(),
@@ -364,7 +416,19 @@ public final class StabilityProbe {
             "retainedPreloads": session.preloadState == .ready ? 1 : 0,
             "status": error == nil ? "ok" : "failed", "error": error as Any,
         ]
-        if !final {
+        if energyControl || options.outputUID != nil {
+            data["output"] = session.outputDevice
+        }
+        if energyControl {
+            data["energyStopped"] = energyStopped
+            if let uid = options.outputUID, error == nil {
+                data["defaultOutput"] = try CoreAudioBackend.outputDevices().contains { $0.uid == uid && $0.isSystemDefault }
+            }
+        }
+        if progress {
+            data["kind"] = "progress"
+            data["position"] = session.snapshot.position
+        } else if !final {
             data["checkpointIndex"] = checkpointIndex
             data["scheduledSec"] = nextCheckpoint
         }

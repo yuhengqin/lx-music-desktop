@@ -89,6 +89,85 @@ private final class StabilityWAV: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+@MainActor
+private final class SoakDevice: PlayerDevice {
+    var selection: AudioDeviceSelection? = .device(uid: "test")
+    var readyGeneration: UInt64? = 1
+    var currentTime: Double? = 0
+    func prepare() async throws {}
+    func select(_ selection: AudioDeviceSelection) async throws { self.selection = selection }
+    func startPlayback(validate: () throws -> Void) async throws -> UInt64 { try validate(); return 1 }
+    func pause() {}
+    func stop() {}
+    func seek(to seconds: Double) async throws -> Double { currentTime = seconds; return seconds }
+}
+
+@Test("C05 模拟硬件时钟抖动，Range 流按播放进度消费，预载到曲终才接管", .enabled(if: streamRoot != nil))
+@MainActor
+func hardwareSoak() async throws {
+    let root = try #require(streamRoot)
+    var devices = [SoakDevice]()
+    var streams = [OnlineStreamPlayer]()
+    let session = try PlayerSession(directory: FileManager.default.temporaryDirectory,
+        clip: root.appending(path: "runtime/180.wav"), sourceMode: .memory,
+        output: .hardware(.init(selection: .device(uid: "test"))), streamPort: 12345, rangeStream: true,
+        makeDevice: { _, _ in
+            let device = SoakDevice()
+            devices.append(device)
+            return device
+        }, makeStream: {
+            let stream = OnlineStreamPlayer { _, config in config.protocolClasses = [StabilityWAV.self] }
+            streams.append(stream)
+            return stream
+        })
+    let id = try await session.importSource(root.appending(path: "scripts/valid.js"))
+    try await session.selectSource(id)
+    let list = try FixtureList.thousand.read(from: root)
+    try session.play(list.playerQueue(localOnly: false, onlineLoop: true), at: 0)
+    await session.waitForPreparation()
+    let first = try #require(devices.first)
+    let stream = try #require(streams.first)
+    await stream.waitForDownload()
+    #expect(await stream.bufferedFrames == 180 * 8000)
+    // 模拟流暂时没有可读帧。设备继续走时，恢复后按未消费的偏移补读。
+    await stream.pause()
+    first.currentTime = 0.0625
+    try await session.advance()
+    #expect(session.snapshot.position == 0.0625 && session.streamFrames == 0 && session.renderedFrames == 0)
+    await stream.resume()
+    for time in [0.125, 0.125, 0.25, 171.0] {
+        first.currentTime = time
+        try await session.advance()
+        await session.waitForPreparation()
+        #expect(session.renderedFrames == Int(time * 8000))
+        #expect(session.streamFrames == session.renderedFrames)
+        #expect(await stream.bufferedFrames == Int((180 - time) * 8000))
+    }
+    #expect(session.preloadState == .ready && session.driverStarts == 1)
+    // 硬件先到曲尾，最后九秒暂不可读。预载必须等到尾帧核对完成才能接管。
+    await stream.pause()
+    first.currentTime = 180
+    try await session.advance()
+    #expect(session.snapshot.index == 0 && session.driverStarts == 1)
+    #expect(session.streamFrames == 171 * 8000)
+    #expect(await stream.bufferedFrames == 9 * 8000)
+    await stream.resume()
+    try await session.advance()
+    await session.waitForPreparation()
+    #expect(session.streamFrames == 180 * 8000 && session.renderedFrames == session.streamFrames)
+    #expect(await stream.events.contains(.ended))
+    #expect(session.snapshot.index == 1 && session.driverStarts == 2)
+    var events = StabilityEvents()
+    events.consume(session.drainEvents())
+    #expect(events.natural == 1 && events.invalid == 0)
+    let second = try #require(devices.last)
+    second.currentTime = 0.0625
+    try await session.advance()
+    #expect(session.streamFrames == 180 * 8000 + 500 && session.pcmPeak > 0)
+    try await session.shutdown()
+    #expect(session.activeTasks == 0 && session.retainedMedia == 0)
+}
+
 @Test("C06 首次 Range、定位、预载手动接管与十段音效走真实 B02", .enabled(if: streamRoot != nil))
 @MainActor
 func c06RangeInteraction() async throws {

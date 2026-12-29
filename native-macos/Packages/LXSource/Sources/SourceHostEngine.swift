@@ -1784,6 +1784,7 @@ private extension ScriptRuntime {
     const filter = Function.call.bind(Array.prototype.filter)
     const includes = Function.call.bind(Array.prototype.includes)
     const slice = Function.call.bind(String.prototype.slice)
+    const charCodeAt = Function.call.bind(String.prototype.charCodeAt)
     const names = Object.freeze({request:'request', inited:'inited', updateAlert:'updateAlert'})
     Object.assign(lx, {version:'2.0.0', env:'desktop', EVENT_NAMES:names, currentScriptInfo:Object.freeze(script)})
     let handler, initialized = false, alerted = false, alert = null, complete, fail
@@ -1824,7 +1825,9 @@ private extension ScriptRuntime {
         if (!data || typeof data !== 'object') throw new Failure('parameter format error.')
         const log = data.log, url = data.updateUrl
         if (!log || typeof log !== 'string') throw new Failure('log is required.')
-        alert = {__proto__:null, log:log.length > 1024 ? slice(log,0,1024) + '...' : log,
+        const last = charCodeAt(log, 1023)
+        const limit = last >= 0xD800 && last <= 0xDBFF ? 1023 : 1024
+        alert = {__proto__:null, log:log.length > 1024 ? slice(log,0,limit) + '...' : log,
                  updateUrl:typeof url === 'string' && url.length <= 1024 && !validate(url) ? url : null}
         return
       }
@@ -1840,14 +1843,17 @@ private extension ScriptRuntime {
       if (!item || !includes(item.actions, action)) return {__proto__:null, error:'unsupportedAction'}
       if (source !== 'local' && !includes(item.qualitys, info.type)) return {__proto__:null, error:'unsupportedQuality'}
       if (!handler) throw new Failure('Request event is not defined')
+      // 每次动作独立重放脚本。初始化阶段已产生的提醒由初始化回包负责。
+      const initialAlert = alert
       const value = await apply(handler, lx, [request])
-      if (action !== 'lyric') return typeof value === 'string' && value.length <= 2048 ? value : null
-      if (!value || typeof value !== 'object') return null
+      const reply = value => alert && !initialAlert ? {__proto__:null, __lxAction:1, value, alert} : value
+      if (action !== 'lyric') return reply(typeof value === 'string' && value.length <= 2048 ? value : null)
+      if (!value || typeof value !== 'object') return reply(null)
       const lyric = value.lyric
-      if (typeof lyric !== 'string' || lyric.length > 51200) return null
+      if (typeof lyric !== 'string' || lyric.length > 51200) return reply(null)
       const optional = (v, n) => typeof v === 'string' && v.length < n ? v : null
-      return {__proto__:null, lyric, tlyric:optional(value.tlyric,5120), rlyric:optional(value.rlyric,5120),
-              lxlyric:optional(value.lxlyric,8192)}
+      return reply({__proto__:null, lyric, tlyric:optional(value.tlyric,5120), rlyric:optional(value.rlyric,5120),
+                    lxlyric:optional(value.lxlyric,8192)})
     }
     """#
 }

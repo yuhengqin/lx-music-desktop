@@ -37,7 +37,7 @@ public struct PlayerOptions: Sendable {
             if key == "--player-probe" || (probe && key == "--headless") ||
                 (stable && ["--stability-probe", "--effects", "--sdk-route2"].contains(key)) { continue }
             guard ["--fixtures", "--stream-port"].contains(key) ||
-                    (stable && ["--mode", "--duration-seconds", "--checkpoint-seconds", "--source-mode"].contains(key)) ||
+                    (stable && ["--mode", "--duration-seconds", "--checkpoint-seconds", "--source-mode", "--output-uid"].contains(key)) ||
                     (legacy && ["--source-mode", "--output-uid", "--switch-output-uid", "--hold-seconds"].contains(key)),
                   let value = args.popFirst(), !value.isEmpty, !value.hasPrefix("--")
             else { throw ContractError.invalidField(key) }
@@ -51,6 +51,12 @@ public struct PlayerOptions: Sendable {
                   let duration = Int(values["--duration-seconds"] ?? ""), (1...86400).contains(duration),
                   let checkpoint = Int(values["--checkpoint-seconds"] ?? "60"), (1...3600).contains(checkpoint)
             else { throw ContractError.invalidField("长测模式、时长或检查点") }
+            if values["--output-uid"] != nil {
+                guard scenario == .soak else { throw ContractError.invalidField("仅 soak 支持 --output-uid") }
+                guard !flags.contains("--effects") else {
+                    throw ContractError.invalidField("离线音效未接入硬件输出，--output-uid 与 --effects 互斥")
+                }
+            }
             stability = StabilityOptions(mode: scenario, duration: duration, checkpoint: checkpoint,
                                          effects: flags.contains("--effects"), route2: flags.contains("--sdk-route2"))
         } else { stability = nil }

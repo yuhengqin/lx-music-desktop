@@ -14,7 +14,7 @@ public struct SourceUpdateAlert: Sendable, Equatable {
 
 struct SourceActions {
     let capabilities: [MusicSource: SourceCapability]
-    let alert: SourceUpdateAlert?
+    var alert: SourceUpdateAlert?
 
     init(_ reply: LegacyJSON) throws {
         guard let sources = reply["sources"], case .object = sources.value else { throw SourceHostError.invalidResponse }
@@ -33,12 +33,23 @@ struct SourceActions {
                                                   qualities: levels.filter { qualities.contains($0.rawValue) })
         }
         capabilities = allowed
+        alert = Self.updateAlert(reply)
+    }
+
+    private static func updateAlert(_ reply: LegacyJSON) -> SourceUpdateAlert? {
         if let value = reply["alert"], case .string(let log) = value["log"]?.value,
            !log.isEmpty, log.utf16.count <= 1027 {
             var url: String?
             if case .string(let raw) = value["updateUrl"]?.value, RequestGuard.isValidUpdateAlertUrl(raw) { url = raw }
-            alert = SourceUpdateAlert(log: log, updateUrl: url)
-        } else { alert = nil }
+            return SourceUpdateAlert(log: log, updateUrl: url)
+        }
+        return nil
+    }
+
+    static func unpack(_ reply: LegacyJSON) throws -> (value: LegacyJSON, alert: SourceUpdateAlert?) {
+        guard case .number("1") = reply["__lxAction"]?.value else { return (reply, nil) }
+        guard let value = reply["value"] else { throw SourceHostError.invalidResponse }
+        return (value, updateAlert(reply))
     }
 
     func check(_ request: SourceRequest) throws(SourceErrorCode) {
