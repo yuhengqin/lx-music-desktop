@@ -286,9 +286,7 @@ final class SourceHostEngine {
                 _ = try Self.run(source.text, in: vm.context)
                 guard !request.timeout.isCancelled else { return }
                 guard DispatchTime.now() < deadline else { throw SourceHostError.timeout }
-                let result = try source.info == nil ? Self.run(text, in: vm.context) : vm.dispatch(text)
-                guard !request.timeout.isCancelled else { return }
-                try vm.watch(result) { [weak self, weak request, weak vm] ok, value in
+                let settleBlock: @convention(block) (Bool, JSValue) -> Void = { [weak self, weak request, weak vm] ok, value in
                     guard let request, !request.timeout.isCancelled, let vm else { return }
                     request.executor.check()
                     do throws(SourceHostError) {
@@ -298,6 +296,14 @@ final class SourceHostEngine {
                     } catch {
                         self?.settle(id, request, .failure(error))
                     }
+                }
+                if source.info == nil {
+                    let result = try Self.run(text, in: vm.context)
+                    guard !request.timeout.isCancelled else { return }
+                    try vm.watch(result, settle: settleBlock)
+                } else {
+                    // 托管动作将结算回调直接传入受控闭包，避免 Promise.prototype.then 被篡改后伪造错误信封。
+                    try vm.dispatch(text, settle: settleBlock)
                 }
             } catch {
                 settle(id, request, .failure(error))
@@ -531,11 +537,10 @@ private final class ScriptRuntime {
         return unsafeBitCast(symbol, to: SetUnhandledRejection.self)
     }()
 
-    func dispatch(_ message: String) throws(SourceHostError) -> JSValue {
+    func dispatch(_ message: String, settle: @escaping @convention(block) (Bool, JSValue) -> Void) throws(SourceHostError) {
         defer { context.exception = nil }
-        guard let result = control.invokeMethod("dispatch", withArguments: [message]),
-              context.exception == nil else { throw .scriptException }
-        return result
+        control.invokeMethod("dispatch", withArguments: [message, settle])
+        guard context.exception == nil else { throw .scriptException }
     }
 
     func watch(_ value: JSValue, settle: @escaping @convention(block) (Bool, JSValue) -> Void) throws(SourceHostError) {
@@ -1633,6 +1638,7 @@ private extension ScriptRuntime {
         zlib: Object.freeze({ inflate(buf) { return stream('inflate', buf) }, deflate(data) { return stream('deflate', data) } })
       })
       const lx = { utils }
+      let classifyHttpError = null
       if (enabled) {
         \#(requestBridge)
       }
@@ -1653,6 +1659,25 @@ private extension ScriptRuntime {
     const lowerCase = Function.call.bind(String.prototype.toLowerCase)
     const apply = Reflect.apply, Failure = Error, syntax = SyntaxError.prototype, scalar = String
     const prototype = Object.getPrototypeOf
+    const httpErrorCodes = new WeakMap()
+    const weakSet = Function.call.bind(WeakMap.prototype.set)
+    const weakGet = Function.call.bind(WeakMap.prototype.get)
+    const httpErrorMap = Object.assign(create(null), {
+      '\#(ScriptHTTPError.blocked.rawValue)': 'ssrfBlocked',
+      '\#(ScriptHTTPError.tooLarge.rawValue)': 'responseTooLarge',
+      '\#(ScriptHTTPError.timeout.rawValue)': 'timeout',
+      '\#(ScriptHTTPError.network.rawValue)': 'network'
+    })
+    function makeHttpError(reason) {
+      const err = new Failure(reason)
+      const code = httpErrorMap[reason]
+      if (code) weakSet(httpErrorCodes, err, code)
+      return err
+    }
+    classifyHttpError = err => {
+      if (!err || (typeof err !== 'object' && typeof err !== 'function')) return null
+      return weakGet(httpErrorCodes, err) ?? null
+    }
     const pending = create(null), max = \#(ScriptHTTPRequest.bodyLimit)
     const invalid = '\#(ScriptHTTPError.invalidOptions.rawValue)', cancelled = '\#(ScriptHTTPError.cancelled.rawValue)'
     let sequence = 0, aborted = false
@@ -1733,7 +1758,7 @@ private extension ScriptRuntime {
       const item = pending[id]
       if (!item) return
       delete pending[id]
-      if (error) return invokeCallback(item.fn, item.receiver, [new Failure(error), null, null])
+      if (error) return invokeCallback(item.fn, item.receiver, [makeHttpError(error), null, null])
       let body
       try { body = parse(text) } catch (e) {
         if (prototype(e) !== syntax) throw e
@@ -1753,7 +1778,7 @@ private extension ScriptRuntime {
         // 使用原生 await 排入微任务，不读取脚本可篡改的 Promise 构造器和 species。
         void (async () => {
           await 0
-          invokeCallback(callback, receiver, [new Failure(reason), null, null])
+          invokeCallback(callback, receiver, [makeHttpError(reason), null, null])
         })()
         return discard
       }
@@ -1834,26 +1859,46 @@ private extension ScriptRuntime {
       if (eventName === 'request') throw new Failure('Unknown event name: request')
       throw new Failure('The event is not supported: ' + eventName)
     }
-    dispatch = async message => {
-      const sources = await ready
-      const request = parse(message)
-      if (request === null) return {__proto__:null, sources, alert}
-      const {source, action, info} = request
-      const item = sources[source]
-      if (!item || !includes(item.actions, action)) return {__proto__:null, error:'unsupportedAction'}
-      if (source !== 'local' && !includes(item.qualitys, info.type)) return {__proto__:null, error:'unsupportedQuality'}
-      if (!handler) throw new Failure('Request event is not defined')
-      // 每次动作独立重放脚本。初始化阶段已产生的提醒由初始化回包负责。
-      const initialAlert = alert
-      const value = await apply(handler, lx, [request])
-      const reply = value => alert && !initialAlert ? {__proto__:null, __lxAction:1, value, alert} : value
-      if (action !== 'lyric') return reply(typeof value === 'string' && value.length <= 2048 ? value : null)
-      if (!value || typeof value !== 'object') return reply(null)
-      const lyric = value.lyric
-      if (typeof lyric !== 'string' || lyric.length > 51200) return reply(null)
-      const optional = (v, n) => typeof v === 'string' && v.length < n ? v : null
-      return reply({__proto__:null, lyric, tlyric:optional(value.tlyric,5120), rlyric:optional(value.rlyric,5120),
-                    lxlyric:optional(value.lxlyric,8192)})
+    dispatch = async (message, settle) => {
+      let settled = false
+      const finish = (ok, payload) => {
+        if (settled) return
+        settled = true
+        if (settle) settle(ok, payload)
+        return payload
+      }
+      try {
+        const sources = await ready
+        const request = parse(message)
+        if (request === null) return finish(true, {__proto__:null, sources, alert})
+        const {source, action, info} = request
+        const item = sources[source]
+        if (!item || !includes(item.actions, action)) return finish(true, {__proto__:null, error:'unsupportedAction'})
+        if (source !== 'local' && !includes(item.qualitys, info.type)) return finish(true, {__proto__:null, error:'unsupportedQuality'})
+        if (!handler) throw new Failure('Request event is not defined')
+        // 每次动作独立重放脚本。初始化阶段已产生的提醒由初始化回包负责。
+        const initialAlert = alert
+        const reply = value => alert && !initialAlert ? {__proto__:null, __lxAction:1, value, alert} : value
+        try {
+          const value = await apply(handler, lx, [request])
+          if (action !== 'lyric') return finish(true, reply(typeof value === 'string' && value.length <= 2048 ? value : null))
+          if (!value || typeof value !== 'object') return finish(true, reply(null))
+          const lyric = value.lyric
+          if (typeof lyric !== 'string' || lyric.length > 51200) return finish(true, reply(null))
+          const optional = (v, n) => typeof v === 'string' && v.length < n ? v : null
+          return finish(true, reply({__proto__:null, lyric, tlyric:optional(value.tlyric,5120), rlyric:optional(value.rlyric,5120),
+                        lxlyric:optional(value.lxlyric,8192)}))
+        } catch (err) {
+          const code = (classifyHttpError && classifyHttpError(err)) || 'scriptException'
+          const actionAlert = alert && !initialAlert ? alert : null
+          if (actionAlert || code !== 'scriptException') {
+            return finish(true, {__proto__:null, __lxAction:1, error:code, alert:actionAlert})
+          }
+          return finish(false, undefined)
+        }
+      } catch {
+        return finish(false, undefined)
+      }
     }
     """#
 }

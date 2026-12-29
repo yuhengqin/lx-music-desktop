@@ -110,9 +110,13 @@ public final class CoreAudioBackend: AudioDeviceBackend {
     }
 
     private let output: Output
+    private let onPause: (@MainActor () -> Void)?
     private var observers: DeviceObservers?
 
-    init(_ output: Output) { self.output = output }
+    init(_ output: Output, onPause: (@MainActor () -> Void)? = nil) {
+        self.output = output
+        self.onPause = onPause
+    }
 
     func devices() throws -> [AudioOutputDevice] { try Self.outputDevices() }
 
@@ -143,6 +147,7 @@ public final class CoreAudioBackend: AudioDeviceBackend {
     func pause() {
         switch output {
         case let .engine(engine, node, _):
+            onPause?()
             node.stop()
             engine.stop()
         case let .player(player): player.pause()

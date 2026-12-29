@@ -8,12 +8,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7997
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7996
         }
       },
       "engine" : {
@@ -72,26 +72,46 @@
           "toneHz" : 430.6640625
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.101015874,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0.5,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.596436334,
           "clockStart" : 0.5,
-          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
-          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "end" : "clockAdvanced",
           "firstTime" : 0.5,
           "frames" : 0,
           "positionMatched" : true,
-          "seekMatched" : false
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.101269392,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.595356557,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -134,12 +154,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         }
       },
       "engine" : {
@@ -198,26 +218,46 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.103586834,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0.5,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.600934209,
           "clockStart" : 0.5,
-          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
-          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "end" : "clockAdvanced",
           "firstTime" : 0.5,
           "frames" : 0,
           "positionMatched" : true,
-          "seekMatched" : false
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.102036667,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.596708834,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -260,12 +300,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 16384
         }
       },
       "engine" : {
@@ -324,26 +364,46 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.103319583,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0.5,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.599159625,
           "clockStart" : 0.5,
-          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
-          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "end" : "clockAdvanced",
           "firstTime" : 0.5,
           "frames" : 0,
           "positionMatched" : true,
-          "seekMatched" : false
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.104797208,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.583325,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -386,12 +446,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7997
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8467
         }
       },
       "engine" : {
@@ -450,21 +510,46 @@
           "toneHz" : 430.6640625
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1.0448979591836736,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.100585492,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.594110061,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
-          "seekMatched" : false
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0448979591836736,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.104433925,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.586977742,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -508,12 +593,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 9216
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 9216
         }
       },
       "engine" : {
@@ -572,21 +657,46 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1.032,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.102583458,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.596689209,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
-          "seekMatched" : false
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.032,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.105508167,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.601668709,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -595,28 +705,28 @@
           "channels" : 2,
           "end" : "completed",
           "firstTime" : 0,
-          "frames" : 48960,
+          "frames" : 49152,
           "matchesFixture" : true,
-          "paddingFrames" : 960,
-          "pcmSeconds" : 1.02,
+          "paddingFrames" : 1152,
+          "pcmSeconds" : 1.024,
           "peak" : 0.08444214,
           "rate" : 48000,
-          "rms" : 0.05878422488688023,
-          "toneHz" : 430.3921568627451
+          "rms" : 0.05866929960611267,
+          "toneHz" : 428.7109375
         },
         "seek" : {
           "channels" : 2,
           "end" : "completed",
           "firstTime" : 0.5,
-          "frames" : 24000,
-          "matchesFixture" : true,
-          "pcmSeconds" : 0.5,
+          "frames" : 24529,
+          "matchesFixture" : false,
+          "pcmSeconds" : 0.5110208333333334,
           "peak" : 0.08831787,
           "positionMatched" : true,
           "rate" : 48000,
-          "rms" : 0.05849676618338154,
-          "seekMatched" : true,
-          "toneHz" : 428
+          "rms" : 0.0578625484363968,
+          "seekMatched" : false,
+          "toneHz" : 418.7696196339027
         }
       },
       "sample" : {
@@ -630,12 +740,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7997
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7996
         }
       },
       "engine" : {
@@ -694,25 +804,46 @@
           "toneHz" : 430.6640625
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1.0216780045351475,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.101723459,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0.5,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.595079994,
           "clockStart" : 0.5,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "firstTime" : 0.5,
           "frames" : 0,
           "positionMatched" : true,
-          "seekMatched" : false
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0216780045351475,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.105645577,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.589989206,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -756,12 +887,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8192
         }
       },
       "engine" : {
@@ -820,21 +951,46 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1.0026666666666666,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.103591584,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.597605625,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
-          "seekMatched" : false
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0026666666666666,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.104061125,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.599751876,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -878,12 +1034,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 18432
         }
       },
       "engine" : {
@@ -942,21 +1098,46 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 1.0026666666666666,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.096992751,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.605456751,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
-          "seekMatched" : false
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0026666666666666,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.100981584,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.605704876,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -1000,12 +1181,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7997
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7996
         }
       },
       "engine" : {
@@ -1064,25 +1245,46 @@
           "toneHz" : 430.6640625
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 0.9753287981859411,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.096590491,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0.5,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.592009276,
           "clockStart" : 0.5,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "firstTime" : 0.5,
           "frames" : 0,
           "positionMatched" : true,
-          "seekMatched" : false
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 0.9753287981859411,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.103553609,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.586918309,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -1125,12 +1327,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8192
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 9216
         }
       },
       "engine" : {
@@ -1189,21 +1391,46 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 0.9773333333333334,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.102558833,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.599187834,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
-          "seekMatched" : false
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 0.9773333333333334,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.106623875,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.592863626,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -1246,12 +1473,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         }
       },
       "engine" : {
@@ -1310,21 +1537,46 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
+      "localPlayer" : {
         "duration" : 0.9886666666666667,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.100190709,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.580395751,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
-          "seekMatched" : false
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 0.9886666666666667,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.102819375,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.601060751,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
         }
       },
       "reader" : {
@@ -1367,12 +1619,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8468
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7526
         }
       },
       "engine" : {
@@ -1431,20 +1683,45 @@
           "toneHz" : 430.6640625
         }
       },
-      "player" : {
-        "duration" : 1.04734693877551,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.08535147392290249,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.6066666666666667,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.04734693877551,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.104245035,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -1481,12 +1758,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8192
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         }
       },
       "engine" : {
@@ -1545,20 +1822,45 @@
           "toneHz" : 445.3125
         }
       },
-      "player" : {
-        "duration" : 1.0262708333333332,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.08533333333333333,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.6066666666666667,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0262708333333332,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.1053365,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -1595,12 +1897,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         }
       },
       "engine" : {
@@ -1659,20 +1961,45 @@
           "toneHz" : 468.75
         }
       },
-      "player" : {
-        "duration" : 1.0145625,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.6066666666666667,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0145625,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.102853417,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -1709,12 +2036,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 9216
         }
       },
       "engine" : {
@@ -1773,20 +2100,45 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
-        "duration" : 1.02,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.5853333333333334,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.02,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.106116125,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -1823,12 +2175,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7997
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7526
         }
       },
       "engine" : {
@@ -1886,6 +2238,27 @@
           "toneHz" : 430.6640625
         }
       },
+      "localPlayer" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.6066213151927438,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
       "oggFLAC" : {
         "channels" : 2,
         "frames" : 44100,
@@ -1894,17 +2267,21 @@
       "player" : {
         "duration" : 0,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.105830817,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.091051775,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "firstTime" : 0,
           "frames" : 0,
+          "positionMatched" : false,
           "seekMatched" : false
         }
       },
@@ -1934,12 +2311,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         }
       },
       "engine" : {
@@ -1997,6 +2374,27 @@
           "toneHz" : 421.875
         }
       },
+      "localPlayer" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.5853333333333334,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
       "oggFLAC" : {
         "channels" : 2,
         "frames" : 48000,
@@ -2005,17 +2403,21 @@
       "player" : {
         "duration" : 0,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.105859084,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.102571209,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "firstTime" : 0,
           "frames" : 0,
+          "positionMatched" : false,
           "seekMatched" : false
         }
       },
@@ -2045,12 +2447,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         }
       },
       "engine" : {
@@ -2108,6 +2510,27 @@
           "toneHz" : 421.875
         }
       },
+      "localPlayer" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.08533333333333333,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.5853333333333334,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
       "oggFLAC" : {
         "channels" : 2,
         "frames" : 96000,
@@ -2116,19 +2539,18 @@
       "player" : {
         "duration" : 0,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.103026501,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.098203584,
           "clockStart" : 0,
-          "end" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
-          "error" : "system(stage: \"failedToPlayToEnd\", domain: \"AVFoundationErrorDomain\", code: -11800, underlying: Optional(-66681))",
+          "end" : "clockAdvanced",
           "firstTime" : 0,
           "frames" : 0,
           "positionMatched" : false,
@@ -2161,12 +2583,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7997
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8467
         }
       },
       "engine" : {
@@ -2225,20 +2647,45 @@
           "toneHz" : 430.6640625
         }
       },
-      "player" : {
-        "duration" : 1.04734693877551,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.08535147392290249,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.5853287981859411,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.04734693877551,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.106162234,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -2275,12 +2722,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         }
       },
       "engine" : {
@@ -2339,20 +2786,45 @@
           "toneHz" : 445.3125
         }
       },
-      "player" : {
-        "duration" : 1.0262708333333332,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.6066666666666667,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0262708333333332,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.1047365,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -2389,12 +2861,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         }
       },
       "engine" : {
@@ -2453,20 +2925,45 @@
           "toneHz" : 468.75
         }
       },
-      "player" : {
-        "duration" : 1.0145625,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.5853333333333334,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.0145625,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.104718292,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -2503,12 +3000,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 9216
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8704
         }
       },
       "engine" : {
@@ -2567,20 +3064,45 @@
           "toneHz" : 421.875
         }
       },
-      "player" : {
-        "duration" : 1.02,
+      "localPlayer" : {
+        "duration" : 1,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.6066666666666667,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
           "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
+      "player" : {
+        "duration" : 1.02,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.080371668,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : false,
+          "clockEnd" : 0.5,
+          "clockStart" : 0.5,
+          "end" : "didPlayToEnd",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
           "seekMatched" : false
         }
       },
@@ -2617,12 +3139,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7997
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 7996
         }
       },
       "engine" : {
@@ -2680,6 +3202,27 @@
           "toneHz" : 430.6640625
         }
       },
+      "localPlayer" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.5852834467120182,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
       "oggFLAC" : {
         "channels" : 2,
         "frames" : 44100,
@@ -2688,18 +3231,18 @@
       "player" : {
         "duration" : 0,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.106484401,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.096061321,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "firstTime" : 0,
           "frames" : 0,
           "positionMatched" : false,
@@ -2732,12 +3275,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8192
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 8192
         }
       },
       "engine" : {
@@ -2795,6 +3338,27 @@
           "toneHz" : 421.875
         }
       },
+      "localPlayer" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.08533333333333333,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.6066666666666667,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
       "oggFLAC" : {
         "channels" : 2,
         "frames" : 48000,
@@ -2803,18 +3367,18 @@
       "player" : {
         "duration" : 0,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.103740417,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.101597167,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "firstTime" : 0,
           "frames" : 0,
           "positionMatched" : false,
@@ -2847,12 +3411,12 @@
     {
       "device" : {
         "full" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 17408
         },
         "seek" : {
-          "error" : "failed(\"设备 IO 启动超时，输出节点采样时钟未推进\")",
-          "frames" : 0
+          "clockAdvanced" : true,
+          "frames" : 16384
         }
       },
       "engine" : {
@@ -2910,6 +3474,27 @@
           "toneHz" : 421.875
         }
       },
+      "localPlayer" : {
+        "duration" : 1,
+        "full" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.10666666666666667,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "frames" : 0
+        },
+        "ready" : true,
+        "seek" : {
+          "clockAdvanced" : true,
+          "clockEnd" : 0.5853333333333334,
+          "clockStart" : 0.5,
+          "end" : "clockAdvanced",
+          "firstTime" : 0.5,
+          "frames" : 0,
+          "positionMatched" : true,
+          "seekMatched" : true
+        }
+      },
       "oggFLAC" : {
         "channels" : 2,
         "frames" : 96000,
@@ -2918,17 +3503,21 @@
       "player" : {
         "duration" : 0,
         "full" : {
-          "clockAdvanced" : false,
-          "clockEnd" : 0,
+          "clockAdvanced" : true,
+          "clockEnd" : 0.105172459,
           "clockStart" : 0,
-          "error" : "播放超时",
+          "end" : "clockAdvanced",
           "frames" : 0
         },
         "ready" : true,
         "seek" : {
-          "clockEnd" : 0,
-          "error" : "failed(\"AVPlayer Seek 超时\")",
+          "clockAdvanced" : true,
+          "clockEnd" : 0.087409626,
+          "clockStart" : 0,
+          "end" : "clockAdvanced",
+          "firstTime" : 0,
           "frames" : 0,
+          "positionMatched" : false,
           "seekMatched" : false
         }
       },

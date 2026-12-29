@@ -199,6 +199,18 @@ public final class PlayerSession {
                     stop()
                 }
             }
+        } catch let deviceError as AudioDeviceError where [
+            .disconnected, .routeChanged, .sleeping, .requiresReselection, .notReady
+        ].contains(deviceError) {
+            guard ticket == revision, cursor == handoff.cursor else { return }
+            // 可恢复的设备中断保留当前媒体、游标与播放进度，等待重连或手动切设备后继续。
+            await audio.pause(current.request.requestId)
+            guard ticket == revision, cursor == handoff.cursor else { return }
+            handoff.outputDeviceChanged()
+            snapshot.state = .paused
+            snapshot.error = deviceError.localizedDescription
+            handoff.transport(cursor, paused: true)
+            return
         } catch {
             guard ticket == revision, cursor == handoff.cursor else { return }
             handoff.playbackFailed(cursor, error: error)
@@ -232,6 +244,7 @@ public final class PlayerSession {
         else { try await audio.resume(current.request.requestId) }
         guard cursor == handoff.cursor else { throw SourceErrorCode.superseded }
         snapshot.state = paused ? .paused : .playing
+        if !paused { snapshot.error = nil }
         handoff.transport(cursor, paused: paused)
     }
 

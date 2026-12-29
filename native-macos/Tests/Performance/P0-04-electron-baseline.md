@@ -82,7 +82,7 @@
 | `firstInstall` `interactive` | **`401.49 ms`** | 5 | `89.58 ms` | `-77.7%` |
 | `open50k` `firstRow` | **`23.10 ms`**（SQLite） | 5 | `254.17 ms`（JSON 解码） | 待 D02 SQLite |
 | `pasteCold` `firstRow` | **`151.80 ms`** | 5 | `141.38 ms` | `-6.9%` |
-| `search20` `firstRow` | **`38.50 ms`**（逐词 `32.7–37.8 ms`） | 5 | `6.55 ms`（P95 `9.40 ms`） | `-83.0%` |
+| `search20` `firstRow` | **`35.00 ms`**（预热 `38.50 ms`，20 次热词 `32.7–37.8 ms` / P95 `36.50 ms`） | 5 | `6.55 ms`（P95 `9.40 ms`） | `-81.3%` |
 | `localPlayback` `selected / mediaReady / started / mediaClock` | `2.10 / 18.90 / 19.00 / 25.00 ms` | — | — | 非静音实测 |
 | `backgroundSource` `hidden5 / 60 / 150` | `330.41 / 283.74 /` **`246.84 MiB`** | 7 | `full-900s` `88.30 MiB` / `C04` `109.14 MiB` | `-55.8%` 至 `-64.2%`（CPU `1.877%`、唤醒 `3,845`） |
 | `backgroundAfterSearch` `hidden5 / 60 / 150` | `354.88 / 296.34 /` **`266.68 MiB`** | 7 | 待正式配对 | CPU `1.916%`、唤醒 `3,930` |
@@ -93,3 +93,18 @@
 | `operationLoop` / `continuous8h` / 功率能耗 | `unmeasured` | — | — | 待 `C05` 真实 `powermetrics` 3×15m |
 
 仍缺项：真实 `powermetrics` 瓦特/焦耳能耗与严格 60/120 Hz 显示器滚动基线（其余开盖 Electron 功能、音频与隐藏内存基线已全部采集完成）。
+
+## 六、20 轮开盖短时延基线补测与报告勘误（`2026-12-29`，`perf-raw/P0-04-openlid-20r/`）
+
+- **勘误**：第五节表格此前将 `search20 firstRow`（`38.50 ms`，单次预热）误用为热搜索中位数；`perf-raw/P0-04-openlid/latency.json` 证实 **20 次热搜索（`search20 firstRow/1-20`）实际 P50 为 `35.00 ms`（P95 `36.50 ms`、max `37.80 ms`）**，现已纠正。
+- **20 轮补测**：在开盖（`AppleClamshellState=No`）、基于同一隔离构建 `262f1c35`（Electron `43.8.13`）串行运行 4 个短时延场景各 **20/20 轮**（共 `80/80 ok`，0 失败 0 取消、`NO_LEFTOVER`、旧正式数据目录 `mtime` 保持 `1798524833 Dec 28 22:13:53 2026` 未变）：
+
+| 场景 / 指标 | 有效轮次 | Electron 20 轮 P50 / P95 / max | 原生参考 | 对比与说明 |
+| --- | ---: | ---: | ---: | --- |
+| `coldLaunch` `interactive` | 20/20 | **`665.49`** / `938.55` / `951.46 ms` | `C01` 20 轮 P50 **`89.22 ms`** | `-86.6%`（注：本次测量期间后台存在 `WorkBuddy AI` 等桌面进程，高于首轮单样本 `428.47 ms`） |
+| `firstInstall` `interactive` | 20/20 | **`665.19`** / `783.06` / `808.88 ms` | `C01` **`89.58 ms`** | `-86.5%` |
+| `open50k` `firstRow` | 20/20 | **`20.60`** / `29.30` / `29.80 ms` | `C02` `254.17 ms` | Electron 走 SQLite；原生 `C02` 为 14 MiB 全量 JSON 解码原型适配器（未达 `≤ 20 ms`），待 `D02` 替换复测 |
+| `pasteCold` `firstRow` | 20/20 | **`176.90`** / `252.00` / `294.40 ms` | `C02` 20 轮 P50 **`141.38 ms`** | `-20.1%` |
+| `search20` `firstRow/1-20` | 20/20 | **`35.00`** / `36.50` / `37.80 ms` | `C02` 400 次 P50 **`6.55 ms`** | `-81.3%`（预热首词 `38.50 ms` 单列） |
+
+仍保留缺项：`open50k firstFrame`（20/20 `unmeasured`）、真实 `powermetrics` 瓦特/焦耳能耗、以及严格 60/120 Hz 固定刷新率滚动基线。

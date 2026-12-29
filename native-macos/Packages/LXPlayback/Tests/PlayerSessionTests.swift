@@ -219,12 +219,14 @@ func suspendedSource(importing: Bool) async throws {
 private final class ControlledDevice: PlayerDevice {
     var selection: AudioDeviceSelection?
     var readyGeneration: UInt64? = 1
+    var deviceState: AudioDeviceState = .idle
     var currentTime: Double? = 0
     var pending: Gate?
     var playing = false
     var stopped = false
     var starts: [AudioDeviceSelection] = []
     var selections: [AudioDeviceSelection] = []
+    var startFailure: AudioDeviceError?
 
     init(_ preference: AudioOutputPreference) { selection = preference.selection }
     func prepare() async throws {}
@@ -235,10 +237,12 @@ private final class ControlledDevice: PlayerDevice {
             throw AudioDeviceError.disconnected
         }
         readyGeneration = (readyGeneration ?? 0) + 1
+        deviceState = .idle
         self.selection = selection
     }
     func startPlayback(validate: () throws -> Void) async throws -> UInt64 {
         try validate()
+        if let startFailure { throw startFailure }
         let generation = try #require(readyGeneration)
         starts.append(try #require(selection))
         try await pending?.pause()
@@ -400,4 +404,55 @@ func c06EffectTailPeak() async throws {
     try session.finishEffectBlock()
     #expect(session.pcmPeak > 0 && session.effectFrames == session.effectBlockSize - 1)
     try await session.shutdown()
+}
+
+@Test("B03 指定设备断开后进入暂停并保留进度，重连后可从原进度继续且不静默回退")
+@MainActor
+func deviceDisconnectAndReconnectResumesProgress() async throws {
+    let file = try sampleClip()
+    defer { try? FileManager.default.removeItem(at: file) }
+    var devices: [ControlledDevice] = []
+    let a = AudioDeviceSelection.device(uid: "A")
+    let player = try PlayerSession(directory: file.deletingLastPathComponent(), clip: file, sourceMode: .memory,
+        output: .hardware(.init(selection: a)), streamPort: nil, makeDevice: { _, preference in
+            let device = ControlledDevice(preference)
+            devices.append(device)
+            return device
+        }, makeStream: OnlineStreamPlayer.init)
+    try player.play(list(["one", "two"]), at: 0)
+    await player.waitForPreparation()
+    let current = try #require(devices.first)
+    current.currentTime = 5.0
+    try await player.advance()
+    #expect(player.snapshot.state == .playing && player.snapshot.position == 5.0)
+    #expect(player.driverStarts == 1)
+
+    // 模拟设备 A 断开：进入暂停而非失败，保留原进度 5.0 秒和设备选择
+    current.readyGeneration = nil
+    current.deviceState = .disconnectedPendingReconnect(uid: "A")
+    current.startFailure = .disconnected
+    try await player.advance()
+    #expect(player.snapshot.state == .paused)
+    #expect(player.snapshot.position == 5.0)
+    #expect(player.outputDevice == "uid:A")
+    #expect(player.snapshot.error == AudioDeviceError.disconnected.localizedDescription)
+
+    // 断开期间恢复播放必须拒绝且不回退默认扬声器
+    await #expect(throws: AudioDeviceError.disconnected) { try await player.setPaused(false) }
+    #expect(player.snapshot.state == .paused && player.snapshot.position == 5.0)
+    #expect(player.outputDevice == "uid:A")
+
+    // 模拟设备 A 重连：不自动起播，手动恢复后从 5.0 秒继续推进且无 failed 事件
+    current.startFailure = nil
+    current.readyGeneration = 2
+    current.deviceState = .idle
+    #expect(player.snapshot.state == .paused)
+    try await player.setPaused(false)
+    #expect(player.snapshot.state == .playing && player.snapshot.error == nil)
+    #expect(player.driverStarts == 1)
+    current.currentTime = 6.2
+    try await player.advance()
+    #expect(player.snapshot.state == .playing && player.snapshot.position == 6.2)
+    #expect(!player.drainEvents().contains { $0.phase == .failed })
+    try await player.shutdown()
 }

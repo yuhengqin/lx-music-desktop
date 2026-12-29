@@ -1,5 +1,18 @@
 # B07 输出质量对照
 
+## 2026-12-29 Electron `AudioWorkletNode` 静默采集复测（`perf-raw/B07-fixed-final2/`）
+
+此前将 Electron 静默输出失败归因于“合盖无音频 IO”并不准确。根因是 `b07_electron.cjs` 使用非安全上下文 `about:blank`（Chromium 拒绝 `new AudioContext({ sinkId: { type: 'none' } })`）且主线程 `ScriptProcessorNode` 受事件循环抖动影响。改用本地 `127.0.0.1` HTTP 安全上下文页与音频渲染线程 **`AudioWorkletNode`**（含 `Number.isFinite` 非有限样本检测）后，重跑 `LX_B07_OUT=... node Tests/Compatibility/Audio/b07_compare.mjs --electron`（基于最终 Release 主程序 `9564fe9a4dd326fd262569670cccf6aaefa25d01cc2a8a3d5127493fc6484f52`）：
+
+- **退出码 `0`、`errors: []`、`swiftExit: 0`、`signals.checks: "matched"`**。
+- **应用事件（24 次交接）**：原生 Release `PlayerSession` P50/P95/max 为 **`0.018 / 0.041 / 0.051 ms`**（`0.018209 / 0.04075 / 0.051125 ms`）；隔离 **Electron 43.8.13** 实测为 **`0.600 / 1.100 / 1.200 ms`**（`overlap: 0`、`interruptions: 0`），`vsElectronEventP95` 为 **`-1.059 ms`（`noWorse: true`）**。
+- **Electron Web Audio 内部 PCM（`AudioWorkletNode`）**：**`discontinuities: 0`**、**`nonFiniteSamples: 0`**，间隙 P50/P95/max 为 **`0 / 14.5625 / 14.5625 ms`**，`clips: 0`，同时如实测得 Electron 基线自身存在 **`overlappingFrames: 8952`**（已记录于 `baselineAnomalies`）。
+- **未测项保持诚实**：`outputGapP95`、`cDigitalLoopback` 与 `dPhysicalOutput` 因本机无虚拟/物理数字回环设备，仍保持 `unmeasured`，不宣称物理无缝播放。
+
+---
+
+## 首轮历史记录（2026-12-27）
+
 2026-12-27 在 macOS 27.0（26A428）arm64、Swift 6.4.4、Node 26.15.0 上**宿主机安静窗口串行采集**。原生源码基于 `e39ca70a`，旧版为 v0.0.13（`262f1c353ce1953c74d5bd5550178dcfce9cba6c`）。主表取宿主机归档 `perf-raw/B07/b07-grJFAD/compare.json`（UTC `2026-12-28T02:53:32.809Z`）。
 
 **结论为部分验证（宿主机原生 6/6 测试函数、8/8 用例全部通过）。** 24 次交接的原生 Release 会话事件 P95 高于 Node 代理重放 **`0.016376 ms`**（`+16.38 µs`），未达到该代理对照的“不劣于”目标（两者事件工作量不同）。离线拼接 PCM 的接缝静音 P95 与同输入参考相同（`0 ms`），未检出削波、旧实例终止后残余输出或意外中断。隔离 Electron 在合盖无音频 IO 下报 `无可用的静默 Web Audio 输出`，记为 `unmeasured`。没有物理无缝播放结论。

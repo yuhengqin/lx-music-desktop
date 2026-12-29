@@ -136,4 +136,190 @@ extension AudioIntegration {
             #expect(abs(tone - 880) < (880 - 440) / 2)
         }
     }
+
+    @Test("B01 10 秒双音调 OGG FLAC 时长、定位与实际渲染频段")
+    @MainActor
+    func oggFLACTenSecondSeek() async throws {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("b01-10s-" + UUID().uuidString + ".ogg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try synthesize([
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5",
+            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=5",
+            "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1", "-ac", "2", "-threads", "1", "-c:a", "flac",
+        ], to: url)
+        let audio = try LocalAudio(url)
+        let decoder = try OggFLACDecoder(audio)
+        defer { decoder.close() }
+        var totalFrames: Int64 = 0
+        let buf = try #require(AVAudioPCMBuffer(pcmFormat: decoder.format, frameCapacity: 4096))
+        while try decoder.read(into: buf) {
+            totalFrames += Int64(buf.frameLength)
+        }
+        #expect(totalFrames == 480_000)
+
+        let player = LocalPlayer(audio, timeout: .seconds(2))
+        defer { player.stop() }
+        try await player.prepare()
+        let duration = try #require(player.duration)
+        #expect(abs(duration - 10.0) < 0.05)
+        let seeked = try await player.seek(to: 5.0)
+        #expect(abs(seeked - 5.0) < 0.02)
+        player.player.isMuted = true
+        try await player.play()
+        let pcm = try #require(player.scheduledOggPCM)
+        #expect(pcm.frames >= 4096)
+        let toneHz = try #require(pcm.toneHz)
+        #expect(abs(toneHz - 880) < 25)
+        if ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1" {
+            try await Task.sleep(for: .milliseconds(250))
+            let after = try #require(player.currentTime)
+            #expect(after > 5.05 && after < 6.0)
+        }
+    }
+
+    @Test("B04 AudioDeviceManager.start 同步起播前校验原样透传业务错误且阻止起播")
+    @MainActor
+    func deviceManagerSyncBeforePlay() async throws {
+        final class StubBackend: AudioDeviceBackend {
+            let device = AudioOutputDevice(id: 42, uid: "stub-uid", name: "Stub", outputChannels: 2,
+                                           sampleRate: 48_000, transport: .virtual, isSystemDefault: true)
+            func devices() throws -> [AudioOutputDevice] { [device] }
+            func observe(_ receive: @escaping @MainActor @Sendable (AudioDeviceEvent) async -> Void) throws {}
+            func pause() {}
+            func bind(_ binding: AudioOutputBinding) throws {}
+            func confirm(_ binding: AudioOutputBinding) async throws {}
+            func verify(_ binding: AudioOutputBinding) throws {}
+        }
+        let manager = AudioDeviceManager(backend: StubBackend(), preference: .init(selection: .device(uid: "stub-uid")))
+        let gen = try await manager.prepareForPlayback()
+        var played = false
+        #expect(throws: OnlinePlaybackError.expiredAddress) {
+            try manager.start(generation: gen, beforePlay: {
+                throw OnlinePlaybackError.expiredAddress
+            }, play: {
+                played = true
+            })
+        }
+        #expect(!played)
+        #expect(manager.state != .failed(.notReady))
+    }
+
+    @Test("B01 OGG FLAC 停止后可重新准备和起播")
+    @MainActor
+    func oggFLACStopAndReplay() async throws {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent("b01-replay-" + UUID().uuidString + ".ogg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try synthesize([
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-ac", "2", "-threads", "1", "-c:a", "flac",
+        ], to: url)
+        let player = LocalPlayer(try LocalAudio(url), timeout: .seconds(2))
+        defer { player.stop() }
+        player.player.isMuted = true
+        try await player.play()
+        player.stop()
+        try await player.prepare()
+        try await player.play()
+        let pcm = try #require(player.scheduledOggPCM)
+        #expect(pcm.frames >= 4096)
+    }
+
+    @Test("B01 OGG FLAC 预填充失败、异步解码失败与正常 EOF 传播")
+    @MainActor
+    func oggFLACStreamErrorPropagation() async throws {
+        let dir = FileManager.default.temporaryDirectory
+        let prefillURL = dir.appendingPathComponent("b01-err-prefill-" + UUID().uuidString + ".ogg")
+        let asyncURL = dir.appendingPathComponent("b01-err-async-" + UUID().uuidString + ".ogg")
+        let eofURL = dir.appendingPathComponent("b01-eof-" + UUID().uuidString + ".ogg")
+        let vorbisURL = dir.appendingPathComponent("b01-vorbis-eof-" + UUID().uuidString + ".ogg")
+        defer {
+            for u in [prefillURL, asyncURL, eofURL, vorbisURL] { try? FileManager.default.removeItem(at: u) }
+        }
+        try synthesize([
+            "-f", "lavfi", "-i", "anoisesrc=sample_rate=48000:duration=2",
+            "-ac", "2", "-threads", "1", "-c:a", "flac", "-compression_level", "0",
+        ], to: prefillURL)
+        try FileManager.default.copyItem(at: prefillURL, to: asyncURL)
+
+        #if DEBUG
+        // 1. 首个缓冲（4096 帧）成功后注入第 2 块解码失败（inFlight == 1）：play() 必须抛出错误且不得起播。
+        let prefillPlayer = LocalPlayer(try LocalAudio(prefillURL), timeout: .seconds(2))
+        defer { prefillPlayer.stop() }
+        prefillPlayer.player.isMuted = true
+        prefillPlayer.debugFailOggReadAfterChunks = 1
+        try await prefillPlayer.prepare()
+        var prefillFailed = false
+        do {
+            try await prefillPlayer.play()
+        } catch {
+            prefillFailed = true
+        }
+        #expect(prefillFailed)
+        #expect((prefillPlayer.scheduledOggPCM?.frames ?? 0) == 4096)
+        #expect(throws: (any Error).self) { try prefillPlayer.checkFailure() }
+        #endif
+
+        // 2. 打开完整 2s 文件后截断至 120 KB（远大于 3x4096 预填充）：
+        //    play() 成功起播后，异步回填命中截断错误，checkFailure() 必须抛出错误。
+        let asyncPlayer = LocalPlayer(try LocalAudio(asyncURL), timeout: .seconds(2))
+        defer { asyncPlayer.stop() }
+        asyncPlayer.player.isMuted = true
+        try await asyncPlayer.prepare()
+        let asyncHandle = try FileHandle(forUpdating: asyncURL)
+        try asyncHandle.truncate(atOffset: 120_000)
+        try asyncHandle.close()
+        try await asyncPlayer.play()
+        var asyncFailed = false
+        let deadline = ContinuousClock.now + .milliseconds(2500)
+        while ContinuousClock.now < deadline {
+            do {
+                try asyncPlayer.checkFailure()
+            } catch {
+                asyncFailed = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(asyncFailed)
+
+        // 3. 正常短文件播放至 EOF：确认 isPlaying 收敛至 false、进度到达末尾且 checkFailure() 不报错。
+        try synthesize([
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.2",
+            "-ac", "2", "-threads", "1", "-c:a", "flac",
+        ], to: eofURL)
+        let eofPlayer = LocalPlayer(try LocalAudio(eofURL), timeout: .seconds(2))
+        defer { eofPlayer.stop() }
+        eofPlayer.player.isMuted = true
+        try await eofPlayer.play()
+        let eofDeadline = ContinuousClock.now + .milliseconds(1500)
+        while eofPlayer.isOggPlaying == true && ContinuousClock.now < eofDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        if #available(macOS 27.0, *) {
+            #expect(eofPlayer.isOggPlaying == false)
+            #expect((eofPlayer.currentTime ?? 0) >= 0.19)
+        }
+        try eofPlayer.checkFailure()
+
+        // 4. 正常 OGG Vorbis 定位至中点后播放至 EOF：不得因 granule 舍入误差误判为 .incomplete。
+        try synthesize([
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-ac", "2", "-threads", "1", "-c:a", "vorbis", "-strict", "-2",
+        ], to: vorbisURL)
+        let vorbisPlayer = LocalPlayer(try LocalAudio(vorbisURL), timeout: .seconds(2))
+        defer { vorbisPlayer.stop() }
+        vorbisPlayer.player.isMuted = true
+        _ = try await vorbisPlayer.seek(to: 0.5)
+        try await vorbisPlayer.play()
+        let vorbisDeadline = ContinuousClock.now + .milliseconds(2000)
+        while vorbisPlayer.isOggPlaying == true && ContinuousClock.now < vorbisDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        if #available(macOS 27.0, *) {
+            #expect(vorbisPlayer.isOggPlaying == false)
+        }
+        try vorbisPlayer.checkFailure()
+    }
 }

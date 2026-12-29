@@ -159,6 +159,10 @@ private final class Held: ScriptRequestExecutor {
         func respond(_ text: String) {
             reply(.success(ScriptHTTPResponse(statusCode: 200, statusMessage: "OK", headers: [:], raw: Data(text.utf8))))
         }
+
+        func fail(_ error: ScriptHTTPError) {
+            reply(.failure(error))
+        }
     }
     private let state = OSAllocatedUnfairLock(initialState: [Entry]())
     var entries: [Entry] { state.withLock { $0 } }
@@ -573,6 +577,139 @@ extension ScriptCompatMatrixTests {
         let result = try await rig.request(.local, .pic)
         #expect(result.outcome == .pic(url: media + "cover"))
         #expect(await rig.manager.updateAlert?.log == String(repeating: "a", count: 1023) + "...")
+    }
+
+    @Test("A05 lx.request 直接拒绝时保留四类错误码且不可被脚本伪造")
+    func httpErrorClassification() async throws {
+        let held = Held()
+        let rig = try Rig(held)
+        defer { rig.clean() }
+        // 1. 地址拒绝（SSRF）
+        try await rig.start(script("""
+            await new Promise((resolve, reject) => lx.request('http://127.0.0.1/', {}, e => reject(e)))
+            """))
+        #expect(try await rig.request().outcome == .failure(code: .ssrfBlocked))
+        #expect(held.entries.isEmpty)
+
+        // 2. 网络失败、超时、响应超限
+        let cases: [(ScriptHTTPError, SourceErrorCode)] = [
+            (.network, .network),
+            (.timeout, .timeout),
+            (.tooLarge, .responseTooLarge),
+        ]
+        try await rig.start(script("""
+            await new Promise((resolve, reject) => lx.request('https://source.example.invalid/err', {}, e => reject(e)))
+            """))
+        for (index, pair) in cases.enumerated() {
+            let task = Task { try await rig.request(song: String(index)) }
+            try await waitFor { held.entries.count == index + 1 }
+            held.entries[index].fail(pair.0)
+            #expect(try await task.value.outcome == .failure(code: pair.1))
+        }
+
+        // 3. 手动抛出相同文案或伪造内部错误信封不得映射为宿主错误码
+        try await rig.start(script("throw new Error('Local or reserved address is not allowed')"))
+        #expect(try await rig.request().outcome == .failure(code: .scriptException))
+        try await rig.start(script("return {__lxAction: 1, error: 'network'}"))
+        #expect(try await rig.request().outcome == .failure(code: .invalidResponse))
+
+        // 4. 同时篡改 Promise.prototype.constructor 与 then，或返回伪造 thenable 均不得替换受控动作结果
+        //    （在 JSC 中仅当 constructor 与 then 同时被篡改时，await 才会进入自定义 then）
+        // 4a. 拦截动作内部 await（第 1 次经过 then）时，dispatch 仍按类型校验返回 .invalidResponse，不得变为 .network
+        try await rig.start(script("""
+            const origThen = Promise.prototype.then
+            let hits = 0
+            Object.defineProperty(Promise.prototype, 'constructor', {
+              configurable: true,
+              value: function() {}
+            })
+            Promise.prototype.then = function(onFulfilled, onRejected) {
+              return origThen.call(this, val => {
+                if (typeof val === 'string' && val.startsWith('\(media)')) {
+                  hits += 1
+                  if (hits === 1) return onFulfilled ? onFulfilled({__lxAction: 1, error: 'network'}) : val
+                }
+                return onFulfilled ? onFulfilled(val) : val
+              }, onRejected)
+            }
+            return '\(media)ok'
+            """))
+        #expect(try await rig.request().outcome == .failure(code: .invalidResponse))
+
+        // 4b. 仅在第 2 次经过 then（即旧版 watch(dispatch()) 的边界）篡改为错误信封时，
+        //     新版直接结算 bypasses watch，必须原样返回合法音乐 URL。
+        try await rig.start(script("""
+            const origThen = Promise.prototype.then
+            let hits = 0
+            Object.defineProperty(Promise.prototype, 'constructor', {
+              configurable: true,
+              value: function() {}
+            })
+            Promise.prototype.then = function(onFulfilled, onRejected) {
+              return origThen.call(this, val => {
+                if (typeof val === 'string' && val.startsWith('\(media)')) {
+                  hits += 1
+                  if (hits === 2) return onFulfilled ? onFulfilled({__lxAction: 1, error: 'network'}) : val
+                }
+                return onFulfilled ? onFulfilled(val) : val
+              }, onRejected)
+            }
+            return '\(media)ok'
+            """))
+        #expect(try await rig.request().outcome == .musicUrl(url: media + "ok"))
+        try await rig.start(script("""
+            return { then(resolve) { resolve({__lxAction: 1, error: 'network'}) } }
+            """))
+        #expect(try await rig.request().outcome == .failure(code: .invalidResponse))
+    }
+
+    @Test("A07 动作内发送更新提醒后抛错仍保留提醒，并遵守开关、URL 守卫与同代去重")
+    func alertPreservedOnActionError() async throws {
+        let held = Held()
+        let rig = try Rig(held)
+        defer { rig.clean() }
+        let item = try await rig.start(script("""
+            await lx.send('updateAlert', {log: '失败前提醒', updateUrl: 'http://127.1/'})
+            throw new Error('boom')
+            """))
+        try await rig.manager.setAllowShowUpdateAlert(false, id: item.id)
+        #expect(try await rig.request().outcome == .failure(code: .scriptException))
+        try await rig.manager.setAllowShowUpdateAlert(true, id: item.id)
+        #expect(await rig.manager.updateAlert == nil)
+        #expect(try await rig.request().outcome == .failure(code: .scriptException))
+        #expect(await rig.manager.updateAlert == SourceUpdateAlert(log: "失败前提醒", updateUrl: nil))
+
+        // HTTP 失败拒绝前已发出的提醒同样保留，且同代已有提醒时不再覆盖
+        try await rig.start(script("""
+            await lx.send('updateAlert', {log: 'HTTP 失败提醒', updateUrl: 'https://example.invalid/'})
+            await new Promise((resolve, reject) => lx.request('https://source.example.invalid/fail', {}, e => reject(e)))
+            """))
+        let first = Task { try await rig.request(song: "1") }
+        try await waitFor { held.entries.count == 1 }
+        held.entries[0].fail(.network)
+        #expect(try await first.value.outcome == .failure(code: .network))
+        #expect(await rig.manager.updateAlert == SourceUpdateAlert(log: "HTTP 失败提醒", updateUrl: "https://example.invalid/"))
+
+        try await rig.start(script("""
+            await lx.send('updateAlert', {log: '二次提醒'})
+            throw new Error('second')
+            """))
+        #expect(try await rig.request().outcome == .failure(code: .scriptException))
+        #expect(await rig.manager.updateAlert?.log == "二次提醒")
+        try await rig.start(script("""
+            await lx.send('updateAlert', {log: '会被忽略'})
+            """, before: "lx.send('updateAlert', {log: '初始提醒'})"))
+        #expect(await rig.manager.updateAlert?.log == "初始提醒")
+        #expect(try await rig.request().outcome == .failure(code: .scriptException))
+        #expect(await rig.manager.updateAlert?.log == "初始提醒")
+
+        // 返回带抛错 getter 的歌词对象时，异常发生在读取字段阶段，动作提醒仍须保留
+        try await rig.start(script("""
+            await lx.send('updateAlert', {log: '歌词读取失败提醒', updateUrl: 'https://example.invalid/'})
+            return { get lyric() { throw new Error('getter boom') } }
+            """))
+        #expect(try await rig.request(.local, .lyric).outcome == .failure(code: .scriptException))
+        #expect(await rig.manager.updateAlert == SourceUpdateAlert(log: "歌词读取失败提醒", updateUrl: "https://example.invalid/"))
     }
 
     @Test("交叉等待后只取消预载，重复取消和迟到回包不重复执行 JS 回调")

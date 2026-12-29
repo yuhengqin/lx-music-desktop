@@ -93,6 +93,7 @@ private final class StabilityWAV: URLProtocol, @unchecked Sendable {
 private final class SoakDevice: PlayerDevice {
     var selection: AudioDeviceSelection? = .device(uid: "test")
     var readyGeneration: UInt64? = 1
+    var deviceState: AudioDeviceState = .idle
     var currentTime: Double? = 0
     func prepare() async throws {}
     func select(_ selection: AudioDeviceSelection) async throws { self.selection = selection }

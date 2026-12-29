@@ -23,7 +23,8 @@ const { values: args } = parseArgs({ options: {
   'powermetrics-file': { type: 'string' }, 'powermetrics-dir': { type: 'string' },
   out: { type: 'string' }, app: { type: 'string' }, commit: { type: 'string' },
   scenario: { type: 'string' }, 'electron-root': { type: 'string' }, 'output-uid': { type: 'string' },
-  'native-soak': { type: 'boolean' }, effects: { type: 'boolean' }, 'sdk-route2': { type: 'boolean' },
+  'native-soak': { type: 'boolean' }, 'headless-native': { type: 'boolean' },
+  effects: { type: 'boolean' }, 'sdk-route2': { type: 'boolean' },
   pairs: { type: 'string' }, 'warmup-sec': { type: 'string' }, 'duration-sec': { type: 'string' },
 } })
 const exec = (cmd, argv, options = {}) => execFileSync(cmd, argv, {
@@ -59,13 +60,15 @@ function options() {
     warmup: number('warmup-sec', args.quick ? 2 : 30, args['native-soak'] ? 86400 : 145),
     duration: number('duration-sec', args.quick ? 10 : 900, 86400),
     quick: !!args.quick, powermetrics: args['powermetrics-file'] ? 'file' : args['powermetrics-dir'] ? 'dir' : false,
-    nativeSoak: !!args['native-soak'], effects: !!args.effects, route2: !!args['sdk-route2'],
+    nativeSoak: !!args['native-soak'], paritySoak: !!args['native-soak'] && !args['headless-native'],
+    effects: !!args.effects, route2: !!args['sdk-route2'],
     outputUIDHash: args['output-uid'] && hash(args['output-uid']),
   }
   assert(!config.nativeSoak || config.scenarios.includes('backgroundSource'), '--native-soak 仅用于 backgroundSource')
   assert(config.nativeSoak || !(config.effects || config.route2), '--effects 和 --sdk-route2 需要 --native-soak')
   assert(!config.effects || !config.outputUIDHash, '离线音效未接入硬件输出，--effects 与 --output-uid 互斥')
-  assert(!config.nativeSoak || config.warmup + config.duration + 15 <= 86400, 'soak 总时长不能超过 86400 秒')
+  const hiddenWait = config.nativeSoak ? hiddenDelay('backgroundSource', config.duration) : 0
+  assert(!config.nativeSoak || hiddenWait + config.warmup + config.duration + 15 <= 86400, 'soak 总时长不能超过 86400 秒')
   assert(!args['powermetrics-file'] || !args['powermetrics-dir'], '功率文件与目录只能指定一个')
   for (const key of ['powermetrics-file', 'powermetrics-dir', 'windows', 'out']) assert(args[key] !== '', '--' + key + ' 路径为空')
   assert(!args.windows || (args.check && config.powermetrics), '--windows 需要 --check 和功率输入')
@@ -611,29 +614,34 @@ async function memory(ctx, r, elapsed, point) {
   return { ...result, point, monotonicNs }
 }
 function hiddenDelay(scenario, seconds) {
-  return scenario === 'pausedHidden' && seconds >= 150 ? 150 : 0
+  return (scenario === 'pausedHidden' || scenario === 'backgroundSource') && seconds >= 150 ? 150 : 0
 }
-async function measure(ctx, record, seconds, elapsed, child, r, control) {
+async function measure(ctx, record, seconds, elapsed, child, r, control, ops = {}) {
+  const waitFn = ops.wait ?? wait
+  const memoryFn = ops.memory ?? memory
+  const snapshotFn = ops.snapshot ?? snapshot
   const { warmup } = ctx.config
   const hidden = elapsed()
-  if (r?.hidden && hiddenDelay(r.scenario, seconds)) {
+  if ((r?.hidden || r?.soak) && hiddenDelay(r.scenario, seconds)) {
     const due = hidden + 150e9
-    await wait((due - elapsed()) / 1e6, child, control)
-    record.hidden150 = await memory(ctx, r, elapsed, 'hidden150')
-    record.hidden150.offsetNs = record.hidden150.monotonicNs - due
-    if (Math.abs(record.hidden150.offsetNs) > 250e6) record.hidden150 = missing('错过 hidden150 时间点')
+    await waitFn((due - elapsed()) / 1e6, child, control)
+    const sample = await memoryFn(ctx, r, elapsed, r?.hidden ? 'hidden150' : 'headless150')
+    sample.offsetNs = sample.monotonicNs - due
+    const bounded = Math.abs(sample.offsetNs) > 250e6 ? missing('错过 hidden150 时间点') : sample
+    if (r?.hidden) record.hidden150 = bounded
+    else record.headless150 = bounded
   }
   record.warmupStartNs = elapsed()
-  await wait(warmup * 1000, child, control)
-  if (r) record.footprint = await memory(ctx, r, elapsed, 'steady')
+  await waitFn(warmup * 1000, child, control)
+  if (r) record.footprint = await memoryFn(ctx, r, elapsed, 'steady')
   if (ctx.config.powermetrics === 'dir') console.log('window=' + record.id, 'seconds=' + seconds)
-  const a = snapshot(ctx, r, elapsed)
+  const a = snapshotFn(ctx, r, elapsed)
   record.processes = a.processes
   record.startNs = a.at
   record.startWallMs = a.wallMs
   record.power = missing(ctx.config.powermetrics ? '未完成功率对齐' : noPower)
-  await wait(Math.max(0, seconds * 1000 - (elapsed() - a.at) / 1e6), child, control)
-  const b = snapshot(ctx, r, elapsed)
+  await waitFn(Math.max(0, seconds * 1000 - (elapsed() - a.at) / 1e6), child, control)
+  const b = snapshotFn(ctx, r, elapsed)
   record.endNs = b.at
   record.endWallMs = b.wallMs
   record.endProcesses = b.processes
@@ -654,7 +662,7 @@ async function measure(ctx, record, seconds, elapsed, child, r, control) {
   if (ended(child) || ended(control)) throw Error('采样结束前进程已退出')
 }
 
-function media(req, res, wav, log, soak = false) {
+function media(req, res, wav, log, soak = false, delayMs = 0) {
   if (req.method !== 'GET' || req.headers.host !== 'media.example.invalid' ||
       !['/media.wav', 'http://media.example.invalid/media.wav'].includes(req.url)) return res.writeHead(404).end()
   const raw = req.headers.range
@@ -665,17 +673,24 @@ function media(req, res, wav, log, soak = false) {
   const headers = { 'Content-Type': 'audio/wav', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', ETag: '"C05-180"' }
   if (m) headers['Content-Range'] = `bytes ${start}-${end}/${wav.length}`
   log.push([m ? 206 : 200, start, end])
-  res.writeHead(m ? 206 : 200, headers)
-  if (soak) return res.end(wav.subarray(start, end + 1))
-  let cursor = start
-  const timer = setInterval(() => {
-    if (res.writableNeedDrain) return
-    const next = Math.min(end + 1, cursor + 8192)
-    res.write(wav.subarray(cursor, next))
-    cursor = next
-    if (cursor > end) { clearInterval(timer); res.end() }
-  }, 5)
-  res.once('close', () => clearInterval(timer))
+  const respond = () => {
+    if (res.destroyed) return
+    res.writeHead(m ? 206 : 200, headers)
+    if (soak) return res.end(wav.subarray(start, end + 1))
+    let cursor = start
+    const timer = setInterval(() => {
+      if (res.writableNeedDrain) return
+      const next = Math.min(end + 1, cursor + 8192)
+      res.write(wav.subarray(cursor, next))
+      cursor = next
+      if (cursor > end) { clearInterval(timer); res.end() }
+    }, 5)
+    res.once('close', () => clearInterval(timer))
+  }
+  if (delayMs > 0) {
+    const delayed = setTimeout(respond, delayMs)
+    res.once('close', () => clearTimeout(delayed))
+  } else respond()
 }
 
 function stage(ctx, source) {
@@ -717,15 +732,39 @@ async function runInteractive(command, options) {
   } finally { clearTimeout(timer) }
 }
 
-function soakFlags(config, port) {
-  const total = config.warmup + config.duration
-  return ['--stability-probe', '--headless', '--mode', 'soak', '--duration-seconds', String(total + 15),
+function soakFlags(config, port, scriptPath) {
+  const hiddenWait = hiddenDelay('backgroundSource', config.duration)
+  const total = hiddenWait + config.warmup + config.duration
+  return ['--stability-probe', ...(config.paritySoak ? [] : ['--headless']), '--mode', 'soak',
+    '--duration-seconds', String(total + 15),
     '--checkpoint-seconds', String(Math.min(60, total)), '--source-mode', 'xpc', '--stream-port', String(port),
+    ...(scriptPath ? ['--script', scriptPath] : []),
     ...(config.effects ? ['--effects'] : []), ...(config.route2 ? ['--sdk-route2'] : [])]
+}
+
+function writeParityScript(home) {
+  const file = join(home, 'parity-source-180ms.js')
+  const source = `/**
+ * @name LX C05 等价延迟音源
+ * @version 1
+ */
+lx.on('request', async ({ action, info }) => {
+  if (action === 'lyric') return { lyric: '[00:00.00]合成测试' }
+  if (action === 'pic') return 'https://media.example.invalid/cover.png'
+  if (action !== 'musicUrl') throw new Error('unknown action')
+  await new Promise(resolve => setTimeout(resolve, 180))
+  return 'https://media.example.invalid/media.wav?id=' + encodeURIComponent(info.musicInfo.songmid ?? info.musicInfo.id)
+})
+lx.send('inited', {"sources":{"kw":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"kg":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"tx":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"wy":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"mg":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"local":{"type":"music","actions":["musicUrl","lyric","pic"],"qualitys":[]}}})
+`
+  write(file, source)
+  return file
 }
 
 async function measureSoak(config, r, child, measureWindow) {
   const lines = linesFrom(child.stdout)[Symbol.asyncIterator]()
+  const hiddenWait = hiddenDelay('backgroundSource', config.duration)
+  const total = hiddenWait + config.warmup + config.duration
   let stopped = false
   r.checkpoints = 0
   if (config.outputUIDHash) r.defaultOutput = true
@@ -736,7 +775,8 @@ async function measureSoak(config, r, child, measureWindow) {
     const row = JSON.parse(value)
     assert(row.status === 'ok' && !row.error, row.error ?? '长测探针失败')
     assert(row.pid === child.pid && r.peers.length === 1 && row.hostPID === r.peers[0], '长测 XPC 身份不符')
-    assert(row.mode === 'soak' && !row.window && row.sourceMode === 'xpc' && row.transport === 'OnlineStreamPlayer' &&
+    assert(row.mode === 'soak' && (config.paritySoak ? row.window === true && row.hidden === true : !row.window) &&
+      row.sourceMode === 'xpc' && row.transport === 'OnlineStreamPlayer' &&
       row.searches === 0 && row.effectsEnabled === config.effects && row.route2Enabled === config.route2, '长测负载不符')
     if (config.outputUIDHash) {
       assert(row.output?.startsWith('uid:') && hash(row.output.slice(4)) === config.outputUIDHash, '长测输出设备不符')
@@ -751,13 +791,15 @@ async function measureSoak(config, r, child, measureWindow) {
       row.duplicateStarts === 0 && row.invalidEvents === 0, '长测连续播放或接管无效')
     if (row.kind === 'checkpoint') {
       assert.equal(row.checkpointIndex, ++r.checkpoints, '检查点不连续')
-      assert.equal(row.scheduledSec, r.checkpoints * Math.min(60, config.duration + config.warmup))
+      assert.equal(row.scheduledSec, r.checkpoints * Math.min(60, total))
     }
     return row
   }
   const first = await read()
   assert(first?.kind === 'checkpoint' || (first?.kind === 'progress' && first.position > 0), '未收到有效起播进度')
   r.ready = first
+  r.soak = true
+  r.hidden = config.paritySoak ? first.hidden === true : false
   async function monitor() {
     let last = first
     for (let row; (row = await read());) {
@@ -765,8 +807,8 @@ async function measureSoak(config, r, child, measureWindow) {
       if (row.kind === 'final') {
         assert(stopped && row.energyStopped && row.activeTasks === 0 && row.retainedMedia === 0 &&
           row.streamFrames > first.streamFrames && row.pcmPeak > 0, '长测提前退出或未完成清理')
-        assert(row.monotonicSec >= config.warmup + r.seconds && row.completedTracks >= Math.floor(r.seconds / 180),
-          '长测实际覆盖不足')
+        assert(row.monotonicSec >= hiddenWait + config.warmup + r.seconds &&
+          row.completedTracks >= Math.floor((hiddenWait + r.seconds) / 180), '长测实际覆盖不足')
         r.report = row
       } else assert.equal(row.kind, 'checkpoint')
       last = row
@@ -783,12 +825,15 @@ async function measureSoak(config, r, child, measureWindow) {
 async function player(ctx, r, home, elapsed) {
   const uid = args['output-uid']
   const soak = ctx.config.nativeSoak
+  const paritySoak = ctx.config.paritySoak
+  const hiddenWait = soak ? hiddenDelay('backgroundSource', r.seconds) : 0
   r.stream = true
   r.contents = ctx.contents
-  r.hold = ctx.config.warmup + r.seconds + (soak ? 15 : 10)
+  r.hold = hiddenWait + ctx.config.warmup + r.seconds + (soak ? 15 : 10)
   assert(soak || r.hold <= 160)
   r.requests = []
-  const server = createServer((req, res) => media(req, res, ctx.wav, r.requests, soak))
+  const mediaDelay = paritySoak ? 120 : 0
+  const server = createServer((req, res) => media(req, res, ctx.wav, r.requests, soak, mediaDelay))
   const sockets = new Set()
   r.peakConnections = r.remainingConnections = 0
   server.on('connection', socket => {
@@ -809,7 +854,8 @@ async function player(ctx, r, home, elapsed) {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening', { signal: AbortSignal.timeout(5000) })
     const port = server.address().port
-    const flags = soak ? soakFlags(ctx.config, port)
+    const scriptPath = paritySoak ? writeParityScript(home) : undefined
+    const flags = soak ? soakFlags(ctx.config, port, scriptPath)
       : ['--player-probe', '--headless', '--source-mode', 'xpc', '--stream-port', String(port), '--hold-seconds', String(r.hold)]
     r.flags = [...flags]
     if (uid) { flags.push('--output-uid', uid); r.flags.push('--output-uid', hash(uid)) }
@@ -1052,8 +1098,9 @@ function electronProbe(config = {}) {
   assert(start > 0 && probe.includes(failure) && probe.includes("  stage = '输出设备'") &&
     probe.includes('  async function search(archive)'), 'P0-04 探针入口已变化')
   if (config.nativeSoak) {
-    // 首曲以后的在线队列也走冻结的 kw 脚本，覆盖计量窗口及尾部预载，避免回落到本地第二首。
-    const tracks = Math.ceil((config.duration + config.warmup + 60) / 180) + 1
+    // 首曲以后的在线队列也走冻结的 kw 脚本，覆盖计量窗口、隐藏等待及尾部预载，避免回落到本地第二首。
+    const hiddenWait = hiddenDelay('backgroundSource', config.duration)
+    const tracks = Math.ceil((hiddenWait + config.duration + config.warmup + 60) / 180) + 1
     probe = probe.replace('assert.equal(data.musicInfos.length, 50000)', '$&' + '\n' +
       '      for (let i = 1; i < ' + tracks + '; i++) Object.assign(data.musicInfos[i], { id: "kw_" + i, source: "kw", ' +
       'meta: { songId: i, albumName: "测试", qualitys: [{ type: "128k" }], _qualitys: { "128k": {} } } })')
@@ -1378,7 +1425,10 @@ function qualify(job, config) {
     job.loadGap = '无法确认原生与 Electron 使用同一非静音默认输出设备'
   } else if (scenario === 'operationLoop') job.loadGap = foreground
   else if (config.quick || config.duration < 900 || load.segments?.length !== 1 || !(r.ms >= 900000)) job.loadGap = short
-  if (nativeBackground && config.nativeSoak && config.outputUIDHash) job.reference = soakGap
+  if (nativeBackground && config.nativeSoak && config.outputUIDHash && !config.paritySoak) job.reference = soakGap
+  else if (nativeBackground && config.nativeSoak && config.outputUIDHash && (config.effects || config.route2)) {
+    job.reference = '原生端启用了 --effects 或 --sdk-route2 额外负载，与 Electron 不等价，仅作参考对照'
+  }
   if (scenario === 'pausedHidden') {
     job.reference = prefixGap
     if (load.status === 'ok' && !job.loadGap && r.proxy.cpu.status === 'ok') {
@@ -1509,7 +1559,13 @@ function rowsFor(job, config) {
   const metrics = ['cpu', 'wakeups', 'networkBytes', 'gpu']
   for (const metric of metrics) add('window', metric, gap ?? r.proxy[metric])
   add('steady', 'footprint', gap ?? r.footprint, r?.footprint)
-  if (scenario !== 'operationLoop') add('hidden150', 'footprint', gap ?? r.hidden150 ?? missing('未取得隐藏 150 秒的独立采样'), r?.hidden150)
+  if (scenario !== 'operationLoop') {
+    const headlessNoWindow = soak && side === 'native' && !config.paritySoak
+    const hiddenValue = headlessNoWindow
+      ? missing('无头模式无窗口隐藏事件，仅作参考')
+      : gap ?? r.hidden150 ?? missing('未取得隐藏 150 秒的独立采样')
+    add('hidden150', 'footprint', hiddenValue, headlessNoWindow ? undefined : r?.hidden150)
+  }
 
   // 保留短测和不同负载的实测代理，禁止把离线 PCM 标成 device 或把 search20 标成完整操作循环。
   if (soak && !config.outputUIDHash) {
@@ -1610,6 +1666,7 @@ async function check(work) {
   assert.notDeepEqual(snapshot, electronSnapshot(repo, hash('sample')))
   assert.equal(hiddenDelay('pausedHidden', 900), 150)
   assert.equal(hiddenDelay('backgroundSource', 113), 0)
+  assert.equal(hiddenDelay('backgroundSource', 900), 150)
   new Script(electronProbe())
   const [parsed] = parseTable('  9 1 9 0:00.02 0:00.01 Sun Dec  6 12:34:56 2026 /My App/LXSourceHost')
   assert.equal(parsed.birth, 'Sun Dec  6 12:34:56 2026')
@@ -1844,16 +1901,20 @@ async function check(work) {
   assert(rows.some(row => row.status === 'cancelled') && rows.some(row => row.status === 'failed'))
   assert(rows.every(row => row.status === 'ok' || !('value' in row)))
   const paused = all.filter(j => j.scenario === 'pausedHidden')
-  const soak = { ...config, scenarios: ['backgroundSource'], nativeSoak: true, outputUIDHash: hash('device') }
+  const soak = { ...config, scenarios: ['backgroundSource'], nativeSoak: true, paritySoak: false, outputUIDHash: hash('device') }
   assert.deepEqual(slices(soak), [900])
   assert.deepEqual(soakFlags(soak, 12345), ['--stability-probe', '--headless', '--mode', 'soak',
-    '--duration-seconds', '945', '--checkpoint-seconds', '60', '--source-mode', 'xpc', '--stream-port', '12345'])
+    '--duration-seconds', '1095', '--checkpoint-seconds', '60', '--source-mode', 'xpc', '--stream-port', '12345'])
+  const parityConfig = { ...soak, paritySoak: true }
+  assert.deepEqual(soakFlags(parityConfig, 12345, '/tmp/p.js'), ['--stability-probe', '--mode', 'soak',
+    '--duration-seconds', '1095', '--checkpoint-seconds', '60', '--source-mode', 'xpc', '--stream-port', '12345',
+    '--script', '/tmp/p.js'])
   const flags = soakFlags({ ...soak, duration: 10, warmup: 2, effects: true, route2: true }, 12345)
   assert.equal(flags[flags.indexOf('--checkpoint-seconds') + 1], '12')
   assert.deepEqual(flags.slice(-2), ['--effects', '--sdk-route2'])
   const continuous = electronProbe(soak)
   new Script(continuous)
-  assert(continuous.includes('function observeQueue(') && continuous.includes('i < 7; i++') &&
+  assert(continuous.includes('function observeQueue(') && continuous.includes('i < 8; i++') &&
     continuous.includes('starts: window.lx04.starts'))
   const child = { pid: 7, stdout: new PassThrough(), stdin: new PassThrough() }
   const progress = { kind: 'progress', pid: 7, hostPID: 9, mode: 'soak', sourceMode: 'xpc', window: false,
@@ -1865,7 +1926,10 @@ async function check(work) {
   const probeRun = { peers: [9], seconds: 900 }
   const running = measureSoak(soak, probeRun, child, async () => {
     assert.equal(probeRun.ready.output, soak.outputUIDHash)
-    for (let i = 1; i <= 15; i++) {
+    assert.equal(probeRun.soak, true)
+    assert.equal(probeRun.hidden, false)
+    assert.equal((probeRun.hidden || probeRun.soak) && hiddenDelay('backgroundSource', probeRun.seconds), 150)
+    for (let i = 1; i <= 18; i++) {
       const tracks = Math.floor(i / 3)
       send({ ...progress, kind: 'checkpoint', checkpointIndex: i, scheduledSec: i * 60, monotonicSec: i * 60,
         renderedFrames: i * 480000, streamFrames: i * 480000, naturalHandoffs: tracks, trackIndex: tracks,
@@ -1874,16 +1938,33 @@ async function check(work) {
   })
   child.stdin.once('data', bytes => {
     assert.deepEqual(bytes, Buffer.from([1]))
-    send({ ...progress, kind: 'final', monotonicSec: 931, energyStopped: true, activeTasks: 0, retainedMedia: 0,
-      pcmPeak: 300, renderedFrames: 7448000, streamFrames: 7448000, naturalHandoffs: 5, completedTracks: 5,
-      trackIndex: 5, sourceRequests: 6, driverStarts: 6 })
+    send({ ...progress, kind: 'final', monotonicSec: 1081, energyStopped: true, activeTasks: 0, retainedMedia: 0,
+      pcmPeak: 300, renderedFrames: 8648000, streamFrames: 8648000, naturalHandoffs: 6, completedTracks: 6,
+      trackIndex: 6, sourceRequests: 7, driverStarts: 7 })
     child.stdout.end()
   })
   send(progress)
   await running
-  assert.equal(probeRun.checkpoints, 15)
-  assert.equal(probeRun.report.completedTracks, 5)
+  assert.equal(probeRun.checkpoints, 18)
+  assert.equal(probeRun.report.completedTracks, 6)
   assert.equal(probeRun.report.output, soak.outputUIDHash)
+  const parityChild = { pid: 8, stdout: new PassThrough(), stdin: new PassThrough() }
+  const parityProgress = { ...progress, pid: 8, window: true, hidden: true }
+  const parityRun = { peers: [9], seconds: 900 }
+  const parityRunning = measureSoak(parityConfig, parityRun, parityChild, async () => {
+    assert.equal(parityRun.soak, true)
+    assert.equal(parityRun.hidden, true)
+    assert.equal((parityRun.hidden || parityRun.soak) && hiddenDelay('backgroundSource', parityRun.seconds), 150)
+  })
+  parityChild.stdin.once('data', () => {
+    parityChild.stdout.write(JSON.stringify({ ...parityProgress, kind: 'final', monotonicSec: 1081,
+      energyStopped: true, activeTasks: 0, retainedMedia: 0, pcmPeak: 300, renderedFrames: 8648000,
+      streamFrames: 8648000, naturalHandoffs: 6, completedTracks: 6, trackIndex: 6, sourceRequests: 7,
+      driverStarts: 7 }) + '\n')
+    parityChild.stdout.end()
+  })
+  parityChild.stdout.write(JSON.stringify(parityProgress) + '\n')
+  await parityRunning
   const shortStream = new PassThrough()
   shortStream.end(JSON.stringify({ ...progress, streamFrames: 1439999, renderedFrames: 1439999, trackIndex: 1,
     completedTracks: 1, naturalHandoffs: 1, driverStarts: 2, sourceRequests: 2 }) + '\n')
@@ -1905,6 +1986,78 @@ async function check(work) {
     assert.deepEqual(pairs.map(p => p[metric].referencePercent), [50, 25, 75])
     assert(pairs.every(p => p[metric].status === 'unmeasured' && p[metric].reason === soakGap && !('value' in p[metric])))
   }
+  const formalParity = archive({ config: parityConfig, out: join(work, 'parity-soak') }, paired, { synthetic: true })
+  assert.equal(paired[1].reference, undefined)
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(formalParity.comparisons.backgroundSource.reductionPercent[metric].validPairs, 3)
+    assert.equal(formalParity.comparisons.backgroundSource.reductionPercent[metric].status, 'ok')
+  }
+  const route2Ref = archive({ config: { ...parityConfig, route2: true }, out: join(work, 'route2-soak') }, paired, { synthetic: true })
+  assert.match(paired[1].reference, /sdk-route2/)
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(route2Ref.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(route2Ref.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
+  }
+  // 恢复无额外负载配置，避免污染后续断言。
+  archive({ config: parityConfig, out: join(work, 'parity-soak-restore') }, paired, { synthetic: true })
+  assert.equal(paired[1].reference, undefined)
+  const headlessRows = rowsFor(paired[1], soak)
+  assert.equal(headlessRows.find(row => row.point === 'hidden150' && row.metric === 'footprint').status, 'unmeasured')
+  // 以模拟单调时钟执行真实 measure()，验证隐藏/无头两条路径的采样顺序、窗口及归档字段。
+  async function checkMeasureTimeline({ hidden, lateMs = 0 }) {
+    let clockNs = 0
+    const events = []
+    const elapsed = () => clockNs
+    const fakeChild = { exitCode: null, signalCode: null, pid: 7 }
+    const ops = {
+      wait: async ms => { events.push(['wait', ms]); clockNs += Math.round(ms * 1e6) },
+      memory: async (_ctx, _r, nowFn, point) => {
+        if (lateMs && (point === 'hidden150' || point === 'headless150')) clockNs += lateMs * 1e6
+        const at = nowFn()
+        events.push(['memory', point, at / 1e9])
+        return { ...ok(90 * 1024 * 1024), point, monotonicNs: at }
+      },
+      snapshot: (_ctx, _r, nowFn) => {
+        const at = nowFn()
+        events.push(['snapshot', at / 1e9])
+        return { group: [], processes: [{ pid: 7, type: 'main' }], wallMs: Math.round(at / 1e6),
+          systemGpuPercent: missing('stub'), network: [], usage: new Map(), at }
+      },
+    }
+    const rec = { id: 'synth', status: 'ok' }
+    const run = { scenario: 'backgroundSource', seconds: 900, soak: true, hidden, defaultOutput: true }
+    await measure({ config: { warmup: 30, powermetrics: false } }, rec, 900, elapsed, fakeChild, run, null, ops)
+    return { rec, events }
+  }
+  const winTimeline = await checkMeasureTimeline({ hidden: true })
+  assert.deepEqual(winTimeline.events, [
+    ['wait', 150000], ['memory', 'hidden150', 150],
+    ['wait', 30000], ['memory', 'steady', 180],
+    ['snapshot', 180], ['wait', 900000], ['snapshot', 1080],
+  ])
+  assert.equal(winTimeline.rec.ms, 900000)
+  assert.equal(winTimeline.rec.hidden150.status, 'ok')
+  assert.equal(winTimeline.rec.headless150, undefined)
+  const winJob = { ...paired[1], load: { ...paired[1].load, segments: [{ ...paired[1].load.segments[0], hidden150: winTimeline.rec.hidden150, footprint: winTimeline.rec.footprint }] } }
+  assert.equal(rowsFor(winJob, parityConfig).find(row => row.point === 'hidden150' && row.metric === 'footprint').status, 'ok')
+  const hlTimeline = await checkMeasureTimeline({ hidden: false })
+  assert.deepEqual(hlTimeline.events, [
+    ['wait', 150000], ['memory', 'headless150', 150],
+    ['wait', 30000], ['memory', 'steady', 180],
+    ['snapshot', 180], ['wait', 900000], ['snapshot', 1080],
+  ])
+  assert.equal(hlTimeline.rec.ms, 900000)
+  assert.equal(hlTimeline.rec.hidden150, undefined)
+  assert.equal(hlTimeline.rec.headless150.status, 'ok')
+  const hlJob = { ...paired[1], load: { ...paired[1].load, segments: [{ ...paired[1].load.segments[0], hidden150: hlTimeline.rec.hidden150, headless150: hlTimeline.rec.headless150, footprint: hlTimeline.rec.footprint }] } }
+  assert.equal(rowsFor(hlJob, soak).find(row => row.point === 'hidden150' && row.metric === 'footprint').status, 'unmeasured')
+  const lateTimeline = await checkMeasureTimeline({ hidden: true, lateMs: 300 })
+  assert.equal(lateTimeline.rec.hidden150.status, 'unmeasured')
+  const prevArgs = { ...args }
+  Object.assign(args, { scenario: 'backgroundSource', 'native-soak': true, 'duration-sec': '86300', 'warmup-sec': '30' })
+  assert.throws(() => options(), /86400/)
+  for (const key of Object.keys(args)) delete args[key]
+  Object.assign(args, prevArgs)
   assert(reference.rows.every(row => row.scenario === 'backgroundSource' && row.audioOutput === 'device'))
   assert.equal(reference.rows.filter(row => row.point === 'steady' && row.metric === 'footprint' && row.status === 'ok').length, 6)
   const native = paired[1]

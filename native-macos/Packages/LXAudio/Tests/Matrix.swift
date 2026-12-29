@@ -99,6 +99,7 @@ struct Row: Encodable {
     let file: Probe
     let reader: Probe
     let player: Probe
+    var localPlayer: Probe?
     let engine: Probe
     var tap: Probe?
     let device: Probe?
@@ -228,9 +229,57 @@ private func probeReader(_ audio: LocalAudio) async -> Probe {
     return result
 }
 
+@MainActor private func probeLocalPlayer(_ audio: LocalAudio, audible: Bool) async -> Probe {
+    var probe = Probe()
+    let player = LocalPlayer(audio, timeout: .milliseconds(1200))
+    defer { player.stop() }
+    player.player.isMuted = !audible
+    player.player.automaticallyWaitsToMinimizeStalling = false
+    do {
+        try await player.prepare()
+        probe.ready = true
+        probe.duration = player.duration
+        for seek in [false, true] {
+            var result = Measurement()
+            do {
+                if seek {
+                    result.firstTime = try await player.seek(to: 0.5)
+                    result.positionMatched = result.firstTime.map { abs($0 - 0.5) <= 0.02 }
+                }
+                result.clockStart = player.currentTime
+                try await player.play()
+                let deadline = ContinuousClock.now + .milliseconds(800)
+                while ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(25))
+                    try player.checkFailure()
+                    if let start = result.clockStart, let now = player.currentTime, now - start > 0.08 {
+                        result.end = "clockAdvanced"
+                        break
+                    }
+                }
+                try player.checkFailure()
+                if result.end == nil { result.error = "播放超时" }
+            } catch { result.error = String(describing: error) }
+            player.pause()
+            result.clockEnd = player.currentTime
+            if let start = result.clockStart, let end = result.clockEnd { result.clockAdvanced = end - start > 0.05 }
+            if seek {
+                result.seekMatched = result.positionMatched == true && result.clockAdvanced == true && result.error == nil
+            }
+            if seek { probe.seek = result } else { probe.full = result }
+        }
+    } catch {
+        probe.ready = false
+        probe.full.error = String(describing: error)
+        probe.seek.error = "未就绪"
+    }
+    return probe
+}
+
 @MainActor private func probePlayer(_ audio: LocalAudio, audible: Bool, withTap: Bool = false) async -> Probe {
     var probe = Probe()
-    let player = LocalPlayer(audio, timeout: .milliseconds(800))
+    // 保留原始 AVPlayer 行为对照，不受 LocalPlayer OGG/OGA 路由修复影响。
+    let player = LocalPlayer(audio, timeout: .milliseconds(800), output: .init(), backend: nil, forceAVPlayer: true)
     defer { player.stop() }
     player.player.isMuted = !audible
     player.player.automaticallyWaitsToMinimizeStalling = false
@@ -330,13 +379,14 @@ extension AudioIntegration {
             let file = probeFile(audio, sample).checked(sample)
             let reader = await probeReader(audio).checked(sample, reader: true)
             let player = await probePlayer(audio, audible: audible)
+            let local = audible ? await probeLocalPlayer(audio, audible: audible) : nil
             let engine = await probeEngine(audio, offline: true).checked(sample)
             let device = deviceRequested ? await probeEngine(audio, offline: false) : nil
             let timing = try audio.oggFLACTiming()
             if sample.codec == "flac" && audio.ext != "flac" {
                 #expect(timing?.frames == sample.frames && timing?.rate == sample.rate && timing?.duration == 1)
             }
-            rows.append(Row(sample: sample, oggFLAC: timing, file: file, reader: reader, player: player, engine: engine, device: device))
+            rows.append(Row(sample: sample, oggFLAC: timing, file: file, reader: reader, player: player, localPlayer: local, engine: engine, device: device))
             for probe in [file, reader, engine] {
                 if probe.full.error == nil {
                     #expect(probe.full.matchesFixture == true, "\(sample.path) \(probe.full)")
@@ -346,6 +396,8 @@ extension AudioIntegration {
                 #expect(file.full.matchesFixture == true, "\(sample.path) \(file.full)")
                 #expect(engine.full.matchesFixture == true && engine.seek.seekMatched == true, "\(sample.path) \(engine)")
                 #expect(device?.full.clockAdvanced == true && device?.seek.clockAdvanced == true, "\(sample.path) \(String(describing: device))")
+                #expect(local?.ready == true && local?.full.clockAdvanced == true && local?.seek.seekMatched == true,
+                        "\(sample.path) LocalPlayer \(String(describing: local))")
                 if timing != nil { #expect(file.seek.seekMatched == true) }
                 else { #expect(reader.full.matchesFixture == true, "\(sample.path) \(reader.full)") }
             }
@@ -360,7 +412,8 @@ extension AudioIntegration {
                 }
             }
             print(sample.path, "PCM 帧数", file.full.frames, reader.full.frames, engine.full.frames,
-                  "AVPlayer 推进", player.full.clockAdvanced == true, "中点命中", player.seek.seekMatched == true)
+                  "AVPlayer 推进", player.full.clockAdvanced == true, "中点命中", player.seek.seekMatched == true,
+                  "LocalPlayer 中点命中", local?.seek.seekMatched == true)
         }
         func saveReport() throws {
             guard ProcessInfo.processInfo.environment["LX_AUDIO_REPORT"] == "1" else { return }

@@ -1,3 +1,6 @@
+import AudioToolbox
+import AVFoundation
+import Darwin
 import Foundation
 
 /// 单逻辑流 Ogg FLAC 的最后一个 granule position 是累计样本帧数。
@@ -15,6 +18,7 @@ private struct OggPage {
     let granule: Int64
     let segments: Data
     let payload: Data
+    let payloadOffset: Int64
 
     private static let table: [UInt32] = (0..<256).map { index in
         var value = UInt32(index) << 24
@@ -85,6 +89,7 @@ private struct OggPage {
         sequence = field(18)
         granule = header.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: 6, as: Int64.self)) }
         segments = try read(Int(header[26]))
+        payloadOffset = try Int64(bitPattern: file.offset())
         payload = try read(segments.reduce(0) { $0 + Int($1) })
         let expected = field(22)
         header[22...25] = Data(repeating: 0, count: 4)
@@ -109,6 +114,17 @@ extension LocalAudio {
     }
 
     public func oggFLACTiming() throws -> OggFLACTiming? {
+        try parseOggFLAC(collectSlices: false)?.timing
+    }
+
+    struct OggFLACLayout: Sendable {
+        let timing: OggFLACTiming
+        let header: [UInt8]
+        let slices: [OggFLACSlice]
+        let virtualSize: Int64
+    }
+
+    func parseOggFLAC(collectSlices: Bool) throws -> OggFLACLayout? {
         guard ext == "ogg" || ext == "oga" else { return nil }
         let file = try FileHandle(forReadingFrom: url)
         defer { file.closeFile() }
@@ -133,6 +149,8 @@ extension LocalAudio {
             throw LocalAudioError.invalidContainer("FLAC 采样格式")
         }
 
+        var slices: [OggFLACSlice] = []
+        var virtualOffset: Int64 = 42
         var sequence: UInt32 = 1
         var continuation = false
         var frames: Int64 = 0
@@ -147,6 +165,11 @@ extension LocalAudio {
             guard page.serial == first.serial, page.sequence == sequence, page.flags & 2 == 0,
                   (page.flags & 1 != 0) == continuation else {
                 throw LocalAudioError.invalidContainer("Ogg 逻辑流或页序号")
+            }
+            if collectSlices && !page.payload.isEmpty {
+                let length = Int64(page.payload.count)
+                slices.append(OggFLACSlice(virtualStart: virtualOffset, fileOffset: page.payloadOffset, length: length))
+                virtualOffset += length
             }
             sequence &+= 1
             continuation = page.segments.last == 255
@@ -191,8 +214,219 @@ extension LocalAudio {
                       try file.read(upToCount: 1)?.isEmpty != false else {
                     throw LocalAudioError.invalidContainer("Ogg FLAC EOS")
                 }
-                return OggFLACTiming(frames: frames, rate: rate, channels: channels)
+                var header = Array(packet.dropFirst(9))
+                if declared == 0 {
+                    // 修补原生 FLAC STREAMINFO 的 36 位 total_samples 字段（偏移 21...25）。
+                    header[21] = (header[21] & 0xf0) | UInt8((frames >> 32) & 0x0f)
+                    header[22] = UInt8((frames >> 24) & 0xff)
+                    header[23] = UInt8((frames >> 16) & 0xff)
+                    header[24] = UInt8((frames >> 8) & 0xff)
+                    header[25] = UInt8(frames & 0xff)
+                }
+                let timing = OggFLACTiming(frames: frames, rate: rate, channels: channels)
+                return OggFLACLayout(timing: timing, header: header, slices: slices, virtualSize: virtualOffset)
             }
         }
+    }
+}
+
+struct OggFLACSlice: Sendable {
+    let virtualStart: Int64
+    let fileOffset: Int64
+    let length: Int64
+}
+
+/// 零拷贝只读虚拟 fLaC 数据源，仅在 ExtAudioFileDispose 与 AudioFileClose 完成后关闭描述符。
+private final class VirtualFLACSource: @unchecked Sendable {
+    let fd: Int32
+    let header: [UInt8]
+    let slices: [OggFLACSlice]
+    let virtualSize: Int64
+
+    init(fd: Int32, header: [UInt8], slices: [OggFLACSlice], virtualSize: Int64) {
+        self.fd = fd
+        self.header = header
+        self.slices = slices
+        self.virtualSize = virtualSize
+    }
+
+    func sliceIndex(for offset: Int64) -> Int? {
+        var low = 0
+        var high = slices.count - 1
+        while low <= high {
+            let mid = (low + high) / 2
+            let slice = slices[mid]
+            if offset < slice.virtualStart {
+                high = mid - 1
+            } else if offset >= slice.virtualStart + slice.length {
+                low = mid + 1
+            } else {
+                return mid
+            }
+        }
+        return nil
+    }
+
+    func read(at position: Int64, count: Int, into dst: UnsafeMutableRawPointer) -> (Int, OSStatus) {
+        guard position >= 0 else { return (0, kAudioFilePositionError) }
+        guard position < virtualSize, count > 0 else { return (0, noErr) }
+        var pos = position
+        var remaining = min(count, Int(min(Int64(count), virtualSize - position)))
+        var written = 0
+        let headerCount = Int64(header.count)
+        if pos < headerCount {
+            let copyCount = min(remaining, Int(headerCount - pos))
+            header.withUnsafeBytes { raw in
+                dst.copyMemory(from: raw.baseAddress!.advanced(by: Int(pos)), byteCount: copyCount)
+            }
+            pos += Int64(copyCount)
+            written += copyCount
+            remaining -= copyCount
+        }
+        guard remaining > 0 else { return (written, noErr) }
+        guard var idx = sliceIndex(for: pos) else { return (written, kAudioFilePositionError) }
+        while remaining > 0 && idx < slices.count {
+            let slice = slices[idx]
+            let inSlice = pos - slice.virtualStart
+            let available = Int(slice.length - inSlice)
+            let toRead = min(remaining, available)
+            var done = 0
+            while done < toRead {
+                let got = pread(fd, dst.advanced(by: written + done), toRead - done, slice.fileOffset + inSlice + Int64(done))
+                if got < 0 {
+                    if errno == EINTR { continue }
+                    return (written + done, kAudioFileUnspecifiedError)
+                }
+                if got == 0 {
+                    // 底层文件在已校验的切片结束前提前截断，保留实际字节数并返回错误。
+                    return (written + done, kAudioFileUnspecifiedError)
+                }
+                done += got
+            }
+            pos += Int64(done)
+            written += done
+            remaining -= done
+            idx += 1
+        }
+        return (written, noErr)
+    }
+}
+
+private let oggFLACReadProc: AudioFile_ReadProc = { client, inPosition, requestCount, buffer, actualCount in
+    let source = Unmanaged<VirtualFLACSource>.fromOpaque(client).takeUnretainedValue()
+    let (copied, status) = source.read(at: inPosition, count: Int(requestCount), into: buffer)
+    actualCount.pointee = UInt32(copied)
+    return status
+}
+
+private let oggFLACSizeProc: AudioFile_GetSizeProc = { client in
+    Unmanaged<VirtualFLACSource>.fromOpaque(client).takeUnretainedValue().virtualSize
+}
+
+/// 绕开 macOS 27.0 原生 AVAudioFile 对多秒 OGG FLAC 在 ~48,128 帧处提前返回 eofErr 的缺陷。
+final class OggFLACDecoder {
+    let format: AVAudioFormat
+    let totalFrames: Int64
+    let rate: Double
+    private var context: UnsafeMutableRawPointer?
+    private var fd: Int32 = -1
+    private var audioFile: AudioFileID?
+    private var extFile: ExtAudioFileRef?
+    private var closed = false
+
+    init(_ audio: LocalAudio) throws {
+        guard let layout = try audio.parseOggFLAC(collectSlices: true) else {
+            throw LocalAudioError.invalidContainer("非 OGG FLAC 文件")
+        }
+        let timing = layout.timing
+        guard let clientFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(timing.rate),
+                                               channels: AVAudioChannelCount(timing.channels), interleaved: false) else {
+            throw LocalAudioError.invalidPCM
+        }
+        let path = audio.url.path(percentEncoded: false)
+        let openedFD = open(path, O_RDONLY | O_CLOEXEC)
+        guard openedFD >= 0 else {
+            throw LocalAudioError.system("打开 OGG FLAC", NSError(domain: NSPOSIXErrorDomain, code: Int(errno)))
+        }
+        let source = VirtualFLACSource(fd: openedFD, header: layout.header, slices: layout.slices, virtualSize: layout.virtualSize)
+        let retained = Unmanaged.passRetained(source).toOpaque()
+        var af: AudioFileID?
+        let openStatus = AudioFileOpenWithCallbacks(retained, oggFLACReadProc, nil, oggFLACSizeProc, nil, kAudioFileFLACType, &af)
+        guard openStatus == noErr, let af else {
+            Unmanaged<VirtualFLACSource>.fromOpaque(retained).release()
+            Darwin.close(openedFD)
+            throw LocalAudioError.decoding("OggFLAC.AudioFileOpenWithCallbacks", NSError(domain: NSOSStatusErrorDomain, code: Int(openStatus)))
+        }
+        var ext: ExtAudioFileRef?
+        let wrapStatus = ExtAudioFileWrapAudioFileID(af, false, &ext)
+        guard wrapStatus == noErr, let ext else {
+            AudioFileClose(af)
+            Unmanaged<VirtualFLACSource>.fromOpaque(retained).release()
+            Darwin.close(openedFD)
+            throw LocalAudioError.decoding("OggFLAC.ExtAudioFileWrap", NSError(domain: NSOSStatusErrorDomain, code: Int(wrapStatus)))
+        }
+        var asbd = clientFormat.streamDescription.pointee
+        let propStatus = ExtAudioFileSetProperty(ext, kExtAudioFileProperty_ClientDataFormat,
+                                                 UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &asbd)
+        guard propStatus == noErr else {
+            ExtAudioFileDispose(ext)
+            AudioFileClose(af)
+            Unmanaged<VirtualFLACSource>.fromOpaque(retained).release()
+            Darwin.close(openedFD)
+            throw LocalAudioError.decoding("OggFLAC.ClientDataFormat", NSError(domain: NSOSStatusErrorDomain, code: Int(propStatus)))
+        }
+        format = clientFormat
+        totalFrames = timing.frames
+        rate = Double(timing.rate)
+        fd = openedFD
+        context = retained
+        audioFile = af
+        extFile = ext
+    }
+
+    func seek(to frame: Int64) throws {
+        guard !closed, let extFile else { throw LocalAudioError.failed("OGG FLAC 解码器已关闭") }
+        let clamped = max(0, min(frame, max(0, totalFrames - 1)))
+        let status = ExtAudioFileSeek(extFile, clamped)
+        guard status == noErr else {
+            throw LocalAudioError.decoding("OggFLAC.Seek", NSError(domain: NSOSStatusErrorDomain, code: Int(status)))
+        }
+    }
+
+    func read(into buffer: AVAudioPCMBuffer) throws -> Bool {
+        guard !closed, let extFile else { throw LocalAudioError.failed("OGG FLAC 解码器已关闭") }
+        buffer.frameLength = buffer.frameCapacity
+        var count = buffer.frameCapacity
+        let status = ExtAudioFileRead(extFile, &count, buffer.mutableAudioBufferList)
+        guard status == noErr else {
+            throw LocalAudioError.decoding("OggFLAC.Read", NSError(domain: NSOSStatusErrorDomain, code: Int(status)))
+        }
+        buffer.frameLength = count
+        return count > 0
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        if let extFile {
+            ExtAudioFileDispose(extFile)
+            self.extFile = nil
+        }
+        if let audioFile {
+            AudioFileClose(audioFile)
+            self.audioFile = nil
+        }
+        if let context {
+            Unmanaged<VirtualFLACSource>.fromOpaque(context).release()
+            self.context = nil
+        }
+        if fd >= 0 {
+            Darwin.close(fd)
+            fd = -1
+        }
+    }
+
+    deinit {
+        close()
     }
 }

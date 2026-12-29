@@ -48,6 +48,7 @@ struct SourceActions {
 
     static func unpack(_ reply: LegacyJSON) throws -> (value: LegacyJSON, alert: SourceUpdateAlert?) {
         guard case .number("1") = reply["__lxAction"]?.value else { return (reply, nil) }
+        if case .string = reply["error"]?.value { return (reply, updateAlert(reply)) }
         guard let value = reply["value"] else { throw SourceHostError.invalidResponse }
         return (value, updateAlert(reply))
     }
@@ -101,8 +102,18 @@ struct SourceActions {
     }
 
     static func outcome(_ reply: LegacyJSON, action: SourceAction) -> SourceOutcome {
-        if case .string("unsupportedAction") = reply["error"]?.value { return .failure(code: .unsupportedAction) }
-        if case .string("unsupportedQuality") = reply["error"]?.value { return .failure(code: .unsupportedQuality) }
+        if case .string(let code) = reply["error"]?.value {
+            switch code {
+            case "unsupportedAction": return .failure(code: .unsupportedAction)
+            case "unsupportedQuality": return .failure(code: .unsupportedQuality)
+            case "network": return .failure(code: .network)
+            case "timeout": return .failure(code: .timeout)
+            case "responseTooLarge": return .failure(code: .responseTooLarge)
+            case "ssrfBlocked": return .failure(code: .ssrfBlocked)
+            case "scriptException": return .failure(code: .scriptException)
+            default: break
+            }
+        }
         if action == .lyric {
             func field(_ name: String, below limit: Int) -> String? {
                 guard case .string(let text) = reply[name]?.value, text.utf16.count < limit else { return nil }

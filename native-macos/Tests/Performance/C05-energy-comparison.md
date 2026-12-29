@@ -20,7 +20,7 @@ node --check native-macos/Tests/Performance/run_c05_energy.mjs
 node native-macos/Tests/Performance/run_c05_energy.mjs --check
 ```
 
-`--check` 使用合成 text 功率样本、进程表、网络、Range 和双端数据，覆盖时间切片、空载冲突、进程身份变化、构建来源、目录保护、跨域隔离、负增量、缺域、噪声、失败、取消、短测和交替统计，同时检查两文件的行末空白、表情字符及本文相对链接。不启动应用、HTTP 监听或功率工具，不保留合成归档。
+`--check` 使用合成 text 功率样本、进程表、网络、Range 和双端数据，覆盖时间切片、空载冲突、进程身份变化、构建来源、目录保护、跨域隔离、负增量、缺域、噪声、失败、取消、短测、`backgroundSource` `hidden150`、对等窗口 soak 正式配对、无头 soak 保留 `reference` 和交替统计，同时检查两文件的行末空白、表情字符及本文相对链接。不启动应用、HTTP 监听或功率工具，不保留合成归档。
 
 ```sh
 OUT=$(mktemp -d /private/tmp/C05-smoke.XXXXXXXX)
@@ -50,10 +50,15 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --pairs 3 --warmup-sec 30
 
 在同机同一普通用户的终端 B，把第一行换成 A 打印的路径。等到至少一个完整样本落盘，先检查首个采样头，确认包含日期时间再开始。若缺少日期时间，无法证明与测量窗口同步，所有窗口将如实记为 `unmeasured`。
 
+正式三场景诊断命令默认跑分片模式（离线 PCM，仅用于诊断）；若要采集 `backgroundSource` 正式连续硬件配对，须显式加 `--scenario backgroundSource --native-soak --output-uid '<当前默认输出设备 UID>'`（此时原生默认有窗口 + `180/120 ms` 延迟 + `hidden150` 采样；仅显式加 `--headless-native`、`--effects` 或 `--sdk-route2` 时退回 `reference`）：
+
 ```sh
 POWER=/private/tmp/C05-power.XXXXXXXX/samples.txt
 grep -m 1 'Sampled system activity' "$POWER"
 OUT=$(mktemp -d /private/tmp/C05-results.XXXXXXXX)
+# 正式后台连续对等配对（单场景）：
+node native-macos/Tests/Performance/run_c05_energy.mjs --scenario backgroundSource --native-soak --output-uid '<当前默认输出设备 UID>' --powermetrics-file "$POWER" --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$OUT"
+# 三场景诊断命令（默认分片离线 PCM）：
 node native-macos/Tests/Performance/run_c05_energy.mjs --powermetrics-file "$POWER" --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$OUT"
 ```
 
@@ -78,21 +83,21 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-fi
 node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-dir "$DIR" --windows "$OUT/summary.json"
 ```
 
-正式命令默认跑三类场景。默认后台原生探针消费离线 PCM。需要验证设备路径时追加 `--output-uid '<当前默认输出设备 UID>'`，核对与 Electron 默认设备一致。设备模式可能已缓冲整曲，若未出现预期 206 或无设备时钟，原样报告失败。系统功率读数无法补足负载差异。
+上述三场景诊断命令（未传 `--native-soak`）默认跑分片离线 PCM 模式。正式后台连续配对须传 `--scenario backgroundSource --native-soak --output-uid '<当前默认输出设备 UID>'`，核对与 Electron 默认设备一致。设备模式可能已缓冲整曲，若未出现预期 206 或无设备时钟，原样报告失败。系统功率读数无法补足负载差异。
 
 ## 场景与采样口径
 
 | 契约场景 | 实际执行与核验 | 入选条件与限制 |
 | --- | --- | --- |
 | `pausedHidden` | 五万首，播放 20 秒版合成 WAV，确认时钟推进后暂停，预热 4567 并搜索 4568–4587，清除搜索后隐藏。原生正常窗口通过辅助功能操作，Electron 核验暂停与媒体位置。 | 原生搜索前缀为 Track 或星辰大海，Electron 为曲目。标记 `reference`，排除正式配对。独立有效长窗保留 `pausedCpu` 整组原始平均 CPU，空载失败只影响增量。 |
-| `backgroundSource` | Electron 加载 P0-04 handoff 脚本、保持音源窗口、五万首未搜索，检查输出、进度与中断。原生运行临时 Release、真实沙盒 LXSourceHost.xpc、`scripts/valid.js` 和 `127.0.0.1` 受控代理。两端核对 `runtime/180.wav` 摘要。 | 原生每首先 200，再从 2800044 字节定位请求 206，共两次。C03 已搜 Track，隐藏前切至本地 local_5。两端脚本、请求序列和输出条件未对齐。原生代理仅记 `localPlayback`，正式配对未测。 |
+| `backgroundSource` | Electron 加载 P0-04 handoff 脚本、保持音源窗口、五万首未搜索，检查输出、进度与中断。未传 `--native-soak` 时默认走 8 片离线 PCM 诊断模式；启用 `--native-soak --output-uid` 后，原生默认以**等价窗口 + 180 ms 音源延迟脚本（`--script`）+ 120 ms 媒体首字节延迟**运行真实沙盒 `LXSourceHost.xpc` 与 `127.0.0.1` 受控 Range 206 流，起播后自动隐藏主窗口并采集 `hidden150`（传 `--headless-native` 可退回无头参考模式）。两端核对 `runtime/180.wav` 摘要。 | 仅在未启用 `--native-soak`、无头参考模式、启用 `--effects`/`--sdk-route2` 额外负载或非对等延迟时标为 `reference`/不入正式配对；满足真实窗口隐藏、180/120 ms 对等延迟、无额外负载、同一非静音硬件输出设备与 900s 完整窗口时产出正式配对结论。 |
 | `operationLoop` | 两端循环预热搜索和连续换词，逐次核对首行，原生按样本真实前缀 Track 或星辰大海，Electron 使用曲目。 | 归入 `search20` 参考读数。完整的切歌、切换收藏与原单、隐藏和恢复至少 30 分钟待 C06，正式场景未测。 |
 
 每个场景独立执行 `idle-pre → A/B → B/A → A/B → idle-post`，A 为 Electron，B 为原生。按照 P0-05，空载前块为每对先运行的一端分别采一窗，后块为每对后运行的一端分别采一窗。三对共有六个无应用空载窗口和六个负载窗口，各自预热，空载不跨端、跨轮复用。空载和负载启动前检查已有播放器、音源宿主、Electron 可执行文件名及目标路径，发现冲突即记录 `blocked`，跳过后续负载，不向已有实例发送信号。默认每个场景仅窗口时长就需要 180 分钟，另计预热、启动、分片与清理。
 
 默认 C03 的 `--hold-seconds ≤ 160`。后台两端按相同目标时长分片，每片先预热，另留 10 秒收尾余量。默认每端共 8 片，稳定采样 4 × 113 秒加 4 × 112 秒。每片重新建隔离数据、启动与验证，重启间隙不计入。空载按整轮目标时长连续采集。分片合计的功率和增量仅作诊断，不能算成连续 15 分钟，`hidden150` 也不会用较早的点代替。合盖或无物理音频 IO 时，Electron 的 playing、canplay 或静音事件均不足以证明持续输出。未独立录制物理出声。
 
-使用 `--native-soak --output-uid '<当前默认输出设备 UID>'` 时，后台两端连续计量。原生使用未搜索的在线队列，每曲从字节 0 请求 Range 206，随设备时钟核对 1,440,000 帧后才自然接管。Electron handoff 有 180/120 ms 延迟并保留音源窗口，原生 `valid.js` 延迟 0 ms 且无头运行。原生记录用 `reference` 标明差异。保留各端有效的 `observedPower`，通过时长、设备、环境及增量检查的每对读数可查看 `referencePercent`。正式降幅仍为 `unmeasured`，参考值不计入有效对数。
+使用 `--native-soak --output-uid '<当前默认输出设备 UID>'` 时，后台两端连续计量。原生使用未搜索的在线队列，每曲从字节 0 请求 Range 206，随设备时钟核对 1,440,000 帧后才自然接管。默认采用有窗口（起播后自动隐藏并等待采集 `hidden150`）、`180 ms` 延迟脚本与 `120 ms` 媒体首字节延迟的对等负载，满足 900s 完整窗口、无额外负载及同设备条件时产出正式配对结论；显式传 `--headless-native`（退回无头 0 ms 延迟模式）或 `--effects`/`--sdk-route2`（额外负载）时标为 `reference`（保留 `observedPower` 与 `referencePercent`，不计入正式有效对数）。
 
 ## 计算与归档
 
@@ -183,7 +188,7 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
    - 外部桌面启动 `/Applications/WorkBuddy AI.app`（主进程名 `Electron`，PID `76509`），触发 `checkIdle` 安全护栏（`空载冲突，停止后续启动，保留已有实例 PID 76509`），其余步骤安全中止且无目标进程残留。
    - **活跃桌面噪声底**：同一轮内 3 个 900 秒空载窗口波动达 **`4.78 W`（`286.8 J/min`）**（首轮两窗差亦达 `1.75 W`）；因尚无有效 Electron 播放增量功率配对，在当前活跃桌面波动下客观无法形成有效信噪比并判定增量能耗降幅。
 
-按重构计划“最多两轮针对性优化和补证”约束，停止第 3 轮 3 小时 15 分钟重试；如需正式闭环 `≥ 30%` 真实瓦特/焦耳硬门槛，须**先对齐双端脚本延迟与窗口条件（消除现有 `--native-soak` 的 `reference` 差异限制）及采集契约**，再在独占静置桌面环境下重跑 1 次完整 `3×15` 分钟 `formal-bg-3x15m`（并保持 `sudo /usr/bin/powermetrics` 持续运行约 3.5 小时、勿启动其他名为 `Electron` 的应用或操作正式版 LX Music）。
+按重构计划“最多两轮针对性优化和补证”约束，停止第 3 轮 3 小时 15 分钟重试；`2026-12-29` 已完成采集器 `hidden150` 与默认有窗口 `180/120 ms` 对等延迟负载修复（无头 `--headless-native` 仅作参考且 `hidden150` 标为 `unmeasured`），如需正式闭环 `≥ 30%` 真实瓦特/焦耳硬门槛，只需在独占静置桌面环境下重跑 1 次完整 `3×15` 分钟 `formal-bg-3x15m`（并保持 `sudo /usr/bin/powermetrics` 持续运行约 3.5 小时、勿启动其他名为 `Electron` 的应用或操作正式版 LX Music）。
 
 注：次轮期间正式版数据目录 `~/Library/Application Support/lx-music-desktop` 的 `mtime` 于 `22:13:53` 发生变化（原始功率日志显示外部 `lx-music-desktop` PID `51092` 于 `22:13:46–22:13:53` 活跃；本隔离脚本全程仅使用 `/private/tmp/lx04.*` 与 `LX_NATIVE_DATA_DIR`，未单独取证具体文件写入者）。
 

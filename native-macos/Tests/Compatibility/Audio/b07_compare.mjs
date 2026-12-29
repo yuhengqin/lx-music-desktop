@@ -154,9 +154,13 @@ function electron() {
   const result = json(join(work, 'browser.json'))
   const lock = JSON.parse(git('show', baseline + ':package-lock.json'))
   assert.equal(result.version, lock.packages['node_modules/electron'].version)
-  if (result.pcm.ms?.length === 24) Object.assign(result.pcm, summary(result.pcm.ms))
-  else errors.push('Electron PCM 缺少目标信号或采集时钟不连续')
-  if (result.pcm.overlappingFrames || result.pcm.clips) errors.push('Electron PCM 重叠或削波')
+  if (result.pcm.ms?.length === 24 && !result.pcm.discontinuities && !result.pcm.nonFiniteSamples) {
+    Object.assign(result.pcm, summary(result.pcm.ms))
+  } else errors.push('Electron PCM 缺少目标信号、包含非有限样本或采集时钟不连续')
+  // Electron 自身交接在音频线程上可能存在重叠帧或削波，作为基线实测现象记录，不判定采集失败。
+  if (result.pcm.overlappingFrames || result.pcm.clips) result.pcm.baselineAnomalies = {
+    overlappingFrames: result.pcm.overlappingFrames, clips: result.pcm.clips,
+  }
   return { ...result, events: events(result.events) }
 }
 

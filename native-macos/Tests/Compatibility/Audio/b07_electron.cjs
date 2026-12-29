@@ -1,6 +1,7 @@
-// 仅由 b07_compare.mjs --electron 在独立目录启动。窗口无 Node 权限，只访问内存 WAV。
+// 仅由 b07_compare.mjs --electron 在独立目录启动。窗口无 Node 权限，只访问内存 WAV 与本地测试页。
 const { app, BrowserWindow } = require('electron')
 const { readFileSync, writeFileSync } = require('node:fs')
+const { createServer } = require('node:http')
 const { join } = require('node:path')
 const work = process.cwd()
 app.setPath('userData', join(work, 'profile'))
@@ -12,6 +13,109 @@ async function render(source, wave, tone, analyze) {
   const context = new AudioContext({ sampleRate: 48000, sinkId: { type: 'none' } })
   if (context.sinkId?.type !== 'none') throw Error('无可用的静默 Web Audio 输出')
   await context.resume()
+  const meterCode = `
+    class SeamMeter extends AudioWorkletProcessor {
+      constructor() {
+        super()
+        this.tracks = Array.from({ length: 25 }, () => ({ first: null, last: null }))
+        this.frame = 0
+        this.peak = 0
+        this.clips = 0
+        this.overlappingFrames = 0
+        this.discontinuities = 0
+        this.nonFiniteSamples = 0
+        this.previousFrame = null
+        this.active = true
+        this.port.onmessage = event => {
+          if (event.data === 'flush') {
+            this.active = false
+            this.port.postMessage({
+              tracks: this.tracks,
+              peak: this.peak,
+              clips: this.clips,
+              overlappingFrames: this.overlappingFrames,
+              discontinuities: this.discontinuities,
+              nonFiniteSamples: this.nonFiniteSamples,
+              frames: this.frame,
+            })
+          }
+        }
+      }
+      process(inputs) {
+        if (!this.active) return false
+        const input = inputs[0]
+        if (!input || !input.length) {
+          this.frame += 128
+          return true
+        }
+        const block = input[0]?.length ?? 128
+        if (this.previousFrame !== null && currentFrame !== this.previousFrame) {
+          this.discontinuities++
+        }
+        this.previousFrame = currentFrame + block
+        const mix = new Float32Array(block)
+        const owners = new Uint8Array(block)
+        const count = Math.min(25, input.length)
+        for (let index = 0; index < count; index++) {
+          const samples = input[index]
+          const track = this.tracks[index]
+          for (let i = 0; i < samples.length; i++) {
+            const sample = samples[i]
+            if (!Number.isFinite(sample)) {
+              this.nonFiniteSamples++
+              continue
+            }
+            if (Math.abs(sample) < 1e-7) continue
+            if (track.first === null) track.first = this.frame + i
+            track.last = this.frame + i
+            if (++owners[i] === 2) this.overlappingFrames++
+            mix[i] += sample
+          }
+        }
+        for (let i = 0; i < block; i++) {
+          const a = Math.abs(mix[i])
+          if (a > this.peak) this.peak = a
+          if (a > 1) this.clips++
+        }
+        this.frame += block
+        return true
+      }
+    }
+    class SpeedCapture extends AudioWorkletProcessor {
+      constructor(options) {
+        super()
+        this.target = options.processorOptions?.target ?? 163840
+        this.buffers = [new Float32Array(this.target), new Float32Array(this.target)]
+        this.frames = 0
+        this.done = false
+      }
+      process(inputs) {
+        if (this.done) return false
+        const input = inputs[0]
+        const block = input?.[0]?.length ?? 128
+        const copy = Math.min(block, this.target - this.frames)
+        if (copy > 0) {
+          for (let ch = 0; ch < 2; ch++) {
+            const channel = input?.[ch]
+            if (channel) this.buffers[ch].set(channel.subarray(0, copy), this.frames)
+          }
+          this.frames += copy
+        }
+        if (this.frames >= this.target) {
+          this.done = true
+          this.port.postMessage(this.buffers)
+          return false
+        }
+        return true
+      }
+    }
+    registerProcessor('seam-meter', SeamMeter)
+    registerProcessor('speed-capture', SpeedCapture)
+  `
+  const workletUrl = URL.createObjectURL(new Blob([meterCode], { type: 'text/javascript' }))
+  await context.audioWorklet.addModule(workletUrl)
+  URL.revokeObjectURL(workletUrl)
+
   const audio = window.Audio
   const elements = []
   const inputs = new Map()
@@ -48,35 +152,21 @@ async function render(source, wave, tone, analyze) {
   player.onError(() => interruptions++)
   player.onWaiting(() => { if (!seeking && expected == null) interruptions++ })
   player.onEnded(() => { stop = performance.now() })
-  // 25 路单声道分别进入同一采样时钟。按实际非零帧归属检测重叠，避免用 DOM 事件推算 PCM。
+  // 25 路单声道经 AudioWorkletNode 在音频渲染线程统计，避免主线程 ScriptProcessor 抖动。
   const merger = context.createChannelMerger(25)
-  const meter = context.createScriptProcessor(512, 25, 2)
+  const meter = new AudioWorkletNode(context, 'seam-meter', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    channelCount: 25,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'discrete',
+    outputChannelCount: [2],
+  })
   merger.connect(meter)
   meter.connect(context.destination)
-  const tracks = Array.from({ length: 25 }, () => ({ first: null, last: null }))
-  let frame = 0, peak = 0, clips = 0, overlappingFrames = 0
-  let discontinuities = 0, previousTime
-  meter.onaudioprocess = ({ inputBuffer, playbackTime }) => {
-    if (previousTime != null && Math.abs((playbackTime - previousTime) * 48000 - 512) > 1) discontinuities++
-    previousTime = playbackTime
-    const mix = new Float32Array(512)
-    const owners = new Uint8Array(512)
-    for (const [index, track] of tracks.entries()) {
-      const samples = inputBuffer.getChannelData(index)
-      for (let i = 0; i < samples.length; i++) {
-        if (Math.abs(samples[i]) < 1e-7) continue
-        track.first ??= frame + i
-        track.last = frame + i
-        if (++owners[i] === 2) overlappingFrames++
-        mix[i] += samples[i]
-      }
-    }
-    for (const x of mix) {
-      peak = Math.max(peak, Math.abs(x))
-      if (Math.abs(x) > 1) clips++
-    }
-    frame += inputBuffer.length
-  }
+  const meterResult = new Promise(resolve => {
+    meter.port.onmessage = event => resolve(event.data)
+  })
   let previous
   for (let i = 0; i <= 24; i++) {
     const src = url(wave)
@@ -110,10 +200,12 @@ async function render(source, wave, tone, analyze) {
   }
   await new Promise(resolve => setTimeout(resolve, 250))
   player.setStop()
+  meter.port.postMessage('flush')
+  const { tracks, peak, clips, overlappingFrames, discontinuities, nonFiniteSamples } = await meterResult
   meter.disconnect()
-  meter.onaudioprocess = null
-  const pcm = { tracks, peak, clips, overlappingFrames, discontinuities }
-  if (!discontinuities && tracks.every(t => t.first != null)) {
+  merger.disconnect()
+  const pcm = { tracks, peak, clips, overlappingFrames, discontinuities, nonFiniteSamples }
+  if (!discontinuities && !nonFiniteSamples && tracks.every(t => t.first != null)) {
     pcm.ms = tracks.slice(1).map((t, i) => Math.max(0, t.first - tracks[i].last - 1) / 48)
   }
   const events = { starts, ms, seekMs, overlap, interruptions, positions }
@@ -123,21 +215,21 @@ async function render(source, wave, tone, analyze) {
     const next = await prepare(src)
     player.setPlaybackRate(1.5)
     player.setPreservesPitch(preserve)
-    const capture = context.createScriptProcessor(512, 2, 2)
-    const buffers = [new Float32Array(163840), new Float32Array(163840)]
-    let frames = 0
+    const capture = new AudioWorkletNode(context, 'speed-capture', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      outputChannelCount: [2],
+      processorOptions: { target: 163840 },
+    })
     const done = new Promise(resolve => {
-      capture.onaudioprocess = event => {
-        if (frames >= buffers[0].length) return
-        for (let ch = 0; ch < 2; ch++) buffers[ch].set(event.inputBuffer.getChannelData(ch), frames)
-        frames += 512
-        if (frames === buffers[0].length) resolve()
-      }
+      capture.port.onmessage = event => resolve(event.data)
     })
     inputs.get(next).connect(capture)
     capture.connect(context.destination)
     await activate(src, preserve ? 26 : 27, true)
-    await done
+    const buffers = await done
     if (!next.ended || next.playbackRate !== 1.5 || next.preservesPitch !== preserve) throw Error('倍速状态异常')
     speed[preserve ? 'preserve' : 'varispeed'] = buffers.map((x, ch) => analyze(x, [440, 330][ch] * (preserve ? 1 : 1.5)))
     capture.disconnect()
@@ -147,19 +239,29 @@ async function render(source, wave, tone, analyze) {
   return { events, speed, pcm }
 }
 
+let server
 app.whenReady().then(async () => {
+  server = createServer((req, res) => {
+    if (req.url !== '/') return res.writeHead(404).end()
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end('<!doctype html><meta charset="utf-8"><title>b07</title>')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
   const win = new BrowserWindow({ show: false, webPreferences: {
     nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false,
   } })
-  await win.loadURL('about:blank')
+  await win.loadURL('http://127.0.0.1:' + port + '/')
   const input = JSON.parse(readFileSync(join(work, 'renderer.json'), 'utf8'))
   const call = '(' + render + ')(' + [input.source, input.wave, input.tone].map(x => JSON.stringify(x)).join(',') +
     ', (' + input.analyze + '))'
   const result = await win.webContents.executeJavaScript(call, true)
   writeFileSync(join(work, 'browser.json'), JSON.stringify({ version: process.versions.electron, ...result }))
   win.destroy()
+  server.close()
   app.quit()
 }).catch(error => {
+  server?.close()
   console.error(error.message)
   app.exit(1)
 })

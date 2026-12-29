@@ -78,16 +78,27 @@ func sourceFaultDuringLocalPlayback() async throws {
 func linkedFixtures() async throws {
     let fm = FileManager.default
     let base = fm.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-    let old = base.appending(path: "lx-music-desktop")
+    let old = base.appending(path: "Library/Application Support/lx-music-desktop")
+    let repoFixtures = base.appending(path: "Project/lx-music-desktop/native-macos/Fixtures")
     let root = base.appending(path: "fixtures")
     try fm.createDirectory(at: old.appending(path: "library"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: repoFixtures.appending(path: "library"), withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: base) }
+    let repoClip = repoFixtures.appending(path: "20.wav")
+    try Data("RIFF".utf8).write(to: repoClip)
+    try PlayerFiles.checkDirectory(repoFixtures)
+    #expect(try PlayerFiles.read(repoClip) == Data("RIFF".utf8))
     let target = old.appending(path: "library/0.json")
     try Data(#"{"id":"old","list":[]}"#.utf8).write(to: target)
     func options(_ path: URL) throws -> PlayerOptions {
         try PlayerOptions(arguments: ["--player-probe", "--fixtures", path.path], bundled: base)
     }
     #expect(throws: ContractError.self) { try options(old) }
+    // 含 "." 分量的旧版正式数据目录必须同样拒绝，防止绕过连续分量匹配。
+    let dotA = URL(fileURLWithPath: base.path + "/Library/./Application Support/lx-music-desktop", isDirectory: true)
+    let dotB = URL(fileURLWithPath: base.path + "/Library/Application Support/./lx-music-desktop", isDirectory: true)
+    #expect(throws: ContractError.self) { try PlayerFiles.checkDirectory(dotA) }
+    #expect(throws: ContractError.self) { try PlayerFiles.checkDirectory(dotB) }
     try fm.createSymbolicLink(at: root, withDestinationURL: old)
     #expect(throws: ContractError.self) { try options(root) }
     try fm.removeItem(at: root)

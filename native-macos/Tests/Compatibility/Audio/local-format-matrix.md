@@ -2,6 +2,28 @@
 
 macOS Version 27.0 (Build 26A428)，arm64，宿主机。已请求默认设备输出。未验证物理出声。本轮未在 macOS 14.0 上运行。
 
+## 2026-12-29 开盖复测与 OGG/OGA 修复结论
+
+在开盖（`AppleClamshellState=No`）、默认输出 `BuiltInSpeakerDevice`（50%、非静音）环境下复核发现两项 macOS 27.0 系统 API 缺陷：
+
+1. 苹果原生 `AVPlayer` 对全部 **14/14** 个 OGG/OGA 样本（Vorbis、Opus、FLAC）中点定位失败（`forceAVPlayer: true` 对照矩阵显示其中 8 项已定位至 `0.5s` 但随即结束/超时且时钟未推进，其余 6 项 `AVPlayer Seek 超时` 或从 `0` 起播；10 秒 OGG FLAC `duration` 仍返回 `0`）。
+2. 苹果原生 `AVAudioFile` 对多秒 **OGG FLAC**（`length == 0`）在约 **`48,128` 帧（约 1.003 秒）**处提前返回 `eofErr (-39)`，Seek 至 `240,000` 帧后仅解码 `640` 帧即提前 EOF；而 10 秒 OGG Vorbis（`length=480,000`，Seek 后 `239,232` 帧）与 10 秒 OGG Opus（`length=480,000`，Seek 后 `240,000` 帧）使用 `AVAudioFile` 均正常。
+
+修复方案（零第三方依赖、零临时文件）：
+
+- `LocalPlayer` 对 `wav`/`mp3`/`flac`/`m4a` 继续使用 `AVPlayer`。
+- `LocalPlayer` 对 `.ogg`/`.oga` 在 **`macOS 27.0+`** 改为有界内存流式 `AVAudioEngine` + `AVAudioPlayerNode`（在途最多 3×4096 帧，调用 `AudioNodePlayback.play(node, offline: false)`）：Vorbis/Opus 使用 `AVAudioFile`（仅 `baseFrame == 0` 时严格校验精确帧数，避免定位后已知 granule 舍入误报），OGG FLAC 使用 `OggFLACDecoder`（按已校验的 Ogg 页偏移表通过 `pread` 构造零拷贝虚拟原生 `fLaC` 流，并在 `declared == 0` 时修补 `STREAMINFO` 36 位 `total_samples`，经 `AudioFileOpenWithCallbacks(..., kAudioFileFLACType, ...)` + `ExtAudioFileWrapAudioFileID` 解码）。macOS 14–26 在阶段三接入 Objective-C `@try/@catch` 桥接前保留 `AVPlayer` 默认路径，避免缺失异常保护时被拒绝起播。
+
+开盖实测结果（`local-format-matrix.json` 已同步更新）：
+
+- `AudioIntegration.localFormatMatrix`（`LX_AUDIO_DEVICE=1 LX_AUDIO_REPORT=1`）：`player` 列（`forceAVPlayer: true`）如实保留苹果原始 `AVPlayer` 对照结果（11/25 非 OGG 命中、**14/14 OGG/OGA 失败**）；`localPlayer` 列 **25/25 样本全部就绪、推进时钟且中点定位命中**（含全部 14/14 个 OGG/OGA 短样本）。
+- `AudioIntegration.oggFLACTenSecondSeek`（10 秒双音调 440→880 Hz OGG FLAC）：`OggFLACDecoder` 顺序解码精确 **`480,000` 帧**；`LocalPlayer.duration` ≈ `10.0s`、`seek(to: 5.0)` ≈ `5.0s`、`play()` 后首批送入节点缓冲 ≥ 4096 帧且主频为 **`880 Hz`（误差 `< 25 Hz`）**、时钟推进至 `> 5.05s`。
+- 下文保留首轮合盖历史记录作为苹果原始 `AVPlayer` 与 `AVAudioFile`/`AVAssetReader` 行为对照。
+
+---
+
+## 首轮合盖历史记录（2026-12-27）
+
 P0-03 固定种子 20261226，25 个双声道 440 Hz 合成样本，每个 1 秒。文件名含编码、采样率（Hz）及扩展名。每声道期望帧数等于采样率。PCM 三个数依次为帧数、全声道 RMS 和绝对峰值，幅度归一化到浮点满刻度。无 PCM 时 JSON 的 frames 为观测到的 0 帧，无 RMS、峰值或可推算时长。系统未提供的数据省略。[完整 JSON](local-format-matrix.json) · [复测步骤](README.md)
 
 ## 宿主机诊断与复测范围

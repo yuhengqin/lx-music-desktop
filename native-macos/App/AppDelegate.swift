@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PlayerPanel?
     private var playerTask: Task<Void, Never>?
     private var terminating = false
+    private var shutdownComplete = false
     private let menu = NSMenu()
     private let reopen = NSMenuItem(
         title: "重新打开主窗口", action: #selector(showWindow), keyEquivalent: "0"
@@ -46,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     playerTask = Task {
                         await probe(options, session: player, panel: controls)
                         playerTask = nil
-                        NSApp.terminate(nil)
+                        requestTerminate()
                     }
                 }
             } catch { fail("无法创建播放会话，\(error)") }
@@ -81,6 +82,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if window.isVisible { lifecycle.emitEvent("WindowVisible") }
     }
 
+    private func shutdownSession() async {
+        guard let session, !shutdownComplete else { return }
+        let active = playerTask
+        playerTask = nil
+        active?.cancel()
+        await active?.value
+        await panel?.finish()
+        do { try await session.shutdown() }
+        catch { fail("清理播放会话失败，\(error)") }
+        shutdownComplete = true
+    }
+
+    private func requestTerminate() {
+        // 先完成异步清理并跳出 DispatchQueue.main，再由主 RunLoop 发起 NSApp.terminate，避免嵌套事件循环死锁。
+        Task { @MainActor in
+            await self.shutdownSession()
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                NSApp.terminate(nil)
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
+
     private func checkLifecycle() async {
         do {
             try await Task.sleep(for: .milliseconds(300))
@@ -98,22 +122,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try await Task.sleep(for: .milliseconds(300))
             guard window.isVisible else { fail("重开后主窗口不可见") }
             logCheck("通过菜单重开主窗口，窗口可见")
-            NSApp.terminate(nil)
+            requestTerminate()
         } catch {
             fail("生命周期自检中断，\(error)")
         }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let session else { return .terminateNow }
+        guard session != nil, !shutdownComplete else { return .terminateNow }
         guard !terminating else { return .terminateLater }
         terminating = true
         Task {
-            playerTask?.cancel()
-            await playerTask?.value
-            await panel?.finish()
-            do { try await session.shutdown() }
-            catch { fail("清理播放会话失败，\(error)") }
+            await shutdownSession()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -189,7 +209,7 @@ private extension AppDelegate {
             ) {
                 data.append(0x0A)
                 try output.write(contentsOf: data)
-                NSApp.terminate(nil)
+                requestTerminate()
             }
         } catch {
             fail("列表探针中断，\(error)")
@@ -232,7 +252,7 @@ private extension AppDelegate {
             if controlled {
                 guard try await commands.next() == "finish" else { fail("采集器提前离开") }
             }
-            NSApp.terminate(nil)
+            requestTerminate()
         } catch {
             fail("启动探针中断，\(error)")
         }

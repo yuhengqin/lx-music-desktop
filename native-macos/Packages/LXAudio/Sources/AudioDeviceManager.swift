@@ -351,14 +351,22 @@ public final class AudioDeviceManager {
         }
     }
 
-    public func start(generation: UInt64, _ play: () throws -> Void) throws {
+    public func start(generation: UInt64, beforePlay: () throws -> Void, play: () throws -> Void) throws {
         guard generation == switchGeneration else { throw CancellationError() }
         guard case let .ready(binding) = state else { throw AudioDeviceError.notReady }
         do {
             try Task.checkCancellation()
             try backend.verify(binding)
+        } catch { throw fail(error) }
+        // 业务校验与实际起播之间零 await，业务错误原样抛出，不经 fail() 转换。
+        try beforePlay()
+        do {
             try play()
         } catch { throw fail(error) }
+    }
+
+    public func start(generation: UInt64, _ play: () throws -> Void) throws {
+        try start(generation: generation, beforePlay: {}, play: play)
     }
 
     public func playbackFailed(_ error: any Error, generation: UInt64) -> any Error {

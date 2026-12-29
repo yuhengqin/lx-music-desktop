@@ -12,6 +12,7 @@ public enum PlayerOutput: Sendable {
 protocol PlayerDevice: AnyObject {
     var selection: AudioDeviceSelection? { get }
     var readyGeneration: UInt64? { get }
+    var deviceState: AudioDeviceState { get }
     var currentTime: Double? { get }
     func prepare() async throws
     func select(_ selection: AudioDeviceSelection) async throws
@@ -19,10 +20,16 @@ protocol PlayerDevice: AnyObject {
     func pause()
     func stop()
     func seek(to seconds: Double) async throws -> Double
+    func checkFailure() throws
+}
+
+extension PlayerDevice {
+    func checkFailure() throws {}
 }
 
 extension LocalPlayer: PlayerDevice {
     var selection: AudioDeviceSelection? { devices.preference.selection }
+    var deviceState: AudioDeviceState { devices.state }
     var readyGeneration: UInt64? {
         guard case .ready = devices.state else { return nil }
         return devices.switchGeneration
@@ -35,10 +42,8 @@ extension LocalPlayer: PlayerDevice {
     func startPlayback(validate: () throws -> Void) async throws -> UInt64 {
         let generation = try await devices.prepareForPlayback()
         guard case .ready(let binding) = devices.state else { throw AudioDeviceError.notReady }
-        // start 会将闭包抛错转换为设备错误，业务校验必须在它返回后独立执行。
-        try devices.start(generation: generation) {}
-        try validate()
-        try await play()
+        // 业务校验同步紧贴实际起播之前执行，避免异步空窗误播已过期资源。
+        try await play(beforeStart: validate)
         do {
             try validate()
             let before = currentTime ?? 0
@@ -53,8 +58,8 @@ extension LocalPlayer: PlayerDevice {
             } catch {
                 throw devices.playbackFailed(error, generation: generation)
             }
-            try devices.start(generation: generation) {}
-            try validate()
+            try devices.start(generation: generation, beforePlay: validate) {}
+            try checkFailure()
             return generation
         } catch {
             pause()
@@ -109,8 +114,15 @@ private final class PlayerMedia {
     func advance(frames count: Int) async throws -> Int {
         if let local {
             guard let route, route == local.readyGeneration else {
-                throw AudioDeviceError.routeChanged
+                switch local.deviceState {
+                case .disconnectedPendingReconnect: throw AudioDeviceError.disconnected
+                case .sleeping: throw AudioDeviceError.sleeping
+                case .requiresReselection: throw AudioDeviceError.requiresReselection
+                case .failed(let error): throw error
+                default: throw AudioDeviceError.routeChanged
+                }
             }
+            try local.checkFailure()
             guard let current = local.currentTime, current.isFinite else { throw AudioDeviceError.noIOCycle }
             if current != lastTime { lastTime = current; lastProgress = .now }
             guard lastProgress.duration(to: .now) < .seconds(3) else { throw AudioDeviceError.noIOCycle }

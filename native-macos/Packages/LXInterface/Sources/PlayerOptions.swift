@@ -10,6 +10,7 @@ public struct StabilityOptions: Sendable {
     let checkpoint: Int
     let effects: Bool
     let route2: Bool
+    let scriptURL: URL?
 }
 
 public struct PlayerOptions: Sendable {
@@ -37,7 +38,7 @@ public struct PlayerOptions: Sendable {
             if key == "--player-probe" || (probe && key == "--headless") ||
                 (stable && ["--stability-probe", "--effects", "--sdk-route2"].contains(key)) { continue }
             guard ["--fixtures", "--stream-port"].contains(key) ||
-                    (stable && ["--mode", "--duration-seconds", "--checkpoint-seconds", "--source-mode", "--output-uid"].contains(key)) ||
+                    (stable && ["--mode", "--duration-seconds", "--checkpoint-seconds", "--source-mode", "--output-uid", "--script"].contains(key)) ||
                     (legacy && ["--source-mode", "--output-uid", "--switch-output-uid", "--hold-seconds"].contains(key)),
                   let value = args.popFirst(), !value.isEmpty, !value.hasPrefix("--")
             else { throw ContractError.invalidField(key) }
@@ -57,8 +58,17 @@ public struct PlayerOptions: Sendable {
                     throw ContractError.invalidField("离线音效未接入硬件输出，--output-uid 与 --effects 互斥")
                 }
             }
+            let scriptURL: URL?
+            if let rawScript = values["--script"] {
+                let url = URL(filePath: rawScript, directoryHint: .notDirectory)
+                try PlayerFiles.checkFile(url)
+                scriptURL = url
+            } else {
+                scriptURL = nil
+            }
             stability = StabilityOptions(mode: scenario, duration: duration, checkpoint: checkpoint,
-                                         effects: flags.contains("--effects"), route2: flags.contains("--sdk-route2"))
+                                         effects: flags.contains("--effects"), route2: flags.contains("--sdk-route2"),
+                                         scriptURL: scriptURL)
         } else { stability = nil }
         sourceMode = mode
         holdSeconds = seconds

@@ -104,7 +104,7 @@ public final class StabilityProbe {
                 let host = options.sourceMode == .xpc ? SourceHostSession.shared : SourceHostSession.platform
                 peer = try await host.pingForProbe(expecting: nil)
             }
-            let id = try await session.importSource(options.fixtures.appending(path: "scripts/valid.js"))
+            let id = try await session.importSource(config.scriptURL ?? options.fixtures.appending(path: "scripts/valid.js"))
             try await session.selectSource(id)
             guard session.selectedSource?.id == id, session.effectsEnabled == config.effects else {
                 throw ContractError.invalidField("音源或音效配置")
@@ -227,6 +227,12 @@ public final class StabilityProbe {
             if tick.isMultiple(of: 300) { try await sdk() }
             if energyControl {
                 if !announced && session.streamFrames > 0 && session.snapshot.position > 0 {
+                    if let panel {
+                        panel.owner?.hide()
+                        guard session.snapshot.hidden, panel.owner?.isVisible != true else {
+                            throw ContractError.invalidField("隐藏主窗口失败")
+                        }
+                    }
                     try report(final: false, error: nil, progress: true)
                     announced = true
                 }
@@ -420,6 +426,7 @@ public final class StabilityProbe {
             data["output"] = session.outputDevice
         }
         if energyControl {
+            data["hidden"] = session.snapshot.hidden
             data["energyStopped"] = energyStopped
             if let uid = options.outputUID, error == nil {
                 data["defaultOutput"] = try CoreAudioBackend.outputDevices().contains { $0.uid == uid && $0.isSystemDefault }
