@@ -742,9 +742,8 @@ function soakFlags(config, port, scriptPath) {
     ...(config.effects ? ['--effects'] : []), ...(config.route2 ? ['--sdk-route2'] : [])]
 }
 
-function writeParityScript(home) {
-  const file = join(home, 'parity-source-180ms.js')
-  const source = `/**
+// Electron 保留脚本上下文，原生每次请求会重建上下文。两端均按 songmid 生成地址。
+const paritySource = `/**
  * @name LX C05 等价延迟音源
  * @version 1
  */
@@ -757,8 +756,19 @@ lx.on('request', async ({ action, info }) => {
 })
 lx.send('inited', {"sources":{"kw":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]}}})
 `
-  write(file, source)
+const parityHash = hash(paritySource)
+
+function writeParityScript(home) {
+  const file = join(home, 'parity-source-180ms.js')
+  write(file, paritySource)
   return file
+}
+
+function validParityPlayback(report) {
+  const ids = report?.trackIDs
+  return report?.scriptHash === parityHash && Array.isArray(ids) && ids.length === report.completedTracks + 1 &&
+    ids[0] === 'kw_0' && ids.every(id => typeof id === 'string' && /^kw_\d+$/.test(id)) &&
+    new Set(ids).size === ids.length
 }
 
 async function measureSoak(config, r, child, measureWindow) {
@@ -784,6 +794,7 @@ async function measureSoak(config, r, child, measureWindow) {
       r.defaultOutput &&= row.defaultOutput === true
     } else assert.equal(row.output, 'offline')
     if (config.paritySoak) {
+      assert(validParityPlayback(row), '原生实际音源脚本或起播队列不符')
       assert(Array.isArray(row.declaredSources) && row.declaredSources.length === 1 && row.declaredSources[0] === 'kw',
         '长测未限定单平台 kw 音源声明')
       if (config.outputUIDHash) {
@@ -1070,10 +1081,12 @@ async function ui(ctx, r, home, elapsed, scenario) {
 }
 
 // 在隔离渲染进程里观察实际曲终及下一首起播。预载也会设置 src，不能据此提前切换时钟。
-function observeQueue(origin) {
-  const state = window.lx04 = { interrupted: false, filters: [], events: [], starts: 0, ends: 0 }
+function observeQueue(origin, expected) {
+  const state = window.lx04 = { interrupted: false, filters: [], events: [], starts: 0, ends: 0, trackIDs: [] }
   window.app_event.on('playbackStarted', ({ musicInfo }) => {
-    if (musicInfo.id !== 'kw_' + state.starts || state.starts !== state.ends) state.interrupted = true
+    const id = expected ? expected[state.starts] : 'kw_' + state.starts
+    if (musicInfo.id !== id || state.starts !== state.ends) state.interrupted = true
+    state.trackIDs.push(musicInfo.id)
     state.starts++
   })
   window.app_event.on('playerEnded', () => {
@@ -1100,7 +1113,7 @@ function observeQueue(origin) {
 
 // 从冻结的 P0-04 探针复用隔离、seed、首行、取源、暂停及非静音起播检查。
 // 仅在临时目录生成 C05 入口，改用父进程控制的结束标记，应用包及原探针不写入。
-function electronProbe(config = {}) {
+function electronProbe(config = {}, queue) {
   const original = readFileSync(new URL('electron_extra_probes.cjs', import.meta.url), 'utf8')
   const start = original.indexOf("  stage = '稳定采样'")
   const failure = "stage + ' 失败 ' + error.name"
@@ -1108,16 +1121,37 @@ function electronProbe(config = {}) {
   assert(start > 0 && probe.includes(failure) && probe.includes("  stage = '输出设备'") &&
     probe.includes('  async function search(archive)'), 'P0-04 探针入口已变化')
   if (config.nativeSoak) {
-    // 首曲以后的在线队列也走冻结的 kw 脚本，覆盖计量窗口、隐藏等待及尾部预载，避免回落到本地第二首。
     const hiddenWait = hiddenDelay('backgroundSource', config.duration)
     const tracks = Math.ceil((hiddenWait + config.duration + config.warmup + 60) / 180) + 1
-    probe = probe.replace('assert.equal(data.musicInfos.length, 50000)', '$&' + '\n' +
-      '      for (let i = 1; i < ' + tracks + '; i++) Object.assign(data.musicInfos[i], { id: "kw_" + i, source: "kw", ' +
-      'meta: { songId: i, albumName: "测试", qualitys: [{ type: "128k" }], _qualitys: { "128k": {} } } })')
-      .replace('function instrumentAudio(expected) {', '$&\n  if (expected.startsWith("https://")) return (' +
-        observeQueue.toString() + ')("https://media.example.invalid/")')
+    let expected
+    if (config.paritySoak) {
+      // 使用已验摘要的原生五万首样本，按 playerQueue 的顺序只取计量窗口和尾部预载需要的 kw 曲目。
+      const rows = queue.filter(row => row.source === 'kw').slice(0, tracks).map(row => ({
+        id: row.id, name: row.name, singer: row.singer, source: row.source, interval: row.interval,
+        meta: { songId: row.meta.songId, albumName: row.meta.albumName, qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } },
+      }))
+      assert(rows.length === tracks && rows[0].id === 'kw_0' &&
+        rows.every(row => row.id === 'kw_' + row.meta.songId), 'C05 在线队列样本缺失或标识不符')
+      expected = rows.map(row => row.id)
+      // P0-04 以“曲目 0”定位首行。对照队列替换了标题，仍需同时核对 DOM 和实际查询结果。
+      const firstName = JSON.stringify(rows[0].name)
+      probe = probe.replace(/      Object\.assign\(data\.musicInfos\[0\], [^\n]+\n[^\n]+/, () =>
+        '      Object.assign(data.musicInfos, ' + JSON.stringify(rows) + ')')
+        .replace("const word = '曲目 ' + (index ?? 0)", () =>
+          "const word = open && firstID === 'kw_0' ? " + firstName + " : '曲目 ' + (index ?? 0)")
+        .replace("result.name.startsWith(word + ' (Acoustic')",
+          "(open && firstID === 'kw_0' ? result.name === word : result.name.startsWith(word + ' (Acoustic'))")
+        .replace(/  const script = body\.replace[^\n]+/, () => '  const script = ' + JSON.stringify(paritySource))
+        .replace("origin + '1.wav'", "origin + 'media.wav?id=0'")
+    } else {
+      probe = probe.replace('assert.equal(data.musicInfos.length, 50000)', '$&' + '\n' +
+        '      for (let i = 1; i < ' + tracks + '; i++) Object.assign(data.musicInfos[i], { id: "kw_" + i, source: "kw", ' +
+        'meta: { songId: i, albumName: "测试", qualitys: [{ type: "128k" }], _qualitys: { "128k": {} } } })')
+    }
+    probe = probe.replace('function instrumentAudio(expected) {', '$&\n  if (expected.startsWith("https://")) return (' +
+      observeQueue.toString() + ')("https://media.example.invalid/", ' + JSON.stringify(expected) + ')')
       .replace('mediaTime: audio.currentTime,', 'mediaTime: audio.currentTime + ((window.lx04.starts || 1) - 1) * 180,' +
-        ' starts: window.lx04.starts, ends: window.lx04.ends,' +
+        ' starts: window.lx04.starts, ends: window.lx04.ends, trackIDs: window.lx04.trackIDs,' +
         ' ended: audio.ended, muted: audio.muted, rate: audio.playbackRate,')
   }
   return 'process.chdir(__dirname)\n' + probe
@@ -1181,7 +1215,7 @@ function electronProbe(config = {}) {
     }
   } while (!done())
   send({ kind: 'complete', sourceRequests, mediaRequests, searches, mediaStart: anchor.mediaTime,
-    mediaEnd: current.mediaTime, completedTracks: current.ends, elapsedMs: performance.now() - begin })
+    mediaEnd: current.mediaTime, completedTracks: current.ends, scriptHash, trackIDs: current.trackIDs, elapsedMs: performance.now() - begin })
 }
 `
 }
@@ -1223,7 +1257,9 @@ function prepareElectron(ctx, root) {
   ctx.electronPath = realpathSync(ctx.electron)
   ctx.snapshot = electronSnapshot(repo, mainSHA256)
   ctx.probe = join(repo, 'c05.cjs')
-  const probe = electronProbe(ctx.config)
+  const queue = ctx.config.paritySoak
+    ? JSON.parse(readFileSync(join(ctx.contents, 'Resources/Fixtures/library/50000.json'), 'utf8')).list : undefined
+  const probe = electronProbe(ctx.config, queue)
   write(ctx.probe, probe)
   return { ...ctx.snapshot, probeSHA256: hash(probe), commit: electronCommit }
 }
@@ -1257,7 +1293,7 @@ async function electron(ctx, r, home, elapsed, scenario) {
           r.ready = mark
           r.hidden = scenario !== 'operationLoop'
           if (scenario === 'backgroundSource') {
-            assert(mark.scriptHash === scriptHash && mark.sourcePid > 0, 'Electron 音源脚本或进程不符')
+            assert(mark.scriptHash === (ctx.config.paritySoak ? parityHash : scriptHash) && mark.sourcePid > 0, 'Electron 音源脚本或进程不符')
             r.sourcePid = mark.sourcePid
           }
           try { await measure(ctx, r, r.seconds, elapsed, child, r) }
@@ -1283,6 +1319,7 @@ async function electron(ctx, r, home, elapsed, scenario) {
       if (scenario === 'backgroundSource') assert(r.report.searches === 0 && r.report.sourceRequests > 0 &&
         r.report.mediaRequests > 0, 'Electron 请求或搜索次数不符')
       if (scenario === 'backgroundSource' && ctx.config.nativeSoak) {
+        if (ctx.config.paritySoak) assert(validParityPlayback(r.report), 'Electron 实际音源脚本或起播队列不符')
         assert(r.report.completedTracks >= Math.floor(r.seconds / 180) &&
           r.report.sourceRequests > r.report.completedTracks && r.report.mediaRequests > r.report.completedTracks,
         'Electron 在线连续播放或自然接管不足')
@@ -1527,6 +1564,15 @@ function pair(a, b, metric) {
     if (Math.abs(e.completedTracks - n.completedTracks) > 1) {
       diffs.push(`completedTracks Electron=${e.completedTracks} Native=${n.completedTracks}`)
     }
+    const left = a.load.segments[0].report
+    const right = b.load.segments[0].report
+    if (!validParityPlayback(left) || !validParityPlayback(right)) {
+      diffs.push('脚本摘要或实际起播队列缺失或不符')
+    } else {
+      // 停止指令可能落在交接两侧，沿用完成曲数容差，但共同起播的每一首都必须完全相同。
+      const common = Math.min(left.trackIDs.length, right.trackIDs.length)
+      if (left.trackIDs.slice(0, common).some((id, i) => id !== right.trackIDs[i])) diffs.push('两端起播顺序不符')
+    }
     if (diffs.length) {
       return missing('两端负载不等价：' + diffs.join('，'))
     }
@@ -1686,6 +1732,59 @@ function checkSources() {
         line.replace(/^#+ /, '').trim().toLowerCase().replaceAll(' ', '-') === anchor), '文档锚点失效 ' + link)
     }
   }
+}
+
+async function checkParityProbe(work, parityConfig) {
+  const parityScriptFile = writeParityScript(work)
+  const parityScriptText = readFileSync(parityScriptFile, 'utf8')
+  const queue = Array.from({ length: 8 }, (_, i) => ({
+    id: 'kw_' + i * 6, source: 'kw', name: '星辰大海 ' + i, singer: '歌手', meta: { songId: String(i * 6) },
+  }))
+  const parityProbe = electronProbe(parityConfig, [
+    queue[0], { id: 'wy_1', source: 'wy' }, { id: 'local_5', source: 'local' }, ...queue.slice(1),
+  ])
+  new Script(parityProbe)
+  const data = { id: 'default', musicInfos: Array.from({ length: 50000 }, () => ({})) }
+  const seed = parityProbe.slice(parityProbe.indexOf("if (phase === 'seed' && source"),
+    parityProbe.indexOf("if (name === 'winMain_request_user_api'"))
+  new Script(seed).runInNewContext({ assert, data, phase: 'seed', source: true, name: 'player_list_music_add' })
+  assert.deepEqual(data.musicInfos.slice(0, 3).map(m => m.id), ['kw_0', 'kw_6', 'kw_12'])
+  // 用与 P0-04 不同的首行标题，验证生成的渲染端探针仍同时核对查询与显示结果。
+  const listTools = parityProbe.slice(parityProbe.indexOf('function listTools('), parityProbe.indexOf('function scroll('))
+  const renderer = {}
+  const ipcRenderer = { invoke: async () => ({ rows: data.musicInfos, total: data.musicInfos.length }) }
+  let updated
+  const panel = { querySelector: () => ({
+    offsetHeight: 1, textContent: '星辰大海 0',
+    async click() {
+      await ipcRenderer.invoke('player_list_query', { listId: 'default', type: 'page', offset: 0 })
+      updated()
+    },
+  }) }
+  new Script(listTools + '\nlistTools("kw_0")').runInNewContext({
+    window: renderer, require: () => ({ ipcRenderer }), document: { querySelector: () => panel },
+    MutationObserver: class { constructor(fn) { updated = fn } observe() {} disconnect() {} },
+    performance, requestAnimationFrame: fn => fn(), setTimeout: fn => setTimeout(fn, 200), clearTimeout,
+  })
+  assert.equal((await renderer.measureList(null)).correct, true)
+  const readScript = parityProbe.slice(parityProbe.indexOf('  const code =', parityProbe.indexOf('async function loadSource')),
+    parityProbe.indexOf('  const wav =', parityProbe.indexOf('async function loadSource')))
+  const imported = new Script(readScript + '\nscript').runInNewContext({
+    assert, origin: 'https://media.example.invalid/', fs: { readFileSync }, path: { join },
+    __dirname: dirname(runner.native),
+  })
+  assert.equal(imported, parityScriptText)
+  let request, sources
+  new Script(imported).runInNewContext({
+    lx: { on: (_, handler) => { request = handler }, send: (_, info) => { sources = info.sources } },
+    setTimeout: (resolve, ms) => { assert.equal(ms, 180); resolve() },
+  })
+  assert.deepEqual(Object.keys(sources), ['kw'])
+  for (const songmid of ['0', '6', '6', '12']) {
+    assert.equal(await request({ action: 'musicUrl', info: { musicInfo: { songmid } } }),
+      'https://media.example.invalid/media.wav?id=' + songmid)
+  }
+  return queue.map(row => row.id)
 }
 
 async function check(work) {
@@ -2004,7 +2103,7 @@ async function check(work) {
   assert.equal(probeRun.report.completedTracks, 6)
   assert.equal(probeRun.report.output, soak.outputUIDHash)
   const parityChild = { pid: 8, stdout: new PassThrough(), stdin: new PassThrough() }
-  const parityProgress = { ...progress, pid: 8, window: true, hidden: true,
+  const parityProgress = { ...progress, pid: 8, window: true, hidden: true, scriptHash: parityHash, trackIDs: ['kw_0'],
     declaredSources: ['kw'], directNetworkAudio: true, mediaRequests: 1 }
   const parityRun = { peers: [9], seconds: 900 }
   const parityRunning = measureSoak(parityConfig, parityRun, parityChild, async () => {
@@ -2016,16 +2115,12 @@ async function check(work) {
     parityChild.stdout.write(JSON.stringify({ ...parityProgress, kind: 'final', monotonicSec: 1081,
       energyStopped: true, activeTasks: 0, retainedMedia: 0, pcmPeak: 300, renderedFrames: 8648000,
       streamFrames: 8648000, naturalHandoffs: 6, completedTracks: 6, trackIndex: 6, sourceRequests: 7,
-      mediaRequests: 7, driverStarts: 7 }) + '\n')
+      mediaRequests: 7, driverStarts: 7, trackIDs: ['kw_0', 'kw_6', 'kw_12', 'kw_18', 'kw_24', 'kw_30', 'kw_36'] }) + '\n')
     parityChild.stdout.end()
   })
   parityChild.stdout.write(JSON.stringify(parityProgress) + '\n')
   await parityRunning
-  const parityScriptFile = writeParityScript(work)
-  const parityScriptText = readFileSync(parityScriptFile, 'utf8')
-  assert(parityScriptText.includes('"kw"') && !parityScriptText.includes('"kg"') &&
-    !parityScriptText.includes('"tx"') && !parityScriptText.includes('"wy"') && !parityScriptText.includes('"mg"'),
-    '对等脚本必须仅声明单平台 kw')
+  const expectedIDs = await checkParityProbe(work, parityConfig)
   const shortStream = new PassThrough()
   shortStream.end(JSON.stringify({ ...progress, streamFrames: 1439999, renderedFrames: 1439999, trackIndex: 1,
     completedTracks: 1, naturalHandoffs: 1, driverStarts: 2, sourceRequests: 2 }) + '\n')
@@ -2038,6 +2133,8 @@ async function check(work) {
       ? { output: soak.outputUIDHash, declaredSources: ['kw'], directNetworkAudio: true,
           sourceRequests: 7, mediaRequests: 7, completedTracks: 6 }
       : { sourceRequests: 7, mediaRequests: 7, completedTracks: 6 }
+    report.scriptHash = parityHash
+    report.trackIDs = expectedIDs.slice(0, 7)
     const segment = { ...original, panel: original.panel, defaultOutput: true, report,
       ...(job.side === 'native' ? { mediaRequests: 7 } : {}) }
     return { ...job, idle, load: { ...load, segments: [segment] } }
@@ -2066,6 +2163,19 @@ async function check(work) {
     mutate(copy)
     return copy
   })
+  for (const defect of ['different-script', 'different-order', 'missing-ids']) {
+    const jobs = clonePaired(job => {
+      if (job.side !== 'native') return
+      const report = job.load.segments[0].report
+      if (defect === 'different-script') report.scriptHash = scriptHash
+      if (defect === 'different-order') report.trackIDs[1] = 'kw_1'
+      if (defect === 'missing-ids') delete report.trackIDs
+    })
+    const comparison = compare(jobs)
+    for (const metric of ['energy', 'cpu', 'wakeups']) {
+      assert.equal(comparison.reductionPercent[metric].validPairs, 0, defect)
+    }
+  }
   const mismatchReq = clonePaired(job => {
     if (job.side === 'native') {
       job.load.segments[0].report.sourceRequests = 10

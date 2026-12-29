@@ -44,6 +44,7 @@ public final class PlayerSession {
     private var revision = 0
     public private(set) var snapshot = PlayerSnapshot()
     public var selectedSource: PlayerSourceChoice? { source.selected }
+    package var currentRequest: SourceRequest? { handoff.current?.request }
     public var outputGeneration: UInt64 { audio.switchGeneration }
     public var outputDevice: String { audio.outputDevice }
     public var preloadState: HandoffState { handoff.preloadState }

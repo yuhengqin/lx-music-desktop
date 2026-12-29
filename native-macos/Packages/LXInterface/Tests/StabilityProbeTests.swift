@@ -52,6 +52,22 @@ func c06SearchSample() throws {
     #expect(engine.perform(.platformSDK(inputJSON: Route2Sample.input)) == .json(Data(Route2Sample.expected.utf8)))
 }
 
+@Test("C05 单平台队列沿用五万首样本的 kw 顺序和 128k 音质", .enabled(if: fixtures != nil))
+@MainActor
+func c05Queue() throws {
+    let adapter = try FixtureList.fiftyThousand.read(from: #require(fixtures))
+    let queue = adapter.playerQueue(localOnly: false, onlineLoop: true, sources: [.kw])
+    let tracks = try (0..<3).map { try queue.track($0) }
+    #expect(tracks.map { $0.target.track.id?.value } == ["kw_0", "kw_6", "kw_12"])
+    #expect(tracks.map { $0.target.songId?.value } == ["0", "6", "12"])
+    for track in tracks {
+        let fields = try #require(JSONSerialization.jsonObject(with: track.music.bytes) as? [String: Any])
+        let meta = try #require(fields["meta"] as? [String: Any])
+        #expect(meta["qualitys"] as? [[String: String]] == [["type": "128k"]])
+        #expect(meta["_qualitys"] as? [String: [String: String]] == ["128k": [:]])
+    }
+}
+
 @Test("C06 未搜索队列绕过本地条目，跨 drain 检测重复起播及自然接管", .enabled(if: fixtures != nil))
 @MainActor
 func c06Handoff() async throws {
@@ -88,8 +104,9 @@ func c06Handoff() async throws {
 @MainActor
 func c06Stability(_ scenario: String) async throws {
     let root = try #require(fixtures)
-    let args = ["--stability-probe", "--mode", scenario == "failed" ? "soak" : scenario, "--source-mode", "memory",
+    var args = ["--stability-probe", "--mode", scenario == "failed" ? "soak" : scenario, "--source-mode", "memory",
                 "--duration-seconds", "1", "--checkpoint-seconds", "1", "--effects", "--headless"]
+    if scenario == "soak" { args += ["--script", root.appending(path: "scripts/valid.js").path] }
     let options = try PlayerOptions(arguments: args, bundled: root)
     let session = try options.session(directory: FileManager.default.temporaryDirectory)
     if scenario == "failed" { try await session.shutdown() }
@@ -114,6 +131,8 @@ func c06Stability(_ scenario: String) async throws {
     #expect(rows.first?["checkpointIndex"] as? Int == 1 && rows.first?["scheduledSec"] as? Int == 1)
     #expect(final["stallCount"] as? Int == 0 && final["underrunCount"] as? Int == 0)
     if scenario == "soak" {
+        #expect(final["scriptHash"] as? String == PlayerSource.fixtureRevision)
+        #expect(final["trackIDs"] as? [String] == ["kw_0"])
         #expect(session.renderedFrames == 8000 && session.streamFrames == 8000)
     } else {
         #expect(final["playlistSwitches"] as? Int == final["rounds"] as? Int)

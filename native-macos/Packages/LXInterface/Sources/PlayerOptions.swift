@@ -116,7 +116,7 @@ extension FixturePlaylistAdapter {
             }
             let local = localOnly || release.track.source == .local
             let name = local ? "local" : release.track.source.rawValue
-            var meta = [String: String]()
+            var meta = [String: Any]()
             meta["albumName"] = release.albumName
             if local {
                 let path = release.track.filePath ?? "/synthetic/\(id.value).wav"
@@ -128,6 +128,10 @@ extension FixturePlaylistAdapter {
                 meta["albumAudioId"] = release.albumAudioId?.value
                 meta["copyrightId"] = release.copyrightId
                 meta["strMediaMid"] = release.strMediaMid
+                if onlineLoop && sources == [.kw] {
+                    meta["qualitys"] = [["type": "128k"]]
+                    meta["_qualitys"] = ["128k": [String: String]()]
+                }
             }
             var fields: [String: Any] = ["id": id.value, "name": row.name, "singer": row.singer,
                                          "source": name, "meta": meta]

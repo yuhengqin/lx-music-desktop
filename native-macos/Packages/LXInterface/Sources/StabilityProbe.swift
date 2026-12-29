@@ -77,6 +77,8 @@ public final class StabilityProbe {
     private var energyStopped = false
     private var lastMediaRequests = 0
     private var declaredSources: [String] = []
+    private var scriptHash: String?
+    private var trackIDs: [String] = []
     private var elapsed: Double {
         let time = start.duration(to: .now).components
         return Double(time.seconds) + Double(time.attoseconds) / 1e18
@@ -180,6 +182,15 @@ public final class StabilityProbe {
         await session.waitForPreparation()
         guard session.snapshot.state == .playing, session.snapshot.index == index, session.snapshot.duration == 180 else {
             throw ContractError.invalidField(session.snapshot.error ?? "起播目标或时长")
+        }
+        // 从已起播的请求取证，避免把尚未接管的预载或磁盘上的脚本当成实际负载。
+        if config.mode == .soak, config.scriptURL != nil {
+            guard let request = session.currentRequest, let id = request.target.track.id,
+                  trackIDs.count == index, scriptHash == nil || scriptHash == request.scriptRevision else {
+                throw ContractError.invalidField("连续播放的音源版本或队列位置不符")
+            }
+            scriptHash = request.scriptRevision
+            trackIDs.append(id.value)
         }
         track = index
         operations += 1
@@ -433,6 +444,10 @@ public final class StabilityProbe {
             "retainedPreloads": session.preloadState == .ready ? 1 : 0,
             "status": error == nil ? "ok" : "failed", "error": error as Any,
         ]
+        if let scriptHash {
+            data["scriptHash"] = scriptHash
+            data["trackIDs"] = trackIDs
+        }
         if energyControl || options.outputUID != nil {
             data["output"] = session.outputDevice
         }
