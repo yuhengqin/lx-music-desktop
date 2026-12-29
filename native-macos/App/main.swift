@@ -45,7 +45,7 @@ struct ListOptions {
         scenario = options["--scenario"].flatMap(ListScenario.init(rawValue:))
         guard scenario != nil || (options["--scenario"] == nil && options["--round"] == nil),
               let number = Int(options["--round"] ?? "1"), (1...2_147_483_647).contains(number)
-        else { fail("列表探针仅支持 open50k、pasteCold、search20，轮号须为正整数。") }
+        else { fail("列表探针仅支持 open50k、pasteCold、search20、scroll60、scroll120，轮号须为正整数。") }
         round = number
     }
 }

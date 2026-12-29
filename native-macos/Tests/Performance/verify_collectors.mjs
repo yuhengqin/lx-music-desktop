@@ -31,6 +31,11 @@ function sample(scenario, events, extra) {
   return { commit, scenario, outputPath: 'synthetic/' + scenario, status: 'ok', round: 1, argv: [], elapsedNs: 200e9,
     events: events.map((e, i) => ({ processes, monotonicNs: (i + 1) * 1e9, ...e })), ...extra }
 }
+function scroll(hz) {
+  const intervals = Array(20 * hz).fill(1000 / hz)
+  intervals[intervals.length - 1] += 1
+  return [{ kind: 'scroll', hz, height: 400, max: 8000, finalY: 0, intervals }]
+}
 const cases = {
   emptyStartup: [{ kind: 'interactive' }, { kind: 'memory', label: 'hidden-6', bytes }],
   coldLaunch: [{ kind: 'interactive' }], firstInstall: [{ kind: 'interactive' }],
@@ -39,8 +44,7 @@ const cases = {
   backgroundSource: [...memory, proxy, output], backgroundAfterSearch: [...memory, proxy, { ...output, searches: 21 }],
   pausedHidden: [...memory, proxy], desktopLyrics: [{ kind: 'memory', label: 'steady', bytes }, output],
   effects: [proxy, output], spectrum: [proxy, output], effectsSpectrum: [proxy, output],
-  scroll60: [{ kind: 'scroll', hz: 60, intervals: [16, 1000 / 60, 17] }],
-  scroll120: [{ kind: 'scroll', hz: 120, intervals: [8, 1000 / 120, 9] }],
+  scroll60: scroll(60), scroll120: scroll(120),
   operationLoop: [], continuous8h: [],
 }
 const background = sample('backgroundSource', cases.backgroundSource)
@@ -70,7 +74,7 @@ await temporary(async dir => {
   const changed = latencyStats(rows).find(g => g.key === 'search20 firstRow/1-20')
   pass(changed.ok === 20 && changed.p50Ms === 2.25 && changed.p95Ms === 2.25)
   pass(get('controlledOnline', 'latency', 'mediaClock/1').value === 6 && get('controlledOnline', 'latency', 'started/2').status === 'failed')
-  pass(get('scroll120', 'missedFrames', 'window').value === 1 && get('scroll60', 'frames', 'window').value === 3)
+  pass(get('scroll120', 'missedFrames', 'window').value === 1 && get('scroll60', 'frames', 'window').value === 1200)
   pass(frames(60, [0.5, 16, 17, 33]).ratio === 0.5)
   for (const metric of ['energy', 'idleEnergy', 'power']) {
     const matches = rows.filter(r => r.metric === metric)
@@ -129,6 +133,9 @@ await temporary(async dir => {
   reject(() => frames(120, []), /无目标帧/)
   reject(() => frames(60, [-5]), /超限/)
   reject(() => convert(sample('scroll120', cases.scroll60)), /刷新率/)
+  for (const change of [{ max: 500 }, { finalY: 12 }, { intervals: [16] }]) {
+    reject(() => convert(sample('scroll60', [{ ...cases.scroll60[0], ...change }])), /滚动轨迹/)
+  }
   reject(() => legacyEvents([{ line: JSON.stringify(p1) }], []), /进程信息/)
   reject(() => options(['--rounds', '0']), /超限/)
   reject(() => options(['--scenario', 'missing']), /未知场景/)

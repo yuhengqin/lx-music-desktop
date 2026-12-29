@@ -22,6 +22,10 @@ func playerArguments() throws {
     #expect(ListScenario(rawValue: "open50k") == .open50k)
     #expect(ListScenario(rawValue: "pasteCold") == .pasteCold)
     #expect(ListScenario(rawValue: "search20") == .search20)
+    #expect(ListScenario(rawValue: "scroll60")?.scrollHz == 60)
+    #expect(ListScenario(rawValue: "scroll120")?.scrollHz == 120)
+    #expect(ListScenario(rawValue: "scroll75") == nil)
+    #expect(ListScenario.search20.scrollHz == nil)
 }
 
 private let sampleRoot = ProcessInfo.processInfo.environment["LX_FIXTURES_DIR"].map { URL(filePath: $0) }

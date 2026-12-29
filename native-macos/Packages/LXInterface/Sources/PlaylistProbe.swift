@@ -8,7 +8,15 @@ private struct CheckFailure: Error, CustomStringConvertible {
 }
 
 public enum ListScenario: String, Sendable {
-    case open50k, pasteCold, search20
+    case open50k, pasteCold, search20, scroll60, scroll120
+
+    var scrollHz: Double? {
+        switch self {
+        case .scroll60: 60
+        case .scroll120: 120
+        default: nil
+        }
+    }
 }
 
 private struct Observation: Encodable {
@@ -33,6 +41,7 @@ private struct ListReport: Encodable {
     let firstFrameNs: String?
     let firstFrame: Double?
     let frameReason: String?
+    let scroll: ScrollReport?
     let warmup: Observation?
     let searches: [Observation]
     let lastID: String
@@ -68,6 +77,81 @@ private final class RefreshObserver: NSObject {
         if observed == nil, link.timestamp >= submitted {
             observed = DispatchTime.now().uptimeNanoseconds
         }
+    }
+}
+
+private struct ScrollReport: Encodable {
+    var reason: String?
+    var hz = 0.0
+    var height = 0.0
+    var max = 0.0
+    var finalY = 0.0
+    var intervals = [Double]()
+}
+
+// 与 Electron 的 rAF 共用 20 秒三角形轨迹。刷新率来自当前屏幕，定时器只负责超时退出。
+@MainActor
+private final class ScrollObserver: NSObject {
+    private let window: NSWindow
+    private let scroll: NSScrollView
+    private let screen: NSScreen
+    private var start: Double?
+    private var previous: Double?
+    private var done = false
+    private var report: ScrollReport
+
+    static func frequency(_ screen: NSScreen) -> Double? {
+        guard screen.minimumRefreshInterval == screen.maximumRefreshInterval,
+              let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
+              let rate = CGDisplayCopyDisplayMode(id)?.refreshRate, rate > 0 else { return nil }
+        return rate
+    }
+
+    init(window: NSWindow, scroll: NSScrollView, screen: NSScreen, hz: Double) {
+        self.window = window
+        self.scroll = scroll
+        self.screen = screen
+        report = ScrollReport(hz: hz, height: scroll.contentView.bounds.height)
+    }
+
+    func run() async throws -> ScrollReport {
+        guard report.height > 0, let document = scroll.documentView, document.isFlipped,
+              document.frame.height >= 21 * report.height else { throw CheckFailure("滚动范围不足") }
+        let link = window.displayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        let deadline = ContinuousClock.now + .seconds(24)
+        while !done, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        if !done || Self.frequency(screen) != report.hz {
+            return ScrollReport(reason: "显示刷新超时或刷新率变化")
+        }
+        guard report.reason != nil || (report.max >= report.height * 19.5 && report.finalY == 0)
+        else { throw CheckFailure("滚动轨迹未覆盖目标距离或未回到顶部") }
+        return report
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard !done else { return }
+        guard window.screen == screen, window.occlusionState.contains(.visible),
+              scroll.contentView.bounds.height == report.height else {
+            report.reason = "滚动期间屏幕、窗口可见性或视口变化"
+            done = true
+            return
+        }
+        let now = link.timestamp
+        if let previous { report.intervals.append((now - previous) * 1000) }
+        previous = now
+        let origin = start ?? now
+        start = origin
+        let t = min(now - origin, 20)
+        let y = min(t, 20 - t) * 2 * report.height
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        report.finalY = scroll.contentView.bounds.origin.y
+        report.max = max(report.max, report.finalY)
+        done = t >= 20
     }
 }
 
@@ -135,6 +219,13 @@ private extension PlaylistViewController {
 
     func measure(_ scenario: ListScenario, round: Int) async throws -> Data {
         guard table.numberOfRows == 0, let window = view.window else { throw CheckFailure("初始歌单未清空或窗口不可用") }
+        if let hz = scenario.scrollHz, let screen = NSScreen.screens.first(where: {
+            ScrollObserver.frequency($0).map { abs($0 - hz) < 1 } ?? false
+        }), window.screen != screen {
+            let rect = screen.visibleFrame
+            window.setFrameOrigin(NSPoint(x: rect.midX - window.frame.width / 2, y: rect.midY - window.frame.height / 2))
+            window.orderFront(nil)
+        }
         let start = DispatchTime.now().uptimeNanoseconds
         try await open(.fiftyThousand)
         let opening = try observation("firstRow", since: start)
@@ -144,7 +235,16 @@ private extension PlaylistViewController {
         let frame = try await RefreshObserver().firstRefresh(in: window)
         var warmup: Observation?
         var searches: [Observation] = []
-        if scenario != .open50k {
+        var scroll: ScrollReport?
+        if let target = scenario.scrollHz {
+            if let screen = window.screen, let hz = ScrollObserver.frequency(screen), abs(hz - target) < 1,
+               let viewport = table.enclosingScrollView, frame != nil {
+                scroll = try await ScrollObserver(window: window, scroll: viewport, screen: screen, hz: hz).run()
+                _ = try visibleRow(0)
+            } else {
+                scroll = ScrollReport(reason: "没有可用的固定 \(Int(target)) Hz 屏幕或可见窗口")
+            }
+        } else if scenario != .open50k {
             // 固定样本使用 Track 或星辰大海，按规范中的序号取真实标题前缀，保留实际输入。
             let targets = try (4567...(scenario == .search20 ? 4587 : 4567)).map { index in
                 guard let row = try model.row(at: index), let id = row.release.track.id,
@@ -190,7 +290,7 @@ private extension PlaylistViewController {
             scenario: scenario.rawValue, round: round, loadedRows: opening.matches, fixtureLoadMs: opened.fixtureLoadMs,
             opening: opening, firstFrameNs: frame.map(String.init), firstFrame: frame.map { Double($0 - start) / 1e6 },
             frameReason: frame == nil ? "窗口不可见或绘制后未收到有效显示刷新回调" : nil,
-            warmup: warmup, searches: searches, lastID: last, cancelled: model.cancelled,
+            scroll: scroll, warmup: warmup, searches: searches, lastID: last, cancelled: model.cancelled,
             selectionStatus: PlaylistPositionStatus.valid.rawValue, createdRows: rowCount.created,
             createdCells: cellCount.created, reusedRows: rowCount.reused, reusedCells: cellCount.reused
         )

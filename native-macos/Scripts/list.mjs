@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import fixture from '../../tests/library-perf-fixture.cjs'
 import { app, native, run } from './runner.mjs'
+import { scrollFrames } from '../Tests/Performance/electron_to_jsonl.mjs'
+
+export const isScroll = scenario => ['scroll60', 'scroll120'].includes(scenario)
 
 export const adapterKind = 'prototypeFixtureAdapter'
 export const listPoints = new Map([
@@ -71,6 +74,14 @@ export function listReadings(scenario, record, received) {
   const opening = row(mark.opening, 'firstRow', 0)
   check(mark.opening.matches === 50000 && Number.isFinite(mark.fixtureLoadMs) && mark.fixtureLoadMs > 0 &&
     mark.fixtureLoadMs + mark.opening.queryMs <= opening.value, '装载耗时或首屏总数错误')
+  if (isScroll(scenario)) {
+    check(!mark.warmup && !mark.searches.length && mark.scroll, '滚动场景负载错误')
+    const { reason } = mark.scroll
+    const counts = reason ? undefined : scrollFrames(scenario, mark.scroll)
+    return Object.fromEntries(['frames', 'missedFrames'].map(key => [key, {
+      processes, monotonicNs: received, ...(reason ? { status: 'unmeasured', reason } : { status: 'ok', value: counts[key] }),
+    }]))
+  }
   const points = listPoints.get(scenario)
   check(mark.searches.length === (scenario === 'open50k' ? 0 : points.length), '搜索次数错误')
   if (scenario === 'open50k') {

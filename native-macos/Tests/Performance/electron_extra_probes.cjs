@@ -259,7 +259,7 @@ function scroll() {
       max = Math.max(max, list.scrollTop)
       if (t < 20) requestAnimationFrame(tick)
       else if (max < height * 19.5 || list.scrollTop !== 0) reject(Error('轨迹错误'))
-      else resolve({ intervals, height, max, start, end: now })
+      else resolve({ intervals, height, max, finalY: list.scrollTop, start, end: now })
     }
     requestAnimationFrame(tick)
   })
@@ -376,10 +376,17 @@ async function run(app, wc) {
   if (id === 'open50k') return send({ kind: 'list', ...open, requests: queryCount - before, processes: group(app) })
   if (id.startsWith('scroll')) {
     stage = '滚动'
-    const hz = display().displayFrequency
+    const target = screen.getAllDisplays().find(d => Math.abs(d.displayFrequency - Number(id.slice(6))) < 1)
+    if (target && target.id !== display().id) {
+      const { x, y, width, height } = target.workArea
+      const [w, h] = win.getSize()
+      win.setPosition(Math.round(x + (width - w) / 2), Math.round(y + (height - h) / 2))
+      await delay(300)
+    }
+    const { id: screenId, displayFrequency: hz } = display()
     if (!hz || Math.abs(hz - Number(id.slice(6))) >= 1) unavailable('当前屏幕刷新率与目标不符或未知，实际 Hz=' + hz)
     const result = await js('(' + scroll + ')()')
-    if (display().displayFrequency !== hz || !result.intervals.length) unavailable('刷新率变化或没有目标帧')
+    if (display().id !== screenId || display().displayFrequency !== hz || !result.intervals.length) unavailable('刷新率变化或没有目标帧')
     return send({ kind: 'scroll', hz, ...result, bounds: win.getBounds(), processes: group(app) })
   }
 

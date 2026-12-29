@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { probeFootprint, sumFootprint } from './footprint.mjs'
-import { adapterKind, listPoints, listReadings } from './list.mjs'
+import { adapterKind, isScroll, listPoints, listReadings } from './list.mjs'
 import fixture from '../../tests/library-perf-fixture.cjs'
 import { appProcesses, usageDelta } from './startup.mjs'
 import { app, commit, contracts, native, run, runTest, signalGroup } from './runner.mjs'
@@ -110,6 +110,18 @@ async function checkListContracts(work) {
     assert.throws(convert, /尾行/)
     mark.lastID = 'wy_49999'
     if (scenario === 'open50k') {
+      for (const hz of [60, 120]) {
+        const key = 'scroll' + hz
+        const intervals = Array(20 * hz).fill(1000 / hz)
+        const scroll = { hz, height: 400, max: 8000, finalY: 0, intervals }
+        const probe = change => listReadings(key, { ...record, mark: { ...mark, scenario: key,
+          scroll: { ...scroll, ...change } } }, 21e9)
+        assert.equal(probe({}).frames.value, 20 * hz)
+        assert.equal(probe({}).missedFrames.value, 0)
+        assert.equal(probe({ reason: '无屏幕' }).frames.status, 'unmeasured')
+        assert.throws(() => probe({ hz: 75 }), /刷新率/)
+        assert.throws(() => probe({ finalY: 20 }), /滚动轨迹/)
+      }
       mark.frameReason = '未取得显示刷新回调'
       assert.throws(convert, /未测首帧/)
       delete mark.firstFrame
@@ -221,6 +233,12 @@ async function checkEntries(work) {
       if (id === 'open50k') assert.equal(manifest.firstFrame.requests, 1)
       for (const record of manifest.rounds) if (record.pid) gone(record.pid)
     }
+    if (isScroll(id)) {
+      assert.deepEqual(rows.map(row => row.metric), ['frames', 'missedFrames'])
+      assert.equal(manifest.adapterKind, adapterKind)
+      assert.equal(rows[0].status, rows[1].status)
+      for (const record of manifest.rounds) if (record.pid) gone(record.pid)
+    }
     if (startup) {
       assert.equal(manifest.interactive.requests, rounds)
       const valid = rows.filter(r => r.point === 'interactive' && r.status === 'ok')
@@ -245,7 +263,7 @@ async function checkEntries(work) {
       assert.equal(row.scenario, id)
       assert.equal(row.outputPath, basename(dir))
       if (row.status === 'ok') {
-        assert.ok(startup || list)
+        assert.ok(startup || list || isScroll(id))
         const { pid } = manifest.rounds.find(record => record.round === row.round)
         assert.deepEqual(row.processes, [{ pid, type: 'main' }])
       } else {

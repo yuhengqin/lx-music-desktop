@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { arch, cpus, release, tmpdir, totalmem } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { checkLinks, measureStartup } from './startup.mjs'
-import { adapterKind, listPoints, measureList, prepareFixtures } from './list.mjs'
+import { adapterKind, isScroll, listPoints, measureList, prepareFixtures } from './list.mjs'
 import { app, cancellation, commit, contracts, git, native } from './runner.mjs'
 
 const schema = JSON.parse(readFileSync(join(contracts, 'benchmark-sample.schema.json'), 'utf8'))
@@ -36,7 +36,7 @@ function plan(id) {
     case 'spectrum':
     case 'effectsSpectrum': return ['B05 待接入音效与频谱', [['window', 'gpu'], ...energy]]
     case 'scroll120':
-    case 'scroll60': return ['未取得目标刷新率下固定滚动轨迹的真实显示回调与呈现时限，无法统计帧数', scroll]
+    case 'scroll60': return [null, scroll]
     case 'operationLoop': return ['C06 待接入操作循环', [['window', 'duration']]]
     case 'continuous8h': return ['C06 待接入连续播放', [['window', 'duration']]]
     default: throw new Error('缺少场景映射')
@@ -81,7 +81,7 @@ const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex
 let generated
 async function bench({ scenario, out, round, rounds }) {
   const [pending, points] = plan(scenario)
-  const list = listPoints.has(scenario)
+  const list = listPoints.has(scenario) || isScroll(scenario)
   const dir = archive(out)
   console.log('output=' + dir)
   const common = {
@@ -169,7 +169,7 @@ async function bench({ scenario, out, round, rounds }) {
     if (issue) console.log('round=' + number, issue.status, issue.reason)
     if (cancellation) break
   }
-  const summaries = pending ? [] : [...new Set(points.map(([point]) => point.split('/')[0]))]
+  const summaries = pending || isScroll(scenario) ? [] : [...new Set(points.map(([point]) => point.split('/')[0]))]
   for (const name of summaries) {
     if (!list && name !== 'interactive') continue
     const latency = rows.filter(row => row.point.split('/')[0] === name)

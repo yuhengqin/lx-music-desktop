@@ -126,7 +126,7 @@ node native-macos/Tests/Compatibility/Contracts/validate_benchmark_jsonl.mjs "$o
 
 - 每轮启动新进程，沿用管道往返中点校准。应用内用 DispatchTime 单调纳秒计时，原始绝对纳秒保存为十进制字符串。列表仅登记由采集器启动并核对的主进程 PID，不做整组资源测量。
 - `open50k` 从空单切换到五万首，`firstRow` 包含读取、解码、投影、首批查询和首行标题出现在可见区域的时间。`fixtureLoadMs` 单列读取、解码及内存快照构造，`queryMs` 单列筛选和首批分页。两者均包含在对应动作总耗时内。首尾应为 `kw_0`、`wy_49999`。各场景计时后还验证跨页、跳至尾行、快速切单取消、选中保持和实际复用计数。核验失败整轮记 failed。
-- `firstFrame` 记录 AppKit 提交绘制后首个有效窗口 CADisplayLink 回调的到达时间。这是显示刷新观测点，不能确认像素实际呈现。窗口不可见或超时无回调则写 unmeasured。`scroll120` 和 `scroll60` 尚无对应刷新率下固定往返轨迹的连续回调和呈现时限证据，保留 frames、missedFrames 两个未测位置，不用单次首帧推算丢帧。
+- `firstFrame` 记录 AppKit 提交绘制后首个有效窗口 CADisplayLink 回调的到达时间。这是显示刷新观测点，不能确认像素实际呈现。窗口不可见或超时无回调则写 unmeasured。`scroll120` 和 `scroll60` 会选择已有的匹配固定刷新率屏幕，按每秒两个视口滚动十秒再原速返回。执行 `Scripts/bench.sh scroll60` 或 `Scripts/bench.sh scroll120`。原始帧间隔、视口高度、最大位移和结束位置在 `rounds[].mark.scroll` 中。与 Electron 共用轨迹校验和逐间隔统计，缺少目标屏幕、窗口不可见或刷新率变化时不出帧数。
 - `pasteCold` 聚焦后立即将序号 4567 的标题前缀一次送入搜索框原生编辑器，不访问系统剪贴板。`search20` 聚焦后等 180 毫秒，以 4567 预热，随后逐次输入 4568 至 4587，核对首行后再换词。P0-03 原始标题前缀为 Track 或星辰大海，与 Electron 的“曲目”不同。保留实际词和命中数，不据此宣称双端输入完全相同。
 - `environment.json` 的 rounds[].mark 保留 opening、warmup、searches、首帧、载入耗时、首尾标识、取消及复用计数。firstRow 和 firstFrame 分别汇总请求数、有效数、失败数、取消数、未测数及 P50、P95、最大值，无有效值时分位数为空。`samples.jsonl` 每轮首开两行、冷粘贴一行、预热换词二十行。换词汇总仅包含 warm 的 `firstRow/1` 至 `firstRow/20`，预热单列在清单中。旧请求取消计数独立于整个基准被信号取消的次数。
 

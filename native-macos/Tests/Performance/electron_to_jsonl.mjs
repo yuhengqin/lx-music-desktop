@@ -111,6 +111,16 @@ export function frames(hz, intervals) {
   return { frames: intervals.length, missedFrames, ratio: missedFrames / intervals.length }
 }
 
+export function scrollFrames(scenario, event) {
+  const { hz, intervals, height, max, finalY } = event
+  assert(['scroll60', 'scroll120'].includes(scenario) && Math.abs(hz - Number(scenario.slice(6))) < 1, '刷新率不符')
+  const counts = frames(hz, intervals)
+  const duration = intervals.reduce((total, n) => total + n, 0)
+  assert(Number.isFinite(height) && height > 0 && max >= height * 19.5 && max <= height * 20 + 1 &&
+    finalY === 0 && duration >= 19999.99 && duration - intervals.at(-1) < 20000.01, '未完成滚动轨迹')
+  return counts
+}
+
 function checkSource(raw) {
   const proof = raw.events.find(e => e.kind === 'output')
   assert(!raw.legacy && (!raw.audioOutput || raw.audioOutput === 'device') && raw.muted !== true &&
@@ -194,9 +204,7 @@ export function convert(raw) {
       add(e, 'firstRow' + suffix, 'latency', finite(e.readyAt, '就绪时间') - finite(e.startAt, '动作时间'), null, null, cache)
       if (open) add(e, 'firstFrame', 'latency', undefined, '双 rAF 仅为绘制代理，未取得实际呈现时间')
     } else if (e.kind === 'scroll') {
-      const hz = Number(scenario.slice(6))
-      assert(Math.abs(e.hz - hz) < 1, '刷新率不符')
-      const counts = frames(e.hz, e.intervals)
+      const counts = scrollFrames(scenario, e)
       for (const key of ['frames', 'missedFrames']) add(e, 'window', key, counts[key])
     } else if (e.kind === 'proxy') {
       for (const metric of ['cpu', 'wakeups']) add(e, 'window', metric, e[metric], e.reason ?? e[metric + 'Reason'])
