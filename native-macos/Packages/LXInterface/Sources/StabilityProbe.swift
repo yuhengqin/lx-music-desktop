@@ -47,6 +47,19 @@ struct StabilityEvents {
     }
 }
 
+// 交互探针用离线 PCM 模拟 100 ms 节拍。单独记录调度延迟，避免把迟到误报为媒体欠载。
+struct InteractionTickTiming {
+    private(set) var lateTicks = 0
+    private(set) var visibleMax = Duration.zero
+    private(set) var hiddenMax = Duration.zero
+
+    mutating func record(_ delay: Duration, hidden: Bool) {
+        if hidden { hiddenMax = max(hiddenMax, delay) }
+        else { visibleMax = max(visibleMax, delay) }
+        if delay > .milliseconds(250) { lateTicks += 1 }
+    }
+}
+
 @MainActor
 public final class StabilityProbe {
     private let config: StabilityOptions
@@ -68,6 +81,7 @@ public final class StabilityProbe {
     private var playlistSwitches = 0
     private var favoritesVisits = 0
     private var stallCount = 0
+    private var timing = InteractionTickTiming()
     private var underrunCount = 0
     private var track = 0
     private var start = ContinuousClock.now
@@ -403,8 +417,8 @@ public final class StabilityProbe {
         let origin = ContinuousClock.now
         for tick in 1...count {
             let target = origin + .milliseconds(tick * 100)
-            try await Task.sleep(until: target, clock: .continuous)
-            if target.duration(to: .now) > .milliseconds(250) { stallCount += 1 }
+            try await Task.sleep(until: target, tolerance: .milliseconds(2), clock: .continuous)
+            timing.record(target.duration(to: .now), hidden: session.snapshot.hidden)
             try await advance(800)
             guard session.snapshot.state == .playing else { throw ContractError.invalidField("交互播放中断") }
             try await checkpoint()
@@ -454,7 +468,7 @@ public final class StabilityProbe {
             "duplicateStarts": events.duplicates, "failedEvents": events.failed, "invalidEvents": events.invalid,
             "activeTasks": session.activeTasks, "preloadTasks": session.preloadTasks,
             "retainedMedia": session.retainedMedia, "operations": operations, "rounds": rounds, "searches": searches,
-            "playlistSwitches": playlistSwitches, "stallCount": stallCount, "underrunCount": underrunCount,
+            "playlistSwitches": playlistSwitches, "stallCount": stallCount + timing.lateTicks, "underrunCount": underrunCount,
             "sourceSwitches": switches, "visibilityCycles": visibilityCycles, "validationFailures": error == nil ? 0 : 1,
             "effectsEnabled": session.effectsEnabled, "effectFrames": session.effectFrames,
             "effectNonZeroDelta": session.effectDeltaRMS > 0, "effectDeltaRMS": session.effectDeltaRMS,
@@ -464,6 +478,11 @@ public final class StabilityProbe {
             "retainedPreloads": session.preloadState == .ready ? 1 : 0,
             "status": error == nil ? "ok" : "failed", "error": error as Any,
         ]
+        if config.mode == .interact {
+            data["lateTicks"] = timing.lateTicks
+            data["visibleMaxDelayMs"] = timing.visibleMax / .milliseconds(1)
+            data["hiddenMaxDelayMs"] = timing.hiddenMax / .milliseconds(1)
+        }
         if let scriptHash {
             data["libraryHash"] = libraryHash
             data["libraryCount"] = libraryCount

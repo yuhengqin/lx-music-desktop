@@ -100,6 +100,18 @@ func c06Handoff() async throws {
     #expect(session.activeTasks == 0 && session.retainedMedia == 0)
 }
 
+@Test("交互计时区分调度迟到和欠载，按每个节拍保留原有 250 ms 门槛")
+func c06LateTicks() {
+    var timing = InteractionTickTiming()
+    timing.record(.milliseconds(250), hidden: false)
+    #expect(timing.lateTicks == 0)
+    timing.record(.milliseconds(251), hidden: true)
+    timing.record(.milliseconds(340), hidden: false)
+    timing.record(.milliseconds(60), hidden: true)
+    #expect(timing.lateTicks == 2)
+    #expect(timing.visibleMax == .milliseconds(340) && timing.hiddenMax == .milliseconds(251))
+}
+
 @Test("C06 真实节拍、交互、检查点和失败终态", .enabled(if: fixtures != nil), arguments: ["soak", "interact", "failed"])
 @MainActor
 func c06Stability(_ scenario: String) async throws {
@@ -139,6 +151,9 @@ func c06Stability(_ scenario: String) async throws {
         #expect(final["trackIDs"] as? [String] == ["kw_0"])
         #expect(session.renderedFrames == 8000 && session.streamFrames == 8000)
     } else {
+        #expect(final["lateTicks"] as? Int == 0)
+        #expect(try #require(final["hiddenMaxDelayMs"] as? Double) <= 250)
+        #expect(try #require(final["visibleMaxDelayMs"] as? Double) <= 250)
         #expect(final["playlistSwitches"] as? Int == final["rounds"] as? Int)
         #expect(session.renderedFrames >= 2400 && session.streamFrames == session.renderedFrames)
         #expect((final["sourceSwitches"] as? Int ?? 0) >= 1)
