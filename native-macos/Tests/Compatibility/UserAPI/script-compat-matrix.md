@@ -121,7 +121,14 @@
 
 ### gap-store Mac App Store 2.5.1
 
-需明确分发目标并复核公开 API 替代方案及审核结论。核对私有接口分发风险。[A06 生命周期说明](lifecycle-spec.md) 记录了对 `JSContextRefPrivate.h` 私有符号 `JSGlobalContextSetUnhandledRejectionCallback` 的依赖。符号不可用时托管加载会报 `hostUnavailable`，动态解析仍有拒审风险。
+[审核指南 2.5.1](https://developer.apple.com/app-store/review/guidelines/#software-requirements) 要求使用公开 API。[脚本宿主](../../../Packages/LXSource/Sources/SourceHostEngine.swift) 通过 `dlsym` 获取下列两个函数。本机 SDK 的 JavaScriptCore 动态库声明导出了这两个符号，公开头文件没有声明。动态解析不改变其公开性。
+
+| 依赖 | 用途 | 缺失时的边界 |
+| --- | --- | --- |
+| `JSGlobalContextSetUnhandledRejectionCallback` | 托管脚本初始化期间追踪未处理的 Promise 拒绝 | 拒绝初始化并报告 `hostUnavailable`，已有缺符号回归用例。 |
+| `JSContextGroupSetExecutionTimeLimit` | 把已退役 VM 的取消监听与微任务限制在 10 ms | 跳过脚本侧取消通知，仍撤销请求和传输，不调用无限时的脚本。 |
+
+当前构建仅供本机技术验证。没有确定发行渠道或取得审核、公证结果。若选 Mac App Store，应先在隔离宿主中用公开接口或独立进程的限时与终止机制替换这两项依赖，复验未处理拒绝、死循环、取消回调和并发请求互不影响。仅包装 `Promise.then` 无法覆盖独立的 `async` 拒绝。其他分发方式仍需在最低系统核对符号可用性、签名与公证。未完成这些验证前保留 `gap-store` 和低版本实机缺口。参见 [A06 生命周期说明](lifecycle-spec.md)。
 
 ## 复跑
 
