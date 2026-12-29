@@ -1,6 +1,6 @@
 # C05 功耗与代理指标对照
 
-**正式后台能耗仍待测。** 连续硬件对照使用 `--native-soak --output-uid`。离线自检、分片和短测只能核验采集与播放行为。后台节能 ≥ 30% 与暂停整组 CPU < 单核 0.5% 分开判定。
+**暂停驻留 CPU 达标，后台净能耗降幅未测。** 原生暂停 900.06 秒整组平均占单核 0.00148%。历史两轮均无有效能耗配对。 连续硬件对照使用 `--native-soak --output-uid`。离线自检、分片和短测只能核验采集与播放行为。后台节能 ≥ 30% 与暂停整组 CPU < 单核 0.5% 分开判定。
 
 [对照方法](../../../doc/macos-native-rewrite-plan.md#性能对照与验收目标) · [P0-05 契约](../Compatibility/Contracts/benchmark-spec.md) · [P0-04 基线](P0-04-electron-baseline.md) · [C03 探针](../Integration/minimal-player.md) · [C04 内存](C04-memory-comparison.md)
 
@@ -201,7 +201,9 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
    - 外部桌面启动 `/Applications/WorkBuddy AI.app`（主进程名 `Electron`，PID `76509`），触发 `checkIdle` 安全护栏（`空载冲突，停止后续启动，保留已有实例 PID 76509`），其余步骤安全中止且无目标进程残留。
    - **活跃桌面噪声底**：同一轮内 3 个 900 秒空载窗口波动达 **`4.78 W`（`286.8 J/min`）**（首轮两窗差亦达 `1.75 W`）；因尚无有效 Electron 播放增量功率配对，在当前活跃桌面波动下客观无法形成有效信噪比并判定增量能耗降幅。
 
-按重构计划“最多两轮针对性优化和补证”约束，停止第 3 轮 3 小时 15 分钟重试；`2026-12-29` 已完成采集器 `hidden150` 与默认有窗口 `180/120 ms` 对等延迟负载修复（无头 `--headless-native` 仅作参考且 `hidden150` 标为 `unmeasured`），如需正式闭环 `≥ 30%` 真实瓦特/焦耳硬门槛，只需在独占静置桌面环境下重跑 1 次完整 `3×15` 分钟 `formal-bg-3x15m`（并保持 `sudo /usr/bin/powermetrics` 持续运行约 3.5 小时、勿启动其他名为 `Electron` 的应用或操作正式版 LX Music）。
+两轮针对性补证已结束，暂停重试。采集器已支持有窗口的单平台等价负载、180/120 ms 受控延迟、独立 `hidden150` 及实际曲库、脚本、起播队列和请求数核对。无头采集只作参考。后续若重新评审功耗，须有独占安静桌面、持续完整的外部功率采样以及至少三对有效窗口。净能耗结果还须超过噪声并满足降幅要求。
+
+本次复核对两个历史运行各 66 行 JSONL 及暂停驻留 22 行运行了 `--paired` 校验，均符合记录格式。使用本文的 `--check --windows` 对照原始功率文本，首轮空载 1.024 / 2.775 W，次轮 3.181 / 6.699 / 1.918 W，次轮原生负载仍报时间覆盖不足。没有可用的净能耗对。仅测内存的记录也不参与功耗统计。
 
 注：次轮期间正式版数据目录 `~/Library/Application Support/lx-music-desktop` 的 `mtime` 于 `22:13:53` 发生变化（原始功率日志显示外部 `lx-music-desktop` PID `51092` 于 `22:13:46–22:13:53` 活跃；本隔离脚本全程仅使用 `/private/tmp/lx04.*` 与 `LX_NATIVE_DATA_DIR`，未单独取证具体文件写入者）。
 

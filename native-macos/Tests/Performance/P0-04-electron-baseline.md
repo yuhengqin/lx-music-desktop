@@ -1,6 +1,10 @@
 # P0-04 阶段二：Electron v0.0.13 宿主机基线实测汇总
 
-本次在 Apple Silicon 宿主机（Apple M5、16 GiB RAM、macOS 27.0 `arm64`、AC 电源 80%、`AppleClamshellState=Yes` 合盖状态）上，基于隔离克隆的 `262f1c353ce1953c74d5bd5550178dcfce9cba6c`（Electron `43.8.13`）运行 `run_electron_baseline.mjs --scenario all --rounds 1`，共输出 142 行 JSONL，全部通过 `validate_benchmark_jsonl.mjs` 单行格式与语义校验。
+**当前结论**　开盖基线、短时延和 60 Hz 轨迹已有记录。复核仓库外 `P0-04-openlid` 与 `P0-04-openlid-20r` 的 3653 行和 180 行 JSONL，均通过单行格式与语义校验。本机可用屏幕为 60 Hz 与 74.97 Hz，缺 120 Hz 实测。默认设备的[媒体时钟](../Compatibility/Audio/output-quality.md)已经复测，仍缺数字回环、物理输出录音和可用于[净能耗对照](C05-energy-comparison.md)的功率基线。P0-04 保留待验收。
+
+## 首轮合盖测量
+
+首轮在 Apple Silicon 宿主机（Apple M5、16 GiB RAM、macOS 27.0 `arm64`、AC 电源 80%、`AppleClamshellState=Yes` 合盖状态）上，基于隔离克隆的 `262f1c353ce1953c74d5bd5550178dcfce9cba6c`（Electron `43.8.13`）运行 `run_electron_baseline.mjs --scenario all --rounds 1`，共输出 142 行 JSONL，全部通过 `validate_benchmark_jsonl.mjs` 单行格式与语义校验。
 
 原始数据（含各场景日志、`raw.json`、`samples.jsonl`、`latency.json` 与 `environment.json`）留存本地编排目录：
 
@@ -123,3 +127,15 @@
 | 首次显示刷新 | 20 | 51.05 / 63.70 / 64.11 |
 | 冷粘贴 | 20 | 30.17 / 46.57 / 56.33 |
 | 预热后连续换词 | 400 | 13.21 / 14.89 / 29.38 |
+
+### C02 行复用修复后的复测
+
+`30e49b13`，列表基准使用独立 Release 可执行文件，摘要前缀 `c700e0ff`。按相同分页入口串行执行 `Scripts/bench.sh open50k --rounds 20` 和 `Scripts/bench.sh search20 --rounds 20`，归档 `perf-raw/validation-358f41b8/`。440 行全部有效，无失败、取消或未测。每一轮都是新进程。
+
+| 原生观测项 | 有效数 | P50 / P95 / 最大值，毫秒 |
+|---|---:|---:|
+| 首行就绪 | 20 | 21.20 / 28.32 / 40.46 |
+| 首次显示刷新 | 20 | 39.60 / 43.68 / 44.20 |
+| 预热后连续换词 | 400 | 6.70 / 8.01 / 22.42 |
+
+本轮首行中位数高于 20 ms 目标 1.20 ms。保留前一轮 18.84 ms，两轮差异不足以将首开波动归因于行复用。热搜索满足 25 ms 目标。冷粘贴仍引用上一轮，未混入本轮比较。

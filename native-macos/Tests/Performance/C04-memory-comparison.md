@@ -1,10 +1,22 @@
 # C04 整组物理内存对照
 
-当前 `open50k` 与 `search20` 使用 [C02 分页样本](../../Scripts/README.md#c02-原生大列表)，记录分页清单摘要，统一使用“曲目”搜索词。本次带窗口短测七个场景均正常退出，首开报告后 3 个驻留点的中位数为 79.50 MiB，换词窗口 6 个有效点的中位数为 82.96 MiB。短测不用于后台正式配对。下列历史值来自整表 JSON 适配器。主场景按相同整表快照、脚本、媒体和窗口进行的配对统计见 [C05](C05-energy-comparison.md)。
-
-**宿主机安静窗口串行实测已完成**（归档 `perf-raw/C04/`，`24` 行 JSONL 通过 `validate_benchmark_jsonl.mjs` 契约校验，0 错误，无残留进程）。因 `P0-04` Electron 合盖时 `hidden=false, trims=0` 且 `C03` 探针先搜 `Track` 再切至本地 `local_5` 后隐藏，当前用于正式配对判定的样本数仍为 `0`；以下为同口径参考对照。
+**正式后台内存降幅为 61.92%，通过第一轮 50% 目标。** 3 对全部有效，范围 48.17%–63.89%。原生整组中位数 102.81 MiB，超出 100 MiB 绝对目标 2.81 MiB，留待 Z02 复核。该结果只用于内存判定。
 
 [计划与验收目标](../../../doc/macos-native-rewrite-plan.md#性能对照与验收目标) · [P0-05 测量规范](../Compatibility/Contracts/benchmark-spec.md) · [P0-04 Electron 基线](P0-04-electron-baseline.md) · [C03 播放器](../Integration/minimal-player.md)
+
+## 正式双端对照
+
+归档 `perf-raw/validation-358f41b8/paired/`。原生 `358f41b8`，Release 主程序 SHA-256 前缀 `d1d9c1b3`。Electron v0.0.13 `262f1c35`，隔离构建的 main.js 摘要前缀 `e7acf584`。Apple M5，16 GiB，macOS 27.0 arm64，开盖接电，内置扬声器 50% 非静音。串行运行，交替先后顺序。未启动其他构建或基准。
+
+两端都用真实窗口、完整五万首快照 `08a50cb4`、同一脚本 `a36bd8b1` 和 180 秒 WAV `3d4b7f9e`。未搜索，原歌单隐藏后持续播放 `kw_0`，每端每轮取址和媒体请求各 1 次，完成曲目 0。原生由网络流直接驱动设备。Electron 逐点计主进程、渲染、音源和 4 个辅助进程，原生计主进程和沙盒 XPC。未将共享系统服务另加到任一端。各点核对唯一 PID 与字节数之和，采样偏移 27.06–55.66 ms。6 次退出均已核验。
+
+| 轮次与先后 | 隐藏 5 秒，Electron / 原生 MiB | 60 秒，Electron / 原生 MiB | 150 秒，Electron / 原生 MiB | 150 秒降幅 |
+| --- | ---: | ---: | ---: | ---: |
+| 1，Electron 先 | 336.09 / 114.66 | 289.52 / 102.72 | 284.70 / 102.81 | 63.89% |
+| 2，原生先 | 334.10 / 161.77 | 288.62 / 102.20 | 268.66 / 102.31 | 61.92% |
+| 3，Electron 先 | 338.26 / 163.27 | 293.38 / 141.03 | 272.24 / 141.10 | 48.17% |
+
+先按原始字节逐轮计算 `1 − 原生 / Electron`，再取中位数。隐藏 5、60、150 秒分别为 51.73%、64.52%、61.92%。第三轮未达 50%，仍计入。150 秒的 XPC 仅 4.61–4.63 MiB，原生主进程分别为 98.19、97.69、136.49 MiB。第三轮增量集中于主进程，采样不能进一步确定具体分配来源。无失败、取消或排除的内存点。`--paired` 校验 42 行通过，其中 18 个内存点有效，24 个功率相关占位明确记为未测。
 
 ## 独立测量后台内存
 
@@ -21,7 +33,30 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --memory-only \
 
 `run_c04_memory.mjs --quick --with-window` 在 8 秒隐藏诊断后执行 20 次真实重开。普通模式的隐藏驻留为 155 秒。两种模式都保留会话、播放器面板和歌单，卸下内容并关闭原窗口，等弱引用清空才通知采集器测量释放后的整组占用。收到指令后新建窗口，重新挂载面板并刷新显示，核对可操作状态、原曲、播放状态和 33,335 行筛选结果，再测一次。时延取应用内部从开始创建到核对完成的单调时钟差，不含两次 `footprint` 和控制管道等待。重开值按 `reopen/1` 至 `reopen/20` 归档，`differences` 记录每对可见减释放的字节数。此项只评估窗口本身，不推算整个界面或曲库重建成本。
 
-## 宿主机复测
+### 释放与重开结果
+
+`30e49b13` 的 Release 主程序摘要前缀为 `578ee324`。使用 `--with-window`，4 组各隐藏 155 秒，随后在带窗口组中按顺序重开 20 次。归档 `perf-raw/validation-358f41b8/reopen-final/`。全部 7 个场景通过退出核验。66 行 JSONL 通过校验，60 行有效。另 6 行为本地离线探针无法提供的后台在线、暂停隐藏占位，不参与上方正式配对。
+
+- 重开 20 次，失败、取消和未测均为 0。P50 15.70 ms、P95 23.62 ms、最大 89.30 ms。首次即最大值，未排除。按升序取第 10、19 项。
+- 释放和重开后的整组中位数分别为 122.05 和 122.03 MiB。逐次计算重开减释放，增量中位数 +0.008 MiB，范围 −0.063 至 +0.844 MiB。保留面板、缓存和播放会话时，单独销毁窗口未带来稳定的内存收益。
+- 主进程图形相关分类的 `dirty` 合计中位数分别为 2.30 和 2.28 MiB。统计 CoreAnimation、CoreGraphics、CoreUI Image Data、CG Image、IOSurface 及两项 IOAccelerator。分类已在整组统计中，不再与 `swapped`、堆或总量相加，未计不可单独归属的 WindowServer 开销。
+
+### 同构建单端分项
+
+这些对照使用已搜索的歌单与离线消费的 PCM。用于区分窗口、缓存和媒体路径的影响，不参与双端降幅计算。
+
+| 场景 | 5 秒 MiB | 60 秒 MiB | 150 秒 MiB |
+| --- | ---: | ---: | ---: |
+| 内存音源替身与内存 WAV | 73.13 | 73.11 | 73.11 |
+| XPC 与内存 WAV | 128.78 | 78.49 | 78.47 |
+| XPC 与受控流 | 130.30 | 130.14 | 79.97 |
+| XPC、受控流与窗口 | 157.25 | 157.10 | 120.36 |
+
+150 秒时，增加 XPC 的整组差值为 +5.36 MiB，其中 XPC 自身 4.63 MiB。受控流相对内存 WAV 为 +1.50 MiB。带窗口相对无窗口为 +40.39 MiB，主进程图形相关 `dirty` 差值为 +2.00 MiB。进程独立运行，页面回收时点不同。带界面的差值不能全部归给窗口，也不能当作销毁窗口能节省的内存。
+
+空窗隐藏 6 秒为 21.84 MiB。按 [C02 分页样本](../../Scripts/README.md#c02-原生大列表)首开五万首，稳定值 / 峰值为 80.17 / 80.27 MiB。连续换词为 75.97 / 92.91 MiB。行缓存最多两页，每页 200 条。搜索索引按需加载并在恢复时复用，搜索窗口相对预热前的中位数差为 +0.50 MiB，含筛选和显示变化，不能单独归为索引分配。首开取报告后的 3 个完整驻留点，换词窗口有 5 个完整点。换词最后一次采样跨出结束边界，进程退出时未取得有效读数，按原规则排除并保留失败记录。
+
+## 单端诊断入口
 
 在仓库根目录使用同一台 Mac、已登录桌面、无调试器的 arm64 Release 包。停止其他基准与构建，固定电源、温度、屏幕及输出设备条件，不操作窗口。各次运行使用仓库外不同的空目录。
 
@@ -31,25 +66,28 @@ A=native-macos/.derived-data/Build/Products/Release/LXMusic.app
 C=native-macos/Tests/Compatibility/Contracts/validate_benchmark_jsonl.mjs
 node --check "$P"
 node "$P" --check --app "$A" --electron-raw "$ORCH/perf-raw/P0-04"
-node "$P" --quick --app "$A" --out "$ORCH/perf-raw/C04-smoke"
-node "$P" --app "$A" --out "$ORCH/perf-raw/C04"
-node "$C" "$ORCH/perf-raw/C04/samples.jsonl"
+node "$P" --quick --app "$A" --out "$(mktemp -d "$ORCH/perf-raw/C04-smoke.XXXXXX")"
+dir="$(mktemp -d "$ORCH/perf-raw/C04-window.XXXXXX")"
+node "$P" --with-window --app "$A" --out "$dir"
+node "$C" "$dir/samples.jsonl"
 ```
 
 - `--check` 使用合成进程表、Range 响应体与合成样本自检，传入 `--app` 时也验证副本、签名、XPC 权限和随包样本。它不启动播放器，不保留合成归档。
-- 正式运行默认读取 P0-04 表格。可追加 `--electron-raw "$ORCH/perf-raw/P0-04"`，按 `legacy/<场景>/round-1/raw.json` 中 6 个 PID 的原始字节重算。与表格两位小数间可能有舍入差异。
+- 单端参考对照默认读取 P0-04 表格。可追加 `--electron-raw "$ORCH/perf-raw/P0-04"`，按 `legacy/<场景>/round-1/raw.json` 中 6 个 PID 的原始字节重算。与表格两位小数间可能有舍入差异。
 - 默认将当前 Git HEAD 记为构建提交。复用其他提交构建的包时须传 `--commit <构建哈希>`，同时核对 `summary.json` 中的主程序 SHA-256。省略 `--out` 时打印单独创建的结果目录。
 - 默认三个播放器进程依次各驻留 155 秒。可追加 `--with-window` 再运行一次带窗口的流模式。冒烟各驻留 8 秒，只采隐藏 5 秒，60、150 秒标为未测。所有模式均不修改系统音量。
 - `ditto` 把应用复制到 `os.tmpdir()` 的独占目录，避开路径分量 `lx-music-desktop`。每个探针使用不同的 `LX_NATIVE_DATA_DIR`。退出、超时、SIGINT 或 SIGTERM 时关闭回环服务、回收进程组，复核登记的 XPC 和辅助进程，最后删除临时包及数据。核对每个已启动进程的 `exitVerified`。清理失败停止后续启动，强杀采集器或断电需人工复核。
 
-| 本轮条件 | 实测记录 |
+## 历史单端结果（整表 JSON 适配器）
+
+| 历史条件 | 实测记录 |
 | --- | --- |
 | 日期、Mac 型号、内存、系统、构建提交、包摘要 | `2026-12-28T03:04:57Z`，Apple M5、16 GiB、macOS 27.0（arm64），HEAD `0e1b90ff`，主程序 SHA-256 `288f4d04…0a9df62`，样本清单 `b743d945…ec24` |
 | 电源、热状态、开合盖、亮度、刷新率、窗口可见性 | 环境背景：AC 电源、`AppleClamshellState=Yes`（合盖）、`60.002 Hz`、无头探针模式（本轮归档未单独保存环境探测快照） |
 | 输出设备、音量、媒体及脚本版本、请求顺序 | 离线 PCM（`180.wav` 驻留、`20.wav` 随包校验 + `scripts/valid.js`），受控回环 `127.0.0.1` Range 206 |
 | 原始目录、有效数、失败数、取消数、未测数及原因 | `perf-raw/C04/`，**6/6 场景 ok**，`24` 行 JSONL 全校验通过（16 `ok` / 8 `unmeasured`），55 份 `footprint` 原始转储，0 残留进程 |
 
-## 整组结果
+旧归档 `perf-raw/C04/` 的 24 行已复核。旧 Electron 合盖时窗口未隐藏，旧原生探针已经搜索并切到本地曲目。这组记录中没有合格的正式配对，不能替代上方的三对硬件播放结果。
 
 单位为 MiB。按 5、60、150 秒顺序填写，另列实际时点、进程数和异常。原生前台 `foreground50k` 在 JSONL 中使用冻结场景 `open50k` 与 `search20`。
 
@@ -68,7 +106,7 @@ node "$C" "$ORCH/perf-raw/C04/samples.jsonl"
 
 P0-04 的三组 legacy 进程在合盖环境下均为 `hidden=false`、`trims=0`，末尾回收断言失败。旧入口静音且未加载同一音源窗口。两行播放参考共用一次原生测量，不能算两对样本。`comparisons` 按各点计算 `100 × (1 − 原生整组字节 / Electron 整组字节)`，保留负值。正式复测须同轮双端同条件成功，按轮求降幅再列中位数、范围、有效对数和排除原因。
 
-## 采样和增量归因
+## 历史采样和增量归因
 
 `samples.jsonl` 只写 BenchmarkSample v1。`summary.json` 保存参数、探针报告、时钟、观测窗口、RSS、门槛、参考降幅及有符号差值。`footprints/*.txt` 保存各成功点的原始工具 JSON 和归属明细。单端校验通过只说明契约成立，不能代替双端配对或性能验收。
 
@@ -90,4 +128,4 @@ P0-04 的三组 legacy 进程在合盖环境下均为 `hidden=false`、`trims=0`
 | 流模式隐藏 60、150 秒分别减 5 秒 | **`-20.95 MiB`** / **`-20.97 MiB`** | 本轮 60s–150s 观测平稳（`109.16 → 109.14 MiB`），长期趋势留待 `C06` 8 小时验证 |
 | 带窗口隐藏 − 无头隐藏 | 未测 | 未传 `--with-window`（合盖环境） |
 
-[PlayerProbe.swift](../../Packages/LXInterface/Sources/PlayerProbe.swift) 固定先搜 `Track`，在线曲目交接至本地 `local_5` 后才隐藏。无头仅切换会话状态，默认消费离线 PCM，未验证设备输出或数字回环。JSONL 将这些隐藏读数归入 `localPlayback`，无后缀为 XPC 加受控流，`/1` 为内存替身，`/2` 为 XPC 加内存 WAV，`/4` 为可选窗口组。实际传输点单列 `controlledOnline`。正式 `backgroundSource` 缺少未搜索和持续实际输出证据。探针暂停后立即恢复，`resumedNs` 仅指恢复播放，旧构建未提供窗口重开回调，新入口另记重开时延。上述正式缺口记 `unmeasured`，不填零。音效、频谱和 A08 路线二辅助进程留待 C06 接入后复测。
+[PlayerProbe.swift](../../Packages/LXInterface/Sources/PlayerProbe.swift) 固定先搜 `Track`，在线曲目交接至本地 `local_5` 后才隐藏。无头仅切换会话状态，默认消费离线 PCM，未验证设备输出或数字回环。JSONL 将这些隐藏读数归入 `localPlayback`，无后缀为 XPC 加受控流，`/1` 为内存替身，`/2` 为 XPC 加内存 WAV，`/4` 为可选窗口组。实际传输点单列 `controlledOnline`。这组旧记录缺少未搜索和持续实际输出证据。探针暂停后立即恢复，`resumedNs` 仅指恢复播放，旧构建未提供窗口重开回调，新入口另记重开时延。旧记录中的缺口保留 `unmeasured`。音效和 A08 路线二见 [C06 复验](../Integration/C06-stability-and-route-review.md)，完整频谱窗口留待功能接入后复验。
