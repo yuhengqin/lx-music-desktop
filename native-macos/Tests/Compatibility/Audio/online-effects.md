@@ -2,6 +2,23 @@
 
 2026-12-27，Codex 沙盒环境为 macOS 27.0 (26A428) arm64、Swift 6.4.4。宿主机脱离沙盒的记录单列。验证对象为 URLProtocol 提供的受控 HTTP 流及数字 PCM 输出。只读使用 [13 个已注册 IR](../../../../src/renderer/assets/medias/filters/)，不载入 medium-room1.wav。没有新增依赖、下载缓存、外网请求或设备起播。
 
+## 压缩格式的增量解码复验
+
+macOS 27.0 arm64 下，新增的[分包解码测试](../../../Packages/LXAudio/Tests/CompressedStreamTests.swift)使用已有 FFmpeg 工具生成 4 秒、48 kHz 双声道合成信号。执行 `swift test --filter compressedStream`。真实 MediaDownloader 完成地址校验后，由测试适配器连接[本机 HTTP 服务](b06_stream_server.mjs)。每例只发一次 GET。服务只发送前 2/3，待客户端确认已有非静音且经 EQ 改变的有效输出，再发送余下部分。每批最多 1024 字节送给 AudioFileStream，以 AudioConverter 解出 PCM 后接 B05。结束时显式传入 EOF，避免少读 FLAC 末包。
+
+| 受控样本 | 末段发送前已处理的帧数 | 完整解码帧数 |
+| --- | ---: | ---: |
+| MP3 | 126976 | 193536 |
+| 原生 FLAC | 119808 | 192000 |
+| M4A，AAC，moov 前置 | 130048 | 193536 |
+| OGG 与 OGA，Vorbis，各一例 | 95232 | 192512 |
+| OGG 与 OGA，Opus，各一例 | 95744 | 192840 |
+| OGG 与 OGA，FLAC，各一例 | 96256 | 192000 |
+
+9 例通过，均在下载完成前产生音效输出。FLAC 逐帧核对长度，有损编码的解码总数包含填充。AVAudioConverter 试验中 Vorbis 首包返回零帧，改用系统 AudioConverter 后通过。未引入外部解码库。后置 moov 的 M4A 探测返回 `optm`，不计入前置样本结果。
+
+这组测试验证系统分包、增量解码与音效处理的可行性。下表中的压缩格式仍未接入 `selectWithEffects`。正式入口保持 PCM16 WAV 和 5 MiB 上限。压缩流还缺跨版本、定位预卷、头尾裁剪、弱网续传、长期背压和硬件输出验证。
+
 ## 路径与边界
 
 [在线传输](online-playback.md) 的取址、校验、超时、代理、断流退避、Range 与代次隔离由 OnlineStreamPlayer 复用。普通 select / render 仍输出交错 PCM16。音效模式调用 selectWithEffects 传入 B03 已确认的 AudioOutputBinding 和 SoundEffects，在同一 actor 上从 readEffects 拉取交错 Float32，供下游消费。要在下载中持续拉块，不能先等待 waitForDownload。放弃消费时调用 cancel。
@@ -18,14 +35,14 @@
 
 ## 播放路径矩阵
 
-以下默认路径指当前 LXAudio 的受控在线入口。对未接入的格式列出普通播放候选。AVPlayer 仍须验证取址、请求代理、Range、设备选择与实际输出，不能把 URL 直接交给它后假设可获得同一条流的 PCM。完整文件列的解码依据来自 [B01 宿主机本地矩阵](local-format-matrix.md)，只证明所测文件可通过 AVAudioFile 解出 PCM。分块转换后接 B05 是候选方案，未实现在线落盘回退。
+以下默认路径指当前 LXAudio 的受控在线入口。对未接入的格式列出普通播放候选。AVPlayer 仍须验证取址、请求代理、Range、设备选择与实际输出，不能把 URL 直接交给它后假设可获得同一条流的 PCM。完整文件列的解码依据来自 [B01 宿主机本地矩阵](local-format-matrix.md)，只证明所测文件可通过 AVAudioFile 解出 PCM。表中列的是播放入口及完整文件候选方案。上方的增量实验独立运行，未实现在线落盘回退。
 
 | 容器 / 编码 | 默认在线路径 | 音效路径 | 增量解码与定位缺口 | 额外解码器取舍 |
 | --- | --- | --- | --- | --- |
 | wav / PCM16 | B02 直接拉取 | B06 流式 PCM → B05 | 已测标准首部、半帧续传、按帧 Range；其他块布局、浮点 WAV 未接入 | 当前无需 |
-| mp3 | 未接入，候选 AVPlayer | 完整文件 AVAudioFile → B05 | 未接入帧同步、VBR 索引及预卷；B01 Reader 多 960 或 1404 帧 | 先验证系统分包和解码 |
+| mp3 | 未接入，候选 AVPlayer | 完整文件 AVAudioFile → B05 | 未接入帧同步、VBR 索引及预卷；B01 Reader 多 960 或 1404 帧 | 复核旧系统分包和解码 |
 | flac / 原生 | 未接入，候选 AVPlayer | 完整文件 AVAudioFile → B05 | 未接入元数据、帧边界与定位；B01 Reader 有填充，96 kHz 中点偏移 | 先验证系统接口，再评估独立 FLAC 解码 |
-| m4a / AAC | 未接入，候选 AVPlayer | 完整文件 AVAudioFile → B05 | 未验证 moov 前置/后置、采样表、编码延迟及 Range，其他编码无本轮证据 | 先验证系统解复用与解码 |
+| m4a / AAC | 未接入，候选 AVPlayer | 完整文件 AVAudioFile → B05 | 仅增量试验覆盖前置 moov，缺后置支持、采样表定位、编码延迟及 Range，其他编码无本轮证据 | 补测旧系统解复用与解码 |
 | ogg / Vorbis | 未接入，候选 AVPlayer | 完整文件 AVAudioFile → B05 | 无页重组、头包、预卷和 granule 定位；本地中点未逐样本匹配 | 系统缺口确认后评估 Ogg 解复用与 Vorbis |
 | ogg / Opus | 未接入，候选 AVPlayer | 完整文件 AVAudioFile → B05 | 未接入页边界、pre-skip、预卷及尾裁剪；本地仅测 48 kHz | 按目标系统验证后评估 Ogg 与 Opus |
 | ogg / FLAC | 未接入，优先评估完整文件 | 完整文件 AVAudioFile → B05 | 未接入页到 FLAC 帧映射；本地 length 为零仍有 PCM，Reader 失败 | 先评估原生 FLAC 解码复用和单独解复用 |
