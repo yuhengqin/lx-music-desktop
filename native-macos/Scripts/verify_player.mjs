@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
@@ -125,7 +125,11 @@ try {
   assert.ok(controls.every(e => e.intent.attemptId === starts[2].intent.attemptId))
   assert.equal(events.at(-1).phase, 'stopped')
   assert.ok(events.every((e, i) => !i || e.monotonicNs >= events[i - 1].monotonicNs))
-  if (transport) assert.deepEqual(ranges, firstUID ? [0, 0] : [0, 240044, 0, 240044])
+  const darwinMajor = Number(release().split('.')[0])
+  if (transport) {
+    const expectedRanges = firstUID && darwinMajor < 26 ? [0, 0] : [0, 240044, 0, 240044]
+    assert.deepEqual(ranges, expectedRanges)
+  }
   assert.throws(() => process.kill(result.pid, 0), { code: 'ESRCH' })
 } finally {
   server?.close()

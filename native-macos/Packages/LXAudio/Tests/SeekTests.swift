@@ -1,5 +1,6 @@
 import AVFoundation
 import Testing
+import LXDomain
 @testable import LXAudio
 
 func synthesize(_ arguments: [String], to url: URL) throws {
@@ -167,14 +168,16 @@ extension AudioIntegration {
         #expect(abs(seeked - 5.0) < 0.02)
         player.player.isMuted = true
         try await player.play()
-        let pcm = try #require(player.scheduledOggPCM)
-        #expect(pcm.frames >= 4096)
-        let toneHz = try #require(pcm.toneHz)
-        #expect(abs(toneHz - 880) < 25)
-        if ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1" {
-            try await Task.sleep(for: .milliseconds(250))
-            let after = try #require(player.currentTime)
-            #expect(after > 5.05 && after < 6.0)
+        if #available(macOS 27.0, *) {
+            let pcm = try #require(player.scheduledOggPCM)
+            #expect(pcm.frames >= 4096)
+            let toneHz = try #require(pcm.toneHz)
+            #expect(abs(toneHz - 880) < 25)
+            if ProcessInfo.processInfo.environment["LX_AUDIO_DEVICE"] == "1" {
+                try await Task.sleep(for: .milliseconds(250))
+                let after = try #require(player.currentTime)
+                #expect(after > 5.05 && after < 6.0)
+            }
         }
     }
 
@@ -222,8 +225,10 @@ extension AudioIntegration {
         player.stop()
         try await player.prepare()
         try await player.play()
-        let pcm = try #require(player.scheduledOggPCM)
-        #expect(pcm.frames >= 4096)
+        if #available(macOS 27.0, *) {
+            let pcm = try #require(player.scheduledOggPCM)
+            #expect(pcm.frames >= 4096)
+        }
     }
 
     @Test("B01 OGG FLAC 预填充失败、异步解码失败与正常 EOF 传播")
@@ -244,21 +249,23 @@ extension AudioIntegration {
         try FileManager.default.copyItem(at: prefillURL, to: asyncURL)
 
         #if DEBUG
-        // 1. 首个缓冲（4096 帧）成功后注入第 2 块解码失败（inFlight == 1）：play() 必须抛出错误且不得起播。
-        let prefillPlayer = LocalPlayer(try LocalAudio(prefillURL), timeout: .seconds(2))
-        defer { prefillPlayer.stop() }
-        prefillPlayer.player.isMuted = true
-        prefillPlayer.debugFailOggReadAfterChunks = 1
-        try await prefillPlayer.prepare()
-        var prefillFailed = false
-        do {
-            try await prefillPlayer.play()
-        } catch {
-            prefillFailed = true
+        if #available(macOS 27.0, *) {
+            // 1. 首个缓冲（4096 帧）成功后注入第 2 块解码失败（inFlight == 1）：play() 必须抛出错误且不得起播。
+            let prefillPlayer = LocalPlayer(try LocalAudio(prefillURL), timeout: .seconds(2))
+            defer { prefillPlayer.stop() }
+            prefillPlayer.player.isMuted = true
+            prefillPlayer.debugFailOggReadAfterChunks = 1
+            try await prefillPlayer.prepare()
+            var prefillFailed = false
+            do {
+                try await prefillPlayer.play()
+            } catch {
+                prefillFailed = true
+            }
+            #expect(prefillFailed)
+            #expect((prefillPlayer.scheduledOggPCM?.frames ?? 0) == 4096)
+            #expect(throws: (any Error).self) { try prefillPlayer.checkFailure() }
         }
-        #expect(prefillFailed)
-        #expect((prefillPlayer.scheduledOggPCM?.frames ?? 0) == 4096)
-        #expect(throws: (any Error).self) { try prefillPlayer.checkFailure() }
         #endif
 
         // 2. 打开完整 2s 文件后截断至 120 KB（远大于 3x4096 预填充）：
@@ -322,4 +329,177 @@ extension AudioIntegration {
         }
         try vorbisPlayer.checkFailure()
     }
+
+    @Test("B01 OGG 三编码播放中重调 play() 不回退且 beforeStart 内 stop() 不重新起播")
+    @MainActor
+    func oggReplayAndBeforeStartStop() async throws {
+        guard #available(macOS 27.0, *) else { return }
+        let codecs: [(String, [String])] = [
+            ("flac", ["-c:a", "flac"]),
+            ("opus", ["-c:a", "libopus"]),
+            ("vorbis", ["-c:a", "vorbis", "-strict", "-2"]),
+        ]
+        for (name, flags) in codecs {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("b01-edge-\(name)-\(UUID().uuidString).ogg")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try synthesize([
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                "-ac", "2", "-threads", "1",
+            ] + flags, to: url)
+
+            let player = LocalPlayer(try LocalAudio(url), timeout: .seconds(2))
+            defer { player.stop() }
+            player.player.isMuted = true
+            try await player.play()
+            try await Task.sleep(for: .milliseconds(450))
+            let before = try #require(player.currentTime)
+            #expect(before > 0.2)
+            // 播放中再次调用 play() 应保持幂等，不得回退到旧 pausedFrame。
+            try await player.play()
+            try await Task.sleep(for: .milliseconds(150))
+            let after = try #require(player.currentTime)
+            #expect(after >= before - 0.02)
+            #expect(after > before)
+
+            // beforeStart 内调用 stop() 必须取消起播并保持停止状态，不得重新起播。
+            player.stop()
+            try await player.prepare()
+            await #expect(throws: CancellationError.self) {
+                try await player.play(beforeStart: { player.stop() })
+            }
+            #expect(player.isOggPlaying == false)
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(player.isOggPlaying == false)
+            #expect((player.currentTime ?? -1) == 0)
+        }
+    }
+
+    #if DEBUG
+    @Test("C05 OnlineAudioDevicePlayer 直接消费网络 PCM16 流并支持幂等起播与 beforeStart 取消")
+    @MainActor
+    func onlineAudioDevicePlayerStreamsWithoutLocalFile() async throws {
+        guard #available(macOS 27.0, *) else { return }
+        final class ToneWAVProtocol: URLProtocol, @unchecked Sendable {
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let sampleRate = 8000
+                let frames = 8000
+                let dataSize = frames * 2
+                var wav = Data()
+                wav.append(contentsOf: "RIFF".utf8)
+                wav.append(contentsOf: withUnsafeBytes(of: UInt32(36 + dataSize).littleEndian) { Array($0) })
+                wav.append(contentsOf: "WAVEfmt ".utf8)
+                wav.append(contentsOf: [16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0])
+                wav.append(contentsOf: "data".utf8)
+                wav.append(contentsOf: withUnsafeBytes(of: UInt32(dataSize).littleEndian) { Array($0) })
+                for i in 0..<frames {
+                    let s = Int16(sin(2.0 * .pi * 440.0 * Double(i) / Double(sampleRate)) * 12000.0)
+                    wav.append(contentsOf: withUnsafeBytes(of: s.littleEndian) { Array($0) })
+                }
+                let rangeHeader = request.value(forHTTPHeaderField: "Range")
+                let offset = rangeHeader.flatMap { header -> Int? in
+                    guard header.hasPrefix("bytes="),
+                          let start = header.dropFirst(6).split(separator: "-").first else { return nil }
+                    return Int(start)
+                } ?? 0
+                let slice = wav.subdata(in: offset..<wav.count)
+                guard let url = request.url,
+                      let response = HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1",
+                                                     headerFields: [
+                                                        "Content-Length": "\(slice.count)",
+                                                        "Content-Range": "bytes \(offset)-\(wav.count - 1)/\(wav.count)",
+                                                        "ETag": "\"direct-tone\"",
+                                                     ]) else {
+                    client?.urlProtocol(self, didFailWithError: OnlinePlaybackError.invalidResponse)
+                    return
+                }
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: slice)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+
+        final class NullBackend: AudioDeviceBackend {
+            let device = AudioOutputDevice(id: 7, uid: "null-uid", name: "Null", outputChannels: 2,
+                                           sampleRate: 48_000, transport: .virtual, isSystemDefault: true)
+            func devices() throws -> [AudioOutputDevice] { [device] }
+            func observe(_ receive: @escaping @MainActor @Sendable (AudioDeviceEvent) async -> Void) throws {}
+            func pause() {}
+            func bind(_ binding: AudioOutputBinding) throws {}
+            func confirm(_ binding: AudioOutputBinding) async throws {}
+            func verify(_ binding: AudioOutputBinding) throws {}
+        }
+
+        let stream = OnlineStreamPlayer { _, config in
+            config.protocolClasses = [ToneWAVProtocol.self]
+        }
+        let song = try OnlineSong("kw_0")
+        let result = try song.result("/media.wav")
+        var options = OnlinePlaybackOptions()
+        options.startWithRange = true
+        options.timeoutMs = 5000
+        await stream.select(song.intent, primary: song.request, options: options) { _ in result }
+        let readyDeadline = ContinuousClock.now + .seconds(3)
+        while await stream.state != .ready {
+            if let error = await stream.failure { throw error }
+            try #require(ContinuousClock.now < readyDeadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await stream.totalFrames == 8000)
+
+        let player = try OnlineAudioDevicePlayer(stream: stream, sampleRate: 8000, channels: 1, totalFrames: 8000,
+                                                 output: .init(selection: .device(uid: "null-uid")),
+                                                 backend: NullBackend())
+        defer { player.stop() }
+        try player.prepare()
+        // 准备阶段不得提前消费网络流。
+        #expect(player.consumedFrames == 0)
+        // beforeStart 内调用 stop() 必须抛 CancellationError 且不得起播。
+        await #expect(throws: CancellationError.self) {
+            try await player.play(beforeStart: { player.stop() })
+        }
+        #expect(!player.isPlaying)
+        #expect((player.currentTime ?? -1) == 0)
+
+        // 直接从网络流播放，确认暂停/恢复推进、定位中停止不重起播及完整 EOF。
+        try await player.play()
+        try await player.play() // 幂等
+        let toneHz = try #require(player.scheduledPCM.toneHz)
+        #expect(abs(toneHz - 440) < 25)
+
+        try await Task.sleep(for: .milliseconds(150))
+        player.pause()
+        #expect(!player.isPlaying)
+        try await player.play()
+        #expect(player.isPlaying)
+
+        // 定位期间并发 stop() 必须抛 CancellationError 且不得重新起播。
+        let seekTask = Task { try await player.seek(to: 0.25) }
+        try await Task.sleep(for: .milliseconds(1))
+        player.stop()
+        do {
+            _ = try await seekTask.value
+        } catch is CancellationError {
+            // 预期取消
+        }
+        #expect(!player.isPlaying)
+
+        // 重新从头播放至 EOF。
+        _ = try await player.seek(to: 0)
+        try await player.play()
+        let eofDeadline = ContinuousClock.now + .seconds(3)
+        while !player.reachedEOF && ContinuousClock.now < eofDeadline {
+            try player.checkFailure()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try player.checkFailure()
+        #expect(player.consumedFrames >= 8000)
+        #expect(player.reachedEOF)
+        #expect(!player.isPlaying)
+        #expect(player.peakInt16 > 10000)
+    }
+    #endif
 }

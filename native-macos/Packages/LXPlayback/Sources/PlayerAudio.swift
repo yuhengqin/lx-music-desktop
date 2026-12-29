@@ -21,10 +21,59 @@ protocol PlayerDevice: AnyObject {
     func stop()
     func seek(to seconds: Double) async throws -> Double
     func checkFailure() throws
+    var directStreamFrames: Int? { get }
+    var directStreamPeak: Int? { get }
+    var directStreamEnded: Bool { get }
 }
 
 extension PlayerDevice {
     func checkFailure() throws {}
+    var directStreamFrames: Int? { nil }
+    var directStreamPeak: Int? { nil }
+    var directStreamEnded: Bool { false }
+}
+
+extension OnlineAudioDevicePlayer: PlayerDevice {
+    var selection: AudioDeviceSelection? { devices.preference.selection }
+    var deviceState: AudioDeviceState { devices.state }
+    var readyGeneration: UInt64? {
+        guard case .ready = devices.state else { return nil }
+        return devices.switchGeneration
+    }
+    var directStreamFrames: Int? { consumedFrames }
+    var directStreamPeak: Int? { peakInt16 }
+    var directStreamEnded: Bool { reachedEOF }
+
+    func select(_ selection: AudioDeviceSelection) async throws {
+        try await devices.select(selection)
+    }
+
+    func startPlayback(validate: () throws -> Void) async throws -> UInt64 {
+        let generation = try await devices.prepareForPlayback()
+        guard case .ready(let binding) = devices.state else { throw AudioDeviceError.notReady }
+        try await play(beforeStart: validate)
+        do {
+            try validate()
+            let before = currentTime ?? 0
+            do {
+                try await devices.waitForIO(generation: generation, timeout: .seconds(2)) {
+                    var stamp = AudioTimeStamp()
+                    guard AudioDeviceGetCurrentTime(binding.device.id, &stamp) == noErr,
+                          stamp.mFlags.contains(.sampleTimeValid), stamp.mSampleTime.isFinite,
+                          let current = currentTime, current > before else { return nil }
+                    return Int64(exactly: stamp.mSampleTime.rounded(.down))
+                }
+            } catch {
+                throw devices.playbackFailed(error, generation: generation)
+            }
+            try devices.start(generation: generation, beforePlay: validate) {}
+            try checkFailure()
+            return generation
+        } catch {
+            pause()
+            throw error
+        }
+    }
 }
 
 extension LocalPlayer: PlayerDevice {
@@ -73,29 +122,34 @@ private final class PlayerMedia {
     let online: Bool
     let local: (any PlayerDevice)?
     let stream: OnlineStreamPlayer?
-    let pcm: Data
+    let pcm: Data?
+    let frames: Int
+    let directNetwork: Bool
     var effects: PlayerEffects?
     var frame = 0
     // 长测硬件时钟与已核对的在线 PCM 分开计数，短读后从原字节位置继续。
     var hardwareConsumed: Int?
+    var reportedDirectFrames = 0
     var revision = 0
     var route: UInt64?
     var started = false
-    var frames: Int { (pcm.count - 44) / 2 }
     var duration: Double { Double(frames) / 8000 }
     var position: Double {
-        if hardwareConsumed != nil { return Double(frame) / 8000 }
+        if hardwareConsumed != nil && !directNetwork { return Double(frame) / 8000 }
         return local?.currentTime ?? Double(frame) / 8000
     }
     var lastProgress = ContinuousClock.now
     var lastTime: Double = 0
     var peak = 0
 
-    init(local: (any PlayerDevice)?, pcm: Data, online: Bool, stream: OnlineStreamPlayer?) {
+    init(local: (any PlayerDevice)?, pcm: Data?, frames: Int? = nil, online: Bool,
+         stream: OnlineStreamPlayer?, directNetwork: Bool = false) {
         self.online = online
         self.stream = stream
         self.pcm = pcm
+        self.frames = frames ?? max(0, ((pcm?.count ?? 44) - 44) / 2)
         self.local = local
+        self.directNetwork = directNetwork
     }
 
     func play(validate: () throws -> Void) async throws {
@@ -126,6 +180,14 @@ private final class PlayerMedia {
             guard let current = local.currentTime, current.isFinite else { throw AudioDeviceError.noIOCycle }
             if current != lastTime { lastTime = current; lastProgress = .now }
             guard lastProgress.duration(to: .now) < .seconds(3) else { throw AudioDeviceError.noIOCycle }
+            if directNetwork {
+                let consumed = local.directStreamFrames ?? 0
+                let delta = max(0, consumed - reportedDirectFrames)
+                reportedDirectFrames = max(reportedDirectFrames, consumed)
+                frame = local.directStreamEnded ? frames : min(frames, Int((min(duration, current) * 8000).rounded()))
+                if let directPeak = local.directStreamPeak { peak = max(peak, directPeak) }
+                return delta
+            }
             if hardwareConsumed == nil {
                 frame = min(frames, Int(current * 8000))
                 return 0
@@ -133,6 +195,7 @@ private final class PlayerMedia {
             guard current >= 0 else { throw AudioDeviceError.noIOCycle }
             frame = Int((min(duration, current) * 8000).rounded())
         }
+        guard let pcm else { return 0 }
         let cursor = hardwareConsumed ?? frame
         let take = hardwareConsumed == nil ? min(count, frames - frame) : frame - cursor
         guard take > 0 else { return 0 }
@@ -180,26 +243,54 @@ final class PlayerAudio: PlaybackHandoffDriver {
     private let makeStream: () -> OnlineStreamPlayer
     let effects: PlayerEffectMetrics?
     private let rangeStream: Bool
+    private let usesCustomDevice: Bool
     var retiringCount: Int { retiring.count }
     var mediaCount: Int { media.count }
     private var output: PlayerOutput
     private var media: [String: PlayerMedia] = [:]
     private var retiring: [String: Task<Void, Never>] = [:]
+    private var retiringStreams: [String: OnlineStreamPlayer] = [:]
     private var blocked: AudioDeviceError?
     private(set) var switchGeneration: UInt64 = 0
     private(set) var renderedFrames = 0
     private(set) var streamFrames = 0
     private(set) var starts = 0
     private(set) var peak = 0
+    private(set) var directNetworkAudio = false
+    private var completedMediaRequests = 0
 
     func duration(_ id: String) -> Double? { media[id]?.duration }
     var tracks: [ReleaseIdentity: PlayerTrack] = [:]
 
+    func totalMediaRequests() async -> Int {
+        // 首次 await 前同步拍快照并按对象标识去重，避免跨 actor 挂起期间发生漏计或重复计数。
+        let base = completedMediaRequests
+        var seen = Set<ObjectIdentifier>()
+        var streams: [OnlineStreamPlayer] = []
+        for item in media.values {
+            if let stream = item.stream, seen.insert(ObjectIdentifier(stream)).inserted {
+                streams.append(stream)
+            }
+        }
+        for stream in retiringStreams.values {
+            if seen.insert(ObjectIdentifier(stream)).inserted {
+                streams.append(stream)
+            }
+        }
+        var total = base
+        for stream in streams {
+            total += await stream.metrics.mediaRequests
+        }
+        return total
+    }
+
     init(source: PlayerSource, clip: URL, output: PlayerOutput, port: Int?,
          effectsEnabled: Bool = false, rangeStream: Bool = false,
+         usesCustomDevice: Bool = true,
          makeDevice: @escaping MakeDevice, makeStream: @escaping () -> OnlineStreamPlayer) {
         effects = effectsEnabled ? PlayerEffectMetrics() : nil
         self.rangeStream = rangeStream
+        self.usesCustomDevice = usesCustomDevice
         self.source = source
         self.clip = clip
         self.output = output
@@ -261,6 +352,56 @@ final class PlayerAudio: PlaybackHandoffDriver {
             guard case .musicUrl(let url) = result.outcome, let song = intent.target.songId,
                   url == PlayerSource.address(song) else { throw OnlinePlaybackError.invalidSource }
         }
+        if #available(macOS 27.0, *), online, let port, case .hardware(let preference) = output, !usesCustomDevice {
+            // macOS 27+ 正式硬件在线播放直接消费网络 PCM16 流；macOS 14-26 保留 AVPlayer 路径避免缺少 ObjC 异常保护。
+            if case .device(let uid) = preference.selection {
+                guard try CoreAudioBackend.outputDevices().contains(where: { $0.uid == uid }) else {
+                    throw AudioDeviceError.disconnected
+                }
+            }
+            try Task.checkCancellation()
+            let stream = makeStream()
+            let placeholder = PlayerMedia(local: nil, pcm: nil, frames: 0, online: true,
+                                          stream: stream, directNetwork: true)
+            // 在发起网络下载前先登记媒体，确保等待期间取消或异常都能经 cancel(requestId:) 完整回收并统计请求数。
+            media[id] = placeholder
+            do {
+                var options = OnlinePlaybackOptions()
+                options.proxy = try .init(host: "127.0.0.1", port: port)
+                options.timeoutMs = 8000
+                options.startWithRange = rangeStream
+                let fixture = try SourceResult(request: result.request,
+                    outcome: .musicUrl(url: "http://media.example.invalid/media.wav"), expiresAt: result.expiresAt)
+                await stream.select(intent, primary: result.request, options: options) { _ in fixture }
+                guard !Task.isCancelled, media[id] === placeholder else { throw CancellationError() }
+                let deadline = ContinuousClock.now + .seconds(10)
+                while await stream.state != .ready {
+                    guard !Task.isCancelled, media[id] === placeholder else { throw CancellationError() }
+                    if let error = await stream.failure { throw error }
+                    guard ContinuousClock.now < deadline else { throw OnlinePlaybackError.interrupted }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                if rangeStream {
+                    guard await stream.metrics.rangeRequests == 1 else { throw OnlinePlaybackError.invalidRange }
+                }
+                guard await stream.sampleRate == 8000, await stream.channels == 1,
+                      let totalFrames = await stream.totalFrames, totalFrames > 0 else {
+                    throw OnlinePlaybackError.invalidWAV
+                }
+                guard !Task.isCancelled, media[id] === placeholder else { throw CancellationError() }
+                let device = try OnlineAudioDevicePlayer(stream: stream, sampleRate: 8000, channels: 1,
+                                                         totalFrames: totalFrames, output: preference)
+                try device.prepare()
+                guard !Task.isCancelled, media[id] === placeholder else { throw CancellationError() }
+                directNetworkAudio = true
+                media[id] = PlayerMedia(local: device, pcm: nil, frames: totalFrames, online: true,
+                                        stream: stream, directNetwork: true)
+                return
+            } catch {
+                if media[id] === placeholder { cancel(requestId: id) }
+                throw error
+            }
+        }
         let (audio, data) = try await Self.read(clip)
         try Task.checkCancellation()
         let local: (any PlayerDevice)?
@@ -319,10 +460,10 @@ final class PlayerAudio: PlaybackHandoffDriver {
         guard generation == switchGeneration, let item = media[requestId], !item.started else {
             throw SourceErrorCode.superseded
         }
-        if !rangeStream, item.local != nil, let stream = item.stream {
+        if !rangeStream, !item.directNetwork, item.local != nil, let stream = item.stream, let pcm = item.pcm {
             // render 会产生 B02 起播事件，预载只能下载，接管后才允许消费。
             try validateBeforeStart()
-            guard try await stream.render(maxFrames: item.frames).elementsEqual(item.pcm.dropFirst(44))
+            guard try await stream.render(maxFrames: item.frames).elementsEqual(pcm.dropFirst(44))
             else { throw OnlinePlaybackError.invalidWAV }
             try Task.checkCancellation()
         }
@@ -366,8 +507,13 @@ final class PlayerAudio: PlaybackHandoffDriver {
         guard let item = media.removeValue(forKey: requestId) else { return }
         item.local?.stop()
         if let stream = item.stream {
+            retiringStreams[requestId] = stream
             retiring[requestId] = Task { [weak self] in
+                // 必须先等待生产任务彻底退出，再读取最终 mediaRequests 并从 retiringStreams 移除。
                 await stream.cancelAndWait()
+                let count = await stream.metrics.mediaRequests
+                self?.completedMediaRequests += count
+                self?.retiringStreams[requestId] = nil
                 self?.retiring[requestId] = nil
             }
         }
@@ -457,7 +603,9 @@ final class PlayerAudio: PlaybackHandoffDriver {
         guard media[id] === item else { throw CancellationError() }
         record(item, count: count)
         // 设备时钟到顶后仍按原游标补读短块。尾帧未核对完时保留当前流，由下一拍继续。
-        let ended = item.frame == item.frames && (item.hardwareConsumed == nil || item.hardwareConsumed == item.frames)
+        let ended = item.directNetwork
+            ? (item.local?.directStreamEnded == true)
+            : (item.frame == item.frames && (item.hardwareConsumed == nil || item.hardwareConsumed == item.frames))
         return (item.position, item.duration, ended)
     }
 

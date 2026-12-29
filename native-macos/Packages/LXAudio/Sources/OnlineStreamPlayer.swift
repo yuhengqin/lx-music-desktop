@@ -36,6 +36,7 @@ public actor OnlineStreamPlayer {
     public var waiting: Bool { state == .waiting }
     public var sampleRate: Int? { wav.format?.rate }
     public var channels: Int? { wav.format?.channels }
+    public var totalFrames: Int? { wav.format.map { ($0.length - 44) / $0.stride } }
     public private(set) var paused = false
     public var pcm: PCMStatistics { wav.pcm }
     public var bufferedFrames: Int { wav.available }

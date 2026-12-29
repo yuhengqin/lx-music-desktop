@@ -18,6 +18,13 @@ public struct PlayerTrack: Sendable {
 public struct PlayerSourceChoice: Sendable, Equatable {
     public let id: String
     public let name: String
+    public let declaredSources: [MusicSource]
+
+    public init(id: String, name: String, declaredSources: [MusicSource] = []) {
+        self.id = id
+        self.name = name
+        self.declaredSources = declaredSources
+    }
 }
 
 public enum PlayerSourceMode: String, Sendable { case memory, xpc }
@@ -41,7 +48,8 @@ extension SourceManager: PlayerSourceEditing {
         }
         let session = try PlaybackSourceSession(scriptId: id, scriptVersion: script.version,
             scriptRevision: script.scriptRevision, generation: current, accountScope: "validation")
-        return (.init(id: id, name: script.name), session)
+        let declared = capabilities.keys.sorted { $0.rawValue < $1.rawValue }
+        return (.init(id: id, name: script.name, declaredSources: declared), session)
     }
 }
 
@@ -83,7 +91,8 @@ final class PlayerSource {
             let data = try PlayerFiles.read(url, limit: 1_048_576)
             guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == Self.fixtureRevision
             else { throw SourceStorageError.invalidScript }
-            memoryScript = .init(id: "memory", name: "合成测试音源")
+            memoryScript = .init(id: "memory", name: "合成测试音源",
+                                 declaredSources: [.kw, .kg, .tx, .wy, .mg, .local])
             return "memory"
         }
         try PlayerFiles.checkFile(url)

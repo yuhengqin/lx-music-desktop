@@ -280,6 +280,13 @@ private final class OggStream {
     }
 
     func beginPlayback(muted: Bool) throws {
+        if isPlaying && engine.isRunning && node.isPlaying && streamError == nil && inFlight > 0 {
+            engine.mainMixerNode.outputVolume = muted ? 0 : 1
+            return
+        }
+        if isPlaying {
+            syncPaused()
+        }
         try reopenIfNeeded()
         guard flacDecoder != nil || file != nil else { throw openError ?? LocalAudioError.failed("OGG 音频文件未就绪") }
         let startFrame = max(0, min(pausedFrame, max(0, totalFrames - 1)))
@@ -471,14 +478,19 @@ public final class LocalPlayer {
         try Task.checkCancellation()
         playGeneration &+= 1
         let request = playGeneration
+        let currentSession = session
         // B01 的静音解码探针无需启动设备。指定设备及待重选记录始终经过路由校验。
         let mutedProbe = player.isMuted && devices.state == .idle && devices.preference == AudioOutputPreference()
         let route = mutedProbe ? nil : try await devices.prepareForPlayback()
-        guard request == playGeneration else { throw CancellationError() }
+        guard request == playGeneration, currentSession == session else { throw CancellationError() }
         if !player.isMuted { try LocalPCMPlayer.requireComponents(offline: false) }
         try await prepare()
         try Task.checkCancellation()
-        guard request == playGeneration else { throw CancellationError() }
+        guard request == playGeneration, currentSession == session else { throw CancellationError() }
+        func guardedBeforeStart() throws {
+            try beforeStart()
+            guard request == playGeneration, currentSession == session else { throw CancellationError() }
+        }
         let startAction: () throws -> Void = { [self] in
             if let ogg {
                 try ogg.beginPlayback(muted: player.isMuted)
@@ -487,10 +499,10 @@ public final class LocalPlayer {
             }
         }
         if let route {
-            try devices.start(generation: route, beforePlay: beforeStart, play: startAction)
+            try devices.start(generation: route, beforePlay: guardedBeforeStart, play: startAction)
         } else {
             guard player.isMuted, devices.state == .idle else { throw CancellationError() }
-            try beforeStart()
+            try guardedBeforeStart()
             try startAction()
         }
     }

@@ -101,9 +101,13 @@ public struct PlayerOptions: Sendable {
 
 extension FixturePlaylistAdapter {
     /// C02 保存摘要。仅为 P0-03 构造合成播放信封，不把摘要当作正式曲库的完整发行。
-    @MainActor func playerQueue(localOnly: Bool, onlineLoop: Bool = false) -> PlayerQueue {
+    @MainActor func playerQueue(localOnly: Bool, onlineLoop: Bool = false,
+                                sources: Set<MusicSource>? = nil) -> PlayerQueue {
         // 只保留在线成员的位置，不展开五万份播放信封。逻辑索引单调递增，绕回时仍由 B04 接管。
-        let online = onlineLoop ? (0..<totalCount).filter { member(at: $0).release.track.source != .local } : []
+        let online = onlineLoop ? (0..<totalCount).filter {
+            let source = member(at: $0).release.track.source
+            return source != .local && (sources == nil || sources!.contains(source))
+        } : []
         return PlayerQueue(count: onlineLoop ? (online.isEmpty ? 0 : Int.max) : totalCount) { index in
             let row = member(at: onlineLoop ? online[index % online.count] : index)
             let release = row.release

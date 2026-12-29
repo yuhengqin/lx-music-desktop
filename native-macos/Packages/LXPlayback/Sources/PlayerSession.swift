@@ -52,6 +52,8 @@ public final class PlayerSession {
     public var streamFrames: Int { audio.streamFrames }
     public var driverStarts: Int { audio.starts }
     public var sourceRequests: Int { source.requests }
+    public var directNetworkAudio: Bool { audio.directNetworkAudio }
+    public func totalMediaRequests() async -> Int { await audio.totalMediaRequests() }
     public var effectsEnabled: Bool { audio.effects != nil }
     public var effectFrames: Int { audio.effects?.frames ?? 0 }
     public var effectDeltaRMS: Double { audio.effects?.rms ?? 0 }
@@ -67,17 +69,19 @@ public final class PlayerSession {
                 effectsEnabled: Bool = false, rangeStream: Bool = false) throws {
         try self.init(directory: directory, clip: clip, sourceMode: sourceMode, output: output,
                       streamPort: streamPort, effectsEnabled: effectsEnabled, rangeStream: rangeStream,
-                      makeStream: OnlineStreamPlayer.init)
+                      usesCustomDevice: false, makeStream: OnlineStreamPlayer.init)
     }
 
     init(directory: URL, clip: URL, sourceMode: PlayerSourceMode, output: PlayerOutput,
-         streamPort: Int?, effectsEnabled: Bool = false, rangeStream: Bool = false, editor: (any PlayerSourceEditing)? = nil,
+         streamPort: Int?, effectsEnabled: Bool = false, rangeStream: Bool = false,
+         usesCustomDevice: Bool = true, editor: (any PlayerSourceEditing)? = nil,
          makeDevice: @escaping PlayerAudio.MakeDevice = PlayerAudio.physicalDevice,
          makeStream: @escaping () -> OnlineStreamPlayer) throws {
         if effectsEnabled, case .hardware = output { throw SoundEffectError.invalidParameter("仅限离线 PCM") }
         source = PlayerSource(directory: directory, mode: sourceMode, editor: editor)
         audio = PlayerAudio(source: source, clip: clip, output: output, port: streamPort,
                             effectsEnabled: effectsEnabled, rangeStream: rangeStream,
+                            usesCustomDevice: usesCustomDevice,
                             makeDevice: makeDevice, makeStream: makeStream)
         let initial = try PlaybackSourceSession(scriptId: "local", scriptVersion: nil, scriptRevision: "local",
                                                 generation: 0, accountScope: "validation")

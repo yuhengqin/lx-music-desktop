@@ -50,16 +50,18 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --pairs 3 --warmup-sec 30
 
 在同机同一普通用户的终端 B，把第一行换成 A 打印的路径。等到至少一个完整样本落盘，先检查首个采样头，确认包含日期时间再开始。若缺少日期时间，无法证明与测量窗口同步，所有窗口将如实记为 `unmeasured`。
 
-正式三场景诊断命令默认跑分片模式（离线 PCM，仅用于诊断）；若要采集 `backgroundSource` 正式连续硬件配对，须显式加 `--scenario backgroundSource --native-soak --output-uid '<当前默认输出设备 UID>'`（此时原生默认有窗口 + `180/120 ms` 延迟 + `hidden150` 采样；仅显式加 `--headless-native`、`--effects` 或 `--sdk-route2` 时退回 `reference`）：
+正式三场景诊断命令默认跑分片模式（离线 PCM，仅用于诊断）；若要采集 `backgroundSource` 正式连续硬件配对，须显式加 `--scenario backgroundSource --native-soak --output-uid '<当前默认输出设备 UID>'`（此时原生默认有窗口 + 单平台 `kw` `180/120 ms` 延迟脚本 + `OnlineAudioDevicePlayer` 直接消费网络流 + `hidden150` 采样；仅显式加 `--headless-native` 或 `--sdk-route2` 时退回 `reference`，`--effects` 与 `--output-uid` 互斥不可用于硬件正式配对）：
 
 ```sh
 POWER=/private/tmp/C05-power.XXXXXXXX/samples.txt
 grep -m 1 'Sampled system activity' "$POWER"
-OUT=$(mktemp -d /private/tmp/C05-results.XXXXXXXX)
+COMMIT=$(git rev-parse HEAD)
 # 正式后台连续对等配对（单场景）：
-node native-macos/Tests/Performance/run_c05_energy.mjs --scenario backgroundSource --native-soak --output-uid '<当前默认输出设备 UID>' --powermetrics-file "$POWER" --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$OUT"
+OUT_BG=$(mktemp -d /private/tmp/C05-bg.XXXXXXXX)
+node native-macos/Tests/Performance/run_c05_energy.mjs --commit "$COMMIT" --scenario backgroundSource --native-soak --output-uid '<当前默认输出设备 UID>' --powermetrics-file "$POWER" --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$OUT_BG"
 # 三场景诊断命令（默认分片离线 PCM）：
-node native-macos/Tests/Performance/run_c05_energy.mjs --powermetrics-file "$POWER" --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$OUT"
+OUT_DIAG=$(mktemp -d /private/tmp/C05-diag.XXXXXXXX)
+node native-macos/Tests/Performance/run_c05_energy.mjs --commit "$COMMIT" --powermetrics-file "$POWER" --pairs 3 --warmup-sec 30 --duration-sec 900 --out "$OUT_DIAG"
 ```
 
 脚本实测前检查首个采样头。单文件接受 `Sampled system activity (Sun Dec 27 12:00:01 2026) (1000.00ms elapsed)` 和年份后带 `+0000` 等偏移的格式。无时区时使用本机当地时间。采样头按区间结束整秒解释，边界有约一秒不确定性。时间戳须单调不减，相邻间隔与 elapsed 相差最多 1050 ms，累计偏差上限取 1000 ms 和累计时长的 0.2% 中的较大值。
@@ -90,14 +92,14 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
 | 契约场景 | 实际执行与核验 | 入选条件与限制 |
 | --- | --- | --- |
 | `pausedHidden` | 五万首，播放 20 秒版合成 WAV，确认时钟推进后暂停，预热 4567 并搜索 4568–4587，清除搜索后隐藏。原生正常窗口通过辅助功能操作，Electron 核验暂停与媒体位置。 | 原生搜索前缀为 Track 或星辰大海，Electron 为曲目。标记 `reference`，排除正式配对。独立有效长窗保留 `pausedCpu` 整组原始平均 CPU，空载失败只影响增量。 |
-| `backgroundSource` | Electron 加载 P0-04 handoff 脚本、保持音源窗口、五万首未搜索，检查输出、进度与中断。未传 `--native-soak` 时默认走 8 片离线 PCM 诊断模式；启用 `--native-soak --output-uid` 后，原生默认以**等价窗口 + 180 ms 音源延迟脚本（`--script`）+ 120 ms 媒体首字节延迟**运行真实沙盒 `LXSourceHost.xpc` 与 `127.0.0.1` 受控 Range 206 流，起播后自动隐藏主窗口并采集 `hidden150`（传 `--headless-native` 可退回无头参考模式）。两端核对 `runtime/180.wav` 摘要。 | 仅在未启用 `--native-soak`、无头参考模式、启用 `--effects`/`--sdk-route2` 额外负载或非对等延迟时标为 `reference`/不入正式配对；满足真实窗口隐藏、180/120 ms 对等延迟、无额外负载、同一非静音硬件输出设备与 900s 完整窗口时产出正式配对结论。 |
+| `backgroundSource` | Electron 加载 P0-04 handoff 单平台 `kw` 脚本、保持音源窗口、五万首未搜索，检查输出、进度与中断。未传 `--native-soak` 时默认走 8 片离线 PCM 诊断模式；启用 `--native-soak --output-uid` 后，原生默认以**等价窗口 + 单平台 `kw` 180 ms 音源延迟脚本（`--script`）+ 120 ms 媒体首字节延迟**运行真实沙盒 `LXSourceHost.xpc` 与 `127.0.0.1` 受控 Range 206 流，通过 `OnlineAudioDevicePlayer` 直接消费网络流到硬件设备，起播后自动隐藏主窗口并采集 `hidden150`（传 `--headless-native` 可退回无头参考模式）。两端核对 `runtime/180.wav` 摘要、`sourceRequests`/`mediaRequests`/`completedTracks`（容差 `<= 1`）。 | 未启用 `--native-soak`、无头参考模式、启用 `--sdk-route2` 额外负载、未声明单平台 `kw`、未直连网络流、或两端请求数/完成曲数差 `> 1` 时一律排除正式配对；满足真实窗口隐藏、180/120 ms 对等延迟、单平台 `kw`、直连网络流、无额外负载、同一非静音硬件输出设备与 900s 完整窗口时产出正式配对结论。 |
 | `operationLoop` | 两端循环预热搜索和连续换词，逐次核对首行，原生按样本真实前缀 Track 或星辰大海，Electron 使用曲目。 | 归入 `search20` 参考读数。完整的切歌、切换收藏与原单、隐藏和恢复至少 30 分钟待 C06，正式场景未测。 |
 
 每个场景独立执行 `idle-pre → A/B → B/A → A/B → idle-post`，A 为 Electron，B 为原生。按照 P0-05，空载前块为每对先运行的一端分别采一窗，后块为每对后运行的一端分别采一窗。三对共有六个无应用空载窗口和六个负载窗口，各自预热，空载不跨端、跨轮复用。空载和负载启动前检查已有播放器、音源宿主、Electron 可执行文件名及目标路径，发现冲突即记录 `blocked`，跳过后续负载，不向已有实例发送信号。默认每个场景仅窗口时长就需要 180 分钟，另计预热、启动、分片与清理。
 
 默认 C03 的 `--hold-seconds ≤ 160`。后台两端按相同目标时长分片，每片先预热，另留 10 秒收尾余量。默认每端共 8 片，稳定采样 4 × 113 秒加 4 × 112 秒。每片重新建隔离数据、启动与验证，重启间隙不计入。空载按整轮目标时长连续采集。分片合计的功率和增量仅作诊断，不能算成连续 15 分钟，`hidden150` 也不会用较早的点代替。合盖或无物理音频 IO 时，Electron 的 playing、canplay 或静音事件均不足以证明持续输出。未独立录制物理出声。
 
-使用 `--native-soak --output-uid '<当前默认输出设备 UID>'` 时，后台两端连续计量。原生使用未搜索的在线队列，每曲从字节 0 请求 Range 206，随设备时钟核对 1,440,000 帧后才自然接管。默认采用有窗口（起播后自动隐藏并等待采集 `hidden150`）、`180 ms` 延迟脚本与 `120 ms` 媒体首字节延迟的对等负载，满足 900s 完整窗口、无额外负载及同设备条件时产出正式配对结论；显式传 `--headless-native`（退回无头 0 ms 延迟模式）或 `--effects`/`--sdk-route2`（额外负载）时标为 `reference`（保留 `observedPower` 与 `referencePercent`，不计入正式有效对数）。
+使用 `--native-soak --output-uid '<当前默认输出设备 UID>'` 时，后台两端连续计量。原生使用未搜索的单平台 `kw` 在线队列，每曲从字节 0 请求 Range 206，由 `OnlineAudioDevicePlayer` 直接消费网络流到硬件设备（不再读取本地 WAV 或重复比对两份流），随设备时钟核对 1,440,000 帧后才自然接管。默认采用有窗口（起播后自动隐藏并等待采集 `hidden150`）、单平台 `kw` `180 ms` 延迟脚本与 `120 ms` 媒体首字节延迟的对等负载，满足 900s 完整窗口、无额外负载、同设备且两端 `sourceRequests`/`mediaRequests`/`completedTracks` 差值均 `<= 1` 时产出正式配对结论；显式传 `--headless-native`（退回无头 0 ms 延迟模式）或 `--sdk-route2`（额外负载）时标为 `reference`（保留 `observedPower` 与 `referencePercent`，不计入正式有效对数）；`--effects` 与 `--output-uid` 互斥，仅用于离线 PCM 诊断。
 
 ## 计算与归档
 

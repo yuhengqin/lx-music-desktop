@@ -75,6 +75,8 @@ public final class StabilityProbe {
     private let controlled = ProcessInfo.processInfo.environment["LX_C06_CONTROL"] == "1"
     private let energyControl = ProcessInfo.processInfo.environment["LX_C05_CONTROL"] == "1"
     private var energyStopped = false
+    private var lastMediaRequests = 0
+    private var declaredSources: [String] = []
     private var elapsed: Double {
         let time = start.duration(to: .now).components
         return Double(time.seconds) + Double(time.attoseconds) / 1e18
@@ -109,6 +111,7 @@ public final class StabilityProbe {
             guard session.selectedSource?.id == id, session.effectsEnabled == config.effects else {
                 throw ContractError.invalidField("音源或音效配置")
             }
+            declaredSources = session.selectedSource?.declaredSources.map(\.rawValue) ?? []
             let original = try await query("", count: 50000)
             switch config.mode {
             case .soak: try await soak(original)
@@ -137,6 +140,7 @@ public final class StabilityProbe {
         } catch { failure = [failure, String(describing: error)].compactMap { $0 }.joined(separator: " / ") }
         if options.sourceMode == .xpc { await SourceHostSession.shared.endProbe() }
         if config.route2 { await SourceHostSession.platform.endProbe() }
+        lastMediaRequests = await session.totalMediaRequests()
         try report(final: true, error: failure)
         if let failure { throw ContractError.invalidField(failure) }
     }
@@ -184,7 +188,9 @@ public final class StabilityProbe {
 
     private func soak(_ list: FixturePlaylistAdapter) async throws {
         try await sdk()
-        try session.play(list.playerQueue(localOnly: false, onlineLoop: true), at: 0)
+        let allowed = session.selectedSource.map { Set($0.declaredSources).subtracting([.local]) }
+        let sources = allowed?.isEmpty == false ? allowed : nil
+        try session.play(list.playerQueue(localOnly: false, onlineLoop: true, sources: sources), at: 0)
         try await ready(0)
         start = .now
         let hardware = options.outputUID != nil
@@ -233,6 +239,7 @@ public final class StabilityProbe {
                             throw ContractError.invalidField("隐藏主窗口失败")
                         }
                     }
+                    lastMediaRequests = await session.totalMediaRequests()
                     try report(final: false, error: nil, progress: true)
                     announced = true
                 }
@@ -380,6 +387,7 @@ public final class StabilityProbe {
             _ = try await host.pingForProbe(expecting: peer)
         }
         try validate()
+        lastMediaRequests = await session.totalMediaRequests()
         try report(final: false, error: nil)
         checkpointIndex += 1
     }
@@ -408,6 +416,9 @@ public final class StabilityProbe {
             "selectedCount": events.selections, "startedCount": events.starts, "endedCount": events.ended,
             "failedCount": events.failed, "handoffCount": events.handoffs, "duplicateStartCount": events.duplicates,
             "driverStarts": session.driverStarts, "sourceRequests": session.sourceRequests,
+            "mediaRequests": lastMediaRequests,
+            "directNetworkAudio": session.directNetworkAudio,
+            "declaredSources": declaredSources,
             "renderedFrames": session.renderedFrames, "streamFrames": session.streamFrames,
             "duplicateStarts": events.duplicates, "failedEvents": events.failed, "invalidEvents": events.invalid,
             "activeTasks": session.activeTasks, "preloadTasks": session.preloadTasks,

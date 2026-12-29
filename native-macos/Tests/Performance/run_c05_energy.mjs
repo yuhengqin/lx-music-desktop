@@ -755,7 +755,7 @@ lx.on('request', async ({ action, info }) => {
   await new Promise(resolve => setTimeout(resolve, 180))
   return 'https://media.example.invalid/media.wav?id=' + encodeURIComponent(info.musicInfo.songmid ?? info.musicInfo.id)
 })
-lx.send('inited', {"sources":{"kw":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"kg":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"tx":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"wy":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"mg":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]},"local":{"type":"music","actions":["musicUrl","lyric","pic"],"qualitys":[]}}})
+lx.send('inited', {"sources":{"kw":{"type":"music","actions":["musicUrl"],"qualitys":["128k"]}}})
 `
   write(file, source)
   return file
@@ -783,6 +783,13 @@ async function measureSoak(config, r, child, measureWindow) {
       row.output = config.outputUIDHash
       r.defaultOutput &&= row.defaultOutput === true
     } else assert.equal(row.output, 'offline')
+    if (config.paritySoak) {
+      assert(Array.isArray(row.declaredSources) && row.declaredSources.length === 1 && row.declaredSources[0] === 'kw',
+        '长测未限定单平台 kw 音源声明')
+      if (config.outputUIDHash) {
+        assert.equal(row.directNetworkAudio, true, '长测硬件输出未直接消费网络流')
+      }
+    }
     assert(Number.isSafeInteger(row.completedTracks) && row.completedTracks >= 0 && Number.isSafeInteger(row.streamFrames) &&
       row.streamFrames >= row.completedTracks * 1_440_000, '长测已完成曲数与累计消费帧数不符')
     assert(row.streamFrames > 0 && row.renderedFrames === row.streamFrames && row.sourceRequests >= row.driverStarts &&
@@ -894,8 +901,11 @@ async function player(ctx, r, home, elapsed) {
     if (m?.hostFault === 'hostUnavailable') throw Error('真实 LXSourceHost.xpc 不可用')
     if (result.code) throw Error(result.stderr.trim().split('\n').at(-1) || '播放探针退出码 ' + result.code)
     if (soak) {
+      r.mediaRequests = r.requests.length
       assert(r.peers.length === 1 && r.requests.length >= m.driverStarts && r.requests.every(([code]) => code === 206),
         '长测未取得真实 Range 206 或 XPC 重启')
+      assert(Number.isSafeInteger(m.mediaRequests) && m.mediaRequests >= m.driverStarts &&
+        Math.abs(r.requests.length - m.mediaRequests) <= 1, '原生媒体请求计数缺失或与服务端不一致')
       return
     }
     assert(r.hidden && m?.pid === r.pid && m.loadedRows === 50000 && m.matches === 33335 &&
@@ -1426,8 +1436,14 @@ function qualify(job, config) {
   } else if (scenario === 'operationLoop') job.loadGap = foreground
   else if (config.quick || config.duration < 900 || load.segments?.length !== 1 || !(r.ms >= 900000)) job.loadGap = short
   if (nativeBackground && config.nativeSoak && config.outputUIDHash && !config.paritySoak) job.reference = soakGap
-  else if (nativeBackground && config.nativeSoak && config.outputUIDHash && (config.effects || config.route2)) {
-    job.reference = '原生端启用了 --effects 或 --sdk-route2 额外负载，与 Electron 不等价，仅作参考对照'
+  else if (nativeBackground && config.nativeSoak && config.outputUIDHash && config.route2) {
+    job.reference = '原生端启用了 --sdk-route2 额外负载，与 Electron 不等价，仅作参考对照'
+  } else if (nativeBackground && config.nativeSoak && config.outputUIDHash && config.paritySoak) {
+    const sources = r?.report?.declaredSources
+    const singleKW = Array.isArray(sources) && sources.length === 1 && sources[0] === 'kw'
+    if (r?.report?.directNetworkAudio !== true || !singleKW) {
+      job.reference = '原生端未启用单平台 kw 与直接网络硬件流播放，与 Electron 负载不等价，仅作参考对照'
+    }
   }
   if (scenario === 'pausedHidden') {
     job.reference = prefixGap
@@ -1459,6 +1475,16 @@ function qualify(job, config) {
 function energyIssue(r) {
   return r.power?.status !== 'ok' ? r.power?.reason ?? '缺少功率数据' : r.power.ms < 900000 ? short : undefined
 }
+function workloadCounts(job) {
+  const seg = job.load?.segments?.[0]
+  const report = seg?.report
+  return {
+    sourceRequests: report?.sourceRequests,
+    reportMediaRequests: report?.mediaRequests,
+    serverMediaRequests: job.side === 'native' ? (seg?.mediaRequests ?? seg?.requests?.length) : undefined,
+    completedTracks: report?.completedTracks,
+  }
+}
 function pair(a, b, metric) {
   const reasons = []
   const values = {}
@@ -1476,6 +1502,35 @@ function pair(a, b, metric) {
     }
   }
   if (reasons.length) return missing(reasons.join('，'))
+  if (a.scenario === 'backgroundSource' && !reference) {
+    const e = workloadCounts(a.side === 'electron' ? a : b)
+    const n = workloadCounts(a.side === 'native' ? a : b)
+    const isCount = v => Number.isSafeInteger(v) && v >= 0
+    if (![e.sourceRequests, e.reportMediaRequests, e.completedTracks,
+           n.sourceRequests, n.reportMediaRequests, n.completedTracks].every(isCount)) {
+      return missing('缺少两端请求数或完成曲数核验字段')
+    }
+    if (n.serverMediaRequests !== undefined &&
+        (!isCount(n.serverMediaRequests) || Math.abs(n.serverMediaRequests - n.reportMediaRequests) > 1)) {
+      return missing(`原生媒体请求报告与服务端冲突：report=${n.reportMediaRequests} server=${n.serverMediaRequests}`)
+    }
+    const diffs = []
+    if (Math.abs(e.sourceRequests - n.sourceRequests) > 1) {
+      diffs.push(`sourceRequests Electron=${e.sourceRequests} Native=${n.sourceRequests}`)
+    }
+    if (Math.abs(e.reportMediaRequests - n.reportMediaRequests) > 1) {
+      diffs.push(`mediaRequests Electron=${e.reportMediaRequests} Native=${n.reportMediaRequests}`)
+    }
+    if (n.serverMediaRequests !== undefined && Math.abs(e.reportMediaRequests - n.serverMediaRequests) > 1) {
+      diffs.push(`mediaRequests Electron=${e.reportMediaRequests} NativeServer=${n.serverMediaRequests}`)
+    }
+    if (Math.abs(e.completedTracks - n.completedTracks) > 1) {
+      diffs.push(`completedTracks Electron=${e.completedTracks} Native=${n.completedTracks}`)
+    }
+    if (diffs.length) {
+      return missing('两端负载不等价：' + diffs.join('，'))
+    }
+  }
   if (powerDomains.size > 1) return missing('两端功率域不一致')
   if (JSON.stringify(a.load.device) !== JSON.stringify(b.load.device) ||
       a.load.environment.supply !== b.load.environment.supply || a.load.environment.lid !== b.load.environment.lid) {
@@ -1949,7 +2004,8 @@ async function check(work) {
   assert.equal(probeRun.report.completedTracks, 6)
   assert.equal(probeRun.report.output, soak.outputUIDHash)
   const parityChild = { pid: 8, stdout: new PassThrough(), stdin: new PassThrough() }
-  const parityProgress = { ...progress, pid: 8, window: true, hidden: true }
+  const parityProgress = { ...progress, pid: 8, window: true, hidden: true,
+    declaredSources: ['kw'], directNetworkAudio: true, mediaRequests: 1 }
   const parityRun = { peers: [9], seconds: 900 }
   const parityRunning = measureSoak(parityConfig, parityRun, parityChild, async () => {
     assert.equal(parityRun.soak, true)
@@ -1960,11 +2016,16 @@ async function check(work) {
     parityChild.stdout.write(JSON.stringify({ ...parityProgress, kind: 'final', monotonicSec: 1081,
       energyStopped: true, activeTasks: 0, retainedMedia: 0, pcmPeak: 300, renderedFrames: 8648000,
       streamFrames: 8648000, naturalHandoffs: 6, completedTracks: 6, trackIndex: 6, sourceRequests: 7,
-      driverStarts: 7 }) + '\n')
+      mediaRequests: 7, driverStarts: 7 }) + '\n')
     parityChild.stdout.end()
   })
   parityChild.stdout.write(JSON.stringify(parityProgress) + '\n')
   await parityRunning
+  const parityScriptFile = writeParityScript(work)
+  const parityScriptText = readFileSync(parityScriptFile, 'utf8')
+  assert(parityScriptText.includes('"kw"') && !parityScriptText.includes('"kg"') &&
+    !parityScriptText.includes('"tx"') && !parityScriptText.includes('"wy"') && !parityScriptText.includes('"mg"'),
+    '对等脚本必须仅声明单平台 kw')
   const shortStream = new PassThrough()
   shortStream.end(JSON.stringify({ ...progress, streamFrames: 1439999, renderedFrames: 1439999, trackIndex: 1,
     completedTracks: 1, naturalHandoffs: 1, driverStarts: 2, sourceRequests: 2 }) + '\n')
@@ -1973,7 +2034,12 @@ async function check(work) {
   const paired = schedule('backgroundSource', 3).jobs.map((job, index) => {
     const { idle, load } = paused[index]
     const original = load.segments[0]
-    const segment = { ...original, panel: original.panel, defaultOutput: true, report: { output: soak.outputUIDHash } }
+    const report = job.side === 'native'
+      ? { output: soak.outputUIDHash, declaredSources: ['kw'], directNetworkAudio: true,
+          sourceRequests: 7, mediaRequests: 7, completedTracks: 6 }
+      : { sourceRequests: 7, mediaRequests: 7, completedTracks: 6 }
+    const segment = { ...original, panel: original.panel, defaultOutput: true, report,
+      ...(job.side === 'native' ? { mediaRequests: 7 } : {}) }
     return { ...job, idle, load: { ...load, segments: [segment] } }
   })
   const reference = archive({ config: soak, out: join(work, 'soak') }, paired, { synthetic: true })
@@ -1991,6 +2057,88 @@ async function check(work) {
   for (const metric of ['energy', 'cpu', 'wakeups']) {
     assert.equal(formalParity.comparisons.backgroundSource.reductionPercent[metric].validPairs, 3)
     assert.equal(formalParity.comparisons.backgroundSource.reductionPercent[metric].status, 'ok')
+  }
+  // 注入请求数（7 vs 10）、完成曲数（6 vs 8）和多平台/非直连网络流反例，必须全部排除正式配对。
+  const clonePaired = mutate => paired.map(job => {
+    const copy = structuredClone(job)
+    Object.defineProperty(copy.load.segments[0], 'panel', { value: job.load.segments[0].panel })
+    if (job.idle?.panel) Object.defineProperty(copy.idle, 'panel', { value: job.idle.panel })
+    mutate(copy)
+    return copy
+  })
+  const mismatchReq = clonePaired(job => {
+    if (job.side === 'native') {
+      job.load.segments[0].report.sourceRequests = 10
+      job.load.segments[0].report.mediaRequests = 10
+      job.load.segments[0].mediaRequests = 10
+    }
+  })
+  const reqArchive = archive({ config: parityConfig, out: join(work, 'mismatch-req') }, mismatchReq, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(reqArchive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(reqArchive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
+    assert(reqArchive.comparisons.backgroundSource.pairs.every(p => /sourceRequests Electron=7 Native=10/.test(p[metric].reason)))
+  }
+  const mismatchTracks = clonePaired(job => {
+    if (job.side === 'native') job.load.segments[0].report.completedTracks = 8
+  })
+  const trackArchive = archive({ config: parityConfig, out: join(work, 'mismatch-tracks') }, mismatchTracks, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(trackArchive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(trackArchive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
+    assert(trackArchive.comparisons.backgroundSource.pairs.every(p => /completedTracks Electron=6 Native=8/.test(p[metric].reason)))
+  }
+  const multiSource = clonePaired(job => {
+    if (job.side === 'native') job.load.segments[0].report.declaredSources = ['kw', 'kg']
+  })
+  const multiArchive = archive({ config: parityConfig, out: join(work, 'multi-source') }, multiSource, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(multiArchive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(multiArchive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
+  }
+  const nonDirect = clonePaired(job => {
+    if (job.side === 'native') job.load.segments[0].report.directNetworkAudio = false
+  })
+  const nonDirectArchive = archive({ config: parityConfig, out: join(work, 'non-direct') }, nonDirect, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(nonDirectArchive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(nonDirectArchive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
+  }
+  // R5 反例：原生报告与服务端媒体请求计数冲突，或报告缺少 mediaRequests，必须全部排除正式配对。
+  const conflict1 = clonePaired(job => {
+    if (job.side === 'electron') job.load.segments[0].report.mediaRequests = 10
+    if (job.side === 'native') {
+      job.load.segments[0].report.mediaRequests = 7
+      job.load.segments[0].mediaRequests = 10
+    }
+  })
+  const conflict1Archive = archive({ config: parityConfig, out: join(work, 'conflict-1') }, conflict1, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(conflict1Archive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(conflict1Archive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
+  }
+  const conflict2 = clonePaired(job => {
+    if (job.side === 'electron') job.load.segments[0].report.mediaRequests = 7
+    if (job.side === 'native') {
+      job.load.segments[0].report.mediaRequests = 9
+      job.load.segments[0].mediaRequests = 8
+    }
+  })
+  const conflict2Archive = archive({ config: parityConfig, out: join(work, 'conflict-2') }, conflict2, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(conflict2Archive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(conflict2Archive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
+  }
+  const missingMedia = clonePaired(job => {
+    if (job.side === 'native') {
+      delete job.load.segments[0].report.mediaRequests
+      job.load.segments[0].mediaRequests = 7
+    }
+  })
+  const missingMediaArchive = archive({ config: parityConfig, out: join(work, 'missing-media') }, missingMedia, { synthetic: true })
+  for (const metric of ['energy', 'cpu', 'wakeups']) {
+    assert.equal(missingMediaArchive.comparisons.backgroundSource.reductionPercent[metric].validPairs, 0)
+    assert.equal(missingMediaArchive.comparisons.backgroundSource.reductionPercent[metric].status, 'unmeasured')
   }
   const route2Ref = archive({ config: { ...parityConfig, route2: true }, out: join(work, 'route2-soak') }, paired, { synthetic: true })
   assert.match(paired[1].reference, /sdk-route2/)

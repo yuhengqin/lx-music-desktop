@@ -360,6 +360,8 @@ public final class AudioDeviceManager {
         } catch { throw fail(error) }
         // 业务校验与实际起播之间零 await，业务错误原样抛出，不经 fail() 转换。
         try beforePlay()
+        guard generation == switchGeneration else { throw CancellationError() }
+        guard case .ready = state else { throw AudioDeviceError.notReady }
         do {
             try play()
         } catch { throw fail(error) }
