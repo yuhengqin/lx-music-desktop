@@ -543,10 +543,16 @@ func localDeviceEndBeforePoll() async throws {
         }
         await player.waitForPreparation()
         try #require(player.preloadState == .ready)
+        let candidate = try #require(devices.dropFirst().first)
+        #expect(candidate.readyGeneration != nil)
+        #expect(candidate.currentTime == 0 && player.driverStarts == 1)
         while (first.currentTime ?? 0) < 20 && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        try #require(first.currentTime == 20 && player.snapshot.index == 0)
+        // 媒体时钟可短暂越过曲长，和播放器使用同一个终点条件。
+        let finalTime = try #require(first.currentTime)
+        try #require(finalTime.isFinite && finalTime >= 20)
+        try #require(player.snapshot.index == 0)
         if action == "resume" {
             try await player.setPaused(true)
             try await player.setPaused(false)

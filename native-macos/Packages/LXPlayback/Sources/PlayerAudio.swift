@@ -445,6 +445,12 @@ final class PlayerAudio: PlaybackHandoffDriver {
             }
         }
         try Task.checkCancellation()
+        // 将 AVPlayer 的路由绑定放在预载阶段，避免切歌后才等待设备协商。
+        // 此时不调用 play，接管时仍须复核设备、代次、业务意图和实际 IO 时钟。
+        if intent.preloadId != nil, let player = item.local as? LocalPlayer {
+            _ = try await player.devices.prepareForPlayback()
+            try Task.checkCancellation()
+        }
         try await item.local?.prepare()
     }
 

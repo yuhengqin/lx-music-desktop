@@ -6,8 +6,11 @@ import { arch, release, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { analyze, dualTone, playerSource, replay, runtimeWave, vocoder } from './b07_legacy.mjs'
+import { eventDiagnostics, mediaComparison, summary } from './b07_metrics.mjs'
 
-const { values: args } = parseArgs({ options: { electron: { type: 'boolean' } } })
+const { values: args } = parseArgs({ options: { electron: { type: 'boolean' }, 'device-clock': { type: 'boolean' } } })
+const clock = args['device-clock']
+assert(!clock || args.electron, '--device-clock 需要同时指定 --electron')
 const native = resolve(import.meta.dirname, '../../..')
 const cache = join(native, '.clang-module-cache')
 const env = { ...process.env, CLANG_MODULE_CACHE_PATH: cache, SWIFTPM_MODULECACHE_OVERRIDE: cache }
@@ -27,6 +30,7 @@ const git = (...argv) => run('git', ['-C', dirname(native), ...argv])
 const primary = dirname(resolve(dirname(native), git('rev-parse', '--git-common-dir')))
 const read = file => git('show', baseline + ':src/renderer/plugins/player/' + file) + '\n'
 const wave = runtimeWave()
+const silenceWave = Buffer.from(wave).fill(0, 44)
 const tone = dualTone()
 const hash = sha(Buffer.concat(tone.map(channel => Buffer.from(channel.buffer))))
 const source = playerSource(read)
@@ -54,12 +58,6 @@ function collect(name, fn) {
   }
 }
 
-function summary(ms) {
-  assert.ok(ms.length && ms.every(n => Number.isFinite(n) && n >= 0))
-  const sorted = ms.toSorted((a, b) => a - b)
-  const p = q => sorted[Math.ceil(q * ms.length) - 1]
-  return { p50: p(0.5), p95: p(0.95), max: p(1) }
-}
 function events(raw) {
   assert.equal(raw.starts, 25)
   assert.equal(raw.ms.length, 24)
@@ -147,11 +145,17 @@ function electron() {
   const profile = join(work, 'profile')
   mkdirSync(profile)
   const input = { source, wave: wave.toString('base64'), tone: floatWave().toString('base64'), analyze: String(analyze) }
+  if (clock) input.clock = silenceWave.toString('base64')
+  const route = clock && run(join(work, 'session'), ['--route'])
   writeFileSync(join(work, 'renderer.json'), JSON.stringify(input))
   run(exe, ['--user-data-dir=' + profile, join(import.meta.dirname, 'b07_electron.cjs')], {
-    cwd: work, timeout: 60000, killSignal: 'SIGKILL', env: { HOME: work, TMPDIR: work, PATH: env.PATH },
+    cwd: work, timeout: clock ? 165000 : 60000, killSignal: 'SIGKILL', env: { HOME: work, TMPDIR: work, PATH: env.PATH },
   })
   const result = json(join(work, 'browser.json'))
+  if (clock) {
+    assert.equal(run(join(work, 'session'), ['--route']), route)
+    result.clock.device = route
+  }
   const lock = JSON.parse(git('show', baseline + ':package-lock.json'))
   assert.equal(result.version, lock.packages['node_modules/electron'].version)
   if (result.pcm.ms?.length === 24 && !result.pcm.discontinuities && !result.pcm.nonFiniteSamples) {
@@ -177,6 +181,11 @@ try {
   const swift = collect('LXAudio', tests)
   const releaseSession = collect('LXPlayback', session)
   const app = collect('C03', releaseProbe)
+  const nativeClock = clock && collect('原生媒体时钟', () => {
+    const file = join(work, 'clock.wav')
+    writeFileSync(file, silenceWave)
+    return JSON.parse(run(join(work, 'session'), [file, '--device-clock']))
+  })
   const browser = args.electron ? collect('Electron', electron) : { status: 'unmeasured' }
   const pcm = swift.switches
   const checks = collect('交接信号及注册表校验', () => {
@@ -198,16 +207,16 @@ try {
       : 'unmeasured'
     pitch[key] = { sameInput, native: current, legacy: previous ?? 'unmeasured', nativeMinusLegacy: delta }
   }
-  const compare = other => releaseSession.p95 != null && other?.p95 != null
-    ? { deltaMs: releaseSession.p95 - other.p95, noWorse: releaseSession.p95 <= other.p95 } : 'unmeasured'
+  const mediaClock = clock ? collect('媒体时钟对照', () =>
+    mediaComparison(nativeClock, browser.clock, run(join(work, 'session'), ['--route']), sha(silenceWave)))
+    : 'unmeasured'
   const report = {
     task: 'B07', time: new Date().toISOString(), nativeHead: git('rev-parse', 'HEAD'), baseline,
     os: release(), arch: arch(), node: process.version, swiftExit: swift.exit, errors,
     signals: { runtimeWavSHA256: sha(wave), planarFloat32SHA256: hash, checks },
-    aEvents: { releaseSession, plugin, app, electron: browser.events ?? browser,
-      electronVersion: browser.version, vsNodeProxyP95: compare(plugin), vsElectronEventP95: compare(browser.events) },
-    bMediaDSP: { switches: pcm, inputReference: legacy.inputReference, paced: swift.paced,
-      seamSilenceNoWorse: checks === 'matched' ? pcm.seamSilence.p95 <= silence.p95 : 'unmeasured',
+    aEvents: eventDiagnostics(releaseSession, plugin, app, browser),
+    bMediaDSP: { switches: pcm, inputReference: legacy.inputReference, paced: swift.paced, mediaClock,
+      inputSeamMatches: checks === 'matched' ? pcm.seamSilence.p95 === silence.p95 : 'unmeasured',
       eq: swift.eq, ir: swift.ir, pitch, electronPCM: browser.pcm ?? 'unmeasured',
       outputGapP95: 'unmeasured' },
     cDigitalLoopback: 'unmeasured', dPhysicalOutput: 'unmeasured',

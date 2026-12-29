@@ -1,5 +1,13 @@
 # B07 输出质量对照
 
+## 验收修正与默认输出时钟
+
+原生离线消费首帧、旧插件 Node 替身和 Electron 静默 `playing` 的起止点不同。旧归档中的事件 `noWorse` 结论作废，保留原始值供诊断。输入 PCM 的接缝只验证拼接样本。空输入块仍占用渲染时间，AudioWorklet 只有在渲染帧号真的跳变时才计时钟不连续。
+
+在 `native-macos/` 运行 `node --test Tests/Compatibility/Audio/b07_metrics.test.mjs` 检查事件隔离、计时边界和丢块判定。运行 `node Tests/Compatibility/Audio/b07_compare.mjs --electron --device-clock` 加测两端默认输出设备。两端播放同一 20 秒全零 WAV，每次在 12 秒定位后等到 15.1 秒，手动接管已就绪的下一首。从发出切换到新曲媒体时钟到达 50 ms，每 10 ms 轮询。共 20 次接管，核验音频摘要、默认设备及采样率、位置、起播次序和样本数。
+
+本机开盖复测，预载阶段绑定 AVPlayer 设备后，原生 P50 / P95 / 最大为 172.27 / 184.28 / 185.64 ms，Electron 为 72.20 / 156.20 / 156.20 ms。原生 P95 比修改前的 234.95 ms 降低约 51 ms，仍慢 28.08 ms。此轮 `bMediaDSP.mediaClock.noWorse=false`。另行静默采集没有丢块或非有限样本。时钟推进不能判定实际输出间隙，数字回环与物理录音仍未测。
+
 ## 2026-12-29 Electron `AudioWorkletNode` 静默采集复测（`perf-raw/B07-fixed-final2/`）
 
 此前将 Electron 静默输出失败归因于“合盖无音频 IO”并不准确。根因是 `b07_electron.cjs` 使用非安全上下文 `about:blank`（Chromium 拒绝 `new AudioContext({ sinkId: { type: 'none' } })`）且主线程 `ScriptProcessorNode` 受事件循环抖动影响。改用本地 `127.0.0.1` HTTP 安全上下文页与音频渲染线程 **`AudioWorkletNode`**（含 `Number.isFinite` 非有限样本检测）后，重跑 `LX_B07_OUT=... node Tests/Compatibility/Audio/b07_compare.mjs --electron`（基于最终 Release 主程序 `9564fe9a4dd326fd262569670cccf6aaefa25d01cc2a8a3d5127493fc6484f52`）：
@@ -45,7 +53,7 @@ LX_B07_OUT="${ORCH:?}/perf-raw/B07" node Tests/Compatibility/Audio/b07_compare.m
 
 - [Swift 测试](../../../Packages/LXAudio/Tests/OutputQualityTests.swift) 独立运行时打印逐项 JSON，设置 `LX_B07_OUT` 后直接写入指定目录。独立复测请给出新目录。
 - [汇总脚本](b07_compare.mjs) 每次新建 `b07-*` 子目录，保存 `swift.log`、七份分项 JSON 和 `compare.json`，向标准错误打印目录。未指定目录时只向标准输出交付汇总，退出时清理临时文件。脚本使用独立数据目录和临时样本，不构建 Electron 分发包。
-- 测试失败仍汇总可用项，进程返回非零。查看 `errors`、`swiftExit`、`aEvents`、`bMediaDSP`、`cDigitalLoopback` 和 `dPhysicalOutput`。事件比较的 `noWorse` 单独记录，不能从退出码推断音质验收通过。缺项保留错误或 `unmeasured`。
+- 测试失败仍汇总可用项，进程返回非零。查看 `errors`、`swiftExit`、`aEvents`、`bMediaDSP`、`cDigitalLoopback` 和 `dPhysicalOutput`。仅同口径的手动接管媒体时钟单列 `noWorse`，不能从退出码推断音质验收通过。缺项保留错误或 `unmeasured`。
 - 宿主机脱离沙盒运行 `OutputQualityTests`：**6/6 测试函数、8/8 参数用例全部通过**（0 警告、0 跳过），`b07_compare.mjs --electron` 退出码 0（其中 Electron 子项因合盖无音频 IO 报 `无可用的静默 Web Audio 输出`，诚实记录为 `unmeasured`）。Codex 沙盒内 `AudioComponentCount == 0` 导致的 `timePitch` 失败与 Electron `SIGABRT` 仅作受限环境说明，不替代宿主机结论。
 
 ## 交接与间隙

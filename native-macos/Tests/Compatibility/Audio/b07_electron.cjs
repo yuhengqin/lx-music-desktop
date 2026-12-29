@@ -44,15 +44,16 @@ async function render(source, wave, tone, analyze) {
       process(inputs) {
         if (!this.active) return false
         const input = inputs[0]
-        if (!input || !input.length) {
-          this.frame += 128
-          return true
-        }
-        const block = input[0]?.length ?? 128
+        const block = input?.[0]?.length ?? 128
         if (this.previousFrame !== null && currentFrame !== this.previousFrame) {
           this.discontinuities++
         }
         this.previousFrame = currentFrame + block
+        // 无活动输入也有渲染回调。保留静音长度，只将 currentFrame 真正跳变计为丢块。
+        if (!input?.length) {
+          this.frame += block
+          return true
+        }
         const mix = new Float32Array(block)
         const owners = new Uint8Array(block)
         const count = Math.min(25, input.length)
@@ -239,6 +240,59 @@ async function render(source, wave, tone, analyze) {
   return { events, speed, pcm }
 }
 
+// 独立载入旧版插件，使用默认输出上的静音文件。此处不能连接前一个测试的静默 AudioContext。
+async function deviceClock(source, base64) {
+  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+  if (bytes.length !== 320044 || bytes.subarray(44).some(x => x !== 0)) throw Error('媒体时钟样本异常')
+  const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+    n => n.toString(16).padStart(2, '0')).join('')
+  const audio = window.Audio
+  const elements = []
+  window.Audio = function () {
+    const element = new audio()
+    elements.push(element)
+    return element
+  }
+  const player = await import(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })))
+  player.createAudio()
+  let starts = 0, error = false
+  const positions = [], ms = []
+  player.onPlaying(id => {
+    if (id === starts + 1) starts++
+    else if (id !== starts) error = true
+  })
+  player.onError(() => { error = true })
+  const wait = async (element, position) => {
+    const deadline = performance.now() + 6000
+    while (element.seeking || element.currentTime < position) {
+      if (error || element.ended || performance.now() >= deadline) throw Error('媒体时钟未推进')
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    if (element.sinkId !== '' || element.paused || element.muted || !element.volume ||
+        elements.some(e => e !== element && !e.paused && !e.ended)) throw Error('输出设备或播放状态错误')
+  }
+  let previous
+  for (let i = 0; i <= 20; i++) {
+    const src = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }))
+    const result = await player.prepareStandbyResource(src, new AbortController().signal)
+    const next = elements.at(-1)
+    if (result.status !== 'ready' || next === previous) throw Error('预载失败')
+    if (previous) {
+      player.setCurrentTime(12)
+      await wait(previous, 15.1)
+      positions.push(previous.currentTime)
+    }
+    const start = performance.now()
+    if (!await player.activateStandbyResource(src, i + 1, () => true, true)) throw Error('接管失败')
+    await wait(next, 0.05)
+    if (i) ms.push(performance.now() - start)
+    if (error || starts !== i + 1) throw Error('起播身份不符')
+    previous = next
+  }
+  player.setStop()
+  return { starts, positions, ms, sha256, thresholdMs: 50, pollMs: 10, output: 'default' }
+}
+
 let server
 app.whenReady().then(async () => {
   server = createServer((req, res) => {
@@ -256,6 +310,11 @@ app.whenReady().then(async () => {
   const call = '(' + render + ')(' + [input.source, input.wave, input.tone].map(x => JSON.stringify(x)).join(',') +
     ', (' + input.analyze + '))'
   const result = await win.webContents.executeJavaScript(call, true)
+  if (input.clock) {
+    await win.loadURL('http://127.0.0.1:' + port + '/')
+    const callClock = '(' + deviceClock + ')(' + JSON.stringify(input.source) + ',' + JSON.stringify(input.clock) + ')'
+    result.clock = await win.webContents.executeJavaScript(callClock, true)
+  }
   writeFileSync(join(work, 'browser.json'), JSON.stringify({ version: process.versions.electron, ...result }))
   win.destroy()
   server.close()
