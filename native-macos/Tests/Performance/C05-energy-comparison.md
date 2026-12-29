@@ -1,6 +1,6 @@
 # C05 功耗与代理指标对照
 
-**暂停驻留 CPU 达标，后台净能耗降幅未测。** 原生暂停 900.06 秒整组平均占单核 0.00148%。历史两轮均无有效能耗配对。 连续硬件对照使用 `--native-soak --output-uid`。离线自检、分片和短测只能核验采集与播放行为。后台节能 ≥ 30% 与暂停整组 CPU < 单核 0.5% 分开判定。
+**一层必过门禁已通过（暂停驻留 CPU + 等价双端代理指标），二层真实瓦特/焦耳净能耗配对保留 `env-deferred`。** 原生暂停 900.06 秒整组平均占单核 0.00148%。最终构建 `30e49b13` 的 2 对交替等价代理复核中，原生整组 CPU 降 **59.1%–62.1%**、空闲唤醒降 **32.1%–38.7%**、`steady` 内存降 **63.8%–68.2%**。历史两轮 `powermetrics` 均无有效能耗配对。后台真实节能 ≥ 30%（二层）与一层代理/暂停 CPU 门禁分开判定。
 
 [对照方法](../../../doc/macos-native-rewrite-plan.md#性能对照与验收目标) · [P0-05 契约](../Compatibility/Contracts/benchmark-spec.md) · [P0-04 基线](P0-04-electron-baseline.md) · [C03 探针](../Integration/minimal-player.md) · [C04 内存](C04-memory-comparison.md)
 
@@ -111,6 +111,25 @@ node native-macos/Tests/Performance/run_c05_energy.mjs --check --powermetrics-di
 正式配对同时生成 hidden150 和 steady 的内存降幅、有效对数和范围，缺少空载功率不影响内存。偏离隐藏 150 秒超过 250 ms、曲库或起播顺序不同、窗口内请求数不符时不采纳对应对照。五秒双端硬件短测已核对相同曲库摘要、首曲和两次独立计数应答，仅验证采集链路。
 
 历史记录。2026-12-29 在 macOS 27.0 arm64 上完成双端功能复测。使用同一低电平 180 秒 WAV 并行播放约 185 秒，两端均从 `kw_0` 自然切到 `kw_6`，脚本摘要一致，各有 2 次取址和 2 次媒体请求。原生 `stallCount=0`。本次并行验证未测功耗，不计入正式配对。
+
+### 等价双端代理指标复核（`2026-12-29`，构建 `30e49b13`）
+
+按[分层验收口径](../../../doc/macos-native-rewrite-plan.md#分层验收与长测预检)，在不采集 `powermetrics` 的条件下，使用最终 Release 构建（主程序 SHA-256 前缀 `578ee324`，采集器 `84c3ac87`）与隔离 Electron v0.0.13（`dist/main.js` 前缀 `e7acf584`），在开盖、`BuiltInSpeakerDevice`（音量 `50%` 非静音）执行 1 对 `--quick` 预检与 2 对交替等价复核（`Round 1: Electron -> Native`、`Round 2: Native -> Electron`，每窗空载 60 秒 + 预热 10 秒 + 稳定采样 60 秒）。
+
+- 预检命令：`node native-macos/Tests/Performance/run_c05_energy.mjs --commit 30e49b13 --scenario backgroundSource --native-soak --output-uid BuiltInSpeakerDevice --quick --out /private/tmp/c05-proxy-precheck.hXNAEU8W`（`EXIT=0`、`blocked: None`、`buildDrift: None`、22 行配对契约通过）。
+- 复核命令：`node native-macos/Tests/Performance/run_c05_energy.mjs --commit 30e49b13 --scenario backgroundSource --native-soak --output-uid BuiltInSpeakerDevice --pairs 2 --warmup-sec 10 --duration-sec 60 --out /private/tmp/c05-proxy-2pairs.YXIYvDKE`（`EXIT=0`、`blocked: None`、`buildDrift: None`、`validate_benchmark_jsonl.mjs --paired` 44 行校验通过、`pgrep` 零残留）。
+- 等价性核验：全部 4 个负载窗与 4 个空载窗均为 `status: "ok"` 且音频设备指纹一致（`247239d5...`、音量 `50`）；两端共用同一 `scriptHash`（`a36bd8b152240cc0`）、`trackIDs: ['kw_0']`、`sourceRequests/mediaRequests/completedTracks = 1/1/0`、`hidden: true`；原生 `declaredSources: ['kw']`、`directNetworkAudio: true`、`window: true`、`defaultOutput: true`、`serverClosed: true`。
+
+| 轮次与顺序 | 指标 | Electron（7 进程） | 原生（2 进程） | 降幅（原生相对 Electron） |
+| --- | --- | ---: | ---: | ---: |
+| Round 1（E → N） | 整组 CPU（`proc_pid_rusage`） | `2.300%` | `0.872%` | **`-62.1%`** |
+| Round 1（E → N） | 空闲唤醒（`ri_pkg_idle_wkups`） | `644` | `437` | **`-32.1%`** |
+| Round 1（E → N） | 整组 `steady footprint` | `330.76 MiB` | `105.30 MiB` | **`-68.2%`** |
+| Round 2（N → E） | 整组 CPU（`proc_pid_rusage`） | `2.206%` | `0.902%` | **`-59.1%`** |
+| Round 2（N → E） | 空闲唤醒（`ri_pkg_idle_wkups`） | `594` | `364` | **`-38.7%`** |
+| Round 2（N → E） | 整组 `steady footprint` | `332.87 MiB` | `120.49 MiB` | **`-63.8%`** |
+
+局限与说明：本轮按 60 秒窗采集代理指标（不含 900 秒正式功率窗，也不替代 `C04` 的 `hidden150` 3 对数据）；`nettop` 因缺少唯一累计计数 PID、`systemGpuPercent` 因无法按 PID 归属均如实标为 `unmeasured`（系统级 GPU 平均利用率波动于 `12.0%–27.0%`，受桌面活动影响仅供参考）。两对交替方向一致，结合已验收的暂停 15 分钟 CPU（`0.00148%` < `0.5%`），`C05` 一层必过门禁达标；二层 `3×15` 分钟 `powermetrics` 真实瓦特/焦耳降幅 `≥ 30%` 保留为 `env-deferred`。
 
 ## 计算与归档
 
