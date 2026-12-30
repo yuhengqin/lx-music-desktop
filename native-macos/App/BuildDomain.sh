@@ -8,10 +8,12 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
 if [ "${SWIFTPM_SANDBOX_OPTION:-}" = "--disable-sandbox" ]; then
     set -- --disable-sandbox
 fi
-products="LXDomain LXLibrary LXNetwork LXSource LXInterface"
-if [ "${TARGET_NAME:-}" = "LXSourceHost" ]; then
-    products="LXDomain LXNetwork LXPlatformJS"
-fi
+# 主程序依赖先构建的 XPC。共享静态库只由前一阶段产出，和工程的 outputPaths 一致。
+case "${TARGET_NAME:-}" in
+    LXSourceHost) products="LXDomain LXNetwork LXPlatformJS" ;;
+    LXMusicNative) products="LXLibrary LXSource LXInterface" ;;
+    *) products="LXDomain LXLibrary LXNetwork LXSource LXInterface" ;;
+esac
 for product in $products; do
     swift build --product "$product" --arch arm64 -c "${DOMAIN_PRODUCTS##*/}" \
         --scratch-path .build/xcode --cache-path .swiftpm-cache \

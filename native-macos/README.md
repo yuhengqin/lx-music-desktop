@@ -25,7 +25,7 @@ swift test --package-path "$NATIVE" --scratch-path "$NATIVE/.build" \
 
 单独执行某个模块的测试时，在上述命令末尾加 `--filter LXDomainTests`。可替换为 `LXSourceTests`、`LXNetworkTests`、`LXAudioTests`、`LXPlaybackTests`、`LXLibraryTests` 或 `LXInterfaceTests`。
 
-Xcode 编译应用前通过 [BuildDomain.sh](App/BuildDomain.sh) 调用 SwiftPM 构建本地静态库，由 SwiftPM 判断增量编译范围。这样可以分别指定 SwiftPM 的缓存与子进程选项。应用构建使用 `.build/xcode`，与命令行包测试分开。
+Xcode 通过 [BuildDomain.sh](App/BuildDomain.sh) 调用 SwiftPM 构建本地静态库，由 SwiftPM 判断增量编译范围。`LXSourceHost` 先产出共享的 `LXDomain`、`LXNetwork` 和宿主专用的 `LXPlatformJS`。`LXMusicNative` 依赖宿主，随后产出 `LXLibrary`、`LXSource` 和 `LXInterface`。两个阶段的 `outputPaths` 与脚本中的产物分工须一致，避免增量链接时形成循环依赖。应用构建使用 `.build/xcode`，与命令行包测试分开。
 
 ```sh
 xcodebuild -project native-macos/LXMusic.xcodeproj -scheme LXMusicNative \
