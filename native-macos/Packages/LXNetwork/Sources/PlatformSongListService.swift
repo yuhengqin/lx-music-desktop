@@ -200,7 +200,7 @@ public struct PlatformSongListService: Sendable {
         case .wy:
             let body = try await runtime.wyRequest("/v3/playlist/detail", jsonData(["id": link.id, "n": 100000, "s": 8]), eapi: true)
             let data = try body.field("playlist")
-            result = try await runtime.wyTracks(body, page: page, limit: limit, board: false)
+            result = try await runtime.wyTracks(body, expectedID: link.id, page: page, limit: limit, board: false)
             result.info = try await runtime.summary(link.id, name: data.require("name"), img: data["coverImgUrl"]?.scalar,
                 author: data["creator"]?["nickname"]?.scalar, desc: data["description"]?.scalar,
                 count: data["playCount"]?.scalar, total: result.total)
@@ -210,6 +210,7 @@ public struct PlatformSongListService: Sendable {
                     "&pageSize=\(request.limit)&playlistId=\(link.id)", headers: mgHeaders)
                 try body.success("code", "000000")
                 let data = try body.field("data")
+                try data.validateTarget(link.id, keys: "playlistId")
                 try data.validatePage("pageNo", request.page)
                 return try await OnlineTracks(list: runtime.contentTracks(data.list("songList")), total: data.countValue("totalCount"),
                                               pageSize: data.optionalCount("pageSize"))
@@ -217,6 +218,7 @@ public struct PlatformSongListService: Sendable {
             let meta = try await runtime.json("https://c.musicapp.migu.cn/MIGUM3.0/resource/playlist/v2.0?playlistId=\(link.id)", headers: mgHeaders)
             try meta.success("code", "000000")
             let data = try meta.field("data")
+            try data.validateTarget(link.id, keys: "playlistId", "id")
             if page == nil { try data.validatePage("totalCount", result.total) }
             result.info = try await runtime.summary(link.id, name: data.require("title"), img: data["imgItem"]?["img"]?.scalar,
                 author: data["ownerName"]?.scalar, desc: data["summary"]?.scalar, count: data["opNumItem"]?["playNum"]?.scalar,

@@ -18,8 +18,8 @@ struct KGListValidationTests {
         /* global = {name:"旧",songcount:0}; global.data = []; */
         // global.data = [];
         const example = "global.data = [];";
-        global = { name: "入夜", pic: "https://example.invalid/cover", songcount: 2 };
-        global.data = [{"hash":"h1","count":10},{"hash":"h2"}];
+        global = { name: "入夜", pic: "https://example.invalid/cover", songcount: 2, status: 1 };
+        global.data = [{"hash":"h1","count":10,"status":0},{"hash":"h2"}];
         </script>
         """#
         let http = try FixedPlatformHTTP([.init(page), f.responses("detail")[1]])
@@ -35,10 +35,13 @@ struct KGListValidationTests {
         let special = PlatformHTTPResponse(#"global = {name:"单",err_code:5,songcount:0}; global.data = [];"#)
         let landing = PlatformHTTPResponse(#"{"global_collection_id":"one","songcount":0,"error_code":3}"#)
         let empty = PlatformHTTPResponse(#"{"errcode":0,"data":{"specialname":"单","songcount":0}}"#)
-        for (id, responses) in [("id_42", [special]), ("https://m.kugou.com/songlist/example", [landing, empty])] {
+        let invalid = PlatformHTTPResponse(#"global = {name:"单",status:null,songcount:0}; global.data = [];"#)
+        let failed = PlatformHTTPResponse(#"{"global_collection_id":"one","songcount":0,"status":0}"#)
+        let link = "https://m.kugou.com/songlist/example"
+        for (id, responses) in [("id_42", [special]), ("id_42", [invalid]), (link, [landing, empty]), (link, [failed, empty])] {
             let http = FixedPlatformHTTP(responses)
             let lists = PlatformSongListService(transport: http, bridge: Self.bridge)
-            await #expect(throws: PlatformError.self) {
+            await #expect(throws: PlatformError.invalidResponse("酷狗列表请求失败")) {
                 try await lists.getAllSongListDetail(platform: .kg, id: id)
             }
             #expect(await http.requests.count == 1)

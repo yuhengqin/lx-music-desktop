@@ -6,8 +6,8 @@ import LXNetwork
 import LXPlatformJS
 import Testing
 
-@Suite("酷狗不完整的远端快照不得改变 SQLite 收藏")
-struct KGSongListSyncTests {
+@Suite("不完整或目标不符的远端快照不得改变 SQLite 收藏")
+struct SourceListRejectionTests {
     private typealias Step = (String, PlatformHTTPResponse)
 
     private func response(_ path: String, _ body: String, status: Int = 200) -> Step {
@@ -15,15 +15,20 @@ struct KGSongListSyncTests {
         return (path, .init(statusCode: status, headers: headers, body: Data(body.utf8)))
     }
 
-    private func verifyRejection(_ id: String, _ steps: [Step], sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    private func verifyRejection(_ id: String, _ steps: [Step], platform: PlatformID = .kg,
+                                 sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let engine = PlatformJSEngine()
-        let seed = try SourceListRemote(tracks: [
-            .init(source: .kg, songmid: "1", name: "原曲一", singer: "甲", hash: "h1"),
-            .init(source: .kg, songmid: "2", name: "原曲二", singer: "乙", hash: "h2"),
-        ], total: 2)
+        let tracks = ["1", "2"].map { mid in
+            PlatformTrack(source: platform, songmid: mid, name: "原曲" + mid, singer: "甲",
+                          hash: platform == .kg ? "h" + mid : nil, copyrightId: platform == .mg ? "c" + mid : nil,
+                          strMediaMid: platform == .tx ? "m" + mid : nil)
+        }
+        let seed = try SourceListRemote(tracks: tracks, total: 2)
+        let remoteIDs = platform == .kg ? ["1_h1", "2_h2"] : ["\(platform.rawValue)_1", "\(platform.rawValue)_2"]
+        let expectedIDs = remoteIDs + ["local_custom"]
         enum Operation: CaseIterable { case first, merge, overwrite, auto }
         for operation in Operation.allCases {
-            let (root, url) = try makeTempDB("kg")
+            let (root, url) = try makeTempDB(platform.rawValue)
             defer { try? FileManager.default.removeItem(at: root) }
             let db = try LibraryDatabaseStore(at: url)
             let store = SQLiteSourceListStore(db: db)
@@ -33,13 +38,17 @@ struct KGSongListSyncTests {
                                                  songLists: .init(transport: http, bridge: engine))
             if operation != .first {
                 let writer = SourceListSyncCoordinator(store: store) { _, _ in seed }
-                let saved = try #require(try await writer.collect(source: .kg, sourceListId: id, name: "原歌单"))
+                let saved = try #require(try await writer.collect(source: platform, sourceListId: id, name: "原歌单"))
                 let meta = try LegacyJSON(Data(#"{"filePath":"/synthetic/custom.flac","songId":"/synthetic/custom.flac"}"#.utf8))
                 try await db.addTracks(to: saved.id, tracks: [
                     .init(id: "local_custom", name: "本地歌曲", singer: "我", source: "local", meta: meta)
                 ], location: .bottom)
             }
-            let before = try await store.sourceList(source: .kg, sourceListId: id)
+            let before = try await store.sourceList(source: platform, sourceListId: id)
+            if operation != .first {
+                try #require(before?.musicIds == expectedIDs)
+                try #require(before?.snapshot?.remoteIds == remoteIDs)
+            }
             let rejection: (any Error)?
             do {
                 if let before {
@@ -52,7 +61,7 @@ struct KGSongListSyncTests {
                         rejection = nil
                     }
                 } else {
-                    try await sync.collect(source: .kg, sourceListId: id, name: "新收藏")
+                    try await sync.collect(source: platform, sourceListId: id, name: "新收藏")
                     rejection = nil
                 }
             } catch { rejection = error }
@@ -61,15 +70,15 @@ struct KGSongListSyncTests {
             case .invalidResponse, .httpStatus(206, _): break
             default: Issue.record("\(operation) 未正确拒绝异常响应 \(String(describing: rejection))", sourceLocation: sourceLocation)
             }
-            #expect(try await store.sourceList(source: .kg, sourceListId: id) == before, sourceLocation: sourceLocation)
+            #expect(try await store.sourceList(source: platform, sourceListId: id) == before, sourceLocation: sourceLocation)
             try await db.close()
 
             let cold = try LibraryDatabaseStore(at: url)
-            let record = try await SQLiteSourceListStore(db: cold).sourceList(source: .kg, sourceListId: id)
+            let record = try await SQLiteSourceListStore(db: cold).sourceList(source: platform, sourceListId: id)
             if operation == .first {
                 #expect(try await cold.listPlaylists().isEmpty, sourceLocation: sourceLocation)
             } else {
-                #expect(record?.musicIds == ["1_h1", "2_h2", "local_custom"], sourceLocation: sourceLocation)
+                #expect(record?.musicIds == expectedIDs, sourceLocation: sourceLocation)
                 #expect(record?.snapshot == before?.snapshot, sourceLocation: sourceLocation)
                 #expect(record?.updatedAt == before?.updatedAt, sourceLocation: sourceLocation)
             }
@@ -81,6 +90,37 @@ struct KGSongListSyncTests {
     private let chain = "https://m.kugou.com/share/?chain=abc"
     private let code = "酷狗码:123456"
     private var empty: Step { response("special/info_v2", #"{"errcode":0,"data":{"specialname":"单","songcount":0,"global_collection_id":"gcid_1"}}"#) }
+
+    @Test("酷狗普通页内联或单独赋值的失败状态不能清空收藏")
+    func kgFailedStatus() async throws {
+        for page in [
+            #"global = {name:"单",specialid:42,songcount:0,status:0}; global.data=[];"#,
+            #"global = {name:"单",specialid:42,songcount:0}; global.status=0; global.data=[];"#
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", page)])
+        }
+    }
+
+    @Test("请求 42 却返回 99 的完整空单，首次收藏和三种更新均拒绝")
+    func wrongPlaylist() async throws {
+        try await verifyRejection("42", [
+            response("nplserver.kuwo.cn", #"{"result":"ok","pid":99,"pn":0,"rn":50,"total":0,"title":"B","musiclist":[]}"#)
+        ], platform: .kw)
+        try await verifyRejection("42", [
+            response("interface.music.163.com", #"{"code":200,"playlist":{"id":99,"name":"B","trackCount":0,"trackIds":[],"tracks":[]},"privileges":[]}"#)
+        ], platform: .wy)
+        for key in ["dissid", "disstid"] {
+            try await verifyRejection("42", [
+                response("fcg_ucc_getcdinfo_byids_cp.fcg", #"{"code":0,"subcode":0,"cdlist":[{"\#(key)":"99","dissname":"B","songnum":0,"songlist":[]}]}"#)
+            ], platform: .tx)
+        }
+        for (page, info) in [(99, 42), (42, 99)] {
+            try await verifyRejection("42", [
+                response("/resource/playlist/song/", #"{"code":"000000","data":{"pageNo":1,"playlistId":"\#(page)","totalCount":0,"songList":[]}}"#),
+                response("/resource/playlist/v2.0", #"{"code":"000000","data":{"title":"B","playlistId":\#(info),"totalCount":0}}"#)
+            ], platform: .mg)
+        }
+    }
 
     @Test("榜单外层页码、总数或内层同义数量矛盾")
     func board() async throws {

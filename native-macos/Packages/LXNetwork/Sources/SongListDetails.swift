@@ -19,6 +19,7 @@ extension PlatformRuntime {
                     "&stype=albuminfo&albumid=\(id)&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0")
                 let input = try (try? LegacyJSON(response.body))?.bytes ?? jsonData(jsonString(response.body))
                 let album = try await LegacyJSON.platformJSON(invoke("album", input))
+                try album.validateTarget(id, keys: "albumid", "albumId")
                 let total = try album.countValue("songnum")
                 let name = try album.require("name")
                 var list = try await contentTracks(album.list("musiclist"))
@@ -33,6 +34,7 @@ extension PlatformRuntime {
             let data = try await json("http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=\(playlist)&pn=\(request.page - 1)" +
                 "&rn=\(request.limit)&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1")
             try data.success("result", "ok")
+            try data.validateTarget(playlist, keys: "pid", "playlistid", "playlistId")
             try data.validatePage("pn", request.page - 1)
             let total = try data.countValue("total")
             let info = try await summary(link.id, name: data.require("title"), img: data["pic"]?.scalar, author: data["uname"]?.scalar,
@@ -55,6 +57,7 @@ extension PlatformRuntime {
                 "&pn=\(request.page)&rn=\(request.limit)", headers: headers)
             try body.success()
             let data = try body.field("data")
+            try data.validateTarget(id, keys: "playlistId")
             return try await OnlineTracks(list: contentTracks(data.list("list")), total: data.countValue("total"),
                                           pageSize: data.optionalCount("pageSize"))
         }
@@ -65,6 +68,7 @@ extension PlatformRuntime {
         try body.success()
         let data = try body.field("data")
         if source == "4" {
+            try data.validateTarget(id, keys: "playlistId", "id")
             result.info = try await summary(address, name: data.require("name"), img: data["pic"]?.scalar,
                 author: data["creatorName"]?.scalar, desc: data["description"]?.scalar, count: data["playNum"]?.scalar, total: result.total)
         } else {
@@ -115,7 +119,9 @@ extension PlatformRuntime {
             try req.success("code", "0")
             data = try req.field("data")
             meta = try data.field("dirinfo")
+            try meta.validateTarget(id, keys: "dissid", "disstid")
         }
+        try data.validateTarget(id, keys: "dissid", "disstid")
         let rows = try data.list("songlist")
         let declared = try data.optionalCount("total_song_num")
         if primary == nil && declared == nil { throw incompleteOnlineList }

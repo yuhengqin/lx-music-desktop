@@ -68,6 +68,7 @@ public struct PlatformLeaderboardService: Sendable {
                 let body = try await adapter.wbdDecode(jsonString(response.body))
                 try body.success()
                 let data = try body.field("data")
+                try data.validateTarget(id, keys: "id", "bangid")
                 try data.validatePage("pn", request.page - 1)
                 return try await OnlineTracks(list: runtime.contentTracks(data.list("musiclist"), board: true),
                                               total: data.countValue("total"), pageSize: data.optionalCount("rn"))
@@ -82,7 +83,7 @@ public struct PlatformLeaderboardService: Sendable {
                 var validation = KGListValidation(total: total)
                 try validation.check([body, data], page: request.page)
                 for node in [body, data] {
-                    if let rank = node["rankid"], rank.scalar != id { throw incompleteOnlineList }
+                    try node.validateTarget(id, keys: "rankid")
                 }
                 return try await OnlineTracks(list: runtime.contentTracks(data.list("info"), board: true),
                                               total: total, pageSize: data.optionalCount("pagesize"))
@@ -102,6 +103,8 @@ public struct PlatformLeaderboardService: Sendable {
             let top = try body.field("toplist")
             if top["code"] != nil { try top.success("code", "0") }
             let data = try top.field("data")
+            try data.validateTarget(id, keys: "topId", "topid")
+            try data["data"]?.validateTarget(id, keys: "topId", "topid")
             let rows = try data.list("songInfoList")
             let counts = try [data.optionalCount("totalNum"), data["data"]?.optionalCount("totalNum")].compactMap { $0 }
             if page == nil {
@@ -112,11 +115,12 @@ public struct PlatformLeaderboardService: Sendable {
                                           total: counts.first ?? rows.count)
         case .wy:
             let body = try await runtime.wyRequest("/v3/playlist/detail", jsonData(["id": id, "n": 100000, "p": 1]))
-            return try await runtime.wyTracks(body, page: page, limit: limit, board: true)
+            return try await runtime.wyTracks(body, expectedID: id, page: page, limit: limit, board: true)
         case .mg:
             let body = try await runtime.json("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/querycontentbyId.do?columnId=\(id)&needAll=0")
             try body.success("code", "000000")
             let data = try body.field("columnInfo")
+            try data.validateTarget(id, keys: "columnId")
             let rows = try data.list("contents")
             let declared = try data.optionalCount("totalCount")
             if page == nil {

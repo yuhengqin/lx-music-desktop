@@ -209,7 +209,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     for (const [key, pos] of entries) {
       const isCount = /^(?:song_?(?:count|num)|total(?:_?song_?(?:count|num)|_?count)?|count)$/i.test(key)
       if (!isCount && !['name','pic','page','specialid','listid','global_collection_id','encode_gic','encode_src_gid',
-                       'error_code','errcode','err_code'].includes(key)) continue
+                       'status','error_code','errcode','err_code'].includes(key)) continue
       if (key === 'name' || key === 'pic') { data[key] = scalar(t[pos]); continue }
       if (t[pos+1] && ![',','}',';'].includes(t[pos+1])) invalid()
       const value = scalar(t[pos])
