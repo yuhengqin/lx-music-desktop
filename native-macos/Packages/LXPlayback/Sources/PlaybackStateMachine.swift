@@ -168,8 +168,10 @@ public final class PlaybackStateMachine {
         attempt.seek = seeking
         defer {
             if attempt.seek == seeking {
-                if attempt.pendingSeekCursor == cursor { attempt.pendingSeekCursor = nil }
+                // 定位失败或取消不撤销独立的恢复请求，起播沿用最后确认的位置。
+                let shouldResume = attempt.resumeAfterSeek
                 _ = attempt.detachSeek()
+                if active === attempt, shouldResume, attempt.paused, attempt.media == .ready { resume() }
             }
         }
         let actual = try await withTaskCancellationHandler {
@@ -182,13 +184,9 @@ public final class PlaybackStateMachine {
         guard actual.isFinite, actual >= 0, actual <= snapshot.durationSeconds else { throw LocalAudioError.invalidSeek }
         // 驱动已正常返回新游标；即使调用任务随后或在此前已被取消，也须先同步游标与位置再向上传递取消。
         attempt.cursor = cursor
-        attempt.pendingSeekCursor = nil
         snapshot.positionSeconds = actual
         if attempt.media == .stalled { attempt.bufferingAnchorSeconds = actual }
         if attempt.retryAnchorSeconds != nil { attempt.retryAnchorSeconds = actual }
-        let shouldResume = attempt.resumeAfterSeek
-        _ = attempt.detachSeek()
-        if shouldResume, attempt.paused, attempt.media == .ready { resume() }
         try Task.checkCancellation()
     }
 

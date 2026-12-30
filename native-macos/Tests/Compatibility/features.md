@@ -147,7 +147,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 配置 | `player.audioVisualization` | 播放详情频谱 | `false` | `C/layout/PlayDetail/components/MoreTools.vue` | 切换显示并检查不可见时绘制 | B05,G03 | 待验 | — |
 | 配置 | `player.waitPlayEndStop` | 定时等曲终 | `true` | `S/PlayTimeoutModal.vue` | 到点区分正在播放和取址缓冲 | E05,G05 | 待验 | — |
 | 配置 | `player.waitPlayEndStopTime` | 定时分钟数 | `''` | `S/PlayTimeoutModal.vue` | 记录上次输入，超过 1440 截至上限 | E05,G05 | 待验 | — |
-| 配置 | `player.autoSkipOnError` | 播放错误跳过 | `true` | `S/SettingPlay.vue` | 失败时核对停留和切歌 | E01,G05 | 部分通过 | E01 已实现有限重试与错误终止状态机（1983a62f 时实际通过 79 项、跳过 1 项），待 G05 设置界面联动 |
+| 配置 | `player.autoSkipOnError` | 播放错误跳过 | `true` | `S/SettingPlay.vue` | 失败时核对停留和切歌 | E01,G05 | 部分通过 | E01 已实现有限重试与错误终止状态机，待 G05 设置界面联动。 |
 | 配置 | `player.isAutoCleanPlayedList` | 同列表点播清空历史 | `false` | `S/SettingPlay.vue` | 随机模式检查已播歌曲重新参与 | E02,G05 | 待验 | — |
 
 ## 播放详情与音效配置
@@ -392,7 +392,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 
 | 类别 | 标识 | 入口与功能 | 默认值或前提 | 旧实现 | 对照用例 | 迁移任务 | 状态 | 已知差异 |
 |---|---|---|---|---|---|---|---|---|
-| 功能 | `play.intent` | 点播和播放全部 | 最新意图生效 | `R/core/player/listPlayback.ts、action.ts` | 选曲、取址、缓冲、就绪、起播、暂停、停止、结束和失败分记，快速切 A→B→C、暂停或停止后迟到结果不抢播 | E01,P0-05 | 部分通过 | E01 状态机（含定位失败保留原游标和定位提交后取消，1983a62f 时实际通过 79 项、跳过 1 项）已验，真实播放器端到端衔接待 E02/E05 |
+| 功能 | `play.intent` | 点播和播放全部 | 最新意图生效 | `R/core/player/listPlayback.ts、action.ts` | 选曲、取址、缓冲、就绪、起播、暂停、停止、结束和失败分记，快速切 A→B→C、暂停或停止后迟到结果不抢播 | E01,P0-05 | 部分通过 | E01 离线状态机已验。暂停定位失败或提交前取消后，显式恢复从原位置起播，再次暂停、停止和切歌可撤销。真实播放器联调待 E02/E05。 |
 | 功能 | `play.network` | 在线播放和断流 | 受控媒体地址 | `R/plugins/player/index.ts、U/usePlayer/usePlayEvent.ts` | 首字节、Range 拖动、重定向、代理、过期、超时、断流和有限重试（MAX_FAULT_REFRESHES 为 2），分开统计脚本与媒体请求 | B02,E01 | 待验 | — |
 | 功能 | `play.cache` | 取址、降档与缓存 | 首选 128k | `R/core/music、R/utils/musicSdk/api-source.js` | 内存和 SQLite 跨启动命中，过期、刷新、手动换源、清缓存、脚本变更和迟到写入，检查 music_info_other_source | E04,A06 | 待验 | 常量 QUALITYS 还列 wav、ape、192k，不等于脚本开放档位 |
 | 功能 | `play.preload` | 预载和双实例交接 | 曲尾 10 秒 | `U/usePlayer/usePreloadNextMusic.ts` | 取址中、缓冲、已就绪、失败及过期分别手切与自然结束，回拖、插播、切源、切设备后复核目标和有效期 | B04,E04 | 待验 | — |
@@ -614,7 +614,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 回归 | `heart-mode/audio` | 设备和处理链 | npm test | `heart-mode/audio.test.cjs、media-device-sound-effect.test.cjs` | 对照选定设备继承与切换失败 | B03,B05 | 待验 | — |
 | 回归 | `heart-mode/auth` | 登录和红心 | npm test | `heart-mode/auth.test.cjs、heart-mode/likeMatch.test.cjs、heart-mode/likes.test.cjs` | 对照凭据降级、跨平台歧义、写入确认及离线状态 | F04 | 待验 | — |
 | 回归 | `heart-mode/cover` | 本地封面 | npm test | `heart-mode/cover.test.cjs` | 核对内嵌与同名图片 | B01 | 待验 | — |
-| 回归 | `heart-mode/list-playback` | 列表播放 | npm test | `heart-mode/list-playback.test.cjs、player-list-intent.test.cjs、library-playback.test.cjs` | 核对写入次序、迟到选曲、重启定位 | E01,E02 | 部分通过 | E01 播放意图/状态机（含定位失败保留游标，1983a62f：LXPlayback 实际通过 79 项、跳过 1 项）通过，待 E02 队列与重启定位联调 |
+| 回归 | `heart-mode/list-playback` | 列表播放 | npm test | `heart-mode/list-playback.test.cjs、player-list-intent.test.cjs、library-playback.test.cjs` | 核对写入次序、迟到选曲、重启定位 | E01,E02 | 部分通过 | E01 覆盖迟到结果隔离、定位失败、取消和恢复意图。待 E02 队列与重启定位联调。 |
 | 回归 | `heart-mode/normalization` | 心动模式 | npm test | `heart-mode/normalization.test.cjs、heart-mode/playback.test.cjs、heart-mode/queue.test.cjs、heart-mode/recommendation.test.cjs、heart-mode/refill.test.cjs` | 核对种子、归一化、实际起播、队列、换批和补充 | F05,E05 | 待验 | — |
 | 回归 | `heart-mode/quit-flush` | 退出和进度 | npm test | `heart-mode/quit-flush.test.cjs、play-progress-persistence.test.cjs` | 核对目标窗口确认、超时与进度持久化 | E05,H03 | 待验 | — |
 | 回归 | `heart-mode/search` | 聚合与发行 | npm test | `heart-mode/search.test.cjs、hot-search.test.cjs、search-candidates.test.cjs、search-request-cache.test.cjs、search-staged-display.test.cjs` | 核对来源选择、回退、候选、分批、缓存和热搜 | F02,E04 | 待验 | — |

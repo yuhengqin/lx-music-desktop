@@ -245,6 +245,68 @@ struct PlaybackStateMachineTests {
         #expect(driver.starts == (pauseAgain ? [intent] : [intent, intent]))
     }
 
+    enum SeekAction: CaseIterable { case resume, cancelSeek, pause, stop, replace }
+
+    @Test("定位失败或提交前取消后按最新播放意图决定是否从原位置恢复", arguments: SeekAction.allCases)
+    func resumeAfterFailedSeek(_ action: SeekAction) async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        let intent = try machine.select()
+        await machine.settle()
+        let original = try #require(driver.cursor)
+        machine.handleProgress(cursor: original, positionSeconds: 4, durationSeconds: 120)
+        machine.pause()
+        let pending = Gate(.buffering, respondsToCancellation: false)
+        driver.beforeSeek = {
+            try await pending.pause()
+            if action == .cancelSeek { try Task.checkCancellation() }
+            throw LocalAudioError.invalidSeek
+        }
+        let seeking = Task { try await machine.seek(to: 45) }
+        await pending.entered.wait()
+        machine.resume()
+        await machine.settle()
+        #expect(driver.startCalls == [intent])
+        var next: PlaybackIntent?
+        switch action {
+        case .resume: break
+        case .cancelSeek: seeking.cancel()
+        case .pause: machine.pause()
+        case .stop: machine.stop()
+        case .replace: next = try machine.select("C")
+        }
+        pending.resume.send()
+        if action == .cancelSeek {
+            await #expect(throws: CancellationError.self) { try await seeking.value }
+        } else {
+            await #expect(throws: LocalAudioError.invalidSeek) { try await seeking.value }
+        }
+        await machine.settle()
+        switch action {
+        case .resume, .cancelSeek:
+            #expect(machine.snapshot.phase == .resumed)
+            #expect(driver.starts == [intent, intent])
+            #expect(machine.snapshot.positionSeconds == 4)
+            let resumed = try #require(driver.cursor)
+            #expect(resumed.attemptId == original.attemptId && resumed.revision > original.revision)
+            machine.handleProgress(cursor: original, positionSeconds: 99, durationSeconds: 120)
+            #expect(machine.snapshot.positionSeconds == 4)
+            machine.handleProgress(cursor: resumed, positionSeconds: 5, durationSeconds: 120)
+            #expect(machine.snapshot.positionSeconds == 5)
+        case .pause:
+            #expect(machine.snapshot.phase == .paused)
+            #expect(machine.snapshot.positionSeconds == 4)
+            #expect(driver.startCalls == [intent])
+        case .stop:
+            #expect(machine.snapshot.phase == .stopped)
+            #expect(driver.startCalls == [intent])
+        case .replace:
+            let replacement = try #require(next)
+            #expect(machine.snapshot.activeIntent == replacement)
+            #expect(driver.startCalls == [intent, replacement])
+        }
+    }
+
     @Test("连续选曲只启动最后一首，撤销后旧取址、缓冲的成功和失败均无效",
           arguments: [Stage.fetchingURL, .buffering], [true, false])
     func rapidSelection(stage: Stage, fail: Bool) async throws {
