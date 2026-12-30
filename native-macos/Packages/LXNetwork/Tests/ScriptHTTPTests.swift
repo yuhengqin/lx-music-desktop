@@ -162,19 +162,25 @@ func requestConfiguration() async throws {
 func transferRaces() async throws {
     let client = memoryClient()
     for path in ["/json", "/oversize", "/chunked", "/timeout"] {
-        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let counters = OSAllocatedUnfairLock(initialState: (calls: Array(repeating: 0, count: 8), cancellations: 0))
         let request = ScriptHTTPRequest(url: "https://demo.invalid" + path, timeout: 20)
         for i in 0..<8 {
-            let cancel = client.execute(request) { _ in calls.withLock { $0 += 1 } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(i * 4)) { cancel(); cancel() }
+            let cancel = client.execute(request) { _ in counters.withLock { $0.calls[i] += 1 } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(i * 4)) {
+                cancel()
+                cancel()
+                counters.withLock { $0.cancellations += 1 }
+            }
         }
         let deadline = ContinuousClock.now + .seconds(2)
-        while calls.withLock({ $0 }) < 8 && ContinuousClock.now < deadline {
+        while ContinuousClock.now < deadline && counters.withLock({ $0.calls.contains(0) || $0.cancellations < 8 }) {
             try await Task.sleep(for: .milliseconds(5))
         }
         // 短暂留窗确认并发取消与超时不会触发第二次终态回调。
         try await Task.sleep(for: .milliseconds(30))
-        #expect(calls.withLock { $0 } == 8)
+        let result = counters.withLock { $0 }
+        #expect(result.cancellations == 8, "\(path)")
+        #expect(result.calls == Array(repeating: 1, count: 8), "\(path)")
     }
 }
 

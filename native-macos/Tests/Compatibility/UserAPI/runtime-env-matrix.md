@@ -66,13 +66,15 @@
 3. `isolatedFailure` 覆盖未捕获异步异常、取消监听器同步兑现原 Promise、挂起超时。引擎先删除在途归属、标记计时源取消并提交唯一终态，再由请求线程清空定时器、派发 abort。完成回调与监听器的实际到达顺序不作保证。`isolatedGeneration` 和 `isolatedTeardown` 覆盖池满、代次替换、跨代同键、卸载和引擎销毁。替换和卸载返回 superseded，不派发 abort。测试核对 8 条请求线程互不相同，正常完成、换代、卸载及引擎销毁后对应线程均退出。后续传输层需要按绑定释放自身在途资源。
 4. `isolatedWebAssemblyDisabled` 在两种策略的主 VM 和请求 VM 验证 WebAssembly 不可访问或恢复。`deferredCallbacks` 以受控微任务和定时器验证安装线程归属、清除、异常计数和兑现。`deferredTeardown` 交错执行 8 代微任务、取消与卸载，检查唯一终态和定时器清零。
 5. `isolatedAbortBudget` 覆盖取消与超时通知中的抛错、900 ms 忙循环和 await 后忙循环。B、C 的 50 ms、160 ms 定时器均在 500 ms 截止前返回，另一挂起请求按超时结束。退役 VM 使用 JSC 的 `JSContextGroupSetExecutionTimeLimit`，为通知和微任务设置 10 ms 执行预算。该值不保证墙钟耗时。此符号由本机系统框架导出，公开 SDK 头文件未声明。无法解析时跳过 JS 通知，宿主仍提交终态。跨版本及分发前须复核可用性，宿主资源清理不能依赖 JS 通知。
-6. `isolatedShortDeadlines` 在 A 的取消监听器中排序预填的 120 万个 Float64。A 从发起取消到收到终态为 0.022 ms，B、C 从各自发起请求到收到结果为 6.56 ms、26.24 ms（定时器 5、25 ms，截止 45、65 ms）。两者完成时 A 线程仍在运行。排序开始至观测到线程退出约 64.22 ms，含清理和 5 ms 轮询误差。以上为本机单次严格并发测试数据。复验时发现默认优先级队列可能延迟已完成请求的回调。现按用户操作优先级回传终态，JS 取消通知仍留在原 VM 线程。原有 45 ms 和 65 ms 截止及并发断言不变。
+6. `isolatedShortDeadlines` 分两组验证 A 的取消监听器。第一组排序预填的 120 万个 Float64，第二组等待测试放行。确认监听器已经开始后，各用一个新 VM 发起 C 和 B。等待监听器进入和阻塞放行均设 3 秒上限。A 从取消到终态须小于 45 ms。B、C 的定时器分别为 5、25 ms，从各自发起请求到收到结果须小于 45、65 ms，包含创建 VM 和回调时间。两者返回正确结果时 A 线程仍须在运行，退出后 A 只能收到一次取消终态。
+
+   A03 最初单次实测 A、B、C 分别为 0.022、6.56、26.24 ms，观测到 A 线程退出耗时 64.22 ms。`20852d04` 一度仅测阻塞，B、C 截止改为 200、250 ms。恢复原时限后，宿主机三轮全量测试中，排序组 B 最慢 36.87 ms、C 最慢 39.77 ms，阻塞组 B 最慢 7.36 ms、C 最慢 27.42 ms。宿主按用户操作优先级回传终态，JS 取消通知留在原 VM 线程。
 7. `isolatedExceptionRelease` 在 install 抛出异常，确认宿主返回 hostUnavailable，JSContext 弱引用归零且线程退出。引导、安装、求值、观察、序列化和关闭路径均清空 `context.exception`，避免异常值反向持有上下文。
 8. 常规同步脚本的死循环无法被同线程信号抢占。脱离命令的定时回调设独立进程看门狗。A05 接入时须保留 A02 的外部绝对截止时间、超时强杀和实例重连，进程重启会影响同宿主其他 VM。
 
 ## 验证范围
 
-在仓库根目录运行以下命令，使用合成脚本。Swift 6.4.4，arm64，50 项通过（A02 22 项、A03 28 项）。
+在仓库根目录运行以下命令，使用合成脚本。A03 首次交付时 50 项通过（A02 22 项、A03 28 项）。本次在 arm64、Swift 6.4.4 下执行全包严格并发测试，`LXSourceTests` 132 项通过、0 跳过。
 
 ```sh
 NATIVE="$PWD/native-macos"
@@ -80,10 +82,10 @@ CLANG_MODULE_CACHE_PATH="$NATIVE/.clang-module-cache" \
 SWIFTPM_MODULECACHE_OVERRIDE="$NATIVE/.clang-module-cache" \
 swift test --package-path "$NATIVE" --scratch-path "$NATIVE/.build" \
   --cache-path "$NATIVE/.swiftpm-cache" --config-path "$NATIVE/.swiftpm-config" \
-  --security-path "$NATIVE/.swiftpm-security" --disable-sandbox \
+  --security-path "$NATIVE/.swiftpm-security" \
   -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXSourceTests
 ```
 
-另用独立构建目录 `.build/tsan` 和 `--sanitize=thread` 运行 `LXSourceTests.*(isolated|deferred|timer)`。15 项通过，未报告数据竞争。验证范围限于本机运行的用例。
+A03 首次交付时另用独立构建目录 `.build/tsan` 和 `--sanitize=thread` 运行 `LXSourceTests.*(isolated|deferred|timer)`。15 项通过，未报告数据竞争。本次未重跑 TSAN。
 
 Release arm64 主程序未直接链接 JavaScriptCore，嵌入的 XPC 服务链接该框架。缺少沙盒权限时服务自检返回 sandboxRequired。[SourceHostCheck.swift](../../../SourceHost/SourceHostCheck.swift) 的隔离探针验证定时器类型、字符串拒绝、配额与清除复用，同时检查 Node、网络和原生入口仍不可用。探针脚本已通过独立引擎验证。尚未验证签名后的真实 XPC 全链路、外部网络、A04/A05 桥或 A07 真实脚本。

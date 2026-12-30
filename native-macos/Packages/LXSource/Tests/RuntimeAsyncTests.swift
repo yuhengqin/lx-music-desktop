@@ -443,33 +443,29 @@ func isolatedExceptionRelease() async throws {
     engine.check("return true")
 }
 
-@Test("取消监听器阻塞期间，5 ms 和 25 ms 定时请求在各自短截止前完成")
-func isolatedShortDeadlines() async throws {
+@Test("取消监听器排序或阻塞期间，5 ms 和 25 ms 请求均满足短截止", .serialized, arguments: [true, false])
+func isolatedShortDeadlines(sorting: Bool) async throws {
     let engine = SourceHostEngine(), log = RequestLog()
     try #require(engine.load() == .done)
+    let workload = sorting ? """
+        const items = new Float64Array(1200000)
+        for (let i = 0; i < items.length; ++i) items[i] = Math.random()
+        testSignal.addEventListener('abort', () => { started(); items.sort() })
+        """ : "testSignal.addEventListener('abort', () => { started(); waitRelease() })"
     let expression = """
         new Promise(() => {
-          testSignal.addEventListener('abort', () => { started(); waitRelease() })
+          \(workload)
         })
         """
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
     let began = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
-    let startedWaiter = OSAllocatedUnfairLock<CheckedContinuation<ContinuousClock.Instant, Never>?>(initialState: nil)
     let cancelled = OSAllocatedUnfairLock(initialState: [(HostResult, ContinuousClock.Instant)]())
     var worker: Thread?
     await engine.startIsolated(.evaluate(generation: 1, requestId: "A", expressionOrAction: expression, timeout: 5000)) {
         context, binding in
         worker = Thread.current
-        let started: @convention(block) () -> Void = {
-            let now = ContinuousClock.now
-            let waiter = startedWaiter.withLock { slot -> CheckedContinuation<ContinuousClock.Instant, Never>? in
-                defer { slot = nil }
-                return slot
-            }
-            began.withLock { $0 = now }
-            waiter?.resume(returning: now)
-        }
+        let started: @convention(block) () -> Void = { began.withLock { $0 = .now } }
         let waitRelease: @convention(block) () -> Void = {
             _ = release.wait(timeout: .now() + .seconds(3))
         }
@@ -479,38 +475,31 @@ func isolatedShortDeadlines() async throws {
     } completion: { result in
         cancelled.withLock { $0.append((result, .now)) }
     }?.waitForInitialEvaluation()
-    // 显式等待 A 的 abort 监听器进入阻塞区后再启动 B 与 C，消除定时器先于回调及 CPU 竞争。
+    // 监听器未执行时也必须有界失败。B/C 的计时各自包含入队、创建 VM 和回调。
     let aStart = ContinuousClock.now
-    let sort: ContinuousClock.Instant = await withCheckedContinuation { continuation in
-        let existing = began.withLock { $0 }
-        if let existing {
-            continuation.resume(returning: existing)
-            return
-        }
-        startedWaiter.withLock { $0 = continuation }
-        engine.cancelIsolated(generation: 1, requestId: "A")
-    }
-    // 先启动较长的定时器，保留远小于 A 3000 ms 阻塞周期的独立截止时间，避免 132 项并行线程冷启动抖动。
+    engine.cancelIsolated(generation: 1, requestId: "A")
+    try await eventually { began.withLock { $0 != nil } }
+    let listenerStart = try #require(began.withLock { $0 })
     let cStart = ContinuousClock.now
-    log.start(engine, "C", "new Promise(r => setTimeout(() => r(3), 25))", timeout: 250)
+    log.start(engine, "C", "new Promise(r => setTimeout(() => r(3), 25))", timeout: 65)
     let bStart = ContinuousClock.now
-    log.start(engine, "B", "new Promise(r => setTimeout(() => r(2), 5))", timeout: 200)
+    log.start(engine, "B", "new Promise(r => setTimeout(() => r(2), 5))", timeout: 45)
     try await eventually {
         !cancelled.withLock { $0.isEmpty } && log.completedAt("B") != nil && log.completedAt("C") != nil
     }
     let a = try #require(cancelled.withLock { $0.first?.1 })
     let b = try #require(log.completedAt("B")), c = try #require(log.completedAt("C"))
-    print("A \(aStart.duration(to: a)), B \(bStart.duration(to: b)), C \(cStart.duration(to: c))")
+    print("A \(aStart.duration(to: a)), B \(bStart.duration(to: b)), C \(cStart.duration(to: c)), \(sorting ? "排序" : "阻塞")")
     #expect(aStart.duration(to: a) < .milliseconds(45))
-    #expect(bStart.duration(to: b) < .milliseconds(200))
-    #expect(cStart.duration(to: c) < .milliseconds(250))
+    #expect(bStart.duration(to: b) < .milliseconds(45))
+    #expect(cStart.duration(to: c) < .milliseconds(65))
     #expect(log.results("B") == [.json(Data("2".utf8))])
     #expect(log.results("C") == [.json(Data("3".utf8))])
-    #expect(sort < b && sort < c)
+    #expect(listenerStart < b && listenerStart < c)
     #expect(worker?.isFinished == false)
     release.signal()
     try await eventually { worker?.isFinished == true }
-    print("A 阻塞开始至观测到线程退出 \(sort.duration(to: .now))")
+    print("A 监听器开始至观测到线程退出 \(listenerStart.duration(to: .now))")
     #expect(cancelled.withLock { $0.map(\.0) } == [.failure(.cancelled)])
 }
 
