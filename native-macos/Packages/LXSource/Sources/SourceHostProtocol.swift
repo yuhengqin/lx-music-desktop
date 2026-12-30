@@ -125,6 +125,9 @@ enum HostResult: Codable, Sendable, Equatable {
     case accessDenied(Int32)
     case json(Data)
     case failure(SourceHostError)
+    #if !LX_PIPE_TEST
+    case platformFailure(PlatformError)
+    #endif
 }
 
 struct HostReply: Codable, Sendable {

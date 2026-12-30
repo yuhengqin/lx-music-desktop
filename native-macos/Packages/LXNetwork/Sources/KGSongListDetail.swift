@@ -24,10 +24,11 @@ extension PlatformRuntime {
         default: throw SongListLinkError.invalid
         }
         let hashes = try result.entries.map { try $0.require("hash") }
+        let hasVerifiedTotal = result.declared != nil || result.transferCount != nil
         let total = result.declared ?? result.transferCount ?? hashes.count
         if page == nil {
             guard result.complete, total == hashes.count, result.transferCount == nil || result.transferCount == total,
-                  !hashes.isEmpty || result.declared != nil || result.transferCount != nil,
+                  !hashes.isEmpty || hasVerifiedTotal,
                   Set(hashes).count == hashes.count else { throw incompleteOnlineList }
         }
         let data = result.meta
@@ -38,7 +39,7 @@ extension PlatformRuntime {
             author: author, desc: data["intro"]?.scalar ?? data["desc"]?.scalar, count: data["playcount"]?.scalar, total: total)
         let tracks = try await kgSongs(page?.slice(hashes) ?? hashes)
         if page == nil && Set(tracks.map(\.songmid)).count != total { throw incompleteOnlineList }
-        return OnlineTracks(list: tracks, total: total, info: info)
+        return OnlineTracks(list: tracks, total: total, info: info, hasVerifiedTotal: hasVerifiedTotal)
     }
 
     private var kg: KGPlatformAdapter { KGPlatformAdapter(transport: transport, bridge: bridge) }
@@ -220,7 +221,13 @@ extension PlatformRuntime {
                 let args = try jsonData(["appid": 1058, "type": 0, "module": "playlist", "page": page, "pagesize": 100, "specialid": id])
                 let sign = try await kg.infSign(.platformJSON(args))
                 let data = try await kgData("https://pubsongscdn.kugou.com/v2/get_other_list_file?srcappid=2919&clientver=20000" +
-                    "&appid=1058&type=0&module=playlist&page=\(page)&pagesize=100&specialid=\(id)&signature=\(sign)")
+                    "&appid=1058&type=0&module=playlist&page=\(page)&pagesize=100&specialid=\(id)&signature=\(sign)",
+                    expectedPage: page)
+                if let total {
+                    try data.validatePage("total", total)
+                    try data.validatePage("count", total)
+                    try data.validatePage("songcount", total)
+                }
                 let rows = try data.list("info")
                 entries += rows
                 if rows.count < 100 { break }
@@ -280,9 +287,16 @@ extension PlatformRuntime {
             let query = "specialid=0&need_sort=1&module=CloudMusic&clientver=11409&pagesize=\(limit)" +
                 "&global_collection_id=\(escape(id))&userid=0&page=\(page)&type=1&area_code=1&appid=1005"
             let signature = try await kg.signatureParams(query)
-            let data = try await json("http://pubsongscdn.tx.kugou.com/v2/get_other_list_file?\(query)&signature=\(signature)")
-            if data["errcode"] != nil { try data.success("errcode", "0") }
-            let rows = try data.field("data").list("info")
+            let raw = try await json("http://pubsongscdn.tx.kugou.com/v2/get_other_list_file?\(query)&signature=\(signature)")
+            if raw["errcode"] != nil { try raw.success("errcode", "0") }
+            let data = try raw.field("data")
+            for node in [raw, data] {
+                try node.validatePage("page", page)
+                try node.validatePage("total", total)
+                try node.validatePage("count", total)
+                try node.validatePage("songcount", total)
+            }
+            let rows = try data.list("info")
             guard rows.count == min(limit, total - entries.count) else { throw incompleteOnlineList }
             entries += rows
             page += 1

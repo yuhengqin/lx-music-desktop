@@ -141,6 +141,8 @@ public struct SQLiteSnapshotService: Sendable {
             throw error
         }
         try target.check(sqlite3_backup_finish(backup), "结束联机备份")
+        let mode = try target.rows("PRAGMA journal_mode = DELETE") { try $0.text(0) }
+        guard mode == ["delete"] else { throw LibraryError.invalidValue("journal_mode") }
         try target.close()
     }
 
@@ -173,6 +175,9 @@ public struct SQLiteSnapshotService: Sendable {
                 if suffix.isEmpty { throw LibraryError.invalidSource }
                 return nil
             }
+            guard info.st_mode & S_IFMT != S_IFLNK, info.st_nlink == 1 else {
+                throw LibraryError.protectedPath
+            }
             guard info.st_mode & S_IFMT == S_IFREG else { throw LibraryError.invalidSource }
             return SourceFile(
                 suffix: suffix, device: info.st_dev, inode: info.st_ino, size: info.st_size,
@@ -195,6 +200,16 @@ public struct SQLiteSnapshotService: Sendable {
                 let sourceFD = open(input.path + file.suffix, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
                 guard sourceFD >= 0 else { throw LibraryError.file("只读打开源文件", errno) }
                 defer { close(sourceFD) }
+                var opened = stat()
+                guard fstat(sourceFD, &opened) == 0 else {
+                    throw LibraryError.file("检查源文件", errno)
+                }
+                guard opened.st_mode & S_IFMT == S_IFREG, opened.st_nlink == 1 else {
+                    throw LibraryError.protectedPath
+                }
+                guard opened.st_dev == file.device, opened.st_ino == file.inode else {
+                    throw LibraryError.sourceChanged
+                }
                 let destFD = open(copy.path + file.suffix, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
                 guard destFD >= 0 else { throw LibraryError.file("创建隔离副本", errno) }
                 defer { close(destFD) }

@@ -9,7 +9,7 @@ let moduleDependencies: [String: [String]] = [
     "LXAudio": ["LXDomain", "LXNetwork", "LXAudioGuard"],
     "LXLibrary": ["LXDomain"],
     "LXPlayback": ["LXDomain", "LXAudio", "LXSource", "LXLibrary"],
-    "LXInterface": ["LXDomain", "LXPlayback", "LXAudio", "LXSource", "LXLibrary"],
+    "LXInterface": ["LXDomain", "LXPlayback", "LXAudio", "LXSource", "LXLibrary", "LXNetwork"],
 ]
 
 let modules = [
@@ -33,8 +33,7 @@ let package = Package(
         let deps = moduleDependencies[name] ?? []
         let targetDeps = deps.map { Target.Dependency.target(name: $0) }
         let extraTestDeps: [Target.Dependency] = switch name {
-        case "LXNetwork": [.target(name: "LXPlatformJS")]
-        case "LXInterface": [.target(name: "LXNetwork"), .target(name: "LXPlatformJS")]
+        case "LXNetwork", "LXInterface": [.target(name: "LXPlatformJS")]
         default: []
         }
         let testDeps = ([name] + deps).map { Target.Dependency.target(name: $0) } + extraTestDeps

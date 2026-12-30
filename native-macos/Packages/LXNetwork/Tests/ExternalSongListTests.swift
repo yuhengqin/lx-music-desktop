@@ -179,4 +179,17 @@ struct ExternalSongListTests {
         #expect(requests.count == 5)
         #expect(requests.last?.url.contains("&page=2&") == true)
     }
+
+    @Test("酷狗全局歌单拒收页码矛盾与元信息/明细总数矛盾")
+    func kgGlobalPageAndCountMismatch() async throws {
+        let info = PlatformHTTPResponse(#"{"errcode":0,"data":{"specialname":"全球","songcount":1}}"#)
+        let wrongPage = PlatformHTTPResponse(#"{"errcode":0,"page":2,"data":{"info":[{"hash":"h1","audio_info":{"hash":"h1","audio_id":1}}]}}"#)
+        let wrongTotal = PlatformHTTPResponse(#"{"errcode":0,"page":1,"data":{"total":2,"info":[{"hash":"h1","audio_info":{"hash":"h1","audio_id":1}}]}}"#)
+        let service = PlatformSongListService(
+            transport: FixedPlatformHTTP([info, wrongPage, info, wrongTotal]), bridge: PlatformJSEngine()
+        )
+        let url = "https://m.kugou.com/share/?global_collection_id=gcid_test"
+        await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: .kg, id: url) }
+        await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: .kg, id: url) }
+    }
 }

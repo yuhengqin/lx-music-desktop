@@ -14,7 +14,7 @@ public struct LegacyPathGuard: Sendable {
     }
 
     public func validate(source: URL, destination: URL) throws -> (source: URL, destination: URL) {
-        let input = try sourceURL(source)
+        let input = try checkedURL(source, writing: false)
         let output = try checkedURL(destination, writing: true)
         guard !destination.hasDirectoryPath else { throw LibraryError.invalidDestination }
         let inputPath = input.path
@@ -34,13 +34,23 @@ public struct LegacyPathGuard: Sendable {
         for suffix in ["-wal", "-shm", "-journal"] where try fileStatus(outputPath + suffix) != nil {
             throw LibraryError.invalidDestination
         }
-        return (input, output)
+        let validatedInput = try sourceURL(source)
+        return (validatedInput, output)
     }
 
     func sourceURL(_ source: URL) throws -> URL {
         let file = try checkedURL(source, writing: false)
-        guard let info = try fileStatus(file.path), info.st_mode & S_IFMT == S_IFREG else {
-            throw LibraryError.invalidSource
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            guard let info = try fileStatus(file.path + suffix) else {
+                if suffix.isEmpty { throw LibraryError.invalidSource }
+                continue
+            }
+            guard info.st_mode & S_IFMT != S_IFLNK, info.st_nlink == 1 else {
+                throw LibraryError.protectedPath
+            }
+            guard info.st_mode & S_IFMT == S_IFREG else {
+                throw LibraryError.invalidSource
+            }
         }
         return file
     }

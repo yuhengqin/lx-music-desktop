@@ -10,17 +10,44 @@ public enum SourceListUncollectMode: Sendable {
     case remove(expectedMusicIds: [String])
 }
 
+/// 单一事务内读取的来源歌单完整快照（含全量有序成员键，不受分页上限截断）。
+public struct LibrarySourceListRecord: Sendable {
+    public let list: LibraryList
+    public let version: String
+    public let musicIds: [String]
+    public let state: LegacyJSON?
+    public let isIncomplete: Bool
+
+    public init(list: LibraryList, version: String, musicIds: [String], state: LegacyJSON?, isIncomplete: Bool) {
+        self.list = list
+        self.version = version
+        self.musicIds = musicIds
+        self.state = state
+        self.isIncomplete = isIncomplete
+    }
+}
+
 /// 调用方只提交完整的远端结果。网络请求和用户确认均在数据库事务之外进行。
 public protocol SourceListRepository: Actor {
     func readSourceListState(listId: String) throws -> LegacyJSON?
+    func readSourceListRecord(listId: String) throws -> LibrarySourceListRecord?
+    func readSourceListRecord(source: String, sourceListId: String) throws -> LibrarySourceListRecord?
+    func createIncompleteSourcePlaylist(
+        preferredId: String, name: String, source: String, sourceListId: String
+    ) throws -> LibrarySourceListRecord
     func saveSourceListSync(listId: String, source: String, sourceListId: String, state: LegacyJSON) throws
+    func applySourceListSync(
+        listId: String, expectedVersion: String, expectedSource: String, expectedSourceListId: String,
+        expectedName: String, mode: SourceListUpdateMode, state: LegacyJSON, insertTracks: [LibraryTrackInput]
+    ) throws -> LibrarySourceListRecord
     func updateSourceList(
         listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
-        mode: SourceListUpdateMode, baseIds: [String]?, location: LibraryTrackLocation
+        mode: SourceListUpdateMode, baseIds: [String]?, location: LibraryTrackLocation,
+        expectedVersion: String?
     ) throws
     func uncollectSourceList(
         listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
-        mode: SourceListUncollectMode
+        mode: SourceListUncollectMode, expectedVersion: String?
     ) throws
 }
 
@@ -28,11 +55,31 @@ public extension SourceListRepository {
     /// 未提供应用设置时沿用旧版默认的置顶策略。
     func updateSourceList(
         listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
-        mode: SourceListUpdateMode, baseIds: [String]? = nil
+        mode: SourceListUpdateMode, baseIds: [String]? = nil, expectedVersion: String? = nil
     ) throws {
         try updateSourceList(
             listId: listId, source: source, sourceListId: sourceListId, musicInfos: musicInfos,
-            mode: mode, baseIds: baseIds, location: .top
+            mode: mode, baseIds: baseIds, location: .top, expectedVersion: expectedVersion
+        )
+    }
+
+    func updateSourceList(
+        listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
+        mode: SourceListUpdateMode, baseIds: [String]? = nil, location: LibraryTrackLocation
+    ) throws {
+        try updateSourceList(
+            listId: listId, source: source, sourceListId: sourceListId, musicInfos: musicInfos,
+            mode: mode, baseIds: baseIds, location: location, expectedVersion: nil
+        )
+    }
+
+    func uncollectSourceList(
+        listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
+        mode: SourceListUncollectMode
+    ) throws {
+        try uncollectSourceList(
+            listId: listId, expectedSource: expectedSource, expectedSourceListId: expectedSourceListId,
+            expectedName: expectedName, mode: mode, expectedVersion: nil
         )
     }
 }
@@ -40,6 +87,136 @@ public extension SourceListRepository {
 extension LibraryDatabaseStore: SourceListRepository {
     public func readSourceListState(listId: String) throws -> LegacyJSON? {
         try read { try sourceState(listId) }
+    }
+
+    public func readSourceListRecord(listId: String) throws -> LibrarySourceListRecord? {
+        try read {
+            guard let list = try directoryEntry(listId),
+                  let source = list.source, !source.isEmpty,
+                  let sourceListId = list.sourceListId, !sourceListId.isEmpty else { return nil }
+            return try sourceRecord(list, source: source, sourceListId: sourceListId)
+        }
+    }
+
+    public func readSourceListRecord(source: String, sourceListId: String) throws -> LibrarySourceListRecord? {
+        try read {
+            guard !source.isEmpty, !sourceListId.isEmpty else { return nil }
+            guard let list = try db.rows("""
+                SELECT id, name, source, sourceListId, position, locationUpdateTime
+                FROM my_list WHERE source = ? AND sourceListId = ? ORDER BY position, rowid LIMIT 1
+                """, [.text(source), .text(sourceListId)], { row in
+                try LibraryList(
+                    id: row.text(0), name: row.text(1), source: row.optionalText(2), sourceListId: row.optionalText(3),
+                    position: row.integer(4), locationUpdateTime: row.optionalInteger(5)
+                )
+            }).first else { return nil }
+            return try sourceRecord(list, source: source, sourceListId: sourceListId)
+        }
+    }
+
+    private func sourceRecord(
+        _ list: LibraryList, source: String, sourceListId: String
+    ) throws -> LibrarySourceListRecord {
+        let state = try sourceState(list.id)
+        let decoded = try state.map { try validatedSnapshot($0, source, sourceListId) }
+        let ids = try orderSummary(list.id).reliable ? orderedIDs(list.id) : legacyIDs(list.id)
+        let incomplete = decoded?.incomplete == true
+        return LibrarySourceListRecord(
+            list: list, version: revisions.version(list.id), musicIds: ids, state: state, isIncomplete: incomplete
+        )
+    }
+
+    public func createIncompleteSourcePlaylist(
+        preferredId: String, name: String, source: String, sourceListId: String
+    ) throws -> LibrarySourceListRecord {
+        try Self.validateID(preferredId)
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw LibraryError.invalidValue("歌单名称")
+        }
+        guard !source.isEmpty, !sourceListId.isEmpty else {
+            throw LibraryError.invalidValue("source/sourceListId")
+        }
+        let builtins = Set(["default", "love", "temp"])
+        var targetId = preferredId
+        try write {
+            if let existing = try db.rows(
+                "SELECT id FROM my_list WHERE source = ? AND sourceListId = ? ORDER BY position, rowid LIMIT 1",
+                [.text(source), .text(sourceListId)], { try $0.text(0) }
+            ).first {
+                targetId = existing
+                return nil
+            }
+            if try builtins.contains(targetId) || directoryEntry(targetId) != nil {
+                repeat {
+                    targetId = "\(preferredId)_\(UUID().uuidString.prefix(8))"
+                } while try builtins.contains(targetId) || directoryEntry(targetId) != nil
+            }
+            let last = try db.rows("SELECT position FROM my_list ORDER BY position DESC LIMIT 1") {
+                try $0.integer(0)
+            }.first ?? -1
+            guard last < Int64.max else { throw LibraryError.invalidValue("position") }
+            try db.run("""
+                INSERT INTO my_list (id, name, position, source, sourceListId) VALUES (?, ?, ?, ?, ?)
+                """, [.text(targetId), .text(name), .integer(last + 1), .text(source), .text(sourceListId)], expecting: 1)
+            let marker = SourceSnapshot(
+                source: source, sourceListId: sourceListId,
+                updatedAt: max(1, Int64(Date().timeIntervalSince1970 * 1000)),
+                remoteIds: [], appliedIds: [], preserveLocalOrder: false,
+                hasRemoteSnapshot: false, incomplete: true
+            )
+            try persist(targetId, marker)
+            return .identity(targetId)
+        }
+        guard let record = try readSourceListRecord(listId: targetId) else {
+            throw LibraryError.playlistNotFound
+        }
+        return record
+    }
+
+    public func applySourceListSync(
+        listId: String, expectedVersion: String, expectedSource: String, expectedSourceListId: String,
+        expectedName: String, mode: SourceListUpdateMode, state: LegacyJSON, insertTracks: [LibraryTrackInput]
+    ) throws -> LibrarySourceListRecord {
+        try write {
+            let list = try requireSource(listId, expectedSource, expectedSourceListId)
+            _ = try requirePlaylist(listId, expectedVersion: expectedVersion)
+            guard list.name.utf8.elementsEqual(expectedName.utf8) else { throw LibraryError.sourceListConflict }
+            let validated = try validatedSnapshot(state, expectedSource, expectedSourceListId)
+            guard validated.incomplete == nil else { throw LibraryError.invalidValue("my_list_source_sync.state") }
+            let uniqueInsert = try Self.distinctTracks(insertTracks)
+            let insertById = Dictionary(uniqueKeysWithValues: uniqueInsert.map { (LibraryKey($0.id), $0) })
+            let targetIds = validated.appliedIds
+            let retained = Set(targetIds)
+            var rewrite = true
+            switch mode {
+            case .overwrite:
+                guard retained.isSubset(of: insertById.keys) else {
+                    throw LibraryError.invalidValue("insertTracks")
+                }
+                let ordered = targetIds.compactMap { insertById[$0] }
+                try clearRows(in: "my_list_music_info", listId: listId)
+                try insertMusic(listId, tracks: ordered)
+            case .merge:
+                let valid = try orderSummary(listId).reliable
+                let local = try (valid ? orderedIDs(listId) : legacyIDs(listId)).map(LibraryKey.init)
+                let existing = Set(local)
+                let missing = targetIds.filter { !existing.contains($0) }
+                guard Set(missing).isSubset(of: insertById.keys) else {
+                    throw LibraryError.invalidValue("insertTracks")
+                }
+                try deleteMusic(listId, ids: local.filter { !retained.contains($0) }.map(\.value), rebuildingOrder: true)
+                try insertMusic(listId, tracks: missing.compactMap { insertById[$0] })
+                rewrite = !valid || local != targetIds
+            }
+            if rewrite { try recenter(listId, ids: targetIds.map(\.value)) }
+            let saved = try storeState(listId, expectedSource, expectedSourceListId, bytes: state.bytes)
+            guard rewrite || saved else { return nil }
+            return Change(listId: listId, rewrite: rewrite, verifiedCount: targetIds.count)
+        }
+        guard let record = try readSourceListRecord(listId: listId) else {
+            throw LibraryError.playlistNotFound
+        }
+        return record
     }
 
     private func sourceState(_ id: String) throws -> LegacyJSON? {
@@ -140,10 +317,12 @@ extension LibraryDatabaseStore: SourceListRepository {
 
     public func updateSourceList(
         listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
-        mode: SourceListUpdateMode, baseIds: [String]? = nil, location: LibraryTrackLocation
+        mode: SourceListUpdateMode, baseIds: [String]? = nil, location: LibraryTrackLocation,
+        expectedVersion: String? = nil
     ) throws {
         try write {
             _ = try requireSource(listId, source, sourceListId)
+            _ = try requirePlaylist(listId, expectedVersion: expectedVersion)
             let remote = try Self.distinctTracks(musicInfos)
             let remoteIDs = remote.map { LibraryKey($0.id) }
             var state: SourceSnapshot
@@ -195,10 +374,11 @@ extension LibraryDatabaseStore: SourceListRepository {
 
     public func uncollectSourceList(
         listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
-        mode: SourceListUncollectMode
+        mode: SourceListUncollectMode, expectedVersion: String? = nil
     ) throws {
         try write {
             let list = try requireSource(listId, expectedSource, expectedSourceListId)
+            _ = try requirePlaylist(listId, expectedVersion: expectedVersion)
             guard list.name.utf8.elementsEqual(expectedName.utf8) else { throw LibraryError.sourceListConflict }
             switch mode {
             case .keep:
@@ -228,6 +408,7 @@ private struct SourceSnapshot: Codable {
     var preserveLocalOrder = false
     var hasRemoteSnapshot: Bool?
     var resetId: String?
+    var incomplete: Bool? = nil
 
     mutating func account(_ local: [LibraryKey], location: LibraryTrackLocation = .bottom) {
         if appliedIds == local { return }

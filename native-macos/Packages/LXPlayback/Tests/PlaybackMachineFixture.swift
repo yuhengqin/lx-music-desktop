@@ -114,8 +114,8 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
 
     func seek(intent: PlaybackIntent, to seconds: Double, cursor: PlaybackCursor) async throws -> Double {
         seeks.append(seconds)
-        self.cursor = cursor
         try await beforeSeek?()
+        self.cursor = cursor
         return seconds
     }
 }

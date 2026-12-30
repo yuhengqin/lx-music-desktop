@@ -142,6 +142,34 @@ struct PlaybackStateMachineTests {
         #expect(machine.snapshot.phase == .ended)
     }
 
+    @Test("定位失败时保留当前有效游标，后续进度与结束通知仍正常推进")
+    func failedSeekPreservesCursor() async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        _ = try machine.select()
+        await machine.settle()
+        let activeCursor = try #require(driver.cursor)
+        machine.handleProgress(cursor: activeCursor, positionSeconds: 8, durationSeconds: 120)
+
+        driver.beforeSeek = { throw LocalAudioError.invalidSeek }
+        await #expect(throws: LocalAudioError.invalidSeek) { try await machine.seek(to: 40) }
+        #expect(machine.snapshot.positionSeconds == 8)
+
+        // 定位失败后，原游标仍有效。
+        machine.handleProgress(cursor: activeCursor, positionSeconds: 50, durationSeconds: 120)
+        #expect(machine.snapshot.positionSeconds == 50)
+
+        // 再次有效定位后递增修订号，旧游标失效，新游标可推进到结束。
+        driver.beforeSeek = nil
+        try await machine.seek(to: 60)
+        let nextCursor = try #require(driver.cursor)
+        #expect(nextCursor.revision > activeCursor.revision)
+        machine.handleProgress(cursor: activeCursor, positionSeconds: 110, durationSeconds: 120)
+        #expect(machine.snapshot.positionSeconds == 60)
+        machine.handleEnded(cursor: nextCursor)
+        #expect(machine.snapshot.phase == .ended)
+    }
+
     @Test("暂停定位期间恢复须等定位完成，再次暂停可撤销待执行的起播", arguments: [true, false])
     func resumeDuringSeek(pauseAgain: Bool) async throws {
         let driver = MachineDriver()

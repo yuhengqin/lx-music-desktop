@@ -21,8 +21,10 @@ public actor LibraryDatabaseStore {
         let file = try pathGuard.writableDatabaseURL(url)
         if try fileStatus(file.path) != nil {
             // 先只读校验，拒绝在旧库、空文件或损坏库上切换日志模式或补建对象。
-            let reader = try SQLiteDatabase(file, mode: .isolatedSource)
-            try reader.execute("PRAGMA busy_timeout = 5000")
+            // 若无 WAL/SHM 侧车，用 offline（immutable=1）兼容独立保留 WAL 文件头的快照。
+            let hasSidecars = try fileStatus(file.path + "-wal") != nil || fileStatus(file.path + "-shm") != nil
+            let reader = try SQLiteDatabase(file, mode: hasSidecars ? .isolatedSource : .offline)
+            if hasSidecars { try reader.execute("PRAGMA busy_timeout = 5000") }
             try Self.verify(reader)
             try reader.close()
             (db, dataVersion) = try Self.openConnection(file, existing: true)
@@ -151,9 +153,12 @@ public actor LibraryDatabaseStore {
 
 private extension SQLiteDatabase {
     func transaction<T>(writing: Bool, _ operation: () throws -> T) throws -> T {
+        if Task.isCancelled { throw LibraryError.cancelled }
         try execute(writing ? "BEGIN IMMEDIATE" : "BEGIN")
         do {
+            if Task.isCancelled { throw LibraryError.cancelled }
             let result = try operation()
+            if Task.isCancelled { throw LibraryError.cancelled }
             try execute("COMMIT")
             return result
         } catch {

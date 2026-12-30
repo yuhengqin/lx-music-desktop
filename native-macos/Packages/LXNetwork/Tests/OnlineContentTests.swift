@@ -1,6 +1,7 @@
 import Foundation
 import LXDomain
 import LXPlatformJS
+import os
 import Testing
 @testable import LXNetwork
 
@@ -388,7 +389,7 @@ struct OnlineContentTests {
         let missing = PlatformHTTPResponse(#"{"code":200,"songs":[{"id":1}],"privileges":[]}"#)
         let wy = PlatformSongListService(transport: FixedPlatformHTTP([data, missing]), bridge: kw.bridge)
         await #expect(throws: incompleteOnlineList) { try await wy.getAllSongListDetail(platform: .wy, id: "42") }
-        let partial = PlatformHTTPResponse(#"{"code":200,"playlist":{"name":"单","trackIds":[{"id":1},{"id":2}],"tracks":[{"id":1}]},"privileges":[{"id":1}]}"#)
+        let partial = PlatformHTTPResponse(#"{"code":200,"playlist":{"name":"单","trackCount":2,"trackIds":[{"id":1},{"id":2}],"tracks":[{"id":1}]},"privileges":[{"id":1}]}"#)
         let f = try F03Fixtures(.wy)
         let complete = try FixedPlatformHTTP([partial, f.responses("board")[1]])
         let service = PlatformSongListService(transport: complete, bridge: f.bridge)
@@ -433,5 +434,50 @@ struct OnlineContentTests {
         await #expect(throws: PlatformError.self) { try await boards.getLeaderboardTracks(platform: .kw, boardId: "kg__4") }
         await #expect(throws: PlatformError.self) { try await lists.getSongListDetail(platform: .kw, id: "1", page: .max, limit: 3) }
         #expect(await http.requests.isEmpty)
+    }
+
+    @Test("缺少独立声明总数时允许浏览但拒收全量结果")
+    func missingDeclaredTotals() async throws {
+        let wyFixture = try F03Fixtures(.wy)
+        let wyNoCount = PlatformHTTPResponse(#"{"code":200,"playlist":{"name":"单","trackIds":[{"id":1}],"tracks":[{"id":1,"name":"曲1","ar":[{"name":"甲"}],"al":{"name":"专","id":8},"dt":125000}]},"privileges":[{"id":1}]}"#)
+        let wyService = PlatformSongListService(transport: FixedPlatformHTTP([wyNoCount, wyNoCount]), bridge: wyFixture.bridge)
+        #expect(try await wyService.getSongListDetail(platform: .wy, id: "42").list.count == 1)
+        await #expect(throws: incompleteOnlineList) { try await wyService.getAllSongListDetail(platform: .wy, id: "42") }
+
+        let txFixture = try F03Fixtures(.tx)
+        let txNoCount = PlatformHTTPResponse(#"{"code":0,"subcode":0,"cdlist":[{"dissname":"单","songlist":[{"id":1,"mid":"s1","title":"曲1","album":{"name":"专","mid":"a8"},"singer":[{"name":"甲"}],"interval":125,"file":{"media_mid":"m1"}}]}]}"#)
+        let txService = PlatformSongListService(transport: FixedPlatformHTTP([txNoCount, txNoCount]), bridge: txFixture.bridge)
+        #expect(try await txService.getSongListDetail(platform: .tx, id: "42").list.count == 1)
+        await #expect(throws: incompleteOnlineList) { try await txService.getAllSongListDetail(platform: .tx, id: "42") }
+
+        let mgFixture = try F03Fixtures(.mg)
+        let mgNoCount = PlatformHTTPResponse(#"{"code":"000000","columnInfo":{"contents":[{"objectInfo":{"songId":"1","copyrightId":"c1","songName":"曲1","album":"专","albumId":8,"length":"00:02:05","artists":[{"name":"甲"}]}}]}}"#)
+        let mgBoard = PlatformLeaderboardService(transport: FixedPlatformHTTP([mgNoCount, mgNoCount]), bridge: mgFixture.bridge)
+        #expect(try await mgBoard.getLeaderboardTracks(platform: .mg, boardId: "1").list.count == 1)
+        await #expect(throws: incompleteOnlineList) { try await mgBoard.getAllLeaderboardTracks(platform: .mg, boardId: "1") }
+    }
+
+    @Test("不响应取消的慢传输在总超时预算内立即返回 timeout 且不发起备用请求")
+    func uncooperativeTimeout() async throws {
+        final class UncooperativeTransport: PlatformHTTPTransport, Sendable {
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            func send(_ request: PlatformHTTPRequest) async throws -> PlatformHTTPResponse {
+                calls.withLock { $0 += 1 }
+                let deadline = ContinuousClock.now.advanced(by: .milliseconds(350))
+                while ContinuousClock.now < deadline {
+                    usleep(10_000)
+                }
+                return PlatformHTTPResponse(#"{"code":0}"#)
+            }
+        }
+        let transport = UncooperativeTransport()
+        let service = PlatformSongListService(transport: transport, bridge: PlatformJSEngine(), fullFetchTimeout: 0.08)
+        let start = ContinuousClock.now
+        await #expect(throws: PlatformError.timeout) {
+            try await service.getAllSongListDetail(platform: .tx, id: "42")
+        }
+        let elapsed = start.duration(to: .now)
+        #expect(elapsed < .milliseconds(250))
+        #expect(transport.calls.withLock { $0 } == 1)
     }
 }

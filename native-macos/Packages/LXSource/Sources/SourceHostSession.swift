@@ -21,8 +21,22 @@ public actor SourceHostSession {
     package func platformBridge(_ invocation: PlatformBridgeInvocation) async throws -> Data {
         let command = HostCommand.platformBridge(invocation)
         try command.validate()
-        guard case .json(let result) = try await submit(command) else { throw SourceHostError.invalidResponse }
-        return result.bytes
+        do {
+            switch try await submit(command) {
+            case .json(let result):
+                return result.bytes
+            case .platformFailure(let error):
+                throw error
+            default:
+                throw SourceHostError.invalidResponse
+            }
+        } catch SourceHostError.responseTooLarge {
+            throw PlatformError.responseTooLarge
+        } catch SourceHostError.cancelled {
+            throw CancellationError()
+        } catch SourceHostError.timeout {
+            throw PlatformError.timeout
+        }
     }
 
     public static func updateProxy(_ proxy: ScriptHTTPProxy?) { client.updateProxy(proxy) }
@@ -34,7 +48,7 @@ public actor SourceHostSession {
     }
 
     private enum Output: Sendable {
-        case peer(HostProcess), done, json(LegacyJSON), accessDenied(Int32)
+        case peer(HostProcess), done, json(LegacyJSON), accessDenied(Int32), platformFailure(PlatformError)
     }
     private typealias Outcome = Result<Output, SourceHostError>
 
@@ -402,6 +416,8 @@ public actor SourceHostSession {
         inFlight = nil
         let outcome: Outcome
         switch (command, reply.result) {
+        case (.platformBridge, .platformFailure(let error)):
+            outcome = .success(.platformFailure(error))
         case (.unloadScript, .failure(let error)):
             reset(terminate: true)
             outcome = .failure(error)

@@ -18,7 +18,9 @@ public final class PlaybackStateMachine {
         var work: Task<Void, Never>?
         var seek: Task<Double, any Error>?
         var resumeAfterSeek = false
+        var cursorSequence: UInt64 = 0
         var cursor: PlaybackCursor
+        var pendingSeekCursor: PlaybackCursor?
         var bufferingAnchorSeconds: Double?
         var retryAnchorSeconds: Double?
         var retired: Bool { media == .backoff || media == .needsReload }
@@ -29,8 +31,17 @@ public final class PlaybackStateMachine {
         }
 
         func advanceCursor() -> PlaybackCursor {
-            cursor = PlaybackCursor(attemptId: intent.attemptId, revision: cursor.revision + 1)
+            cursorSequence += 1
+            pendingSeekCursor = nil
+            cursor = PlaybackCursor(attemptId: intent.attemptId, revision: cursorSequence)
             return cursor
+        }
+
+        func allocateSeekCursor() -> PlaybackCursor {
+            cursorSequence += 1
+            let candidate = PlaybackCursor(attemptId: intent.attemptId, revision: cursorSequence)
+            pendingSeekCursor = candidate
+            return candidate
         }
 
         func detachWork() -> Task<Void, Never>? {
@@ -148,25 +159,33 @@ public final class PlaybackStateMachine {
               attempt.seek == nil, seconds.isFinite, seconds >= 0, seconds < snapshot.durationSeconds
         else { throw LocalAudioError.invalidSeek }
 
-        let cursor = attempt.advanceCursor()
+        let cursor = attempt.allocateSeekCursor()
         let seeking = Task { [driver, intent = attempt.intent] in
             try Task.checkCancellation()
             return try await driver.seek(intent: intent, to: seconds, cursor: cursor)
         }
         attempt.seek = seeking
-        defer { if attempt.seek == seeking { _ = attempt.detachSeek() } }
+        defer {
+            if attempt.seek == seeking {
+                if attempt.pendingSeekCursor == cursor { attempt.pendingSeekCursor = nil }
+                _ = attempt.detachSeek()
+            }
+        }
         let actual = try await withTaskCancellationHandler {
             try await seeking.value
         } onCancel: {
             Task { @MainActor in
                 guard attempt.seek == seeking else { return }
+                if attempt.pendingSeekCursor == cursor { attempt.pendingSeekCursor = nil }
                 attempt.detachSeek()?.cancel()
             }
         }
         try Task.checkCancellation()
-        guard active === attempt, attempt.cursor == cursor, attempt.seek == seeking, !seeking.isCancelled
+        guard active === attempt, attempt.pendingSeekCursor == cursor, attempt.seek == seeking, !seeking.isCancelled
         else { throw CancellationError() }
         guard actual.isFinite, actual >= 0, actual <= snapshot.durationSeconds else { throw LocalAudioError.invalidSeek }
+        attempt.cursor = cursor
+        attempt.pendingSeekCursor = nil
         snapshot.positionSeconds = actual
         if attempt.media == .stalled { attempt.bufferingAnchorSeconds = actual }
         if attempt.retryAnchorSeconds != nil { attempt.retryAnchorSeconds = actual }
@@ -224,8 +243,10 @@ public final class PlaybackStateMachine {
     }
 
     public func handleFailure(cursor: PlaybackCursor, error: any Error) {
-        guard let attempt = playing(cursor) else { return }
-        recover(attempt, error)
+        guard let active, !active.paused,
+              active.cursor == cursor || active.pendingSeekCursor == cursor,
+              active.media == .playing || active.media == .stalled else { return }
+        recover(active, error)
     }
 
     public func drainEvents() -> [PlaybackEvent] {

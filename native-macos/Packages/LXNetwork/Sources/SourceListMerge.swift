@@ -47,8 +47,9 @@ public struct SourceListSnapshot: Codable, Equatable, Sendable {
 public struct SourceListRemote: Sendable {
     public let tracks: [PlatformTrack]
     public let musicIds: [String]
+    public let hasVerifiedTotal: Bool
 
-    public init(tracks: [PlatformTrack], total: Int) throws {
+    public init(tracks: [PlatformTrack], total: Int, hasVerifiedTotal: Bool = true) throws {
         guard total == tracks.count,
               tracks.allSatisfy({ $0.source == tracks.first?.source && $0.hasSourceIdentifiers }) else {
             throw SourceListError.incompleteRemote
@@ -57,6 +58,7 @@ public struct SourceListRemote: Sendable {
         guard Set(ids).count == total else { throw SourceListError.incompleteRemote }
         self.tracks = tracks
         self.musicIds = ids
+        self.hasVerifiedTotal = hasVerifiedTotal
     }
 }
 

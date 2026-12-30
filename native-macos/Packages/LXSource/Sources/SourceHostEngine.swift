@@ -177,8 +177,19 @@ final class SourceHostEngine {
             case .platformBridge(let invocation):
                 do {
                     return .json(try PlatformJSEngine.evaluate(invocation, limit: HostCommand.platformBridgeLimit))
-                } catch PlatformError.responseTooLarge {
-                    throw SourceHostError.responseTooLarge
+                } catch let error as PlatformError {
+                    switch error {
+                    case .responseTooLarge:
+                        throw SourceHostError.responseTooLarge
+                    case .missingField(let field):
+                        return .platformFailure(.missingField(String(field.prefix(256))))
+                    case .invalidResponse(let reason):
+                        return .platformFailure(.invalidResponse(String(reason.prefix(256))))
+                    case .bridgeFailed(let message):
+                        return .platformFailure(.bridgeFailed(String(message.prefix(256))))
+                    default:
+                        return .platformFailure(error)
+                    }
                 } catch {
                     throw SourceHostError.scriptException
                 }

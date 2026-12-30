@@ -100,7 +100,7 @@ public struct PlatformLeaderboardService: Sendable {
             let rows = try data.list("songInfoList")
             let counts = try [data.optionalCount("totalNum"), data["data"]?.optionalCount("totalNum")].compactMap { $0 }
             if page == nil {
-                guard counts.allSatisfy({ $0 == rows.count }), !rows.isEmpty || !counts.isEmpty,
+                guard !counts.isEmpty, counts.allSatisfy({ $0 == rows.count }),
                       (data["data"]?["song"]?.elements?.count ?? 0) <= rows.count else { throw incompleteOnlineList }
             }
             return try await OnlineTracks(list: runtime.contentTracks(page?.slice(rows) ?? rows, board: true),
@@ -114,7 +114,9 @@ public struct PlatformLeaderboardService: Sendable {
             let data = try body.field("columnInfo")
             let rows = try data.list("contents")
             let declared = try data.optionalCount("totalCount")
-            if page == nil && rows.isEmpty && declared == nil { throw incompleteOnlineList }
+            if page == nil {
+                guard let declared, declared == rows.count else { throw incompleteOnlineList }
+            }
             let selected = try (page?.slice(rows) ?? rows).map { try $0.field("objectInfo") }
             return try await OnlineTracks(list: runtime.contentTracks(selected, board: true),
                                           total: declared ?? rows.count)

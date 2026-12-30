@@ -64,7 +64,30 @@ public struct SongListDetail: Codable, Sendable, Equatable {
     public let page: Int
     public let limit: Int
     public let total: Int
+    public let hasVerifiedTotal: Bool
     public var allPage: Int { pageCount(total, limit) }
+
+    public init(info: SongListSummary, list: [PlatformTrack], page: Int, limit: Int, total: Int,
+                hasVerifiedTotal: Bool = true) {
+        self.info = info
+        self.list = list
+        self.page = page
+        self.limit = limit
+        self.total = total
+        self.hasVerifiedTotal = hasVerifiedTotal
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            info: try fields.decode(SongListSummary.self, forKey: .info),
+            list: try fields.decode([PlatformTrack].self, forKey: .list),
+            page: try fields.decode(Int.self, forKey: .page),
+            limit: try fields.decode(Int.self, forKey: .limit),
+            total: try fields.decode(Int.self, forKey: .total),
+            hasVerifiedTotal: try fields.decodeIfPresent(Bool.self, forKey: .hasVerifiedTotal) ?? true
+        )
+    }
 }
 
 public struct MusicComment: Codable, Sendable, Equatable {

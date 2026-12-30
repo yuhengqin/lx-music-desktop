@@ -1,5 +1,6 @@
 import Foundation
 import LXDomain
+import os
 
 extension LegacyJSON {
     static func platformJSON(_ data: Data) throws -> LegacyJSON {
@@ -114,24 +115,77 @@ struct PlatformRuntime: Sendable {
     var deadline: ContinuousClock.Instant?
 
     /// 整次拉取只启动一个计时器，签名、重定向、翻页和备用请求共用同一截止时间。
+    /// 即使底层传输不响应取消，也能在截止时间立即返回 timeout，不再等待慢任务回收。
     static func fullFetch<Value: Sendable>(
         timeout: TimeInterval, operation: @escaping @Sendable (ContinuousClock.Instant) async throws -> Value
     ) async throws -> Value {
         try Task.checkCancellation()
         guard timeout > 0, timeout < Double(Int64.max) else { throw PlatformError.timeout }
         let end = ContinuousClock.now.advanced(by: .seconds(timeout))
-        return try await withThrowingTaskGroup(of: Value.self) { group in
-            group.addTask { try await operation(end) }
-            group.addTask {
-                try await Task.sleep(until: end, clock: .continuous)
-                throw PlatformError.timeout
+        let state = OSAllocatedUnfairLock<FullFetchState<Value>>(initialState: FullFetchState())
+        @Sendable func finish(_ result: Result<Value, any Error>) {
+            let pending = state.withLock { slot -> (CheckedContinuation<Value, any Error>?, [Task<Void, Never>]) in
+                guard !slot.settled else { return (nil, []) }
+                slot.settled = true
+                let tasks = [slot.work, slot.timer].compactMap { $0 }
+                slot.work = nil
+                slot.timer = nil
+                let cont = slot.continuation
+                slot.continuation = nil
+                return (cont, tasks)
             }
-            defer { group.cancelAll() }
-            guard let value = try await group.next() else { throw CancellationError() }
-            try Task.checkCancellation()
-            guard ContinuousClock.now < end else { throw PlatformError.timeout }
-            return value
+            for task in pending.1 { task.cancel() }
+            pending.0?.resume(with: result)
         }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let alreadyCancelled = state.withLock { slot -> Bool in
+                    if Task.isCancelled || slot.settled {
+                        slot.settled = true
+                        return true
+                    }
+                    slot.continuation = continuation
+                    return false
+                }
+                if alreadyCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let work = Task {
+                    do {
+                        let value = try await operation(end)
+                        guard !Task.isCancelled else { return finish(.failure(CancellationError())) }
+                        guard ContinuousClock.now < end else { return finish(.failure(PlatformError.timeout)) }
+                        finish(.success(value))
+                    } catch {
+                        finish(.failure(error))
+                    }
+                }
+                let timer = Task {
+                    do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
+                    finish(.failure(PlatformError.timeout))
+                }
+                let cancelNow = state.withLock { slot -> Bool in
+                    if slot.settled { return true }
+                    slot.work = work
+                    slot.timer = timer
+                    return false
+                }
+                if cancelNow {
+                    work.cancel()
+                    timer.cancel()
+                }
+            }
+        } onCancel: {
+            finish(.failure(CancellationError()))
+        }
+    }
+
+    private struct FullFetchState<Value: Sendable>: Sendable {
+        var settled = false
+        var continuation: CheckedContinuation<Value, any Error>?
+        var work: Task<Void, Never>?
+        var timer: Task<Void, Never>?
     }
 
     func send(_ url: String, headers: [String: String] = [:], body: Data? = nil,

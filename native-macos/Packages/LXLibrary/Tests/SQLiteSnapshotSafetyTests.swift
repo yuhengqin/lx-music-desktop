@@ -126,3 +126,56 @@ func cancelVacuum() throws {
     }
     #expect(error == .cancelled)
 }
+
+@Test("硬链接主库及侧车均拒绝只读读取与生成快照")
+func hardLinkSourceRejected() throws {
+    let fixture = try LibraryFixture()
+    try fixture.seed()
+    let manager = FileManager.default
+    let hardSource = fixture.root.appending(path: "硬链接源.db")
+    try manager.linkItem(at: fixture.source, to: hardSource)
+    let reader = LibrarySnapshotReader()
+    let service = SQLiteSnapshotService()
+    #expect(throws: LibraryError.protectedPath) { try reader.version(at: hardSource) }
+    #expect(throws: LibraryError.protectedPath) { try reader.read(from: hardSource) }
+    #expect(throws: LibraryError.protectedPath) { try service.snapshot(from: hardSource, to: fixture.destination) }
+    try manager.removeItem(at: hardSource)
+
+    // 硬链接 -wal 侧车同样必须拒绝。
+    let decoy = fixture.root.appending(path: "decoy.db")
+    try Data("wal".utf8).write(to: decoy)
+    let hardWal = URL(fileURLWithPath: fixture.source.path + "-wal")
+    try manager.linkItem(at: decoy, to: hardWal)
+    defer { try? manager.removeItem(at: hardWal) }
+    #expect(throws: LibraryError.protectedPath) { try reader.version(at: fixture.source) }
+    #expect(throws: LibraryError.protectedPath) { try service.snapshot(from: fixture.source, to: fixture.destination) }
+}
+
+@Test("两种快照策略从 D02 WAL 库生成产物后，均可只读校验、再备份并由 D02 打开写入与冷重开", arguments: strategies)
+func snapshotRoundTripWithStore(strategy: SnapshotStrategy) async throws {
+    let fixture = try LibraryFixture()
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    try await store.createPlaylist(id: "s1", name: "快照测试")
+    try await store.addTracks(to: "s1", tracks: libraryTracks(["t1", "t2"]))
+    try await store.close()
+
+    let service = SQLiteSnapshotService()
+    let version = try service.snapshot(from: fixture.source, to: fixture.destination, strategy: strategy, requireV7: true)
+    #expect(version == 7)
+    let read = try LibrarySnapshotReader().read(from: fixture.destination)
+    #expect(read.musicInfo.count == 2)
+
+    // 快照产物可再次备份。
+    let second = fixture.root.appending(path: "rebackup.db")
+    try service.snapshot(from: fixture.destination, to: second, strategy: strategy, requireV7: true)
+    #expect(try LibrarySnapshotReader().read(from: second).musicInfo.count == 2)
+
+    // 快照产物可直接交给 D02 打开、写入并冷重开。
+    let opened = try LibraryDatabaseStore(at: fixture.destination)
+    #expect(try await opened.totalCount(listId: "s1") == 2)
+    try await opened.addTracks(to: "s1", tracks: libraryTracks(["t3"]))
+    try await opened.close()
+    let reopened = try LibraryDatabaseStore(at: fixture.destination)
+    #expect(try await reopened.totalCount(listId: "s1") == 3)
+    try await reopened.close()
+}

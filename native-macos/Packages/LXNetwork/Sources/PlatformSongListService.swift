@@ -225,7 +225,8 @@ public struct PlatformSongListService: Sendable {
         guard let info = result.info else { throw PlatformError.missingField("info") }
         if page == nil { _ = try result.checked(for: platform) }
         return SongListDetail(info: info, list: result.list, page: page?.page ?? 1,
-                              limit: result.pageSize ?? page?.limit ?? max(result.total, 1), total: result.total)
+                              limit: result.pageSize ?? page?.limit ?? max(result.total, 1), total: result.total,
+                              hasVerifiedTotal: result.hasVerifiedTotal)
     }
 }
 

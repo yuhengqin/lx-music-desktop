@@ -8,7 +8,7 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
 if [ "${SWIFTPM_SANDBOX_OPTION:-}" = "--disable-sandbox" ]; then
     set -- --disable-sandbox
 fi
-products="LXDomain LXLibrary LXSource LXInterface"
+products="LXDomain LXLibrary LXNetwork LXSource LXInterface"
 if [ "${TARGET_NAME:-}" = "LXSourceHost" ]; then
     products="LXDomain LXNetwork LXPlatformJS"
 fi

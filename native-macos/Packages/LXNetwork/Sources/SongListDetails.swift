@@ -122,7 +122,7 @@ extension PlatformRuntime {
         let counts = try [declared, data.optionalCount("songnum"),
                           meta.optionalCount("songnum")].compactMap { $0 }
         if page == nil {
-            guard counts.allSatisfy({ $0 == rows.count }), !rows.isEmpty || !counts.isEmpty else { throw incompleteOnlineList }
+            guard !counts.isEmpty, counts.allSatisfy({ $0 == rows.count }) else { throw incompleteOnlineList }
         }
         let total = counts.first ?? rows.count
         let info = try await summary(id, name: meta.require(primary == nil ? "title" : "dissname"),

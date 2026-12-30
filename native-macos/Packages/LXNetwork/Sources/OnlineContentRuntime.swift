@@ -43,6 +43,7 @@ struct OnlineTracks {
     let total: Int
     var info: SongListSummary?
     var pageSize: Int?
+    var hasVerifiedTotal = true
 
     /// 只对有独立页码的接口循环。短页、重复项、总数漂移都不能作为覆盖依据。
     static func pages(_ page: PlatformPage?, limit: Int,
@@ -138,7 +139,7 @@ extension PlatformRuntime {
         let total = declared ?? ids.count
         if page == nil {
             let expected = Set(ids)
-            guard total == ids.count, expected.count == total, !ids.isEmpty || declared == 0 else {
+            guard let declared, declared == ids.count, expected.count == total else {
                 throw incompleteOnlineList
             }
             // 允许内嵌一部分曲目再分批补查，但明细和权限不得与主序列或彼此矛盾。

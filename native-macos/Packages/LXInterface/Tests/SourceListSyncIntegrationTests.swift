@@ -5,233 +5,55 @@ import LXLibrary
 import LXNetwork
 import LXPlatformJS
 import os
+import SQLite3
 import Testing
 
-private struct FixedKWTransport: PlatformHTTPTransport, Sendable {
-    private let state: OSAllocatedUnfairLock<[String: Data]>
+private struct FixedPlatformTransport: PlatformHTTPTransport, Sendable {
+    private let table = OSAllocatedUnfairLock<[String: [PlatformHTTPResponse]]>(initialState: [:])
+    private let fallback = OSAllocatedUnfairLock<(@Sendable (PlatformHTTPRequest) async throws -> PlatformHTTPResponse)?>(initialState: nil)
 
-    init(responses: [String: Data] = [:]) {
-        state = OSAllocatedUnfairLock(initialState: responses)
+    func setResponses(for substring: String, _ responses: [PlatformHTTPResponse]) {
+        table.withLock { $0[substring] = responses }
     }
 
-    func setResponse(for substring: String, json: String) {
-        state.withLock { $0[substring] = Data(json.utf8) }
+    func setHandler(_ handler: @escaping @Sendable (PlatformHTTPRequest) async throws -> PlatformHTTPResponse) {
+        fallback.withLock { $0 = handler }
     }
 
     func send(_ request: PlatformHTTPRequest) async throws -> PlatformHTTPResponse {
         try Task.checkCancellation()
         let urlString = request.url
-        let body = state.withLock { map in
-            map.first(where: { urlString.contains($0.key) })?.value
+        let queued: PlatformHTTPResponse? = table.withLock { map in
+            guard let key = map.keys.first(where: { urlString.contains($0) }),
+                  var list = map[key], !list.isEmpty else { return nil }
+            let next = list.removeFirst()
+            if list.isEmpty { map.removeValue(forKey: key) } else { map[key] = list }
+            return next
         }
-        guard let body else {
-            throw PlatformError.httpStatus(404, "missing fixture for \(urlString)")
-        }
-        return PlatformHTTPResponse(
-            statusCode: 200,
-            headers: ["content-type": "application/json; charset=utf-8"],
-            body: body
-        )
+        if let queued { return queued }
+        if let handler = fallback.withLock({ $0 }) { return try await handler(request) }
+        throw PlatformError.httpStatus(404, "missing fixture for \(urlString)")
     }
 }
 
-private struct PersistedSyncState: Codable, Sendable {
-    let source: String
-    let sourceListId: String
-    let updatedAt: Int64
-    let remoteIds: [String]
-    let appliedIds: [String]
-    let localAddedIds: [String]
-    let localRemovedIds: [String]
-    let preserveLocalOrder: Bool
-    let hasRemoteSnapshot: Bool?
-    let resetId: String?
+private func kwPageJSON(total: Int, pageZeroBased: Int, pageSize: Int) -> String {
+    let start = pageZeroBased * pageSize
+    let end = min(total, start + pageSize)
+    let items = (start..<end).map { index in
+        let id = index + 1
+        return """
+        {"id":"\(id)","name":"远端\(id)","artist":"歌手\(id % 5)","album":"联调专辑","albumid":"900","duration":"200","N_MINFO":"level:l,bitrate:128,format:mp3,size:2Mb"}
+        """
+    }.joined(separator: ",")
+    return """
+    {"result":"ok","pn":\(pageZeroBased),"rn":\(pageSize),"total":\(total),"title":"分页歌单","pic":"","uname":"tester","info":"desc","playnum":"10","musiclist":[\(items)]}
+    """
 }
 
-private func trackInput(from track: PlatformTrack) throws -> LibraryTrackInput {
-    let id = try track.sourceMusicId
-    let encoder = JSONEncoder()
-    func quote(_ value: String?) throws -> String {
-        String(decoding: try encoder.encode(value), as: UTF8.self)
-    }
-    let meta = try LegacyJSON(Data("""
-        {"songId":\(quote(track.songId ?? track.songmid)),"albumId":\(quote(track.albumId)),"albumName":\(quote(track.albumName))}
-        """.utf8))
-    return LibraryTrackInput(
-        id: id,
-        name: track.name,
-        singer: track.singer,
-        source: track.source.rawValue,
-        interval: track.interval,
-        meta: meta
-    )
-}
-
-/// 将 F03 的 SourceListStore 协议桥接到 D02 真实 SQLite 曲库。
-private final class SQLiteSourceListStore: SourceListStore, Sendable {
-    let db: LibraryDatabaseStore
-    private let location: LibraryTrackLocation
-
-    init(db: LibraryDatabaseStore, location: LibraryTrackLocation = .bottom) {
-        self.db = db
-        self.location = location
-    }
-
-    func sourceList(id: String) async throws -> SourceListRecord? {
-        let lists = try await db.listPlaylists()
-        guard let entry = lists.first(where: { $0.id == id }),
-              let rawSource = entry.source,
-              let source = PlatformID(rawValue: rawSource),
-              let sourceListId = entry.sourceListId else {
-            return nil
-        }
-        return try await makeRecord(entry, source: source, sourceListId: sourceListId)
-    }
-
-    func sourceList(source: PlatformID, sourceListId: String) async throws -> SourceListRecord? {
-        let lists = try await db.listPlaylists()
-        guard let entry = lists.first(where: { $0.source == source.rawValue && $0.sourceListId == sourceListId }) else {
-            return nil
-        }
-        return try await makeRecord(entry, source: source, sourceListId: sourceListId)
-    }
-
-    private func makeRecord(_ entry: LibraryList, source: PlatformID, sourceListId: String) async throws -> SourceListRecord {
-        let revision = try await db.playlistVersion(listId: entry.id)
-        let page = try await db.loadPage(listId: entry.id, offset: 0, limit: 500)
-        let musicIds = page.rows.compactMap { $0.release.track.id?.value }
-        let rawState = try await db.readSourceListState(listId: entry.id)
-        let decoded = try rawState.map { try JSONDecoder().decode(PersistedSyncState.self, from: $0.bytes) }
-        let isIncomplete = decoded?.hasRemoteSnapshot == false && (decoded?.remoteIds.isEmpty ?? true) && musicIds.isEmpty
-        let snapshot = decoded.map {
-            SourceListSnapshot(
-                remoteIds: $0.remoteIds,
-                appliedIds: $0.appliedIds,
-                localAddedIds: $0.localAddedIds,
-                localRemovedIds: $0.localRemovedIds,
-                preserveLocalOrder: $0.preserveLocalOrder,
-                hasRemoteSnapshot: $0.hasRemoteSnapshot,
-                resetId: $0.resetId
-            )
-        }
-        return SourceListRecord(
-            id: entry.id,
-            revision: revision,
-            name: entry.name,
-            source: source,
-            sourceListId: sourceListId,
-            musicIds: musicIds,
-            snapshot: snapshot,
-            isIncomplete: isIncomplete,
-            updatedAt: decoded?.updatedAt
-        )
-    }
-
-    func createIncomplete(
-        preferredId: String, name: String, source: PlatformID, sourceListId: String
-    ) async throws -> SourceListRecord {
-        if let existing = try await sourceList(source: source, sourceListId: sourceListId) {
-            return existing
-        }
-        let lists = try await db.listPlaylists()
-        let id = lists.contains(where: { $0.id == preferredId })
-            ? "\(preferredId)_\(UUID().uuidString.prefix(8))"
-            : preferredId
-        try await db.createPlaylist(id: id, name: name, source: source.rawValue, sourceListId: sourceListId)
-        let marker = PersistedSyncState(
-            source: source.rawValue,
-            sourceListId: sourceListId,
-            updatedAt: 1,
-            remoteIds: [],
-            appliedIds: [],
-            localAddedIds: [],
-            localRemovedIds: [],
-            preserveLocalOrder: false,
-            hasRemoteSnapshot: false,
-            resetId: nil
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = try LegacyJSON(encoder.encode(marker))
-        try await db.saveSourceListSync(listId: id, source: source.rawValue, sourceListId: sourceListId, state: json)
-        return try #require(await sourceList(id: id))
-    }
-
-    func apply(_ update: SourceListUpdate, expected: SourceListRecord) async throws -> SourceListRecord {
-        guard let current = try await sourceList(id: expected.id), current == expected else {
-            throw SourceListError.changed
-        }
-        let mode: LXLibrary.SourceListUpdateMode = update.mode == .merge ? .merge : .overwrite
-        let incoming: [LibraryTrackInput]
-        if mode == .merge {
-            // 传入远端完整成员以保持 D02 与 F03 对同一远端集合执行合并校验。
-            // 仅将本次需要的曲目转换为 LibraryTrackInput，既有曲目元数据由 D02 保留。
-            var existingByID = [String: PlaylistPage.Row]()
-            let page = try await db.loadPage(listId: expected.id, offset: 0, limit: 500)
-            for row in page.rows {
-                if let id = row.release.track.id?.value { existingByID[id] = row }
-            }
-            let encoder = JSONEncoder()
-            func quote(_ value: String?) throws -> String {
-                String(decoding: try encoder.encode(value), as: UTF8.self)
-            }
-            let addedByID = try Dictionary(uniqueKeysWithValues: update.tracks.map { (try $0.sourceMusicId, $0) })
-            incoming = try update.snapshot.remoteIds.compactMap { id in
-                if let added = addedByID[id] { return try trackInput(from: added) }
-                guard let row = existingByID[id] else { return nil }
-                let src = row.release.track.source
-                let meta = try LegacyJSON(Data("""
-                    {"songId":\(quote(row.release.songId?.value ?? id)),"albumName":\(quote(row.release.albumName ?? ""))}
-                    """.utf8))
-                return LibraryTrackInput(
-                    id: id, name: row.name, singer: row.singer, source: src.rawValue, interval: row.interval, meta: meta
-                )
-            }
-        } else {
-            incoming = try update.tracks.map(trackInput(from:))
-        }
-        do {
-            try await db.updateSourceList(
-                listId: expected.id,
-                source: expected.source.rawValue,
-                sourceListId: expected.sourceListId,
-                musicInfos: incoming,
-                mode: mode,
-                baseIds: nil,
-                location: location
-            )
-        } catch LibraryError.sourceListConflict {
-            throw SourceListError.changed
-        }
-        return try #require(await sourceList(id: expected.id))
-    }
-
-    func uncollect(_ mode: SourceListRemoval, expected: SourceListRecord) async throws {
-        guard let current = try await sourceList(id: expected.id), current == expected else {
-            throw SourceListError.changed
-        }
-        let libMode: SourceListUncollectMode = switch mode {
-        case .keep: .keep
-        case .remove(let ids): .remove(expectedMusicIds: ids)
-        }
-        do {
-            try await db.uncollectSourceList(
-                listId: expected.id,
-                expectedSource: expected.source.rawValue,
-                expectedSourceListId: expected.sourceListId,
-                expectedName: expected.name,
-                mode: libMode
-            )
-        } catch LibraryError.sourceListConflict {
-            throw SourceListError.changed
-        }
-    }
-}
-
-private func kwSongListJSON(ids: [(String, String, String)]) -> String {
+private func kwCustomJSON(ids: [(Int, String, String)]) -> String {
     let items = ids.map { id, name, singer in
         """
-        {"id":"\(id)","name":"\(name)","artist":"\(singer)","album":"联调专辑","albumid":"900","duration":"200","formats":"MP3128|FLAC"}
+        {"id":\(id),"name":"\(name)","artist":"\(singer)","album":"联调专辑","albumid":900,"duration":200,"N_MINFO":"level:l,bitrate:128,format:mp3,size:2Mb"}
         """
     }.joined(separator: ",")
     return """
@@ -239,46 +61,65 @@ private func kwSongListJSON(ids: [(String, String, String)]) -> String {
     """
 }
 
-@Suite("F03 与 D02 真实 SQLite 来源歌单联调")
-struct SourceListSyncIntegrationTests {
-    @Test("收藏 -> 本地增删重排 -> 手动合并 -> 冷重开 -> 覆盖 -> 取消收藏冲突与删除")
-    func endToEndSourceListSync() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "lx-f03-d02-sync-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let dbURL = root.appending(path: "sync.db")
+private func makeTempDB(_ label: String) throws -> (URL, URL) {
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "lx-sync-\(label)-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return (root, root.appending(path: "sync.db"))
+}
 
-        let transport = FixedKWTransport()
-        transport.setResponse(
-            for: "pid=123456",
-            json: kwSongListJSON(ids: [
-                ("101", "远端一", "歌手甲"),
-                ("102", "远端二", "歌手乙"),
-                ("103", "远端三", "歌手丙"),
-            ])
-        )
+private func execRawSQLite(_ url: URL, _ sql: String) throws {
+    var handle: OpaquePointer?
+    let openResult = sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil)
+    guard openResult == SQLITE_OK, let handle else {
+        sqlite3_close_v2(handle)
+        throw LibraryError.sqlite("open raw", openResult)
+    }
+    defer { sqlite3_close(handle) }
+    var errmsg: UnsafeMutablePointer<CChar>?
+    let execResult = sqlite3_exec(handle, sql, nil, nil, &errmsg)
+    if let errmsg { sqlite3_free(errmsg) }
+    guard execResult == SQLITE_OK else { throw LibraryError.sqlite("exec raw", execResult) }
+}
+
+private func openRawWriterHoldingLock(_ url: URL) throws -> OpaquePointer {
+    var handle: OpaquePointer?
+    let openResult = sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil)
+    guard openResult == SQLITE_OK, let handle else {
+        sqlite3_close_v2(handle)
+        throw LibraryError.sqlite("open lock holder", openResult)
+    }
+    let res = sqlite3_exec(handle, "BEGIN IMMEDIATE;", nil, nil, nil)
+    guard res == SQLITE_OK else {
+        sqlite3_close(handle)
+        throw LibraryError.sqlite("begin lock holder", res)
+    }
+    return handle
+}
+
+@Suite("F03 与 D02 生产适配器 SQLite 联调与对抗回归")
+struct SourceListSyncIntegrationTests {
+    @Test("收藏 -> 本地增删重排 -> 手动合并(保留完整 remoteIds) -> 冷重开 -> 覆盖 -> 取消收藏冲突与删除")
+    func endToEndSourceListSync() async throws {
+        let (root, dbURL) = try makeTempDB("e2e")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let transport = FixedPlatformTransport()
+        transport.setHandler { _ in
+            PlatformHTTPResponse(body: Data(kwCustomJSON(ids: [(101, "远端一", "甲"), (102, "远端二", "乙"), (103, "远端三", "丙")]).utf8))
+        }
         let jsEngine = PlatformJSEngine()
         let songLists = PlatformSongListService(transport: transport, bridge: jsEngine)
         let leaderboards = PlatformLeaderboardService(transport: transport, bridge: jsEngine)
-
         let db = try LibraryDatabaseStore(at: dbURL)
-        let adapter = SQLiteSourceListStore(db: db, location: .bottom)
-        let coordinator = SourceListSyncCoordinator(
-            store: adapter,
-            leaderboards: leaderboards,
-            songLists: songLists,
-            location: .bottom
-        )
+        let store = SQLiteSourceListStore(db: db)
+        let coordinator = SourceListSyncCoordinator(store: store, leaderboards: leaderboards, songLists: songLists, location: .bottom)
 
-        // 1. 首次收藏：经由 LXPlatformJS + PlatformSongListService + SourceListSyncCoordinator 写入真实 SQLite。
-        let collected = try #require(
-            try await coordinator.collect(source: .kw, sourceListId: "digest-8__123456", name: "联调歌单")
-        )
+        let collected = try #require(try await coordinator.collect(source: .kw, sourceListId: "digest-8__123456", name: "联调歌单"))
         #expect(collected.musicIds == ["kw_101", "kw_102", "kw_103"])
         #expect(!collected.isIncomplete)
 
-        // 2. 本地编辑：删除 kw_102，新增本地曲目 local_custom，重排将 kw_103 移到首位。
+        // 本地删除 102、新增 local_custom、重排 103 到首位；远端仍返回 101/102/103 时 remoteIds 必须保留全部 3 首。
         try await db.removeTracks(from: collected.id, ids: ["kw_102"])
         let localMeta = try LegacyJSON(Data(#"{"filePath":"/synthetic/local_custom.flac","songId":"/synthetic/local_custom.flac"}"#.utf8))
         try await db.addTracks(
@@ -288,66 +129,361 @@ struct SourceListSyncIntegrationTests {
         )
         try await db.moveTracks(in: collected.id, ids: ["kw_103"], to: 0)
 
-        // 3. 手动合并：远端恢复 kw_102 并新增 kw_104；应保留本地删除、本地加歌与本地顺序，仅追加 kw_104。
-        transport.setResponse(
-            for: "pid=123456",
-            json: kwSongListJSON(ids: [
-                ("101", "远端一", "歌手甲"),
-                ("102", "远端二", "歌手乙"),
-                ("103", "远端三", "歌手丙"),
-                ("104", "远端四", "歌手丁"),
-            ])
-        )
+        let mergedSame = try await coordinator.update(listId: collected.id, mode: .merge)
+        #expect(mergedSame.musicIds == ["kw_103", "kw_101", "local_custom"])
+        #expect(mergedSame.snapshot?.remoteIds == ["kw_101", "kw_102", "kw_103"])
+        #expect(mergedSame.snapshot?.localRemovedIds == ["kw_102"])
+        #expect(mergedSame.snapshot?.localAddedIds == ["local_custom"])
+        #expect(mergedSame.snapshot?.preserveLocalOrder == true)
+
+        transport.setHandler { _ in
+            PlatformHTTPResponse(body: Data(kwCustomJSON(ids: [(101, "远端一", "甲"), (102, "远端二", "乙"), (103, "远端三", "丙"), (104, "远端四", "丁")]).utf8))
+        }
         let merged = try await coordinator.update(listId: collected.id, mode: .merge)
         #expect(merged.musicIds == ["kw_103", "kw_101", "local_custom", "kw_104"])
-        #expect(merged.snapshot?.localRemovedIds == ["kw_102"])
-        #expect(merged.snapshot?.localAddedIds == ["local_custom"])
-        #expect(merged.snapshot?.preserveLocalOrder == true)
+        #expect(merged.snapshot?.remoteIds == ["kw_101", "kw_102", "kw_103", "kw_104"])
 
-        // 4. 关闭并冷重开核对状态一致。
         try await db.close()
         let reopened = try LibraryDatabaseStore(at: dbURL)
-        let coldAdapter = SQLiteSourceListStore(db: reopened, location: .bottom)
-        let coldCoordinator = SourceListSyncCoordinator(
-            store: coldAdapter,
-            leaderboards: leaderboards,
-            songLists: songLists,
-            location: .bottom
-        )
-        let coldRecord = try #require(try await coldCoordinator.collected(source: .kw, sourceListId: "digest-8__123456"))
+        let coldStore = SQLiteSourceListStore(db: reopened)
+        let coldCoord = SourceListSyncCoordinator(store: coldStore, leaderboards: leaderboards, songLists: songLists, location: .bottom)
+        let coldRecord = try #require(try await coldCoord.collected(source: .kw, sourceListId: "digest-8__123456"))
         #expect(coldRecord.musicIds == ["kw_103", "kw_101", "local_custom", "kw_104"])
-        #expect(coldRecord.snapshot?.localRemovedIds == ["kw_102"])
+        #expect(coldRecord.snapshot?.remoteIds == ["kw_101", "kw_102", "kw_103", "kw_104"])
 
-        // 5. 覆盖更新：远端仅剩 101、105，完全覆盖并生成 resetId。
-        transport.setResponse(
-            for: "pid=123456",
-            json: kwSongListJSON(ids: [
-                ("101", "远端一", "歌手甲"),
-                ("105", "远端五", "歌手戊"),
-            ])
-        )
-        let overwritten = try await coldCoordinator.update(coldRecord, mode: .overwrite)
+        transport.setHandler { _ in
+            PlatformHTTPResponse(body: Data(kwCustomJSON(ids: [(101, "远端一", "甲"), (105, "远端五", "戊")]).utf8))
+        }
+        let overwritten = try await coldCoord.update(coldRecord, mode: .overwrite)
         #expect(overwritten.musicIds == ["kw_101", "kw_105"])
         #expect(overwritten.snapshot?.resetId != nil)
         #expect(overwritten.snapshot?.localRemovedIds.isEmpty == true)
-        #expect(overwritten.snapshot?.localAddedIds.isEmpty == true)
 
-        // 6. 取消收藏：错误曲目快照被冲突拦截且不删库；正确快照彻底删除。
-        do {
-            try await coldCoordinator.uncollect(overwritten, mode: .remove(expectedMusicIds: ["kw_101"]))
-            Issue.record("expected SourceListError.changed")
-        } catch let error as SourceListError {
-            #expect(error == .changed)
+        await #expect(throws: SourceListError.changed) {
+            try await coldCoord.uncollect(overwritten, mode: .remove(expectedMusicIds: ["kw_101"]))
         }
-        #expect(try await coldAdapter.sourceList(id: overwritten.id)?.musicIds == ["kw_101", "kw_105"])
-
-        try await coldCoordinator.uncollect(overwritten, mode: .remove(expectedMusicIds: ["kw_101", "kw_105"]))
-        #expect(try await coldAdapter.sourceList(id: overwritten.id) == nil)
+        #expect(try await coldStore.sourceList(id: overwritten.id)?.musicIds == ["kw_101", "kw_105"])
+        try await coldCoord.uncollect(overwritten, mode: .remove(expectedMusicIds: ["kw_101", "kw_105"]))
+        #expect(try await coldStore.sourceList(id: overwritten.id) == nil)
         try await reopened.close()
 
-        // 7. 再次冷重开确认无残留。
         let verifyDB = try LibraryDatabaseStore(at: dbURL)
         #expect(try await verifyDB.listPlaylists().isEmpty)
         try await verifyDB.close()
+    }
+
+    @Test("500、501 与 50000 首来源歌单多次合并与冷重开零丢失", arguments: [500, 501])
+    func largeSourceListSyncNoTruncation(total: Int) async throws {
+        let (root, dbURL) = try makeTempDB("large-\(total)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let transport = FixedPlatformTransport()
+        transport.setHandler { request in
+            let pn = URLComponents(string: request.url)?.queryItems?.first(where: { $0.name == "pn" })?.value.flatMap(Int.init) ?? 0
+            return PlatformHTTPResponse(body: Data(kwPageJSON(total: total, pageZeroBased: pn, pageSize: 50).utf8))
+        }
+        let jsEngine = PlatformJSEngine()
+        let songLists = PlatformSongListService(transport: transport, bridge: jsEngine)
+        let leaderboards = PlatformLeaderboardService(transport: transport, bridge: jsEngine)
+        let db = try LibraryDatabaseStore(at: dbURL)
+        let store = SQLiteSourceListStore(db: db)
+        let coord = SourceListSyncCoordinator(store: store, leaderboards: leaderboards, songLists: songLists, location: .bottom)
+
+        let collected = try #require(try await coord.collect(source: .kw, sourceListId: "digest-8__777", name: "大歌单"))
+        #expect(collected.musicIds.count == total)
+        let merged = try await coord.update(listId: collected.id, mode: .merge)
+        #expect(merged.musicIds.count == total)
+        #expect(merged.snapshot?.remoteIds.count == total)
+        #expect(merged.musicIds.last == "kw_\(total)")
+        try await db.close()
+
+        let reopened = try LibraryDatabaseStore(at: dbURL)
+        #expect(try await reopened.totalCount(listId: collected.id) == total)
+        #expect(try await reopened.locateTrack(listId: collected.id, trackId: "kw_\(total)")?.rowIndex == total - 1)
+        try await reopened.close()
+    }
+
+    @Test("50000 首来源歌单经生产适配器读取与合并无截断")
+    func fiftyThousandSourceListMerge() async throws {
+        let (root, dbURL) = try makeTempDB("50k")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let total = 50_000
+        let remoteTracks = (1...total).map { index in
+            PlatformTrack(source: .kw, songmid: "\(index)", name: "曲\(index)", singer: "甲", albumId: "1")
+        }
+        let remote = try SourceListRemote(tracks: remoteTracks, total: total)
+        let db = try LibraryDatabaseStore(at: dbURL)
+        let store = SQLiteSourceListStore(db: db)
+        let coord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in remote }
+
+        let collected = try #require(try await coord.collect(source: .kw, sourceListId: "digest-8__50000", name: "五万首"))
+        #expect(collected.musicIds.count == total)
+        let merged = try await coord.update(listId: collected.id, mode: .merge)
+        #expect(merged.musicIds.count == total)
+        #expect(merged.snapshot?.remoteIds.count == total)
+        #expect(merged.musicIds.last == "kw_50000")
+        try await db.close()
+    }
+
+    @Test("双连接写锁竞争与等待写锁期间取消：拒绝过期覆盖、删除、保留与取消后提交")
+    func concurrentWriteLockAndCancellation() async throws {
+        let (root, dbURL) = try makeTempDB("race")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let remoteInitial = try SourceListRemote(
+            tracks: [PlatformTrack(source: .kw, songmid: "1", name: "原曲", singer: "甲")], total: 1
+        )
+        let remoteUpdated = try SourceListRemote(
+            tracks: [PlatformTrack(source: .kw, songmid: "2", name: "新曲", singer: "乙")], total: 1
+        )
+        let db = try LibraryDatabaseStore(at: dbURL)
+        let store = SQLiteSourceListStore(db: db)
+        let coord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in remoteInitial }
+        let record = try #require(try await coord.collect(source: .kw, sourceListId: "digest-8__88", name: "竞争测试"))
+
+        // 1. 外部连接持写锁并修改歌曲元数据后提交 -> 覆盖更新必须在事务内检测到 data_version 变化并拒绝。
+        let lock1 = try openRawWriterHoldingLock(dbURL)
+        let overwriteCoord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in remoteUpdated }
+        let overwriteTask = Task { try await overwriteCoord.update(record, mode: .overwrite) }
+        try await Task.sleep(for: .milliseconds(80))
+        sqlite3_exec(lock1, "UPDATE my_list_music_info SET name = '外部编辑' WHERE listId = '\(record.id)'; COMMIT;", nil, nil, nil)
+        sqlite3_close(lock1)
+        await #expect(throws: SourceListError.changed) { try await overwriteTask.value }
+
+        // 2. 取消收藏（移除）同样在事务内拒绝过期版本。
+        let fresh1 = try #require(try await store.sourceList(id: record.id))
+        let lock2 = try openRawWriterHoldingLock(dbURL)
+        let removeTask = Task { try await store.uncollect(.remove(expectedMusicIds: fresh1.musicIds), expected: fresh1) }
+        try await Task.sleep(for: .milliseconds(80))
+        sqlite3_exec(lock2, "UPDATE my_list_music_info SET name = '外部再编辑' WHERE listId = '\(record.id)'; COMMIT;", nil, nil, nil)
+        sqlite3_close(lock2)
+        await #expect(throws: SourceListError.changed) { try await removeTask.value }
+        #expect(try await store.sourceList(id: record.id) != nil)
+
+        // 3. 取消收藏（保留）同样在事务内拒绝过期版本。
+        let fresh2 = try #require(try await store.sourceList(id: record.id))
+        let lock3 = try openRawWriterHoldingLock(dbURL)
+        let keepTask = Task { try await store.uncollect(.keep, expected: fresh2) }
+        try await Task.sleep(for: .milliseconds(80))
+        sqlite3_exec(lock3, "UPDATE my_list_music_info SET name = '外部三编辑' WHERE listId = '\(record.id)'; COMMIT;", nil, nil, nil)
+        sqlite3_close(lock3)
+        await #expect(throws: SourceListError.changed) { try await keepTask.value }
+        #expect(try await store.sourceList(id: record.id)?.source == .kw)
+
+        // 4. 等待写锁期间取消覆盖任务 -> 释放写锁后不得提交，且无新 resetId。
+        let fresh3 = try #require(try await store.sourceList(id: record.id))
+        let oldResetId = fresh3.snapshot?.resetId
+        let lock4 = try openRawWriterHoldingLock(dbURL)
+        let cancelTask = Task { try await overwriteCoord.update(fresh3, mode: .overwrite) }
+        try await Task.sleep(for: .milliseconds(80))
+        cancelTask.cancel()
+        try await Task.sleep(for: .milliseconds(40))
+        sqlite3_exec(lock4, "COMMIT;", nil, nil, nil)
+        sqlite3_close(lock4)
+        await #expect(throws: CancellationError.self) { try await cancelTask.value }
+        let after = try #require(try await store.sourceList(id: record.id))
+        #expect(after.snapshot?.resetId == oldResetId)
+        #expect(after.musicIds == ["kw_1"])
+        try await db.close()
+    }
+
+    @Test("首次收藏来源快照写入失败时整事务回滚不留空歌单，冷重开后重试成功")
+    func atomicIncompleteCreateRollback() async throws {
+        let (root, dbURL) = try makeTempDB("atomic-create")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let db = try LibraryDatabaseStore(at: dbURL)
+        let store = SQLiteSourceListStore(db: db)
+        try execRawSQLite(dbURL, """
+            CREATE TRIGGER block_sync_insert BEFORE INSERT ON my_list_source_sync
+            BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;
+            """)
+        await #expect(throws: LibraryError.self) {
+            try await store.createIncomplete(preferredId: "kw_atomic", name: "原子测试", source: .kw, sourceListId: "digest-8__99")
+        }
+        try await db.close()
+
+        // 冷重开后不得遗留空歌单；移除触发器后重新收藏应成功。
+        let reopened = try LibraryDatabaseStore(at: dbURL)
+        #expect(try await reopened.listPlaylists().isEmpty)
+        try execRawSQLite(dbURL, "DROP TRIGGER block_sync_insert;")
+        let remote = try SourceListRemote(
+            tracks: [PlatformTrack(source: .kw, songmid: "99", name: "曲99", singer: "甲")], total: 1
+        )
+        let retryCoord = SourceListSyncCoordinator(store: SQLiteSourceListStore(db: reopened), location: .bottom) { _, _ in remote }
+        let created = try #require(try await retryCoord.collect(source: .kw, sourceListId: "digest-8__99", name: "原子测试"))
+        #expect(created.musicIds == ["kw_99"])
+        try await reopened.close()
+    }
+
+    @Test("五平台黄金夹具经真实 PlatformJSEngine 收藏入库并冷重开，ReleaseIdentity 与标识类型完整保真")
+    func fivePlatformReleaseIdentityRoundTrip() async throws {
+        let rootFixtures = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Tests/Compatibility/PlatformSDK/f03-golden-fixtures.json")
+        let fixtureJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: rootFixtures)) as! [String: Any]
+        let input = fixtureJSON["input"] as! [String: Any]
+
+        let (root, dbURL) = try makeTempDB("five-identity")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try LibraryDatabaseStore(at: dbURL)
+        let store = SQLiteSourceListStore(db: db)
+        let jsEngine = PlatformJSEngine()
+
+        func jsonBytes(_ obj: Any) throws -> Data {
+            if let text = obj as? String { return Data(text.utf8) }
+            return try JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes])
+        }
+
+        // kw（detail 共 2 页，rn=1, total=2，使用 limit=1 拉取完整快照）
+        do {
+            let pages = try ((input["kw"] as! [String: Any])["detail"] as! [Any]).map {
+                PlatformHTTPResponse(body: try jsonBytes($0))
+            }
+            let http = FixedPlatformTransport()
+            http.setResponses(for: "nplserver.kuwo.cn", pages)
+            let service = PlatformSongListService(transport: http, bridge: jsEngine)
+            let detail = try await service.getAllSongListDetail(platform: .kw, id: "digest-8__1", limit: 1)
+            let remote = try SourceListRemote(tracks: detail.list, total: detail.total, hasVerifiedTotal: detail.hasVerifiedTotal)
+            let coord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in remote }
+            _ = try await coord.collect(source: .kw, sourceListId: "digest-8__1", name: "KW")
+        }
+        // kg（board 共 2 页，total=2，使用 limit=1 拉取完整快照）
+        do {
+            let pages = try ((input["kg"] as! [String: Any])["board"] as! [Any]).map {
+                PlatformHTTPResponse(body: try jsonBytes($0))
+            }
+            let http = FixedPlatformTransport()
+            http.setResponses(for: "mobilecdnbj.kugou.com", pages)
+            let service = PlatformLeaderboardService(transport: http, bridge: jsEngine)
+            let tracks = try await service.getAllLeaderboardTracks(platform: .kg, boardId: "8888", limit: 1)
+            let remote = try SourceListRemote(tracks: tracks, total: tracks.count, hasVerifiedTotal: true)
+            let coord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in remote }
+            _ = try await coord.collect(source: .kg, sourceListId: "board__kg__8888", name: "KG")
+        }
+        // tx
+        do {
+            let txData = try jsonBytes(((input["tx"] as! [String: Any])["detail"] as! [Any])[0])
+            let http = FixedPlatformTransport()
+            http.setHandler { _ in PlatformHTTPResponse(body: txData) }
+            let coord = SourceListSyncCoordinator(
+                store: store,
+                leaderboards: .init(transport: http, bridge: jsEngine),
+                songLists: .init(transport: http, bridge: jsEngine)
+            )
+            _ = try await coord.collect(source: .tx, sourceListId: "1", name: "TX")
+        }
+        // wy
+        do {
+            let wyData = try jsonBytes(((input["wy"] as! [String: Any])["detail"] as! [Any])[0])
+            let http = FixedPlatformTransport()
+            http.setHandler { _ in PlatformHTTPResponse(body: wyData) }
+            let coord = SourceListSyncCoordinator(
+                store: store,
+                leaderboards: .init(transport: http, bridge: jsEngine),
+                songLists: .init(transport: http, bridge: jsEngine)
+            )
+            _ = try await coord.collect(source: .wy, sourceListId: "1", name: "WY")
+        }
+        // mg
+        do {
+            let mgData = try jsonBytes(((input["mg"] as! [String: Any])["board"] as! [Any])[0])
+            let http = FixedPlatformTransport()
+            http.setHandler { _ in PlatformHTTPResponse(body: mgData) }
+            let coord = SourceListSyncCoordinator(
+                store: store,
+                leaderboards: .init(transport: http, bridge: jsEngine),
+                songLists: .init(transport: http, bridge: jsEngine)
+            )
+            _ = try await coord.collect(source: .mg, sourceListId: "board__mg__1", name: "MG")
+        }
+        try await db.close()
+
+        let reopened = try LibraryDatabaseStore(at: dbURL)
+        let lists = try await reopened.listPlaylists()
+        let bySource = Dictionary(uniqueKeysWithValues: lists.map { ($0.source ?? "", $0.id) })
+
+        let kwId = try #require(bySource["kw"])
+        let kwFirst = try #require(try await reopened.loadPage(listId: kwId, limit: 1).rows.first?.release)
+        #expect(kwFirst.songId?.value == "1" && kwFirst.songId?.kind == .integer)
+        #expect(kwFirst.albumId?.value == "8" && kwFirst.albumId?.kind == .integer)
+
+        let kgId = try #require(bySource["kg"])
+        let kgFirst = try #require(try await reopened.loadPage(listId: kgId, limit: 1).rows.first?.release)
+        #expect(kgFirst.songId?.value == "1" && kgFirst.songId?.kind == .integer)
+        #expect(kgFirst.hash == "h1")
+        #expect(kgFirst.albumAudioId?.value == "6" && kgFirst.albumAudioId?.kind == .integer)
+
+        let txId = try #require(bySource["tx"])
+        let txFirst = try #require(try await reopened.loadPage(listId: txId, limit: 1).rows.first?.release)
+        #expect(txFirst.songId?.value == "s1" && txFirst.songId?.kind == .text)
+        #expect(txFirst.strMediaMid == "media1")
+        #expect(txFirst.txSongId?.value == "1" && txFirst.txSongId?.kind == .integer)
+        #expect(txFirst.albumMid == "a8")
+
+        let wyId = try #require(bySource["wy"])
+        let wyFirst = try #require(try await reopened.loadPage(listId: wyId, limit: 1).rows.first?.release)
+        #expect(wyFirst.songId?.value == "1" && wyFirst.songId?.kind == .integer)
+        #expect(wyFirst.albumId?.value == "8" && wyFirst.albumId?.kind == .integer)
+
+        let mgId = try #require(bySource["mg"])
+        let mgFirst = try #require(try await reopened.loadPage(listId: mgId, limit: 1).rows.first?.release)
+        #expect(mgFirst.songId?.value == "1" && mgFirst.songId?.kind == .text)
+        #expect(mgFirst.copyrightId == "c1")
+        #expect(mgFirst.albumId?.value == "8" && mgFirst.albumId?.kind == .integer)
+
+        try await reopened.close()
+    }
+
+    @Test("无独立总数的截断响应不得覆盖或删除既有网易、QQ、酷狗收藏")
+    func truncatedResponsesRejectedForUpdates() async throws {
+        let (root, dbURL) = try makeTempDB("truncated")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let db = try LibraryDatabaseStore(at: dbURL)
+        let store = SQLiteSourceListStore(db: db)
+        let jsEngine = PlatformJSEngine()
+
+        // 网易云
+        let wyInit = PlatformHTTPResponse(body: Data(#"{"code":200,"playlist":{"name":"WY","trackCount":2,"trackIds":[{"id":1},{"id":2}],"tracks":[{"id":1,"name":"曲1","ar":[{"name":"甲"}],"al":{"name":"专","id":8},"dt":125000},{"id":2,"name":"曲2","ar":[{"name":"甲"}],"al":{"name":"专","id":8},"dt":125000}]},"privileges":[{"id":1},{"id":2}]}"#.utf8))
+        let wyTruncated = PlatformHTTPResponse(body: Data(#"{"code":200,"playlist":{"name":"WY","trackIds":[{"id":1}],"tracks":[{"id":1,"name":"曲1","ar":[{"name":"甲"}],"al":{"name":"专","id":8},"dt":125000}]},"privileges":[{"id":1}]}"#.utf8))
+        let wyHTTP = FixedPlatformTransport()
+        wyHTTP.setResponses(for: "interface.music.163.com", [wyInit, wyTruncated])
+        let wyCoord = SourceListSyncCoordinator(store: store, leaderboards: .init(transport: wyHTTP, bridge: jsEngine), songLists: .init(transport: wyHTTP, bridge: jsEngine))
+        let wyRecord = try #require(try await wyCoord.collect(source: .wy, sourceListId: "42", name: "WY"))
+        let incompleteError = PlatformError.invalidResponse("来源列表不完整，已停止收藏或更新")
+        await #expect(throws: incompleteError) { try await wyCoord.update(listId: wyRecord.id, mode: .merge) }
+        #expect(try await store.sourceList(id: wyRecord.id)?.musicIds == ["wy_1", "wy_2"])
+
+        // QQ 音乐
+        let txInit = PlatformHTTPResponse(body: Data(#"{"code":0,"subcode":0,"cdlist":[{"dissname":"TX","songnum":2,"songlist":[{"id":1,"mid":"s1","title":"曲1","album":{"name":"专","mid":"a8"},"singer":[{"name":"甲"}],"interval":125,"file":{"media_mid":"m1"}},{"id":2,"mid":"s2","title":"曲2","album":{"name":"专","mid":"a8"},"singer":[{"name":"甲"}],"interval":125,"file":{"media_mid":"m2"}}]}]}"#.utf8))
+        let txTruncated = PlatformHTTPResponse(body: Data(#"{"code":0,"subcode":0,"cdlist":[{"dissname":"TX","songlist":[{"id":1,"mid":"s1","title":"曲1","album":{"name":"专","mid":"a8"},"singer":[{"name":"甲"}],"interval":125,"file":{"media_mid":"m1"}}]}]}"#.utf8))
+        let txHTTP = FixedPlatformTransport()
+        txHTTP.setResponses(for: "fcg_ucc_getcdinfo_byids_cp.fcg", [txInit, txTruncated])
+        let txCoord = SourceListSyncCoordinator(store: store, leaderboards: .init(transport: txHTTP, bridge: jsEngine), songLists: .init(transport: txHTTP, bridge: jsEngine))
+        let txRecord = try #require(try await txCoord.collect(source: .tx, sourceListId: "42", name: "TX"))
+        await #expect(throws: incompleteError) { try await txCoord.update(listId: txRecord.id, mode: .merge) }
+        #expect(try await store.sourceList(id: txRecord.id)?.musicIds == ["tx_s1", "tx_s2"])
+
+        // 酷狗普通页缺 songcount：先有完整基线时，无总数截断响应必须拒收。
+        let kgSeed = try SourceListRemote(
+            tracks: [
+                PlatformTrack(source: .kg, songmid: "1", name: "曲1", singer: "甲", hash: "h1"),
+                PlatformTrack(source: .kg, songmid: "2", name: "曲2", singer: "甲", hash: "h2"),
+            ], total: 2, hasVerifiedTotal: true
+        )
+        let kgSeedCoord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in kgSeed }
+        let kgRecord = try #require(try await kgSeedCoord.collect(source: .kg, sourceListId: "id_42", name: "KG"))
+        let kgHTML = PlatformHTTPResponse(body: Data(#"global = { name: "入夜", pic: "封面" }; global.data = [{"hash":"h1"}];"#.utf8))
+        let kgAudio = PlatformHTTPResponse(body: Data(#"{"errcode":0,"data":[[{"audio_info":{"audio_id":1,"audio_group_id":6,"hash":"h1","filesize":"1024"},"album_info":{"album_name":"专","album_id":8},"author_name":"甲","songname":"曲1"}]]}"#.utf8))
+        let kgHTTP = FixedPlatformTransport()
+        kgHTTP.setResponses(for: "special/single/42", [kgHTML])
+        kgHTTP.setResponses(for: "gateway.kugou.com", [kgAudio])
+        let kgCoord = SourceListSyncCoordinator(store: store, leaderboards: .init(transport: kgHTTP, bridge: jsEngine), songLists: .init(transport: kgHTTP, bridge: jsEngine))
+        await #expect(throws: SourceListError.incompleteRemote) { try await kgCoord.update(listId: kgRecord.id, mode: .merge) }
+        #expect(try await store.sourceList(id: kgRecord.id)?.musicIds == ["1_h1", "2_h2"])
+
+        try await db.close()
     }
 }

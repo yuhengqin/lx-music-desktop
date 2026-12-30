@@ -84,7 +84,7 @@ public actor SourceListSyncCoordinator {
                 return try SourceListRemote(tracks: tracks, total: tracks.count)
             }
             let detail = try await songLists.getAllSongListDetail(platform: source, id: id)
-            return try SourceListRemote(tracks: detail.list, total: detail.total)
+            return try SourceListRemote(tracks: detail.list, total: detail.total, hasVerifiedTotal: detail.hasVerifiedTotal)
         }
     }
 
@@ -172,8 +172,20 @@ public actor SourceListSyncCoordinator {
             remote = try await fetch(record.source, id)
         }
         try check(remote, source: record.source)
-        var snapshot = try SourceListMerge.merge(base: record.snapshot, local: record.musicIds, remote: remote,
-                                                 mode: mode, location: location)
+        if (!record.isIncomplete || mode == .overwrite) && !remote.hasVerifiedTotal {
+            throw SourceListError.incompleteRemote
+        }
+        let base = try SourceListMerge.merge(base: record.snapshot, local: record.musicIds, remote: remote,
+                                             mode: mode, location: location)
+        var snapshot = SourceListSnapshot(
+            remoteIds: base.remoteIds,
+            appliedIds: base.appliedIds,
+            localAddedIds: base.localAddedIds,
+            localRemovedIds: base.localRemovedIds,
+            preserveLocalOrder: base.preserveLocalOrder,
+            hasRemoteSnapshot: remote.hasVerifiedTotal ? base.hasRemoteSnapshot : false,
+            resetId: base.resetId
+        )
         if mode == .overwrite { snapshot.resetId = UUID().uuidString }
         let needed = Set(snapshot.appliedIds).subtracting(mode == .merge ? record.musicIds : [])
         let tracks = zip(remote.musicIds, remote.tracks).compactMap { needed.contains($0) ? $1 : nil }

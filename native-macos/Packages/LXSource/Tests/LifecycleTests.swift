@@ -1286,3 +1286,17 @@ func f01PlatformBridge() async throws {
     #expect(try await host.invoke(invocation) == response)
     #expect(executor.entries.isEmpty)
 }
+
+@Test("F01 经宿主会话桥接保留 PlatformError 可诊断错误类型（如 missingField）")
+func f01PlatformBridgeMissingField() async throws {
+    let executor = Transfers(), replies = Replies()
+    let host = SourceHostSession { TestConnection(executor, replies, disconnect: $0) }
+    let badTrack = Data(#"[{"SONGNAME":"缺字段","ARTIST":"甲","MUSICRID":"MUSIC_1"}]"#.utf8)
+    let invocation = PlatformBridgeInvocation(platform: .kw, operation: "tracks", payload: badTrack)
+    do {
+        _ = try await host.invoke(invocation)
+        Issue.record("expected PlatformError.missingField")
+    } catch let error as PlatformError {
+        #expect(error == .missingField("N_MINFO"))
+    }
+}
