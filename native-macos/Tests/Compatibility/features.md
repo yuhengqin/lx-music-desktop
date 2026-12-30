@@ -341,8 +341,8 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 功能 | `online.browse` | 歌单分类与标签 | kw / new / 空标签 | `V/songList/List` | 切来源、排序、标签与分页，打开卡片再返回恢复滚动 | F03,G01 | 部分通过 | F03 五平台歌单排序/分类/标签/分页离线通过（LXNetwork 实际通过 90 项、跳过 1 项），待 G01 页面返回滚动恢复 |
 | 功能 | `online.open` | 打开外部歌单 | 来源与链接或 ID | `V/songList/List/components/OpenListModal.vue` | 检查来源匹配、错误链接、输入保留，酷狗普通链接和酷狗码分别测 | F03 | 部分通过 | 离线解析与原文保留已验：拒绝酷狗纯 ID 与概念版，历史酷狗码兼容，share/zlist 优先分派与受限同平台重定向；界面错误输入保留待界面层联调 |
 | 功能 | `online.detail` | 歌单详情 | 在线单或搜索结果 | `V/songList/Detail` | 查看信息、分批加载、播放全部及网易心动，连续打开两单时旧页不覆盖 | F03,G02 | 部分通过 | F03 详情分页/独立总数校验/酷狗全局歌单校验/非协作取消共享超时预算与迟到错误隔离离线通过，待 G02 界面联动 |
-| 功能 | `online.collect` | 收藏榜单和歌单 | 未收藏 | `C/common/ListCollectionButton.vue` | 保存来源与顺序，重复点击不重复建单，未完整加载不可当成空单 | F03,D02 | 已通过 | 生产 SQLiteSourceListStore 原子建单回滚、残缺快照拒收、五平台 ReleaseIdentity 与标识类型冷重开保真及重复收藏幂等已验（940d8dfa） |
-| 功能 | `online.update` | 手动更新 | 有来源 | `R/store/list/syncSourceList.ts` | 合并保留本地编辑，覆盖以远端为准，旧无基线、取消与分页失败分测 | F03,D02 | 已通过 | 生产 SQLiteSourceListStore 500/501/50k 首合并零丢失、完整 remoteIds、三平台截断拒收、双连接锁与取消竞争均已验（940d8dfa） |
+| 功能 | `online.collect` | 收藏榜单和歌单 | 未收藏 | `C/common/ListCollectionButton.vue` | 保存来源与顺序，重复点击不重复建单，未完整加载不可当成空单 | F03,D02 | 已通过 | 生产 SQLiteSourceListStore 原子建单回滚、统一强制 hasVerifiedTotal（无独立总数拒绝首次收藏及占位重试）、五平台 ReleaseIdentity 冷重开保真及重复收藏幂等已验（940d8dfa、19601005） |
+| 功能 | `online.update` | 手动更新 | 有来源 | `R/store/list/syncSourceList.ts` | 合并保留本地编辑，覆盖以远端为准，旧无基线、取消与分页失败分测 | F03,D02 | 已通过 | 生产 SQLiteSourceListStore 500/501/50k 首合并零丢失、完整 remoteIds、三平台截断及酷狗普通分享 4 组双层页码/总数矛盾拒收、双连接锁与取消竞争均已验（940d8dfa、19601005） |
 | 功能 | `online.auto` | 批量管理来源更新 | 按单选择 | `V/List/MyList/components/ListUpdateModal.vue、U/listAutoUpdate.ts` | 核对上次时间和开关，启动串行合并，单项失败继续其余项 | F03,D04 | 部分通过 | F03 串行自动更新、单项取消/失败容错及修复后合并完整性已验，待 D04 设置持久化与界面管理 |
 | 功能 | `online.detach` | 取消来源收藏 | 已收藏 | `R/store/list/syncSourceList.ts` | 保留本地并停止更新、移除整单和取消分测，确认间内容改变不得误删 | F03,D02,H02 | 部分通过 | 生产 SQLiteSourceListStore 事务内 expectedVersion 守卫与双连接锁竞争（保留/移除）已验（940d8dfa），待 H02 设备同步协同 |
 | 功能 | `online.comments` | 播放详情评论 | 热门或最新 | `C/layout/PlayDetail/components/MusicComment` | 切页签、查看楼层回复、滚动游标加载、刷新、失败重试、关闭与切曲，旧响应不混入 | F03,G03 | 部分通过 | F03 评论热评/最新/楼层回复/图片属地/游标隔离与 QQ 并发共享查询离线通过，待 G03 界面 |
@@ -626,7 +626,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 回归 | `music-url-cache` | 取址与缓存 | npm test | `music-url-cache.test.cjs、player-music-requests.test.cjs` | 检查旧请求、切源、缓存晚写和有限重试 | E04,E01 | 待验 | — |
 | 回归 | `navigation-history` | 历史和刷新 | npm test | `navigation-history.test.cjs、toolbar-refresh.test.cjs` | 核对历史边界、刷新结果和失败保留 | G01,F02 | 待验 | — |
 | 回归 | `needle-url` | 请求 URL | npm test | `needle-url.test.cjs` | 验证脚本和渲染请求路径 | A05,F01 | 待验 | — |
-| 回归 | `online-comments` | 在线内容 | npm test | `online-comments.test.cjs、online-content.test.cjs、playlist-collection.test.cjs` | 核对游标、残缺列表、重复收藏与更新 | F03,F01 | 已通过 | F01/F03 黄金夹具及 LXNetwork（实际通过 90 项、跳过 1 项）/SQLite 联调通过，覆盖游标/残缺列表拒收/重复收藏与更新 |
+| 回归 | `online-comments` | 在线内容 | npm test | `online-comments.test.cjs、online-content.test.cjs、playlist-collection.test.cjs` | 核对游标、残缺列表、重复收藏与更新 | F03,F01 | 已通过 | F01/F03 黄金夹具及两轮严格并发 LXNetwork（实际通过 93 项、跳过 1 项）/SQLite 联调通过，覆盖游标/酷狗双层矛盾与无总数首次收藏拒收/重复收藏与更新（19601005） |
 | 回归 | `open-api-lifecycle` | 外部服务 | npm test | `open-api-lifecycle.test.cjs` | 交错启动、停止与重配，检查监听释放 | H04 | 待验 | — |
 | 回归 | `p2-resources-import` | 频谱与资源 | npm test | `p2-resources-import.test.cjs` | 可见性改变后检查动画循环和资源导入 | B05,G04 | 待验 | — |
 | 回归 | `player-buffering-recovery` | 播放中断 | npm test | `player-buffering-recovery.test.cjs` | 缓冲恢复位置和 Range 重复字节 | B02,E01 | 待验 | — |
