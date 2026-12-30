@@ -52,6 +52,7 @@ public final class PlaybackStateMachine {
 
         func detachSeek() -> Task<Double, any Error>? {
             resumeAfterSeek = false
+            pendingSeekCursor = nil
             defer { seek = nil }
             return seek
         }
@@ -174,16 +175,12 @@ public final class PlaybackStateMachine {
         let actual = try await withTaskCancellationHandler {
             try await seeking.value
         } onCancel: {
-            Task { @MainActor in
-                guard attempt.seek == seeking else { return }
-                if attempt.pendingSeekCursor == cursor { attempt.pendingSeekCursor = nil }
-                attempt.detachSeek()?.cancel()
-            }
+            seeking.cancel()
         }
-        try Task.checkCancellation()
-        guard active === attempt, attempt.pendingSeekCursor == cursor, attempt.seek == seeking, !seeking.isCancelled
+        guard active === attempt, !attempt.retired, attempt.seek == seeking, attempt.pendingSeekCursor == cursor
         else { throw CancellationError() }
         guard actual.isFinite, actual >= 0, actual <= snapshot.durationSeconds else { throw LocalAudioError.invalidSeek }
+        // 驱动已正常返回新游标；即使调用任务随后或在此前已被取消，也须先同步游标与位置再向上传递取消。
         attempt.cursor = cursor
         attempt.pendingSeekCursor = nil
         snapshot.positionSeconds = actual
@@ -192,6 +189,7 @@ public final class PlaybackStateMachine {
         let shouldResume = attempt.resumeAfterSeek
         _ = attempt.detachSeek()
         if shouldResume, attempt.paused, attempt.media == .ready { resume() }
+        try Task.checkCancellation()
     }
 
     public func handleProgress(cursor: PlaybackCursor, positionSeconds: Double, durationSeconds: Double) {

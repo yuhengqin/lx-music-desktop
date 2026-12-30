@@ -192,4 +192,22 @@ struct ExternalSongListTests {
         await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: .kg, id: url) }
         await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: .kg, id: url) }
     }
+
+    @Test("酷狗普通分享分支拒收外层与内层页码或总数矛盾")
+    func kgOrdinaryShareEnvelopeMismatch() async throws {
+        let transfer = PlatformHTTPResponse(#"{"errcode":0,"data":{"id":42,"info":{"name":"普通分享"}}}"#)
+        let meta = PlatformHTTPResponse(#"var phpParam = {"specialname":"普通分享"};"#)
+        let cases = [
+            #"{"errcode":0,"page":2,"data":{"info":[{"hash":"h1"}]}}"#,
+            #"{"errcode":0,"data":{"page":2,"info":[{"hash":"h1"}]}}"#,
+            #"{"errcode":0,"total":2,"data":{"info":[{"hash":"h1"}]}}"#,
+            #"{"errcode":0,"data":{"total":2,"info":[{"hash":"h1"}]}}"#,
+        ]
+        let queue = cases.flatMap { [transfer, meta, PlatformHTTPResponse($0)] }
+        let service = PlatformSongListService(transport: FixedPlatformHTTP(queue), bridge: PlatformJSEngine())
+        let link = "https://www.kugou.com/share/abc.html"
+        for _ in cases {
+            await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: .kg, id: link) }
+        }
+    }
 }

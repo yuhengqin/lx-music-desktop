@@ -33,6 +33,7 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
     var startError: (any Error)?
     var loader: (@MainActor (String) async throws -> LocalTrackSnapshot)?
     var beforeSeek: (@MainActor () async throws -> Void)?
+    var afterSeekCommit: (@MainActor () -> Void)?
     var sleep: (@MainActor (Duration) async throws -> Void)?
     private var gate: Gate?
     private(set) var requests: [PlaybackIntent] = []
@@ -116,6 +117,7 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
         seeks.append(seconds)
         try await beforeSeek?()
         self.cursor = cursor
+        afterSeekCommit?()
         return seconds
     }
 }

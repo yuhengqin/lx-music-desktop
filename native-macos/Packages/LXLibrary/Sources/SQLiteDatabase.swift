@@ -67,7 +67,7 @@ public enum LibraryError: LocalizedError, Equatable, Sendable {
 // 连接及语句仅在调用线程的同步作用域内使用，不跨任务传递。
 final class SQLiteDatabase {
     enum Mode {
-        case offline, isolatedSource, isolatedVacuum, destination
+        case offline, offlineVacuum, isolatedSource, isolatedVacuum, destination
     }
 
     let handle: OpaquePointer
@@ -76,8 +76,8 @@ final class SQLiteDatabase {
     init(_ file: URL, mode: Mode) throws {
         var path = file.path
         var flags = mode == .destination ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY
-        if mode == .offline {
-            // 离线文件没有可回放的日志。禁止 SQLite 为保留 WAL 文件头的快照创建侧车。
+        if mode == .offline || mode == .offlineVacuum {
+            // 离线文件没有可回放的日志。禁止 SQLite 为保留 WAL 文件头的快照或副本创建侧车。
             for suffix in ["-wal", "-journal"] where try fileStatus(path + suffix) != nil {
                 throw LibraryError.pendingJournal
             }

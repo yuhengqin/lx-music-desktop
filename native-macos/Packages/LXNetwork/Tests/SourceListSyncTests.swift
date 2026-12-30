@@ -368,8 +368,10 @@ struct SourceListSyncTests {
         let f = try F03Fixtures(.kg)
         let store = FixtureStore()
         let first = try f.responses("board")[0]
+        let detail = try f.responses("detail")
+        let verifiedHTML = PlatformHTTPResponse(#"global = { name: "入夜", pic: "封面", songcount: 2 }; global.data = [{"hash":"h1"},{"hash":"h2"}];"#)
         let failure = PlatformHTTPResponse("", status: 500)
-        let http = try FixedPlatformHTTP([first] + f.responses("detail") + [failure])
+        let http = FixedPlatformHTTP([first, verifiedHTML, detail[1], failure])
         let sync = SourceListSyncCoordinator(store: store,
             leaderboards: .init(transport: http, bridge: f.bridge), songLists: .init(transport: http, bridge: f.bridge))
         await #expect(throws: incompleteOnlineList) {
@@ -382,5 +384,40 @@ struct SourceListSyncTests {
             try await sync.update(listId: saved.id, mode: .overwrite)
         }
         #expect(await store.sourceList(id: saved.id) == saved)
+    }
+
+    @Test("未确认总数的响应拒绝首次收藏与未完成占位重试，补齐独立总数后可完成收藏并更新")
+    func unverifiedTotalRejectedForCollectAndRetry() async throws {
+        let store = FixtureStore()
+        let unverified = PlatformHTTPResponse(#"global = { name: "入夜", pic: "封面" }; global.data = [{"hash":"h1"}];"#)
+        let verified = PlatformHTTPResponse(#"global = { name: "入夜", pic: "封面", songcount: 2 }; global.data = [{"hash":"h1"},{"hash":"h2"}];"#)
+        let oneAudio = PlatformHTTPResponse(#"{"errcode":0,"data":[[{"audio_info":{"audio_id":1,"audio_group_id":6,"hash":"h1","filesize":"1024"},"album_info":{"album_name":"专","album_id":8},"author_name":"甲","songname":"曲1"}]]}"#)
+        let twoAudio = PlatformHTTPResponse(#"{"errcode":0,"data":[[{"audio_info":{"audio_id":1,"audio_group_id":6,"hash":"h1","filesize":"1024"},"album_info":{"album_name":"专","album_id":8},"author_name":"甲","songname":"曲1"}],[{"audio_info":{"audio_id":2,"audio_group_id":7,"hash":"h2","filesize":"1024"},"album_info":{"album_name":"专","album_id":8},"author_name":"甲","songname":"曲2"}]]}"#)
+        let http = FixedPlatformHTTP([unverified, oneAudio, unverified, oneAudio, verified, twoAudio, verified, twoAudio])
+        let bridge = PlatformJSEngine()
+        let sync = SourceListSyncCoordinator(
+            store: store,
+            leaderboards: .init(transport: http, bridge: bridge),
+            songLists: .init(transport: http, bridge: bridge)
+        )
+        await #expect(throws: SourceListError.incompleteRemote) {
+            try await sync.collect(source: .kg, sourceListId: "id_42", name: "入夜")
+        }
+        #expect(await store.creations == 0)
+        #expect(try await sync.collected(source: .kg, sourceListId: "id_42") == nil)
+
+        // 模拟已有未完成占位：无总数重试必须失败且保持未完成。
+        let pending = await store.createIncomplete(preferredId: "kg_42", name: "入夜", source: .kg, sourceListId: "id_42")
+        await #expect(throws: SourceListError.incompleteRemote) {
+            try await sync.collect(source: .kg, sourceListId: "id_42", name: "入夜")
+        }
+        let stillPending = try #require(await store.sourceList(id: pending.id))
+        #expect(stillPending.isIncomplete)
+
+        // 提供带独立 songcount 的完整响应后可完成收藏并继续合并更新。
+        let completed = try #require(try await sync.collect(source: .kg, sourceListId: "id_42", name: "入夜"))
+        #expect(!completed.isIncomplete && completed.musicIds == ["1_h1", "2_h2"])
+        let updated = try await sync.update(listId: completed.id, mode: .merge)
+        #expect(updated.musicIds == ["1_h1", "2_h2"])
     }
 }

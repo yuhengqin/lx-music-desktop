@@ -156,7 +156,9 @@ public actor SourceListSyncCoordinator {
 
     private func check(_ remote: SourceListRemote, source: PlatformID) throws {
         try Task.checkCancellation()
-        guard remote.tracks.allSatisfy({ $0.source == source }) else { throw SourceListError.incompleteRemote }
+        guard remote.hasVerifiedTotal, remote.tracks.allSatisfy({ $0.source == source }) else {
+            throw SourceListError.incompleteRemote
+        }
     }
 
     private func write(_ record: SourceListRecord, mode: SourceListUpdateMode,
@@ -172,20 +174,8 @@ public actor SourceListSyncCoordinator {
             remote = try await fetch(record.source, id)
         }
         try check(remote, source: record.source)
-        if (!record.isIncomplete || mode == .overwrite) && !remote.hasVerifiedTotal {
-            throw SourceListError.incompleteRemote
-        }
-        let base = try SourceListMerge.merge(base: record.snapshot, local: record.musicIds, remote: remote,
-                                             mode: mode, location: location)
-        var snapshot = SourceListSnapshot(
-            remoteIds: base.remoteIds,
-            appliedIds: base.appliedIds,
-            localAddedIds: base.localAddedIds,
-            localRemovedIds: base.localRemovedIds,
-            preserveLocalOrder: base.preserveLocalOrder,
-            hasRemoteSnapshot: remote.hasVerifiedTotal ? base.hasRemoteSnapshot : false,
-            resetId: base.resetId
-        )
+        var snapshot = try SourceListMerge.merge(base: record.snapshot, local: record.musicIds, remote: remote,
+                                                 mode: mode, location: location)
         if mode == .overwrite { snapshot.resetId = UUID().uuidString }
         let needed = Set(snapshot.appliedIds).subtracting(mode == .merge ? record.musicIds : [])
         let tracks = zip(remote.musicIds, remote.tracks).compactMap { needed.contains($0) ? $1 : nil }

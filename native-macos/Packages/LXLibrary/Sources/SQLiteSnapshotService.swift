@@ -61,9 +61,10 @@ public struct SQLiteSnapshotService: Sendable {
             for suffix in ["", "-journal", "-wal", "-shm"] { unlinkat(directoryFD, name + suffix, 0) }
         }
 
+        let hasSidecars = files.contains { !$0.suffix.isEmpty }
         let originalVersion = try withIsolatedCopy(input, files: files) { copy in
             try checkCancellation()
-            let db = try SQLiteDatabase(copy, mode: .isolatedSource)
+            let db = try SQLiteDatabase(copy, mode: hasSidecars ? .isolatedSource : .offline)
             let version = try SQLiteV7Schema.version(in: db, requireV7: requireV7)
             switch strategy {
             case .onlineBackup(let pages):
@@ -72,7 +73,7 @@ public struct SQLiteSnapshotService: Sendable {
                 // 压缩可能重建索引，先检查原副本，避免掩盖原有损坏。
                 try verify("integrity_check", in: db)
                 try checkCancellation()
-                try vacuum(copy, to: stage)
+                try vacuum(copy, to: stage, hasSidecars: hasSidecars)
             }
             try db.close()
             return version
@@ -146,9 +147,10 @@ public struct SQLiteSnapshotService: Sendable {
         try target.close()
     }
 
-    private func vacuum(_ copy: URL, to stage: URL) throws {
+    private func vacuum(_ copy: URL, to stage: URL, hasSidecars: Bool) throws {
         // query_only 会连 INTO 目标一起禁写。仅在私有副本上另开只读句柄执行这一条语句。
-        let vacuum = try SQLiteDatabase(copy, mode: .isolatedVacuum)
+        // 无侧车时用 offlineVacuum（immutable=1），兼容保留 WAL 文件头的独立库。
+        let vacuum = try SQLiteDatabase(copy, mode: hasSidecars ? .isolatedVacuum : .offlineVacuum)
         try stage.path.withCString { path in
             try vacuum.statement("VACUUM INTO ?") { statement in
                 try vacuum.check(sqlite3_bind_text(statement, 1, path, -1, nil), "绑定快照路径")

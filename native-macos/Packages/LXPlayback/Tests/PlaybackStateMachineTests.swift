@@ -170,6 +170,58 @@ struct PlaybackStateMachineTests {
         #expect(machine.snapshot.phase == .ended)
     }
 
+    @Test("定位提交前取消时保留原游标，后续进度与结束通知仍正常推进")
+    func cancelSeekBeforeCommitPreservesCursor() async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        _ = try machine.select()
+        await machine.settle()
+        let original = try #require(driver.cursor)
+        machine.handleProgress(cursor: original, positionSeconds: 8, durationSeconds: 120)
+
+        let gate = Gate(.buffering, respondsToCancellation: true)
+        driver.beforeSeek = { try await gate.pause() }
+        let task = Task { try await machine.seek(to: 40) }
+        await gate.entered.wait()
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(driver.cursor == original)
+        #expect(machine.snapshot.positionSeconds == 8)
+
+        machine.handleProgress(cursor: original, positionSeconds: 50, durationSeconds: 120)
+        #expect(machine.snapshot.positionSeconds == 50)
+        machine.handleEnded(cursor: original)
+        #expect(machine.snapshot.phase == .ended)
+    }
+
+    @Test("定位已提交后取消调用任务，状态机仍同步新游标并正常推进至结束")
+    func cancelSeekAfterCommitSyncsNewCursor() async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        _ = try machine.select()
+        await machine.settle()
+        let original = try #require(driver.cursor)
+        machine.handleProgress(cursor: original, positionSeconds: 8, durationSeconds: 120)
+
+        var seekTask: Task<Void, any Error>?
+        driver.afterSeekCommit = { seekTask?.cancel() }
+        let task = Task { try await machine.seek(to: 40) }
+        seekTask = task
+        await #expect(throws: CancellationError.self) { try await task.value }
+
+        let committed = try #require(driver.cursor)
+        #expect(committed.revision > original.revision)
+        #expect(machine.snapshot.positionSeconds == 40)
+
+        // 旧游标已失效，新游标可继续更新进度并正常结束。
+        machine.handleProgress(cursor: original, positionSeconds: 99, durationSeconds: 120)
+        #expect(machine.snapshot.positionSeconds == 40)
+        machine.handleProgress(cursor: committed, positionSeconds: 50, durationSeconds: 120)
+        #expect(machine.snapshot.positionSeconds == 50)
+        machine.handleEnded(cursor: committed)
+        #expect(machine.snapshot.phase == .ended)
+    }
+
     @Test("暂停定位期间恢复须等定位完成，再次暂停可撤销待执行的起播", arguments: [true, false])
     func resumeDuringSeek(pauseAgain: Bool) async throws {
         let driver = MachineDriver()

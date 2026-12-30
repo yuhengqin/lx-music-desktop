@@ -50,7 +50,7 @@ public struct SourceListRemote: Sendable {
     public let hasVerifiedTotal: Bool
 
     public init(tracks: [PlatformTrack], total: Int, hasVerifiedTotal: Bool = true) throws {
-        guard total == tracks.count,
+        guard hasVerifiedTotal, total == tracks.count,
               tracks.allSatisfy({ $0.source == tracks.first?.source && $0.hasSourceIdentifiers }) else {
             throw SourceListError.incompleteRemote
         }

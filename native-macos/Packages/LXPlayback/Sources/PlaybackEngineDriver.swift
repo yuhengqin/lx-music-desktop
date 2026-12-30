@@ -36,6 +36,6 @@ public protocol PlaybackMediaDriver: AnyObject {
     func pause(intent: PlaybackIntent)
     /// 同步撤销该实例的输出及通知，允许尚未加载时调用。刷新后不得转发旧实例的通知。
     func stop(intent: PlaybackIntent)
-    /// 定位时换用新游标注册后续通知，保留旧通知原有的游标。返回实际到达的位置（秒）。
+    /// 定位时仅在实际定位生效且正常返回时换用新游标注册后续通知；定位失败或提前取消抛错时必须保留原游标。返回实际到达的位置（秒）。
     func seek(intent: PlaybackIntent, to seconds: Double, cursor: PlaybackCursor) async throws -> Double
 }
