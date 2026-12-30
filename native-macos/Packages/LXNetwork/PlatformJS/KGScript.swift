@@ -167,38 +167,103 @@ if (op === 'tags') {
 if (op === 'summaries') return result(p.map(i => onlineSummary('id_' + onlineId(i.specialid), i.specialname,
   i.img || i.imgurl, i.nickname, i.intro, i.play_count ?? i.total_play_count, i.songcount,
   onlineDate(i.publish_time || i.publishtime), i.total_play_count)))
-if (op === 'specialHTML') {
-  const entries = /global\.data\s*=\s*(\[[^\n]*?\])\s*;/.exec(p)
-  if (!entries) throw Error('缺少字段 global.data')
-  const meta = /\bglobal\s*=\s*(\{[\s\S]*?\})\s*(?:;|(?=global\.|<\/script>|$))/.exec(p)?.[1] ?? ''
-  const name = /\bname["']?\s*:\s*"([^"]+)"/.exec(meta || p)?.[1]
-  const img = /\bpic["']?\s*:\s*"([^"]+)"/.exec(meta || p)?.[1]
-  // 只读歌单元数据和独立的全局字段赋值，不能将歌曲条目中的数量当成整单总数。
-  let songcount
-  const fields = meta + '\n' + (p.match(/\bglobal\.\w+\s*=\s*[^;{\[\n]+;/g) ?? []).join('\n')
-  for (const m of fields.matchAll(/(?:[,{]\s*["']?|\bglobal\.)(?:song_?(?:count|num)|total(?:_?song_?(?:count|num)|_?count)?|count)["']?\s*[:=]\s*([^,};\n]*)/gi)) {
-    const value = m[1].trim().replace(/^(['"])(.*)\1$/, '$2')
-    const count = onlineNumber(value)
-    if (count == null || (songcount != null && songcount !== count)) throw Error('无效的酷狗歌单总数')
-    songcount = count
+if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
+  // 只读静态字面量，不执行页面脚本。字符串整体分词，URL 中的 // 和字符串里的赋值不参与匹配。
+  const marker = {specialHTML:/\bglobal\b/, shareHTML:/\bphpParam\b/, pcHTML:/\bdataFromSmarty\b/,
+    shareId:/global_collection_id|encode_gic|encode_src_gid/}[op]
+  const scripts = [...p.matchAll(/<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
+    .map(m => m[1]).filter(s => s != null)
+  const source = scripts.length ? scripts.filter(s => marker.test(s)).join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
+  const tokens = source.match(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\w$]+|===?|=>|\S/g) || []
+  const t = tokens.filter(s => !s.startsWith('//') && !s.startsWith('/*'))
+  const invalid = () => { throw Error('无效或不唯一的酷狗歌单数据') }
+  const ends = new Map(), stack = []
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === '{' || t[i] === '[') stack.push(i)
+    if (t[i] === '}' || t[i] === ']') {
+      const start = stack.pop()
+      if (t[start] !== (t[i] === '}' ? '{' : '[')) invalid()
+      ends.set(start, i)
+    }
   }
-  const desc = /id="specailIntroduceWrap">([\s\S]*?)<\/div>/.exec(p)?.[1]
-  return result({name, img, desc: decodeName(desc), songcount, list: JSON.parse(entries[1])})
-}
-if (op === 'shareHTML') {
-  const data = /var\s+phpParam\s*=\s*(\{[^\n]*?\})\s*;/.exec(p)
-  if (!data) throw Error('缺少字段 phpParam')
-  return result(JSON.parse(data[1]))
-}
-if (op === 'pcHTML') {
-  const data = /var\s+dataFromSmarty\s*=\s*(\[[^\n]*?\])\s*(?:;|$|<)/.exec(p)
-  if (!data) throw Error('缺少字段 dataFromSmarty')
-  return result(JSON.parse(data[1]))
-}
-if (op === 'shareId') {
-  const id = /"global_collection_id"\s*:\s*"(\w+)"/.exec(p)?.[1]
-  const gcid = /"encode_(?:gic|src_gid)"\s*:\s*"(\w+)"/.exec(p)?.[1]
-  return result({id, gcid})
+  if (stack.length) invalid()
+  function scalar(s) {
+    if (!s) invalid()
+    if (s.startsWith('"')) return JSON.parse(s)
+    if (s.startsWith("'")) return s.slice(1, -1).replace(/\\(['\\])/g, '$1')
+    return s
+  }
+  // 只看当前对象的直接属性，跳过歌曲、其他歌单等嵌套对象。
+  function fields(start) {
+    const entries = []
+    for (let i = start + 1; i < ends.get(start); i++) {
+      if (ends.has(i)) { i = ends.get(i); continue }
+      if ((t[i-1] === '{' || t[i-1] === ',') && t[i+1] === ':') {
+        entries.push([scalar(t[i]), i+2])
+      }
+    }
+    return entries
+  }
+  function metadata(entries) {
+    const data = {}
+    for (const [key, pos] of entries) {
+      const isCount = /^(?:song_?(?:count|num)|total(?:_?song_?(?:count|num)|_?count)?|count)$/i.test(key)
+      if (!isCount && !['name','pic','page','specialid','listid','global_collection_id','encode_gic','encode_src_gid',
+                       'error_code','errcode','err_code'].includes(key)) continue
+      if (key === 'name' || key === 'pic') { data[key] = scalar(t[pos]); continue }
+      if (t[pos+1] && ![',','}',';'].includes(t[pos+1])) invalid()
+      const value = scalar(t[pos])
+      const field = isCount ? 'songcount' : (key.startsWith('encode_') ? 'gcid' : key)
+      const parsed = isCount ? onlineNumber(value) : value
+      if (parsed == null || (data[field] != null && data[field] !== parsed)) invalid()
+      data[field] = parsed
+    }
+    return data
+  }
+  if (op === 'shareId') {
+    const targets = []
+    for (const start of ends.keys()) {
+      if (t[start] !== '{') continue
+      const entries = fields(start)
+      if (entries.some(([key]) => ['global_collection_id','encode_gic','encode_src_gid'].includes(key))) {
+        targets.push(metadata(entries))
+      }
+    }
+    if (targets.length !== 1) invalid()
+    return result(targets[0])
+  }
+  const assignments = new Map()
+  for (let i = 0; i < t.length; i++) {
+    if (t[i-1] === '.') continue
+    let key = t[i], next = i+1
+    if (op === 'specialHTML' && key === 'global') {
+      if (t[next] === '.') { key += '.' + t[next+1]; next += 2 }
+      else if (t[next] === '[' && t[next+2] === ']') { key += '.' + scalar(t[next+1]); next += 3 }
+    } else if (op === 'specialHTML' || key !== (op === 'shareHTML' ? 'phpParam' : 'dataFromSmarty')) continue
+    if (t[next] !== '=') continue
+    if (assignments.has(key)) invalid()
+    assignments.set(key, next+1)
+  }
+  function literal(key, opening) {
+    const start = assignments.get(key)
+    if (start == null) throw Error('缺少字段 ' + key)
+    const end = ends.get(start)
+    if (t[start] !== opening || end == null || (t[end+1] && t[end+1] !== ';')) invalid()
+    return t.slice(start, end+1).join(' ')
+  }
+  if (op === 'shareHTML') return literal('phpParam', '{')
+  if (op === 'pcHTML') return literal('dataFromSmarty', '[')
+  const start = assignments.get('global')
+  if (start != null && t[start] !== '{') invalid()
+  const entries = start == null ? [] : fields(start)
+  for (const [key, pos] of assignments) {
+    if (key.startsWith('global.') && key !== 'global.data') entries.push([key.slice(7), pos])
+  }
+  const data = metadata(entries)
+  data.img = data.pic
+  data.desc = decodeName(/id="specailIntroduceWrap">([\s\S]*?)<\/div>/.exec(p)?.[1])
+  data.list = JSON.parse(literal('global.data', '['))
+  return result(data)
 }
 if (op === 'comments') {
   return result(p.map(i => {

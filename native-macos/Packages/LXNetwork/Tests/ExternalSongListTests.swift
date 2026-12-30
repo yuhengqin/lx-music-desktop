@@ -4,6 +4,90 @@ import LXPlatformJS
 import Testing
 @testable import LXNetwork
 
+@Suite("酷狗歌单与榜单元信息")
+struct KGListValidationTests {
+    // 并发请求共用宿主队列，每次计算仍由引擎创建独立的 JS 上下文。
+    private static let bridge = PlatformJSEngine()
+
+    @Test("酷狗普通页只从有效赋值取歌单，忽略注释、字符串和歌曲自身的数量")
+    func kgActiveAssignments() async throws {
+        let f = try F03Fixtures(.kg)
+        let page = #"""
+        <script>const unrelated = /[}]/;</script>
+        <script>
+        /* global = {name:"旧",songcount:0}; global.data = []; */
+        // global.data = [];
+        const example = "global.data = [];";
+        global = { name: "入夜", pic: "https://example.invalid/cover", songcount: 2 };
+        global.data = [{"hash":"h1","count":10},{"hash":"h2"}];
+        </script>
+        """#
+        let http = try FixedPlatformHTTP([.init(page), f.responses("detail")[1]])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        let result = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+        #expect(result.info.name == "入夜")
+        #expect(result.hasVerifiedTotal && result.total == 2)
+        #expect(try result.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+    }
+
+    @Test("酷狗普通页与落地页不得忽略目标中声明的失败状态")
+    func kgHTMLStatus() async throws {
+        let special = PlatformHTTPResponse(#"global = {name:"单",err_code:5,songcount:0}; global.data = [];"#)
+        let landing = PlatformHTTPResponse(#"{"global_collection_id":"one","songcount":0,"error_code":3}"#)
+        let empty = PlatformHTTPResponse(#"{"errcode":0,"data":{"specialname":"单","songcount":0}}"#)
+        for (id, responses) in [("id_42", [special]), ("https://m.kugou.com/songlist/example", [landing, empty])] {
+            let http = FixedPlatformHTTP(responses)
+            let lists = PlatformSongListService(transport: http, bridge: Self.bridge)
+            await #expect(throws: PlatformError.self) {
+                try await lists.getAllSongListDetail(platform: .kg, id: id)
+            }
+            #expect(await http.requests.count == 1)
+        }
+    }
+
+    @Test("酷狗按请求身份选择元信息，其他目标的总数不覆盖合法空单")
+    func kgMatchingMetadata() async throws {
+        let zlist = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":[{"listid":99,"name":"另一单","count":2},{"listid":42,"name":"目标","count":0}],"list":{"info":[]}}}"#)
+        let transfer = PlatformHTTPResponse(#"{"errcode":0,"data":{"id":42,"info":{"name":"目标"}}}"#)
+        let html = PlatformHTTPResponse(#"var phpParam = {"specialname":"目标","song_count":0};"#)
+        let rows = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":[]}}"#)
+        let landing = PlatformHTTPResponse(#"<script>var data = {"other":{"songcount":3},"list":{"global_collection_id":"one","songcount":0}};</script>"#)
+        let meta = PlatformHTTPResponse(#"{"error_code":0,"errcode":0,"data":{"global_collection_id":"one","specialname":"目标","songcount":0}}"#)
+        let http = FixedPlatformHTTP([zlist, transfer, html, rows, landing, meta])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        for path in ["share/zlist.html?listid=42", "share/?chain=abc", "songlist/example"] {
+            let detail = try await service.getAllSongListDetail(platform: .kg, id: "https://m.kugou.com/" + path)
+            #expect(detail.info.name == "目标")
+            #expect(detail.list.isEmpty && detail.total == 0 && detail.hasVerifiedTotal)
+        }
+    }
+
+    @Test("酷狗码转接携带相同数量但不同歌曲时拒绝覆盖")
+    func kgCodeDifferentHashes() async throws {
+        let initial = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":{"type":2,"id":42,"count":2},"list":[{"hash":"h1"},{"hash":"bad"}]}}"#)
+        let f = try F03Fixtures(.kg)
+        let http = try FixedPlatformHTTP([initial] + f.responses("detail"))
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        await #expect(throws: incompleteOnlineList) {
+            try await service.getAllSongListDetail(platform: .kg, id: "酷狗码:123456")
+        }
+    }
+
+    @Test("酷狗榜单第二页外层页码仍为 1 时拒收，即使内层正确且歌曲未重复")
+    func kgBoardOuterPage() async throws {
+        let f = try F03Fixtures(.kg)
+        var pages = try f.responses("board")
+        var second = try #require(try JSONSerialization.jsonObject(with: pages[1].body) as? [String: Any])
+        second["page"] = 1
+        pages[1] = try PlatformHTTPResponse(body: jsonData(second))
+        let service = PlatformLeaderboardService(transport: FixedPlatformHTTP(pages), bridge: Self.bridge)
+        await #expect(throws: incompleteOnlineList) {
+            try await service.getAllLeaderboardTracks(platform: .kg, boardId: "8888", limit: 1)
+        }
+    }
+
+}
+
 @Suite("外部歌单")
 struct ExternalSongListTests {
     @Test("酷狗普通页 HTML 声明总数与曲目数不符时禁止写入")

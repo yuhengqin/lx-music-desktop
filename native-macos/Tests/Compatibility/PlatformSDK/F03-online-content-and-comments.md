@@ -30,6 +30,12 @@
 
 全量入口为 `getAllLeaderboardTracks` 和 `getAllSongListDetail`。构造服务时可用 `fullFetchTimeout` 配置全量读取的总时限，默认 10 秒。重定向、分页、补查和备用请求共享截止时间，超时终止本次读取。独立分页接口锁定首页总数及有效页宽，核对每页条数、总数和歌曲键。整榜或整单只读一份原始序列再切页，核对声明的总数、歌曲详情和权限。网易云拒收 ID 序列与内嵌歌曲、权限集合互相矛盾的响应，空单须明确声明 `trackCount` 为零。QQ 的多处总数、酷狗的 HTML 声明、分享分页与转接总数都要一致。无总数的空备用结果、重复歌曲键、漏页、未到末尾的空页和失败页不会写入收藏。返回可浏览页面不代表可以提交整单。
 
+酷狗整榜和歌单按以下条件判断响应能否写入。
+
+- 平台数据请求拒绝 HTTP 206 和带 `Content-Range` 的部分响应。列表响应中出现的 `error_code`、`errcode`、`err_code` 均须为零。媒体分段下载和用户脚本的 Range 请求走独立传输层。
+- `KGListValidation` 核对各层声明的页码、歌曲总数和目标标识。转接、落地页和备用请求沿用同一目标已知的总数。批量解码只取目标歌单的数量，忽略描述解码任务数的外层数量。酷狗码同时提供内嵌列表和转接结果时，两份歌曲哈希序列须一致。
+- `zlist` 的多条元信息必须能按目标唯一匹配。普通页、分享页和 PC 备用页只读取静态赋值，跳过脚本注释和字符串中的示例。重复的歌曲列表赋值会使读取失败。允许有明确且一致的零首声明的空单，缺少独立总数时仅允许浏览非空结果。
+
 `SourceListMerge.merge(base:local:remote:)` 以旧版歌曲键合并。酷狗使用 `songmid_hash`，其余使用 `平台_songmid`。远端输入 `SourceListRemote` 必须带已确认的总数，数量不符、混源、重复键或缺失必要发行标识均拒绝。QQ 缺少 `file.media_mid` 时可单页浏览，不能写入来源快照。基线保留上次远端顺序、实际应用顺序、手动加入和排除集合、排序意图及重置标识。
 
 - 同键保留本地歌曲元数据。未手动排序时跟随远端顺序，本地独有项按配置置顶或置底。手动重排后保留本地相对顺序，远端新增项按配置加入。手动删除的歌曲在远端删除又恢复时仍被排除，本地主动加入的歌曲不随远端退出而消失。
@@ -46,12 +52,14 @@
 node native-macos/Tests/Compatibility/PlatformSDK/verify_f01_fixtures.mjs
 node native-macos/Tests/Compatibility/PlatformSDK/verify_f03_fixtures.mjs
 cd native-macos
-swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXNetworkTests
+swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter 'LXNetworkTests|SourceListSyncIntegrationTests|KGSongListSyncTests'
 ```
 
-平台脚本沿用每次独占的上下文，WebAssembly 锁定为 undefined，默认桥接输入和输出各限 1 MiB，解压限 4 MiB。测试使用固定响应和内存曲库。未接入 D02 的 SQLite 事务，未验证实际 XPC、正式应用链接、账号访问、在线接口、TLS、代理或真实限流。酷我、酷狗、QQ 评论和网易云部分接口沿用明文 HTTP，可能受 ATS 阻止。本次未修改 ATS、未发外网请求。
+平台脚本沿用每次独占的上下文，WebAssembly 锁定为 undefined，默认桥接输入和输出各限 1 MiB，解压限 4 MiB。服务测试使用固定响应，`LXInterfaceTests` 另用真实 `SQLiteSourceListStore` 和隔离数据库验证事务。`KGSongListSyncTests` 对每组异常独立执行首次收藏、合并、覆盖和自动更新，检查未建单或版本未变，冷重开后核对原曲、本地新增曲、快照和更新时间。离线测试不覆盖账号访问、在线接口、TLS、代理或真实限流。酷我、酷狗、QQ 评论和网易云部分接口仍使用明文 HTTP，可能受 ATS 阻止。
 
-### 本次结果
+### 首次交付时的环境记录
+
+以下保留原环境的执行结果。当前宿主机复验见[重构计划的 F03 记录](../../../../doc/macos-native-rewrite-plan.md)。
 
 - 两条 Node 核验命令均成功。Node 对 `stripTypeScriptTypes` 给出实验性 API 提示。F03 对照覆盖 171 个目录条目、五平台内容和评论以及 10 组合并快照。另用 Node 单独检查了内嵌平台纯函数与同一套预期字段。
 - 在运行 SwiftPM 前，使用 Swift 6.4.4 的 `swiftc`、`-swift-version 6 -warnings-as-errors -strict-concurrency=complete` 分别生成 LXDomain、LXNetwork、LXPlatformJS 模块，并对 LXNetworkTests 全部测试源码做类型检查，均通过。源码扫描确认 JavaScriptCore 的导入只出现在独立宿主目录。

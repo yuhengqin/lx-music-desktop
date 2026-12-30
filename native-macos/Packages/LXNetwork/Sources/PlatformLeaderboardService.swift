@@ -76,11 +76,16 @@ public struct PlatformLeaderboardService: Sendable {
             return try await OnlineTracks.pages(page, limit: limit) { request in
                 let body = try await runtime.json("http://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108" +
                     "&ranktype=1&plat=0&pagesize=\(request.limit)&area_code=1&page=\(request.page)&rankid=\(id)&with_res_tag=0&show_portrait_mv=1")
-                try body.success("errcode", "0")
+                try KGListValidation.checkStatus(body, required: true)
                 let data = try body.field("data")
-                try data.validatePage("page", request.page)
+                let total = try data.countValue("total")
+                var validation = KGListValidation(total: total)
+                try validation.check([body, data], page: request.page)
+                for node in [body, data] {
+                    if let rank = node["rankid"], rank.scalar != id { throw incompleteOnlineList }
+                }
                 return try await OnlineTracks(list: runtime.contentTracks(data.list("info"), board: true),
-                                              total: data.countValue("total"), pageSize: data.optionalCount("pagesize"))
+                                              total: total, pageSize: data.optionalCount("pagesize"))
             }
         case .tx:
             // 每次请求独立读取期次，整榜只读一次，避免跨期拼接。

@@ -72,7 +72,11 @@ public struct PlatformHTTPResponse: Sendable, Equatable {
         if let error = Self.rateLimitError(status: statusCode, retryAfter: retryHeader) { throw error }
         if body.count > RequestGuard.maxResponseBytes { throw PlatformError.responseTooLarge }
         if inspectBadRequest && statusCode == 400 { return self }
-        guard (200..<300).contains(statusCode) else { throw PlatformError.httpStatus(statusCode, nil) }
+        // 平台接口只读取完整响应。音频分段和用户脚本的 Range 请求使用各自的传输层。
+        guard (200..<300).contains(statusCode), statusCode != 206 else { throw PlatformError.httpStatus(statusCode, nil) }
+        guard !headers.keys.contains(where: { $0.lowercased() == "content-range" }) else {
+            throw PlatformError.invalidResponse("平台仅返回了部分内容")
+        }
         guard !body.isEmpty else { throw PlatformError.emptyResponse }
         return self
     }

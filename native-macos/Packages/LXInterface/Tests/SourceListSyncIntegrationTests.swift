@@ -8,7 +8,7 @@ import os
 import SQLite3
 import Testing
 
-private struct FixedPlatformTransport: PlatformHTTPTransport, Sendable {
+struct FixedPlatformTransport: PlatformHTTPTransport, Sendable {
     private let table = OSAllocatedUnfairLock<[String: [PlatformHTTPResponse]]>(initialState: [:])
     private let fallback = OSAllocatedUnfairLock<(@Sendable (PlatformHTTPRequest) async throws -> PlatformHTTPResponse)?>(initialState: nil)
 
@@ -61,7 +61,7 @@ private func kwCustomJSON(ids: [(Int, String, String)]) -> String {
     """
 }
 
-private func makeTempDB(_ label: String) throws -> (URL, URL) {
+func makeTempDB(_ label: String) throws -> (URL, URL) {
     let root = FileManager.default.temporaryDirectory
         .appending(path: "lx-sync-\(label)-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

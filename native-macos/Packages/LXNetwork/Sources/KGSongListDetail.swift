@@ -5,8 +5,39 @@ private struct KGList {
     let meta: LegacyJSON
     let entries: [LegacyJSON]
     let declared: Int?
-    var transferCount: Int?
     var complete = true
+}
+
+/// 两种 zlist 接口的页宽和地址不同，选择元信息、检查分页与汇总成员的规则相同。
+private struct KGSharePages {
+    var validation: KGListValidation
+    let limit: Int
+    private(set) var page = 1
+    private var first: LegacyJSON?
+    private var entries = [LegacyJSON]()
+
+    init(validation: KGListValidation, limit: Int) {
+        self.validation = validation
+        self.limit = limit
+    }
+
+    mutating func append(raw: LegacyJSON, data: LegacyJSON) throws -> KGList? {
+        let list = try data.field("list")
+        try validation.check([raw, data, list], page: page)
+        if page == 1 || data["info"] != nil {
+            let selected = try validation.select(data.list("info"), page: page)
+            if first == nil {
+                _ = try selected.countValue("count")
+                first = selected
+            }
+        }
+        guard let first, let total = validation.total else { throw incompleteOnlineList }
+        let rows = try list.list("info")
+        guard rows.count == min(limit, total - entries.count) else { throw incompleteOnlineList }
+        entries += rows
+        page += 1
+        return entries.count == total ? KGList(meta: first, entries: entries, declared: total) : nil
+    }
 }
 
 private let shareHeaders = [
@@ -24,10 +55,10 @@ extension PlatformRuntime {
         default: throw SongListLinkError.invalid
         }
         let hashes = try result.entries.map { try $0.require("hash") }
-        let hasVerifiedTotal = result.declared != nil || result.transferCount != nil
-        let total = result.declared ?? result.transferCount ?? hashes.count
+        let hasVerifiedTotal = result.declared != nil
+        let total = result.declared ?? hashes.count
         if page == nil {
-            guard result.complete, total == hashes.count, result.transferCount == nil || result.transferCount == total,
+            guard result.complete, total == hashes.count,
                   !hashes.isEmpty || hasVerifiedTotal,
                   Set(hashes).count == hashes.count else { throw incompleteOnlineList }
         }
@@ -48,35 +79,17 @@ extension PlatformRuntime {
                             body: Data? = nil) async throws -> (raw: LegacyJSON, payload: LegacyJSON) {
         let response = try await send(url, headers: headers, body: body, inspectOnlineStatus: true)
         let raw = try LegacyJSON.platformJSON(response.checked().body)
-        let code = raw["error_code"] ?? raw["errcode"] ?? raw["err_code"]
-        guard code?.scalar == "0" else { throw PlatformError.invalidResponse("酷狗歌单请求失败") }
+        try KGListValidation.checkStatus(raw, required: true)
         let payload: LegacyJSON
         if let value = raw["data"], !value.isNull { payload = value }
         else if raw["info"]?.elements != nil { payload = raw }
         else { payload = try raw.field("info") }
+        try KGListValidation.checkStatus(payload)
         return (raw, payload)
     }
 
     private func kgData(_ url: String, headers: [String: String] = shareHeaders, body: Data? = nil) async throws -> LegacyJSON {
         try await kgEnvelope(url, headers: headers, body: body).payload
-    }
-
-    @discardableResult
-    private func kgValidatePage(raw: LegacyJSON, payload: LegacyJSON, expectedPage: Int? = nil,
-                                expectedTotal: Int? = nil, extraNodes: [LegacyJSON] = []) throws -> Int? {
-        let nodes = [raw, payload] + extraNodes
-        if let expectedPage {
-            for node in nodes { try node.validatePage("page", expectedPage) }
-        }
-        var resolved = expectedTotal
-        for node in nodes {
-            for key in ["total", "count", "songcount", "song_count", "songnum", "total_song_num"] {
-                guard let value = try node.optionalCount(key) else { continue }
-                if let resolved, value != resolved { throw incompleteOnlineList }
-                resolved = value
-            }
-        }
-        return resolved
     }
 
     private func kgSongs(_ hashes: [String]) async throws -> [PlatformTrack] {
@@ -109,10 +122,12 @@ extension PlatformRuntime {
         return try await LegacyJSON.platformJSON(invoke(operation, jsonData(jsonString(response.body))))
     }
 
-    private func kgSpecial(_ id: String) async throws -> KGList {
+    private func kgSpecial(_ id: String, total: Int? = nil) async throws -> KGList {
         guard id.isOnlineNumber else { throw SongListLinkError.invalid }
         let raw = try await kgHTML("http://www2.kugou.kugou.com/yueku/v9/special/single/\(id)-5-9999.html", "specialHTML")
-        return try KGList(meta: raw, entries: raw.list("list"), declared: raw.optionalCount("songcount"))
+        var validation = KGListValidation(total: total, specialID: id)
+        try validation.check([raw])
+        return try KGList(meta: raw, entries: raw.list("list"), declared: validation.total)
     }
 
     private func kgCode(_ code: String) async throws -> KGList {
@@ -125,30 +140,34 @@ extension PlatformRuntime {
         }
         let (raw, result) = try await query("http://t.kugou.com/command/", data: code)
         let info = try result.field("info")
-        let total = try kgValidatePage(raw: raw, payload: result, expectedTotal: nil, extraNodes: [info])
-        if let global = info["global_collection_id"]?.scalar {
-            var detail = try await kgGlobal(global)
-            if let total, let declared = detail.declared, total != declared { throw incompleteOnlineList }
-            detail.transferCount = total
-            return detail
-        }
-        if info["type"]?.scalar == "2" {
-            var detail = try await kgSpecial(info.require("id"))
-            if let total, let declared = detail.declared, total != declared { throw incompleteOnlineList }
-            detail.transferCount = total
-            return detail
-        }
-        if let user = info["userid"]?.scalar {
+        var validation = KGListValidation()
+        try validation.check([raw, result, info])
+        let inline = try result["list"] == nil ? nil : result.list("list")
+        if let inline, let total = validation.total, inline.count != total { throw incompleteOnlineList }
+        let detail: KGList
+        if let global = validation.globalID {
+            detail = try await kgGlobal(global, total: validation.total)
+        } else if info["type"]?.scalar == "2" {
+            detail = try await kgSpecial(info.require("id"), total: validation.total)
+        } else if let user = info["userid"]?.scalar {
             let expected = try info.countValue("count")
-            if let total, total != expected { throw incompleteOnlineList }
             let args: [String: Any] = ["id": try info.require("id"), "type": 3, "userid": user,
                                        "collect_type": 0, "page": 1, "pagesize": expected]
             let (rowsRaw, rows) = try await query("http://www2.kugou.kugou.com/apps/kucodeAndShare/app/", data: args)
-            try kgValidatePage(raw: rowsRaw, payload: rows, expectedPage: 1, expectedTotal: expected)
+            try validation.check([rowsRaw, rows])
             guard let entries = rows.elements else { throw incompleteOnlineList }
-            return KGList(meta: info, entries: entries, declared: expected)
+            detail = KGList(meta: info, entries: entries, declared: expected)
+        } else {
+            guard let inline else { throw PlatformError.missingField("list") }
+            return KGList(meta: info, entries: inline, declared: validation.total)
         }
-        return try KGList(meta: info, entries: result.list("list"), declared: total)
+        if let inline {
+            let hashes = try inline.map { try $0.require("hash").lowercased() }
+            guard try detail.entries.map({ try $0.require("hash").lowercased() }) == hashes else {
+                throw incompleteOnlineList
+            }
+        }
+        return detail
     }
 
     private func kgShare(_ link: ExternalSongListLink) async throws -> KGList {
@@ -161,25 +180,14 @@ extension PlatformRuntime {
             url.host = "m3ws.kugou.com"
             url.path = "/zlist/list"
             let fields = (parts.queryItems ?? []).filter { !["page", "pagesize"].contains($0.name) }
-            var entries = [LegacyJSON]()
-            var first: LegacyJSON?
-            var total = 0
-            var page = 1
-            repeat {
-                url.queryItems = fields + [URLQueryItem(name: "page", value: String(page)), URLQueryItem(name: "pagesize", value: "90")]
+            let validation = KGListValidation(globalID: field("global_collection_id"), listID: field("listid"))
+            var pages = KGSharePages(validation: validation, limit: 90)
+            while true {
+                url.queryItems = fields + [URLQueryItem(name: "page", value: String(pages.page)),
+                                           URLQueryItem(name: "pagesize", value: String(pages.limit))]
                 let (raw, response) = try await kgEnvelope(required(url.string, "url"))
-                if first == nil {
-                    first = try response.list("info").first
-                    guard let first else { throw incompleteOnlineList }
-                    total = try first.countValue("count")
-                }
-                let rows = try kgSharePage(raw: raw, data: response, page: page, total: total)
-                guard rows.count == min(90, total - entries.count) else { throw incompleteOnlineList }
-                entries += rows
-                page += 1
-            } while entries.count < total
-            guard let first else { throw incompleteOnlineList }
-            return KGList(meta: first, entries: entries, declared: total)
+                if let result = try pages.append(raw: raw, data: response) { return result }
+            }
         }
         let global = field("global_collection_id")
         if let chain = field("chain") ?? parts.path.firstGroup(#"/share/([a-zA-Z0-9_]+)\.html$"#) {
@@ -197,54 +205,49 @@ extension PlatformRuntime {
             }
         }
         let share = try await LegacyJSON.platformJSON(invoke("shareId", jsonData(jsonString(response.body))))
-        if let global = share["id"]?.scalar { return try await kgGlobal(global) }
-        return try await kgDecoded(share.require("gcid"))
+        var validation = KGListValidation()
+        try validation.check([share])
+        if let global = validation.globalID { return try await kgGlobal(global, total: validation.total) }
+        return try await kgDecoded(share.require("gcid"), total: validation.total)
     }
 
-    private func kgSharePage(raw: LegacyJSON, data: LegacyJSON, page: Int, total: Int) throws -> [LegacyJSON] {
-        let list = try data.field("list")
-        let meta = data["info"] == nil ? nil : try data.list("info").first
-        try kgValidatePage(raw: raw, payload: data, expectedPage: page, expectedTotal: total,
-                           extraNodes: [list, meta].compactMap { $0 })
-        return try list.list("info")
-    }
-
-    private func kgDecoded(_ gcid: String) async throws -> KGList {
+    private func kgDecoded(_ gcid: String, total: Int? = nil) async throws -> KGList {
         let params = "dfid=-&appid=1005&mid=0&clientver=20109&clienttime=640612895&uuid=-"
         let body = try jsonData(["ret_info": 1, "data": [["id": gcid, "id_type": 2]]])
         let signature = try await kg.signatureParams(params, body: jsonString(body))
         let data = try await kgData("https://t.kugou.com/v1/songlist/batch_decode?\(params)&signature=\(signature)", body: body)
-        return try await kgGlobal(required(data.list("list").first?["global_collection_id"]?.scalar, "global_collection_id"))
+        // batch_decode 只请求了一个编号。外层数量是解码任务数，歌曲数只取目标节点。
+        let items = try data.list("list")
+        guard items.count == 1, let item = items.first else { throw incompleteOnlineList }
+        for key in ["gcid", "encode_gic", "encode_src_gid"] where item[key] != nil {
+            guard item[key]?.scalar == gcid else { throw incompleteOnlineList }
+        }
+        var validation = KGListValidation(total: total)
+        try validation.checkMetadata(item)
+        return try await kgGlobal(item.require("global_collection_id"), total: validation.total)
     }
 
     private func kgChain(_ chain: String, global: String?) async throws -> KGList {
-        var globalId = global
         var transfer: LegacyJSON?
-        var transferCount: Int?
+        var validation = KGListValidation(globalID: global)
         if global == nil {
             let (raw, response) = try await kgEnvelope("http://m.kugou.com/schain/transfer?pagesize=10000&chain=\(escape(chain))&su=1&page=1&n=0.7928855356604456")
+            try validation.checkMetadata(response, envelope: raw)
+            try validation.check([response["list"]])
             if let rows = response["list"]?.elements {
                 let info = try response.field("info")
-                let declared = try kgValidatePage(raw: raw, payload: response, expectedPage: 1, expectedTotal: nil, extraNodes: [info])
-                return KGList(meta: info, entries: rows, declared: declared)
+                return KGList(meta: info, entries: rows, declared: validation.total)
             }
-            globalId = response["global_collection_id"]?.scalar
             transfer = response
-            transferCount = try kgValidatePage(
-                raw: raw, payload: response, expectedPage: 1, expectedTotal: nil,
-                extraNodes: [response["info"], response["list"]].compactMap { $0 }
-            )
         }
-        if let globalId {
-            var detail = try await kgGlobalChain(globalId, chain: chain)
-            detail.transferCount = transferCount
-            return detail
+        if let globalID = validation.globalID {
+            return try await kgGlobalChain(globalID, chain: chain, validation: validation)
         }
         guard let id = transfer?["id"]?.scalar, id.isOnlineNumber else { throw SongListLinkError.invalid }
+        if let known = validation.specialID, known != id { throw incompleteOnlineList }
+        validation.specialID = id
         let meta = try await kgHTML("https://m.kugou.com/share/?chain=\(escape(chain))&id=\(escape(chain))", "shareHTML")
-        let count = try meta.optionalCount("songcount")
-        if let count, let transferCount, count != transferCount { throw incompleteOnlineList }
-        var resolvedTotal = count ?? transferCount
+        try validation.checkMetadata(meta)
         var entries = [LegacyJSON]()
         var page = 1
         do {
@@ -253,65 +256,52 @@ extension PlatformRuntime {
                 let sign = try await kg.infSign(.platformJSON(args))
                 let (raw, data) = try await kgEnvelope("https://pubsongscdn.kugou.com/v2/get_other_list_file?srcappid=2919&clientver=20000" +
                     "&appid=1058&type=0&module=playlist&page=\(page)&pagesize=100&specialid=\(id)&signature=\(sign)")
-                resolvedTotal = try kgValidatePage(raw: raw, payload: data, expectedPage: page, expectedTotal: resolvedTotal)
+                try validation.check([raw, data], page: page)
                 let rows = try data.list("info")
-                if let expected = resolvedTotal {
+                if let expected = validation.total {
                     guard rows.count == min(100, expected - entries.count) else { throw incompleteOnlineList }
                 }
                 entries += rows
                 if rows.count < 100 { break }
                 page += 1
-            } while entries.count < (resolvedTotal ?? 0)
-            return KGList(meta: meta, entries: entries, declared: count ?? resolvedTotal, transferCount: transferCount,
-                          complete: resolvedTotal != nil || entries.count < 100)
+            } while entries.count < (validation.total ?? 0)
+            return KGList(meta: meta, entries: entries, declared: validation.total,
+                          complete: validation.total != nil || entries.count < 100)
         } catch PlatformError.httpStatus(let status, _) where page == 1 && [500, 502, 503, 504].contains(status) {
             try Task.checkCancellation()
             let raw = try await kgHTML("http://www.kugou.com/share/\(escape(chain)).html", "pcHTML")
             guard let rows = raw.elements else { throw incompleteOnlineList }
-            return KGList(meta: meta, entries: rows, declared: count, transferCount: transferCount)
+            return KGList(meta: meta, entries: rows, declared: validation.total)
         }
     }
 
-    private func kgGlobalChain(_ id: String, chain: String) async throws -> KGList {
-        var entries = [LegacyJSON]()
-        var first: LegacyJSON?
-        var total = 0
-        var page = 1
-        repeat {
+    private func kgGlobalChain(_ id: String, chain: String, validation: KGListValidation) async throws -> KGList {
+        var pages = KGSharePages(validation: validation, limit: 50)
+        while true {
             let params = "srcappid=2919&clientver=20000&clienttime=1789566751657&mid=1789566751657&uuid=1789566751657" +
-                "&dfid=-&listid=15&type=0&pagesize=50&global_collection_id=\(escape(id))&page=\(page)&share_type=collect&appid=1058&chain=\(escape(chain))"
+                "&dfid=-&listid=15&type=0&pagesize=\(pages.limit)&global_collection_id=\(escape(id))&page=\(pages.page)&share_type=collect&appid=1058&chain=\(escape(chain))"
             let sign = try await kg.signatureParams(params, platform: "web")
             let raw: LegacyJSON
             let data: LegacyJSON
             do {
                 (raw, data) = try await kgEnvelope("https://m3ws.kugou.com/v2/zlist/list?\(params)&signature=\(sign)")
-            } catch PlatformError.httpStatus(let code, _) where page == 1 && [500, 502, 503, 504].contains(code) {
+            } catch PlatformError.httpStatus(let code, _) where pages.page == 1 && [500, 502, 503, 504].contains(code) {
                 try Task.checkCancellation()
-                return try await kgGlobal(id)
+                return try await kgGlobal(id, total: validation.total)
             }
-            if page == 1 {
-                first = try data.list("info").first
-                guard let first else { throw incompleteOnlineList }
-                total = try first.countValue("count")
-            }
-            let rows = try kgSharePage(raw: raw, data: data, page: page, total: total)
-            guard rows.count == min(50, total - entries.count) else { throw incompleteOnlineList }
-            entries += rows
-            page += 1
-        } while entries.count < total
-        guard let first else { throw incompleteOnlineList }
-        return KGList(meta: first, entries: entries, declared: total)
+            if let result = try pages.append(raw: raw, data: data) { return result }
+        }
     }
 
-    private func kgGlobal(_ id: String) async throws -> KGList {
+    private func kgGlobal(_ id: String, total expected: Int? = nil) async throws -> KGList {
         guard (1...1000).contains(id.utf8.count) else { throw SongListLinkError.invalid }
         let params = "appid=1058&specialid=0&global_specialid=\(escape(id))&format=jsonp&srcappid=2919&clientver=20000" +
             "&clienttime=1586163242519&mid=1586163242519&uuid=1586163242519&dfid=-"
         let sign = try await kg.signatureParams(params, platform: "web")
         let (metaRaw, meta) = try await kgEnvelope("https://mobiles.kugou.com/api/v5/special/info_v2?\(params)&signature=\(sign)")
         let total = try meta.countValue("songcount")
-        try kgValidatePage(raw: metaRaw, payload: meta, expectedTotal: total,
-                           extraNodes: [meta["info"]].compactMap { $0 })
+        var validation = KGListValidation(total: expected, globalID: id)
+        try validation.checkMetadata(meta, envelope: metaRaw)
         let limit = min(300, total)
         var entries = [LegacyJSON]()
         var page = 1
@@ -320,9 +310,8 @@ extension PlatformRuntime {
                 "&global_collection_id=\(escape(id))&userid=0&page=\(page)&type=1&area_code=1&appid=1005"
             let signature = try await kg.signatureParams(query)
             let raw = try await json("http://pubsongscdn.tx.kugou.com/v2/get_other_list_file?\(query)&signature=\(signature)")
-            if raw["errcode"] != nil { try raw.success("errcode", "0") }
             let data = try raw.field("data")
-            try kgValidatePage(raw: raw, payload: data, expectedPage: page, expectedTotal: total)
+            try validation.check([raw, data], page: page)
             let rows = try data.list("info")
             guard rows.count == min(limit, total - entries.count) else { throw incompleteOnlineList }
             entries += rows
