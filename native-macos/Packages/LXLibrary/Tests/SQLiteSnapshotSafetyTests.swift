@@ -139,6 +139,7 @@ func hardLinkSourceRejected() throws {
     #expect(throws: LibraryError.protectedPath) { try reader.version(at: hardSource) }
     #expect(throws: LibraryError.protectedPath) { try reader.read(from: hardSource) }
     #expect(throws: LibraryError.protectedPath) { try service.snapshot(from: hardSource, to: fixture.destination) }
+    #expect(throws: LibraryError.protectedPath) { try LibraryDatabaseStore(at: hardSource) }
     try manager.removeItem(at: hardSource)
 
     // 硬链接 -wal 侧车同样必须拒绝。
@@ -149,6 +150,7 @@ func hardLinkSourceRejected() throws {
     defer { try? manager.removeItem(at: hardWal) }
     #expect(throws: LibraryError.protectedPath) { try reader.version(at: fixture.source) }
     #expect(throws: LibraryError.protectedPath) { try service.snapshot(from: fixture.source, to: fixture.destination) }
+    #expect(throws: LibraryError.protectedPath) { try LibraryDatabaseStore(at: fixture.source) }
 }
 
 @Test("两种快照策略从 D02 WAL 库生成产物后，均可只读校验、再备份并由 D02 打开写入与冷重开", arguments: strategies)

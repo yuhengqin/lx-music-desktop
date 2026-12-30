@@ -71,8 +71,8 @@ public extension PlatformTrack {
             songIdNode = rawNode([rawRoot?["audio_info"]?["audio_id"], rawRoot?["Audioid"], rawRoot?["audio_id"]])
             albumIdNode = rawNode([rawRoot?["album_info"]?["album_id"], rawRoot?["AlbumID"], rawRoot?["album_id"]])
         case .tx:
-            songIdNode = rawNode([rawRoot?["mid"]])
-            albumIdNode = rawNode([rawRoot?["album"]?["mid"]])
+            songIdNode = rawNode([rawRoot?["mid"], rawRoot?["songmid"]])
+            albumIdNode = rawNode([rawRoot?["album"]?["mid"], rawRoot?["albummid"]])
         case .wy:
             songIdNode = rawNode([rawRoot?["id"]])
             albumIdNode = rawNode([rawRoot?["al"]?["id"]])
@@ -133,11 +133,11 @@ public extension PlatformTrack {
             }
         case .tx:
             if let strMediaMid { fields.append(("strMediaMid", tokenString(strMediaMid))) }
-            let txIdNode = rawNode([rawRoot?["id"]])
+            let txIdNode = rawNode([rawRoot?["id"], rawRoot?["songid"]])
             if let token = rawToken(txIdNode, fallback: songId) {
                 fields.append(("id", token))
             }
-            if let resolvedAlbumMid = albumMid ?? rawRoot?["album"]?["mid"]?.value.stringValue {
+            if let resolvedAlbumMid = albumMid ?? rawRoot?["album"]?["mid"]?.value.stringValue ?? rawRoot?["albummid"]?.value.stringValue {
                 fields.append(("albumMid", tokenString(resolvedAlbumMid)))
             }
         case .mg:

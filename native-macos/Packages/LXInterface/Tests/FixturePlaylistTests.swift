@@ -40,7 +40,7 @@ func fixturePages() async throws {
         for index in [0, 199, 200, count - 1, count / 2, 0] {
             let row = try #require(try model.row(at: index))
             let source = fixtures == nil ? "wy" : ["kw", "wy", "kg", "tx", "mg", "local"][index % 6]
-            #expect(row.release.track.id?.value == "\(source)_\(index)")
+            #expect(row.trackID?.value == "\(source)_\(index)")
             #expect(row.name.contains("Acoustic"))
             #expect(row.coordinate == PlaylistCoordinate(order: Int64(index), rowid: Int64(index + 1)))
             #expect(model.pages.count <= 2)
@@ -59,7 +59,7 @@ func fixturePages() async throws {
                 let target = try #require(try model.row(at: index))
                 let word = try #require(target.name.components(separatedBy: " (").first)
                 filtered = try filtered.filtering(word)
-                #expect(try filtered.anchor(at: 0)?.id == target.release.track.id)
+                #expect(try filtered.anchor(at: 0)?.id == target.trackID)
             }
         }
     }
@@ -108,8 +108,8 @@ func fixtureSearchParity() throws {
     for offset in stride(from: 0, to: source.originalCount, by: FixturePlaylistAdapter.pageSize) {
         let page = try source.loadPage(listId: source.listId, expectedVersion: source.version, offset: offset)
         for row in page.rows {
-            let text = [row.name, row.singer, row.release.albumName ?? ""].joined(separator: "\n").lowercased()
-            fields.append((row.release.track.id, text))
+            let text = [row.name, row.singer, row.albumName ?? ""].joined(separator: "\n").lowercased()
+            fields.append((row.trackID, text))
         }
     }
     #expect(fields.count == source.originalCount)
@@ -130,7 +130,7 @@ func cursorChecks() throws {
     let first = try a.loadPage(listId: a.listId, expectedVersion: a.version, offset: 0)
     let cursor = try #require(first.cursor)
     let next = try a.loadPage(listId: a.listId, expectedVersion: a.version, offset: 200, cursor: cursor)
-    #expect(next.rows.first?.release.track.id?.value == "wy_200")
+    #expect(next.rows.first?.trackID?.value == "wy_200")
     let end = try a.loadPage(listId: a.listId, expectedVersion: a.version, offset: 400, cursor: next.cursor)
     #expect(end.rows.count == 5 && end.cursor == nil)
     #expect(throws: PageError.staleVersion) {
@@ -174,8 +174,8 @@ func releases() throws {
         a = try sample([0, 1])
         b = try sample([2, 1], id: "乙")
     }
-    let first = try a.loadPage(listId: a.listId, expectedVersion: a.version, offset: 1).rows[0].release
-    let second = try b.loadPage(listId: b.listId, expectedVersion: b.version, offset: 1).rows[0].release
+    let first = try #require(a.loadPage(listId: a.listId, expectedVersion: a.version, offset: 1).rows[0].release)
+    let second = try #require(b.loadPage(listId: b.listId, expectedVersion: b.version, offset: 1).rows[0].release)
     #expect(first.track == second.track && first.track.id?.value == "wy_1")
     #expect(first.albumName != second.albumName)
     #expect(try b.locate(try #require(try a.anchor(at: 1))).status == .needsRelocation)
@@ -248,7 +248,7 @@ func supersededRequests() async throws {
     for query in queries { await query.value }
     #expect(model.cancelled == 22 && model.generation == 24)
     #expect(model.failure == nil && !model.isLoading)
-    #expect(try model.row(at: 0)?.release.track.id?.value == "wy_20")
+    #expect(try model.row(at: 0)?.trackID?.value == "wy_20")
 }
 
 @Test("按需创建和复用视图只计实际请求")

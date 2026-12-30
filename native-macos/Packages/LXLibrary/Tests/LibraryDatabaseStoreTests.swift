@@ -16,7 +16,7 @@ func libraryTracks(_ ids: [String]) throws -> [LibraryTrackInput] {
 }
 
 extension PlaylistPage {
-    var memberIDs: [String] { rows.compactMap { $0.release.track.id?.value } }
+    var memberIDs: [String] { rows.compactMap { $0.trackID?.value } }
 }
 
 extension LibraryFixture {

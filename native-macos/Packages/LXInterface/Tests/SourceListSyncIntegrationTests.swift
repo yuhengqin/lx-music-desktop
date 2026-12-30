@@ -775,4 +775,28 @@ struct SourceListSyncIntegrationTests {
         #expect(!emptyCode.isIncomplete && emptyCode.musicIds.isEmpty)
         try await okDB.close()
     }
+
+    @Test("QQ 旧格式字段（songmid/songid/albummid）经 toLibraryTrackInput 落库往返不丢失")
+    func legacyTXFieldsRoundTrip() throws {
+        let raw = try LegacyJSON(Data(#"{"songmid":"legacy_mid_1","songid":987654,"albummid":"legacy_alb_1","media_mid":"m_1"}"#.utf8))
+        let track = PlatformTrack(
+            source: .tx,
+            songmid: "legacy_mid_1",
+            songId: "987654",
+            name: "旧 QQ 歌曲",
+            singer: "歌手",
+            albumId: nil,
+            albumName: "旧专辑",
+            strMediaMid: "m_1",
+            albumMid: nil,
+            raw: raw
+        )
+        let input = try track.toLibraryTrackInput()
+        #expect(input.id == "tx_legacy_mid_1")
+        #expect(input.meta["songId"]?.bytes == Data(#""legacy_mid_1""#.utf8))
+        #expect(input.meta["id"]?.bytes == Data("987654".utf8))
+        #expect(input.meta["albumId"]?.bytes == Data(#""legacy_alb_1""#.utf8))
+        #expect(input.meta["albumMid"]?.bytes == Data(#""legacy_alb_1""#.utf8))
+        #expect(input.meta["strMediaMid"]?.bytes == Data(#""m_1""#.utf8))
+    }
 }

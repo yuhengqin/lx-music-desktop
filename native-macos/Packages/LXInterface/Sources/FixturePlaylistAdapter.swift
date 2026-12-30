@@ -111,7 +111,7 @@ private struct PlaylistSearchIndex: Sendable {
         offsets.reserveCapacity(rows.count + 1)
         for (index, row) in rows.enumerated() {
             if index.isMultiple(of: 128) { try Task.checkCancellation() }
-            let text = "\(row.name)\n\(row.singer)\n\(row.release.albumName ?? "")"
+            let text = "\(row.name)\n\(row.singer)\n\(row.albumName ?? "")"
             storage.append(text.lowercased().precomposedStringWithCanonicalMapping)
             // 隔开相邻行的组合字符。行界只由偏移量决定，字段本身也可以含有空字符。
             storage.append("\0")
@@ -315,7 +315,7 @@ struct FixturePlaylistAdapter: Sendable {
 
     private func originalAnchor(at index: Int) throws -> PlaybackAnchor? {
         let row = try pageFiles?.page(index / Self.pageSize)[index % Self.pageSize] ?? members[index]
-        guard let id = row.release.track.id, let coordinate = row.coordinate else { return nil }
+        guard let id = row.trackID, let coordinate = row.coordinate else { return nil }
         return PlaybackAnchor(listId: listId, id: id, orderRevision: revision, coordinate: coordinate)
     }
 

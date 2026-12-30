@@ -210,7 +210,7 @@ func pagination() throws {
     let list = page.listId
     let previous = row.coordinate
     let another = PlaylistCoordinate(order: -1024, rowid: 10)
-    #expect(anchor.id == row.release.track.id)
+    #expect(anchor.id == row.trackID)
     #expect(cursor.status(listId: list, version: "v4", offset: 1, previous: previous, totalCount: 1) == .invalidCursor)
     #expect(cursor.status(listId: list, version: "v4", offset: 1, previous: previous, totalCount: page.totalCount) == .valid)
     #expect(cursor.status(listId: list, version: "v5", offset: 1, previous: previous, totalCount: page.totalCount) == .staleVersion)
@@ -246,13 +246,14 @@ func legacyPageAndAnchorFields() throws {
     let summaries = try elements(oldPage["rows"])
     #expect(summaries.count == page.rows.count)
     for (old, row) in zip(summaries, page.rows) {
-        #expect(row.release.releaseKey == nil)
-        #expect(try old.rawID("id") == row.release.track.id)
-        #expect(try old.rawID("songId") == row.release.songId)
-        #expect(try old.rawID("albumAudioId") == row.release.albumAudioId)
-        #expect(try old.rawID("albumId") == row.release.albumId)
-        #expect(try old["source"]?.bytes == JSONEncoder().encode(row.release.track.source))
-        #expect(try old["albumName"]?.bytes == JSONEncoder().encode(row.release.albumName))
+        let release = try #require(row.release)
+        #expect(release.releaseKey == nil)
+        #expect(try old.rawID("id") == release.track.id)
+        #expect(try old.rawID("songId") == release.songId)
+        #expect(try old.rawID("albumAudioId") == release.albumAudioId)
+        #expect(try old.rawID("albumId") == release.albumId)
+        #expect(try old["source"]?.bytes == JSONEncoder().encode(release.track.source))
+        #expect(try old["albumName"]?.bytes == JSONEncoder().encode(release.albumName))
         #expect(try old["name"]?.bytes == JSONEncoder().encode(row.name))
         #expect(try old["singer"]?.bytes == JSONEncoder().encode(row.singer))
         #expect(try old["interval"]?.bytes == JSONEncoder().encode(row.interval))
@@ -308,6 +309,49 @@ func playbackFailureContract() throws {
     for (key, replacement) in [("failure", "missing"), ("failed", "started"), ("无法绑定指定输出设备", "")] {
         let data = Data(input.replacingOccurrences(of: key, with: replacement).utf8)
         #expect(throws: ContractError.invalidField("failure")) { try JSONDecoder().decode(PlaybackEvent.self, from: data) }
+    }
+}
+
+@Test("历史平台行摘要（xm/bd）往返编解码并拒绝非法平台或双字段冲突")
+func legacyTrackSummaryContract() throws {
+    #expect(throws: ContractError.invalidField("release/legacy")) {
+        _ = try JSONDecoder().decode(PlaylistPage.Row.self, from: Data(#"{"name":"空","singer":"无"}"#.utf8))
+    }
+    let xm = try LegacyTrackSummary(
+        source: "xm", id: RawID(text: "xm_101"), songId: RawID(token: "101"),
+        albumId: RawID(token: "202"), albumName: "旧虾米专辑"
+    )
+    let row = PlaylistPage.Row(
+        legacy: xm, name: "历史曲目", singer: "旧歌手", interval: "03:21",
+        coordinate: PlaylistCoordinate(order: 1024, rowid: 9)
+    )
+    #expect(!row.isPlayableSource)
+    #expect(row.sourceName == "xm")
+    #expect(row.trackID == (try RawID(text: "xm_101")))
+    #expect(row.albumName == "旧虾米专辑")
+    let decoded = try roundTrip(row)
+    #expect(decoded == row)
+    #expect(decoded.release == nil && decoded.legacy == xm)
+
+    let bd = try LegacyTrackSummary(source: "bd", id: RawID(text: "bd_1"))
+    #expect(bd.source == "bd")
+    #expect(throws: ContractError.invalidField("source")) {
+        _ = try LegacyTrackSummary(source: "kw", id: RawID(text: "kw_1"))
+    }
+    #expect(throws: ContractError.invalidField("source")) {
+        _ = try LegacyTrackSummary(source: "unknown", id: RawID(text: "u_1"))
+    }
+    // 活跃行编码不包含 legacy 键，保持既有黄金样本键集不变。
+    let activePage = try golden(PlaylistPage.self, "playlist-page")
+    let activeJSON = try LegacyJSON(JSONEncoder().encode(activePage.rows[0]))
+    #expect(activeJSON["legacy"] == nil && activeJSON["release"] != nil)
+    let bothJSON = """
+    {"release":\(String(decoding: try JSONEncoder().encode(try #require(activePage.rows[0].release)), as: UTF8.self)),
+     "legacy":\(String(decoding: try JSONEncoder().encode(xm), as: UTF8.self)),
+     "name":"冲突","singer":"甲"}
+    """
+    #expect(throws: ContractError.invalidField("release/legacy")) {
+        _ = try JSONDecoder().decode(PlaylistPage.Row.self, from: Data(bothJSON.utf8))
     }
 }
 

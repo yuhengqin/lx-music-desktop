@@ -111,14 +111,14 @@ extension FixturePlaylistAdapter {
             for offset in stride(from: 0, to: totalCount, by: Self.pageSize) {
                 let page = try loadPage(listId: listId, expectedVersion: version, offset: offset)
                 for (i, row) in page.rows.enumerated() {
-                    let source = row.release.track.source
+                    guard let source = row.release?.track.source else { continue }
                     if source != .local && (sources?.contains(source) ?? true) { online.append(offset + i) }
                 }
             }
         }
         return PlayerQueue(count: onlineLoop ? (online.isEmpty ? 0 : Int.max) : totalCount) { index in
             let row = try member(at: onlineLoop ? online[index % online.count] : index)
-            let release = row.release
+            guard let release = row.release else { throw ContractError.invalidField("source") }
             guard let id = release.track.id, id.kind == .text, let song = release.songId else {
                 throw ContractError.invalidField("样本标识")
             }

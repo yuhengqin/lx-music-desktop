@@ -18,17 +18,17 @@ func libraryPageIdentity() async throws {
     let store = try LibraryDatabaseStore(at: fixture.source)
     let first = try await store.loadPage(listId: "love", limit: 2)
     #expect(first.memberIDs == ["本地", "7"])
-    #expect(first.rows[0].release.track.filePath == "/合成样本.flac")
-    #expect(first.rows[1].release.track.id == (try RawID(text: "7")))
-    #expect(first.rows[1].release.songId?.token == "9007199254740993")
-    #expect(first.rows[1].release.albumAudioId?.token == "7.0")
-    #expect(first.rows[1].release.releaseKey == nil)
+    #expect(first.rows[0].release?.track.filePath == "/合成样本.flac")
+    #expect(first.rows[1].trackID == (try RawID(text: "7")))
+    #expect(first.rows[1].release?.songId?.token == "9007199254740993")
+    #expect(first.rows[1].release?.albumAudioId?.token == "7.0")
+    #expect(first.rows[1].release?.releaseKey == nil)
     let cursor = try #require(first.cursor)
     #expect(cursor.coordinate == PlaylistCoordinate(order: 0, rowid: 1))
     let second = try await store.loadPage(listId: "love", offset: 2, limit: 1, cursor: cursor)
     #expect(second.memberIDs == ["7.0"])
-    #expect(second.rows.first?.release.songId == (try RawID(text: "7.0")))
-    #expect(second.rows.first?.release.txSongId?.token == "1.20e+2")
+    #expect(second.rows.first?.release?.songId == (try RawID(text: "7.0")))
+    #expect(second.rows.first?.release?.txSongId?.token == "1.20e+2")
     #expect(second.rows.first?.interval == "")
     let final = try await store.loadPage(listId: "love", offset: 3, limit: 1, cursor: second.cursor)
     #expect(final.memberIDs == ["末尾"])
@@ -74,10 +74,10 @@ func libraryBinaryIDsAndIsolation() async throws {
     try await store.addTracks(to: "default", tracks: libraryTracks(["é", "e\u{301}", "é"]))
     let page = try await store.loadPage(listId: "default")
     #expect(page.totalCount == 2)
-    #expect(page.rows[0].release.track.id != page.rows[1].release.track.id)
+    #expect(page.rows[0].trackID != page.rows[1].trackID)
     try await store.removeTracks(from: "default", ids: ["é"])
     let left = try await store.loadPage(listId: "default")
-    #expect(left.rows.first?.release.track.id == (try RawID(text: "e\u{301}")))
+    #expect(left.rows.first?.trackID == (try RawID(text: "e\u{301}")))
     try await store.close()
     withExtendedLifetime(fixture) {}
 }
@@ -169,4 +169,57 @@ func libraryConcurrentAccess() async throws {
     let snapshot = try fixture.readStoreSnapshot()
     #expect(snapshot.musicInfo.count == 321)
     #expect(snapshot.orders.count == 321)
+}
+
+@Test("103 首含历史平台 xm/bd 歌曲的歌单完整分页、定位且仍拒绝未知来源")
+func libraryLegacySourceRows() async throws {
+    let fixture = try LibraryFixture()
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    try await store.createPlaylist(id: "legacy_mix", name: "历史混排")
+    var inputs = try libraryTracks((0..<100).map { "kw_\($0)" })
+    inputs.append(try LibraryTrackInput(
+        id: "xm_1", name: "旧虾米一", singer: "歌手甲", source: "xm", interval: "03:00",
+        meta: LegacyJSON(Data(#"{"songId":9001,"albumId":"alb_xm","albumName":"虾米专辑"}"#.utf8))
+    ))
+    inputs.append(try LibraryTrackInput(
+        id: "bd_2", name: "旧百度二", singer: "歌手乙", source: "bd", interval: nil,
+        meta: LegacyJSON(Data(#"{}"#.utf8))
+    ))
+    inputs.append(try LibraryTrackInput(
+        id: "xm_3", name: "旧虾米三", singer: "歌手丙", source: "xm", interval: "04:12",
+        meta: LegacyJSON(Data(#"{"songId":"s3"}"#.utf8))
+    ))
+    try await store.addTracks(to: "legacy_mix", tracks: inputs)
+
+    let page1 = try await store.loadPage(listId: "legacy_mix", offset: 0, limit: 100)
+    #expect(page1.totalCount == 103 && page1.rows.count == 100)
+    #expect(page1.rows.allSatisfy { $0.isPlayableSource })
+    let cursor = try #require(page1.cursor)
+
+    let page2 = try await store.loadPage(listId: "legacy_mix", offset: 100, limit: 100, cursor: cursor)
+    #expect(page2.rows.count == 3)
+    #expect(page2.rows.map(\.sourceName) == ["xm", "bd", "xm"])
+    #expect(page2.rows.allSatisfy { !$0.isPlayableSource && $0.release == nil })
+    #expect(page2.rows[0].legacy?.songId?.token == "9001")
+    #expect(page2.rows[0].legacy?.albumId?.value == "alb_xm")
+    #expect(page2.rows[0].albumName == "虾米专辑")
+    #expect(page2.rows[1].legacy?.id.value == "bd_2")
+    #expect(page2.rows[1].legacy?.songId == nil)
+    #expect(page2.rows[2].legacy?.songId?.value == "s3")
+
+    let pos = try #require(try await store.locateTrack(listId: "legacy_mix", trackId: "bd_2"))
+    #expect(pos.rowIndex == 101)
+    let anchor = try #require(pos.anchor)
+    #expect(try await store.validateAnchor(anchor).status == .valid)
+
+    // 未知平台依然严格拒收。
+    let bad = try LibraryTrackInput(
+        id: "unknown_1", name: "未知", singer: "无", source: "unknown",
+        meta: LegacyJSON(Data(#"{"songId":"1"}"#.utf8))
+    )
+    await #expect(throws: LibraryError.invalidValue("source/meta")) {
+        try await store.addTracks(to: "legacy_mix", tracks: [bad])
+    }
+    try await store.close()
+    withExtendedLifetime(fixture) {}
 }

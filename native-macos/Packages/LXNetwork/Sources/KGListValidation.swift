@@ -8,6 +8,9 @@ struct KGListValidation {
     var specialID: String?
 
     static func checkStatus(_ node: LegacyJSON, required: Bool = false) throws {
+        if let status = node["status"], status.scalar != "1" {
+            throw PlatformError.invalidResponse("酷狗列表请求失败")
+        }
         let codes = ["error_code", "errcode", "err_code"].compactMap { node[$0] }
         guard (!required || !codes.isEmpty), codes.allSatisfy({ $0.scalar == "0" }) else {
             throw PlatformError.invalidResponse("酷狗列表请求失败")

@@ -319,7 +319,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 功能 | `sdk.tx` | QQ 音乐 | tx | `R/utils/musicSdk/tx/index.js` | 核对歌曲与专辑标识、封面、QRC 固定样本和来源详情 | F01,A08 | 已通过 | 非标准 DES S-box（S2[23]=15、S4[53]=10）逐字节匹配 248 B 与 289 B XML；离线验收 |
 | 功能 | `sdk.wy` | 网易云音乐 | wy | `R/utils/musicSdk/wy/index.js` | 核对 songmid、专辑封面、歌词，搜索为空时云搜索补查当前页一次 | F01,F02 | 部分通过 | F01 离线验收通过（含歌词 eapi 与 HTTP 400 空页补查一次），待 F02 聚合与换源联调；明文 HTTP 待外网核实 |
 | 功能 | `sdk.mg` | 咪咕音乐 | mg | `R/utils/musicSdk/mg/index.js` | 核对 copyrightId、封面、歌词变体及来源详情 | F01 | 已通过 | 离线固定响应与路线二 JSC 验收通过；缺 mrcUrl 时补查详情且短明文保留 |
-| 功能 | `sdk.legacy` | 历史平台标识 | xm、bd | `R/utils/musicSdk/index.js、xm.js` | 旧曲可识别，缺失能力不误作当前搜索或播放源 | F01,D04 | 部分通过 | F01 已验证 xm/bd 可识别且在线动作均拒绝，待 D04 迁移兼容复核 |
+| 功能 | `sdk.legacy` | 历史平台标识 | xm、bd | `R/utils/musicSdk/index.js、xm.js` | 旧曲可识别，缺失能力不误作当前搜索或播放源 | F01,D04 | 部分通过 | F01 已验证 xm/bd 可识别且在线动作均拒绝；LXDomain 新增 LegacyTrackSummary 与 D02 混排 103 首完整分页/定位回归通过（62/62），待 D04 迁移兼容复核 |
 | 功能 | `search.history` | 历史搜索 | 默认两行 | `C/layout/Toolbar/SearchInput.vue、C/material/SearchCandidates.vue` | 展开、单条删除或右击删除、确认清空，保留本次运行的「上次搜索」，翻页刷新不记历史 | F02 | 待验 | — |
 | 功能 | `search.paste` | 搜索框右击粘贴 | 有选区或光标 | `C/material/SearchInput.vue、V/List/MusicList/components/SearchList.vue` | 剪贴板多行文本压缩空白并替换选区，顶部清除后恢复焦点，输入法合成期间回车不误提交 | F02,G02 | 待验 | — |
 | 功能 | `search.hot` | 热门搜索及建议 | 热词最多 5 个 | `C/material/SearchInput.vue` | 空框展示候选，输入替换为建议，上下键循环、Home/End 首尾，回车或点击提交，空结果收起 | F02 | 待验 | — |
@@ -493,7 +493,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 |---|---|---|---|---|---|---|---|---|
 | 功能 | `data.snapshot` | 迁移前一致性副本 | SQLite v7 | `main/worker/dbService/tables.ts` | 离线副本核对已提交 WAL、db_info、my_list、my_list_source_sync、my_list_music_info、my_list_music_info_order，损坏、未知版本或空间不足不写原库 | D01,D05 | 部分通过 | D01 双策略快照、硬链接源/侧车拒绝及产物交付 D02 打开写入冷重开已验（940d8dfa），待 D05 迁移与回退演练 |
 | 功能 | `data.tables` | 核对曲库附属数据 | 同一快照 | `main/worker/dbService/tables.ts` | 比对 dislike_list、music_info_other_source、music_url、music_url_cache、lyric、download_list、recent_play，缺失与空值分开 | D01 | 已通过 | 12 张核心表与 7 个索引全覆盖，保留 isComplate 原拼写及 lyric raw/edited Base64 末条覆盖 |
-| 功能 | `data.pages` | 五万首歌单读写 | 分页摘要与稀疏排序 | `main/worker/dbService/modules/list` | 核对游标、版本、按 ID 定位、首尾增量、批量移动与去重、并发回滚和冷读，重复添加无冗余排序写 | D02,P0-05 | 已通过 | LXLibrary 通过 61 项，零跳过。五万首重复添加时歌曲、排序和来源均零写入，SQLitePlaylistAdapter 实测首屏 20.97 ms、定位 1.37 ms（f4f98fd8） |
+| 功能 | `data.pages` | 五万首歌单读写 | 分页摘要与稀疏排序 | `main/worker/dbService/modules/list` | 核对游标、版本、按 ID 定位、首尾增量、批量移动与去重、并发回滚和冷读，重复添加无冗余排序写 | D02,P0-05 | 已通过 | LXLibrary 两轮均通过 62 项（0 跳过，含 xm/bd 混排 103 首与硬链接打开前后复核）。五万首重复添加零写入，SQLitePlaylistAdapter 两轮首屏 20.20–25.39 ms、定位 1.16–1.35 ms |
 | 功能 | `data.json` | 迁移设置和会话状态 | 7 个活跃 JSON 存储 | `common/constants.ts、main/utils/migrate.ts` | 核对 config_v2、data、heart_queue、hot_key、user_api、theme、sound_effect，复核页面、播放、心动进度、历史、滚动、选中、更新与忽略版本 | D04 | 待验 | lyrics、lyrics_edited 和 sync.json 仅历史兼容，歌词现存 SQLite |
 | 功能 | `data.layers` | 导入与回退演练 | 两层数据分别复制 | `M/netease/session.ts、M/sync、M/winMain/main.ts` | 核对 LxDatas 库和 sync/client、sync/server，以及上层 netease.session、.likes、.logout 和下载兜底，写后回旧版冷读、离线编辑和重连 | D05,D04,F04 | 待验 | 凭据安全迁移或重登，冲突保留两份，禁双写 |
 | 功能 | `backup.all` | 设置 · 全部导入导出 | allData、allData_v2 | `S/SettingBackup.vue、common/utils/backup.ts` | .lxmc 往返设置和歌单，兼容早期 defaultList，列表成功但设置失败须提示 | D04 | 待验 | 全部备份仅含设置与歌单，不覆盖完整运行数据 |

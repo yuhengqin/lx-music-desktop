@@ -195,7 +195,7 @@ private extension PlaylistViewController {
         let value = try checkResult()
         let row = try visibleRow(0)
         let ready = DispatchTime.now().uptimeNanoseconds
-        guard let id = row.release.track.id, table.numberOfRows == value.adapter.totalCount else {
+        guard let id = row.trackID, table.numberOfRows == value.adapter.totalCount else {
             throw CheckFailure("首行标识或总数有误")
         }
         return Observation(
@@ -248,7 +248,7 @@ private extension PlaylistViewController {
         } else if scenario != .open50k {
             // 读取实际标题。正式脚本另行核验词表与首行，直接传入旧版原始 JSON 时仅作诊断。
             let targets = try (4567...(scenario == .search20 ? 4587 : 4567)).map { index in
-                guard let row = try model.row(at: index), let id = row.release.track.id,
+                guard let row = try model.row(at: index), let id = row.trackID,
                       let word = row.name.components(separatedBy: " (").first, word.hasSuffix(" \(index)")
                 else { throw CheckFailure("缺少第 \(index) 个搜索目标") }
                 return (word, id.value)
@@ -271,7 +271,7 @@ private extension PlaylistViewController {
             let row = try visibleRow(index)
             guard row.coordinate?.order == Int64(index) else { throw CheckFailure("跨页位置错误") }
         }
-        guard let last = try model.row(at: 49999)?.release.track.id?.value, last == "wy_49999" else {
+        guard let last = try model.row(at: 49999)?.trackID?.value, last == "wy_49999" else {
             throw CheckFailure("尾行标识错误")
         }
         table.scrollRowToVisible(0)
@@ -282,7 +282,7 @@ private extension PlaylistViewController {
             request()
         }
         try await open(.fiftyThousand)
-        guard try visibleRow(0).release.track.id?.value == "kw_0", table.numberOfRows == 50000,
+        guard try visibleRow(0).trackID?.value == "kw_0", table.numberOfRows == 50000,
               model.cancelled >= 3, model.selectionStatus == .valid, table.selectedRow == 1,
               model.selection?.id.value == "wy_1", rowCount.created < 50000, cellCount.created < 50000,
               rowCount.reused > 0, cellCount.reused > 0

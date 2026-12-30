@@ -168,7 +168,12 @@ func transferRaces() async throws {
             let cancel = client.execute(request) { _ in calls.withLock { $0 += 1 } }
             DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(i * 4)) { cancel(); cancel() }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while calls.withLock({ $0 }) < 8 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // 短暂留窗确认并发取消与超时不会触发第二次终态回调。
+        try await Task.sleep(for: .milliseconds(30))
         #expect(calls.withLock { $0 } == 8)
     }
 }

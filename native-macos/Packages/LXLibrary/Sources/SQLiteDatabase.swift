@@ -76,7 +76,8 @@ final class SQLiteDatabase {
     init(_ file: URL, mode: Mode) throws {
         var path = file.path
         var flags = mode == .destination ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY
-        if mode == .offline || mode == .offlineVacuum {
+        let isOffline = mode == .offline || mode == .offlineVacuum
+        if isOffline {
             // 离线文件没有可回放的日志。禁止 SQLite 为保留 WAL 文件头的快照或副本创建侧车。
             for suffix in ["-wal", "-journal"] where try fileStatus(path + suffix) != nil {
                 throw LibraryError.pendingJournal
@@ -84,11 +85,37 @@ final class SQLiteDatabase {
             path = file.absoluteString + "?immutable=1"
             flags |= SQLITE_OPEN_URI
         }
+        let suffixes = isOffline ? [""] : ["", "-wal", "-shm", "-journal"]
+        var preOpen: [(String, Darwin.stat)] = []
+        for suffix in suffixes {
+            guard let status = try fileStatus(file.path + suffix) else { continue }
+            guard status.st_mode & S_IFMT != S_IFLNK, status.st_nlink == 1 else {
+                throw LibraryError.protectedPath
+            }
+            guard status.st_mode & S_IFMT == S_IFREG else {
+                throw mode == .destination ? LibraryError.invalidDestination : LibraryError.invalidSource
+            }
+            preOpen.append((suffix, status))
+        }
         var db: OpaquePointer?
         let result = sqlite3_open_v2(path, &db, flags | SQLITE_OPEN_NOFOLLOW, nil)
         guard result == SQLITE_OK, let db else {
             sqlite3_close_v2(db)
             throw LibraryError.sqlite("打开数据库", result)
+        }
+        for (suffix, expected) in preOpen {
+            guard let current = try fileStatus(file.path + suffix) else {
+                sqlite3_close_v2(db)
+                throw LibraryError.sourceChanged
+            }
+            guard current.st_mode & S_IFMT == S_IFREG, current.st_nlink == 1 else {
+                sqlite3_close_v2(db)
+                throw LibraryError.protectedPath
+            }
+            guard current.st_dev == expected.st_dev, current.st_ino == expected.st_ino else {
+                sqlite3_close_v2(db)
+                throw LibraryError.sourceChanged
+            }
         }
         handle = db
         if mode == .offline || mode == .isolatedSource {

@@ -169,9 +169,8 @@ extension LibraryDatabaseStore {
 
     private static func pageRow(_ row: SQLiteRow) throws -> PlaylistPage.Row {
         let fields = try LibraryReleaseFields(id: row.text(2), source: row.text(5), meta: row.json(7, "my_list_music_info.meta"))
-        return try PlaylistPage.Row(
-            release: fields.summary(), name: row.text(3),
-            singer: row.text(4), interval: row.optionalText(6), coordinate: row.optionalCoordinate()
+        return try fields.makeRow(
+            name: row.text(3), singer: row.text(4), interval: row.optionalText(6), coordinate: row.optionalCoordinate()
         )
     }
 
@@ -241,14 +240,20 @@ extension LibraryDatabaseStore {
 // 批量写入和分页共用字段校验。写入时保留已解析的标量，避免为每首歌重新编解码标识。
 struct LibraryReleaseFields {
     private let id: String
-    private let source: MusicSource
+    private let source: MusicSource?
+    private let legacySource: String?
     private let filePath: String?
     private let songId, albumId, albumAudioId, txSongId: LegacyJSON?
     private let albumName, hash, copyrightId, strMediaMid, albumMid: String?
 
     init(id: String, source: String, meta: LegacyJSON) throws {
         try LibraryDatabaseStore.validateID(id)
-        guard let platform = MusicSource(rawValue: source), case .object = meta.value else {
+        guard case .object = meta.value else {
+            throw LibraryError.invalidValue("source/meta")
+        }
+        let platform = MusicSource(rawValue: source)
+        let isLegacy = platform == nil && (source == "xm" || source == "bd")
+        guard platform != nil || isLegacy else {
             throw LibraryError.invalidValue("source/meta")
         }
         func text(_ key: String) throws -> String? {
@@ -268,6 +273,7 @@ struct LibraryReleaseFields {
         }
         self.id = id
         self.source = platform
+        self.legacySource = isLegacy ? source : nil
         songId = try identifier("songId")
         var path = try text("filePath")
         if platform == .local {
@@ -277,8 +283,11 @@ struct LibraryReleaseFields {
             throw LibraryError.invalidValue("meta.filePath")
         }
         // 旧本地歌曲仅在 songId 缺省时可用路径补齐，显式 null 或空串仍然无效。
-        guard songId != nil || (platform == .local && meta["songId"] == nil) else {
-            throw LibraryError.invalidValue("meta.songId")
+        // 已停用历史平台（xm/bd）允许保留缺失 songId 的记录供只读浏览与管理。
+        if !isLegacy {
+            guard songId != nil || (platform == .local && meta["songId"] == nil) else {
+                throw LibraryError.invalidValue("meta.songId")
+            }
         }
         filePath = path
         albumId = try identifier("albumId")
@@ -291,7 +300,28 @@ struct LibraryReleaseFields {
         albumMid = try text("albumMid")
     }
 
+    func makeRow(
+        name: String, singer: String, interval: String?, coordinate: PlaylistCoordinate?
+    ) throws -> PlaylistPage.Row {
+        func raw(_ field: LegacyJSON?) throws -> RawID? {
+            try field.map { try RawID(token: String(decoding: $0.bytes, as: UTF8.self)) }
+        }
+        if let legacySource {
+            let summary = try LegacyTrackSummary(
+                source: legacySource, id: RawID(text: id), songId: raw(songId),
+                albumId: raw(albumId), albumName: albumName
+            )
+            return PlaylistPage.Row(
+                legacy: summary, name: name, singer: singer, interval: interval, coordinate: coordinate
+            )
+        }
+        return PlaylistPage.Row(
+            release: try summary(), name: name, singer: singer, interval: interval, coordinate: coordinate
+        )
+    }
+
     func summary() throws -> ReleaseIdentity {
+        guard let source else { throw LibraryError.invalidValue("source/meta") }
         func raw(_ field: LegacyJSON?) throws -> RawID? {
             try field.map { try RawID(token: String(decoding: $0.bytes, as: UTF8.self)) }
         }

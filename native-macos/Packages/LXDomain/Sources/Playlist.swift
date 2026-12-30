@@ -42,23 +42,102 @@ public struct PlaylistCursor: Codable, Equatable, Sendable {
     }
 }
 
+/// 已停用的历史平台（xm、bd）歌单行摘要。保留原始标识供展示与管理，不进入活跃播放源。
+public struct LegacyTrackSummary: Codable, Hashable, Sendable {
+    public let source: String
+    public let id: RawID
+    public let songId: RawID?
+    public let albumId: RawID?
+    public let albumName: String?
+
+    public init(
+        source: String, id: RawID, songId: RawID? = nil, albumId: RawID? = nil, albumName: String? = nil
+    ) throws {
+        guard source == "xm" || source == "bd" else { throw ContractError.invalidField("source") }
+        self.source = source
+        self.id = id
+        self.songId = songId
+        self.albumId = albumId
+        self.albumName = albumName
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            source: fields.decode(String.self, forKey: .source),
+            id: fields.decode(RawID.self, forKey: .id),
+            songId: fields.decodeIfPresent(RawID.self, forKey: .songId),
+            albumId: fields.decodeIfPresent(RawID.self, forKey: .albumId),
+            albumName: fields.decodeIfPresent(String.self, forKey: .albumName)
+        )
+    }
+}
+
 public struct PlaylistPage: Codable, Equatable, Sendable {
     public struct Row: Codable, Equatable, Sendable {
-        public let release: ReleaseIdentity
+        public let release: ReleaseIdentity?
+        public let legacy: LegacyTrackSummary?
         public let name: String
         public let singer: String
         public let interval: String?
         public let coordinate: PlaylistCoordinate?
+
+        public var trackID: RawID? { release?.track.id ?? legacy?.id }
+        public var sourceName: String { release?.track.source.rawValue ?? legacy?.source ?? "" }
+        public var albumName: String? { release?.albumName ?? legacy?.albumName }
+        public var isPlayableSource: Bool { release != nil }
 
         public init(
             release: ReleaseIdentity, name: String, singer: String, interval: String?,
             coordinate: PlaylistCoordinate?
         ) {
             self.release = release
+            self.legacy = nil
             self.name = name
             self.singer = singer
             self.interval = interval
             self.coordinate = coordinate
+        }
+
+        public init(
+            legacy: LegacyTrackSummary, name: String, singer: String, interval: String?,
+            coordinate: PlaylistCoordinate?
+        ) {
+            self.release = nil
+            self.legacy = legacy
+            self.name = name
+            self.singer = singer
+            self.interval = interval
+            self.coordinate = coordinate
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case release, legacy, name, singer, interval, coordinate
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let release = try fields.decodeIfPresent(ReleaseIdentity.self, forKey: .release)
+            let legacy = try fields.decodeIfPresent(LegacyTrackSummary.self, forKey: .legacy)
+            guard (release != nil) != (legacy != nil) else {
+                throw ContractError.invalidField("release/legacy")
+            }
+            self.release = release
+            self.legacy = legacy
+            self.name = try fields.decode(String.self, forKey: .name)
+            self.singer = try fields.decode(String.self, forKey: .singer)
+            self.interval = try fields.decodeIfPresent(String.self, forKey: .interval)
+            self.coordinate = try fields.decodeIfPresent(PlaylistCoordinate.self, forKey: .coordinate)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            if let release { try fields.encode(release, forKey: .release) }
+            if let legacy { try fields.encode(legacy, forKey: .legacy) }
+            try fields.encode(name, forKey: .name)
+            try fields.encode(singer, forKey: .singer)
+            try fields.encodeIfPresent(interval, forKey: .interval)
+            try fields.encodeIfPresent(coordinate, forKey: .coordinate)
         }
     }
 

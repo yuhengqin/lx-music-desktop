@@ -55,20 +55,20 @@ struct SQLitePlaylistIntegrationTests {
         let firstMs = elapsedMs(firstStart)
         #expect(firstPage.rows.count == 100)
         #expect(firstPage.totalCount == 50_000)
-        #expect(firstPage.rows.first?.release.track.id?.value == "kw_c02_0")
+        #expect(firstPage.rows.first?.trackID?.value == "kw_c02_0")
 
         let cursor = try #require(firstPage.cursor)
         let nextStart = DispatchTime.now().uptimeNanoseconds
         let nextPage = try await adapter.loadPage(expectedVersion: version, offset: 100, limit: 100, cursor: cursor)
         let nextMs = elapsedMs(nextStart)
         #expect(nextPage.rows.count == 100)
-        #expect(nextPage.rows.first?.release.track.id?.value == "kw_c02_100")
+        #expect(nextPage.rows.first?.trackID?.value == "kw_c02_100")
 
         let jumpStart = DispatchTime.now().uptimeNanoseconds
         let midPage = try await adapter.loadPage(expectedVersion: version, offset: 25_000, limit: 100)
         let jumpMs = elapsedMs(jumpStart)
         #expect(midPage.rows.count == 100)
-        #expect(midPage.rows.first?.release.track.id?.value == "kw_c02_25000")
+        #expect(midPage.rows.first?.trackID?.value == "kw_c02_25000")
 
         let locateStart = DispatchTime.now().uptimeNanoseconds
         let pos = try #require(try await adapter.locateTrack(trackId: "kw_c02_43210", expectedVersion: version))
@@ -102,8 +102,8 @@ struct SQLitePlaylistIntegrationTests {
         let coldMs = elapsedMs(reopenStart)
         #expect(coldPage.totalCount == 50_000)
         #expect(coldPage.rows.count == 100)
-        #expect(coldPage.rows.first?.release.track.id?.value == "kw_c02_0")
-        #expect(coldPage.rows.last?.release.track.id?.value == "mg_c02_99")
+        #expect(coldPage.rows.first?.trackID?.value == "kw_c02_0")
+        #expect(coldPage.rows.last?.trackID?.value == "mg_c02_99")
         let coldLast = try await coldAdapter.locateTrack(trackId: "mg_c02_49999")
         #expect(coldLast?.rowIndex == 49_999)
         let oldAnchorStatus = try await coldAdapter.validateAnchor(anchor)

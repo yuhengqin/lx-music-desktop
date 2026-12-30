@@ -356,4 +356,14 @@ struct ExternalSongListTests {
         let codeResult = try await okService.getAllSongListDetail(platform: .kg, id: "酷狗码：000001")
         #expect(codeResult.total == 0 && codeResult.list.isEmpty)
     }
+
+    @Test("酷狗全局分页省略 errcode 且返回 status 0 时立即拒收")
+    func kgGlobalPageStatusZeroRejected() async throws {
+        let meta = PlatformHTTPResponse(#"{"errcode":0,"data":{"specialname":"全球","songcount":1}}"#)
+        let badPage = PlatformHTTPResponse(#"{"status":0,"data":{"page":1,"total":1,"info":[{"hash":"h1"}]}}"#)
+        let service = PlatformSongListService(transport: FixedPlatformHTTP([meta, badPage]), bridge: PlatformJSEngine())
+        await #expect(throws: PlatformError.invalidResponse("酷狗列表请求失败")) {
+            try await service.getAllSongListDetail(platform: .kg, id: "https://m.kugou.com/share/?global_collection_id=gcid_status0")
+        }
+    }
 }
