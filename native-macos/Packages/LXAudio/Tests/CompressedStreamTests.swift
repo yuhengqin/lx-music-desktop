@@ -115,9 +115,9 @@ extension AudioIntegration {
         let scriptPath = onlineFixtures.deletingLastPathComponent()
             .appendingPathComponent("Compatibility/Audio/b06_stream_server.mjs").path
         let server = StreamServerProcess(scriptPath: scriptPath, filePath: file.path)
-        try server.start()
         var received = 0, prefixFrames = 0
         let decoder = try CompressedSignal()
+        try server.start()
         let fixture: OnlineHTTPFixture
         do {
             var lines = server.outputHandle.bytes.lines.makeAsyncIterator()
