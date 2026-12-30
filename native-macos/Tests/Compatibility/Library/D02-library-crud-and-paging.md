@@ -74,17 +74,19 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 
 ## 宿主机独立复跑与 C02 真实 SQLite 复测
 
-2026-12-29 已在宿主机完成完整验证（无沙盒绕过）：
+2026-12-30 已在宿主机完成验收缺陷修复（`940d8dfa`）及完整复验（无沙盒绕过）：
 
-- 宿主机 `swift test -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete` 独立复跑：`LXLibraryTests` **58/58 通过**（0 警告，`3.369 s`；含 D01 27 项与 D02 31 项）；全包 **575/575 通过**（0 警告）。
-- `LXInterfaceTests` 中 `SQLitePlaylistAdapter` 的 C02 真实 SQLite 50,000 首长文本复测（`SQLitePlaylistIntegrationTests.swift`，`f9902e85`，Debug 模式单次原始输出）：
+- 宿主机 `swift test -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete` 独立复跑：框架总计 **588 项、实际通过 551 项、跳过 37 项、0 失败、0 警告**（`LXLibraryTests` 实际通过 60/跳过 0，`3.333 s`；`LXNetworkTests` 实际通过 90/跳过 1；`LXPlaybackTests` 实际通过 77/跳过 1；`LXSourceTests` 实际通过 132/跳过 0；`LXInterfaceTests` 实际通过 26/跳过 10；`LXDomainTests` 实际通过 33/跳过 0；`LXAudioTests` 实际通过 133/跳过 25）。
+- `LXLibraryTests` Debug 五万首单次基准：`初次写入=667.577ms 重复添加=113.524ms 首屏100=10.191ms 游标续页100=9.983ms 定位43210=1.234ms 重开校验=58.511ms 冷读首屏100=16.616ms`（重复添加歌曲/排序/来源写入均为 `0`、版本保持 `true`）。
+- `LXInterfaceTests` 中 `SQLitePlaylistAdapter` 的 C02 真实 SQLite 50,000 首长文本复测（`SQLitePlaylistIntegrationTests.swift`，Debug 单次原始输出）：
 
 ```text
-C02_SQLITE_50K write=646.141ms first100=18.768ms cursor100=18.840ms jump25k=19.367ms locate43210=1.146ms coldReopenFirst100=93.700ms
+C02_SQLITE_50K write=632.131ms first100=18.581ms cursor100=18.245ms jump25k=18.735ms locate43210=1.120ms coldReopenFirst100=91.113ms
 ```
 
   覆盖首屏 100 行、游标续页 100 行、随机跳页 25,000、按 ID 定位 43,210、锚点校验、`staleVersion`/`invalidCursor` 错误映射、关闭后冷重开首屏一致性及旧锚点失效。
-- `SourceListSyncIntegrationTests.swift`（`f9902e85`）打通 `LXPlatformJS` + `PlatformSongListService` + `SourceListSyncCoordinator` + `LibraryDatabaseStore`（无外网固定响应），验证收藏 → 本地增删重排 → 手动 `.merge` 保留本地编辑 → 冷重开一致 → `.overwrite` 重置 → `.uncollect(.remove)` 冲突守卫与删除无残留。
-- Release `arm64` `xcodebuild` 构建成功，`LXMusicNative` 链接 `-lLXLibrary` 与 `-lsqlite3` 且零 `JavaScriptCore`/`JSContext`。
+- 生产级 `SQLiteSourceListStore` 与 `SourceListSyncIntegrationTests.swift`（`940d8dfa`）覆盖：500/501/50,000 首来源歌单完整读取与再合并、完整 `remoteIds` 基线、双连接写锁与取消 4 组事务竞争、首次收藏原子建单回滚、五平台黄金发行身份冷重开保真及三平台残缺快照拒收。
+- D01 两种快照策略（`onlineBackup` 收尾 `PRAGMA journal_mode = DELETE` 与 `vacuumInto`）产物均通过只读校验、再备份及交付 D02 打开写入与冷重开；硬链接主库与侧车读取/快照均拒绝。
+- Release `arm64` `xcodebuild` 与 `verify_xpc.sh` 通过，`LXMusicNative` 链接 `-lLXLibrary` 与 `-lsqlite3` 且零 `JavaScriptCore`/`JSContext`。
 
-未测真实用户库、持续跨进程写入、并发替换文件路径、物理断电、低版本 macOS、在线来源外网连通性、真实 `NSTableView` 20 轮 UI 探针接入真实 SQLite（当前 `C02` 探针仍以样本适配器测量）和端到端播放。并发约定为同一 actor 内多个任务共享连接，跨进程的锁持有时间不受该约定保证。
+边界说明：目前 `C02` 替换仅完成 `SQLitePlaylistAdapter` 单测层实测，`PlaylistViewModel`/`PlaylistProbe` 界面层仍使用 `FixturePlaylistAdapter`，待 `G02` 切换。未测真实用户库、持续跨进程写入、并发替换文件路径、物理断电、低版本 macOS、在线来源外网连通性、真实 `NSTableView` 20 轮 UI 探针接入真实 SQLite 和端到端播放。并发约定为同一 actor 内多个任务共享连接，跨进程的锁持有时间不受该约定保证。
