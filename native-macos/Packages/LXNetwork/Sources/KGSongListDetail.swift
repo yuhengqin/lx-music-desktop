@@ -70,7 +70,7 @@ extension PlatformRuntime {
         }
         var resolved = expectedTotal
         for node in nodes {
-            for key in ["total", "count", "songcount"] {
+            for key in ["total", "count", "songcount", "song_count", "songnum", "total_song_num"] {
                 guard let value = try node.optionalCount(key) else { continue }
                 if let resolved, value != resolved { throw incompleteOnlineList }
                 resolved = value
@@ -116,32 +116,37 @@ extension PlatformRuntime {
     }
 
     private func kgCode(_ code: String) async throws -> KGList {
-        func query(_ url: String, data: Any) async throws -> LegacyJSON {
+        func query(_ url: String, data: Any) async throws -> (raw: LegacyJSON, payload: LegacyJSON) {
             let body = try jsonData([
                 "appid": 1001, "clientver": 9020, "mid": "21511157a05844bd085308bc76ef3343",
                 "clienttime": 640612895, "key": "36164c4015e704673c588ee202b9ecb8", "data": data
             ])
-            return try await kgData(url, headers: ["KG-RC": "1", "KG-THash": "network_super_call.cpp:3676261689:379"], body: body)
+            return try await kgEnvelope(url, headers: ["KG-RC": "1", "KG-THash": "network_super_call.cpp:3676261689:379"], body: body)
         }
-        let result = try await query("http://t.kugou.com/command/", data: code)
+        let (raw, result) = try await query("http://t.kugou.com/command/", data: code)
         let info = try result.field("info")
-        let total = try info.optionalCount("count")
+        let total = try kgValidatePage(raw: raw, payload: result, expectedTotal: nil, extraNodes: [info])
         if let global = info["global_collection_id"]?.scalar {
             var detail = try await kgGlobal(global)
+            if let total, let declared = detail.declared, total != declared { throw incompleteOnlineList }
             detail.transferCount = total
             return detail
         }
         if info["type"]?.scalar == "2" {
             var detail = try await kgSpecial(info.require("id"))
+            if let total, let declared = detail.declared, total != declared { throw incompleteOnlineList }
             detail.transferCount = total
             return detail
         }
         if let user = info["userid"]?.scalar {
+            let expected = try info.countValue("count")
+            if let total, total != expected { throw incompleteOnlineList }
             let args: [String: Any] = ["id": try info.require("id"), "type": 3, "userid": user,
-                                       "collect_type": 0, "page": 1, "pagesize": try info.countValue("count")]
-            let rows = try await query("http://www2.kugou.kugou.com/apps/kucodeAndShare/app/", data: args)
+                                       "collect_type": 0, "page": 1, "pagesize": expected]
+            let (rowsRaw, rows) = try await query("http://www2.kugou.kugou.com/apps/kucodeAndShare/app/", data: args)
+            try kgValidatePage(raw: rowsRaw, payload: rows, expectedPage: 1, expectedTotal: expected)
             guard let entries = rows.elements else { throw incompleteOnlineList }
-            return KGList(meta: info, entries: entries, declared: total)
+            return KGList(meta: info, entries: entries, declared: expected)
         }
         return try KGList(meta: info, entries: result.list("list"), declared: total)
     }
@@ -220,13 +225,15 @@ extension PlatformRuntime {
             let (raw, response) = try await kgEnvelope("http://m.kugou.com/schain/transfer?pagesize=10000&chain=\(escape(chain))&su=1&page=1&n=0.7928855356604456")
             if let rows = response["list"]?.elements {
                 let info = try response.field("info")
-                let declared = try kgValidatePage(raw: raw, payload: response, expectedTotal: nil, extraNodes: [info])
+                let declared = try kgValidatePage(raw: raw, payload: response, expectedPage: 1, expectedTotal: nil, extraNodes: [info])
                 return KGList(meta: info, entries: rows, declared: declared)
             }
             globalId = response["global_collection_id"]?.scalar
             transfer = response
-            transferCount = try kgValidatePage(raw: raw, payload: response, expectedTotal: nil,
-                                               extraNodes: [response["info"]].compactMap { $0 })
+            transferCount = try kgValidatePage(
+                raw: raw, payload: response, expectedPage: 1, expectedTotal: nil,
+                extraNodes: [response["info"], response["list"]].compactMap { $0 }
+            )
         }
         if let globalId {
             var detail = try await kgGlobalChain(globalId, chain: chain)
@@ -236,6 +243,7 @@ extension PlatformRuntime {
         guard let id = transfer?["id"]?.scalar, id.isOnlineNumber else { throw SongListLinkError.invalid }
         let meta = try await kgHTML("https://m.kugou.com/share/?chain=\(escape(chain))&id=\(escape(chain))", "shareHTML")
         let count = try meta.optionalCount("songcount")
+        if let count, let transferCount, count != transferCount { throw incompleteOnlineList }
         var resolvedTotal = count ?? transferCount
         var entries = [LegacyJSON]()
         var page = 1
@@ -287,8 +295,8 @@ extension PlatformRuntime {
                 total = try first.countValue("count")
             }
             let rows = try kgSharePage(raw: raw, data: data, page: page, total: total)
+            guard rows.count == min(50, total - entries.count) else { throw incompleteOnlineList }
             entries += rows
-            if rows.count < 50 { break }
             page += 1
         } while entries.count < total
         guard let first else { throw incompleteOnlineList }
@@ -300,8 +308,10 @@ extension PlatformRuntime {
         let params = "appid=1058&specialid=0&global_specialid=\(escape(id))&format=jsonp&srcappid=2919&clientver=20000" +
             "&clienttime=1586163242519&mid=1586163242519&uuid=1586163242519&dfid=-"
         let sign = try await kg.signatureParams(params, platform: "web")
-        let meta = try await kgData("https://mobiles.kugou.com/api/v5/special/info_v2?\(params)&signature=\(sign)")
+        let (metaRaw, meta) = try await kgEnvelope("https://mobiles.kugou.com/api/v5/special/info_v2?\(params)&signature=\(sign)")
         let total = try meta.countValue("songcount")
+        try kgValidatePage(raw: metaRaw, payload: meta, expectedTotal: total,
+                           extraNodes: [meta["info"]].compactMap { $0 })
         let limit = min(300, total)
         var entries = [LegacyJSON]()
         var page = 1

@@ -457,98 +457,169 @@ struct OnlineContentTests {
         await #expect(throws: incompleteOnlineList) { try await mgBoard.getAllLeaderboardTracks(platform: .mg, boardId: "1") }
     }
 
-    @Test("已进入非协作慢传输后在总超时预算内立即返回 timeout 且不发起备用请求")
-    func uncooperativeTimeoutAfterEnteringTransport() async throws {
-        final class HangingTransport: PlatformHTTPTransport, Sendable {
-            private struct State {
-                var calls = 0
-                var entered = false
-                var exited = false
-                var enterWaiters: [CheckedContinuation<Void, Never>] = []
-                var exitWaiters: [CheckedContinuation<Void, Never>] = []
-                var releaseContinuation: CheckedContinuation<Void, Never>?
-                var released = false
+    private final class HangingTransport: PlatformHTTPTransport, Sendable {
+        private struct State {
+            var calls = 0
+            var entered = false
+            var exited = false
+            var aborted = false
+            var released = false
+            var enterWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+            var exitWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+            var releaseContinuation: CheckedContinuation<Void, Never>?
+        }
+        private let lateResponse: PlatformHTTPResponse
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        init(lateResponse: PlatformHTTPResponse = PlatformHTTPResponse("", status: 502)) {
+            self.lateResponse = lateResponse
+        }
+
+        var calls: Int { state.withLock { $0.calls } }
+
+        func abortWaiters() {
+            let (enters, exits) = state.withLock { slot -> ([CheckedContinuation<Bool, Never>], [CheckedContinuation<Bool, Never>]) in
+                slot.aborted = true
+                defer {
+                    slot.enterWaiters.removeAll()
+                    slot.exitWaiters.removeAll()
+                }
+                return (Array(slot.enterWaiters.values), Array(slot.exitWaiters.values))
             }
-            private let state = OSAllocatedUnfairLock(initialState: State())
+            for waiter in enters { waiter.resume(returning: false) }
+            for waiter in exits { waiter.resume(returning: false) }
+        }
 
-            var calls: Int { state.withLock { $0.calls } }
-
-            func waitEntered() async {
+        func waitEntered(timeout: Duration = .seconds(5)) async -> Bool {
+            let id = UUID()
+            let timer = Task { [state] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                let waiter = state.withLock { $0.enterWaiters.removeValue(forKey: id) }
+                waiter?.resume(returning: false)
+            }
+            defer { timer.cancel() }
+            return await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    let alreadyEntered = state.withLock { slot -> Bool in
+                    let immediate = state.withLock { slot -> Bool? in
                         if slot.entered { return true }
-                        slot.enterWaiters.append(continuation)
-                        return false
+                        if slot.aborted || Task.isCancelled { return false }
+                        slot.enterWaiters[id] = continuation
+                        return nil
                     }
-                    if alreadyEntered { continuation.resume() }
+                    if let immediate { continuation.resume(returning: immediate) }
                 }
-            }
-
-            func releaseAndWaitExit() async {
-                let pending = state.withLock { slot -> CheckedContinuation<Void, Never>? in
-                    slot.released = true
-                    defer { slot.releaseContinuation = nil }
-                    return slot.releaseContinuation
-                }
-                pending?.resume()
-                await withCheckedContinuation { continuation in
-                    let alreadyExited = state.withLock { slot -> Bool in
-                        if slot.exited { return true }
-                        slot.exitWaiters.append(continuation)
-                        return false
-                    }
-                    if alreadyExited { continuation.resume() }
-                }
-            }
-
-            func send(_ request: PlatformHTTPRequest) async throws -> PlatformHTTPResponse {
-                let waiters = state.withLock { slot -> [CheckedContinuation<Void, Never>] in
-                    slot.calls += 1
-                    slot.entered = true
-                    defer { slot.enterWaiters.removeAll() }
-                    return slot.enterWaiters
-                }
-                for waiter in waiters { waiter.resume() }
-                // 故意忽略取消，直至测试显式放行。
-                await withCheckedContinuation { continuation in
-                    let shouldResume = state.withLock { slot -> Bool in
-                        if slot.released { return true }
-                        slot.releaseContinuation = continuation
-                        return false
-                    }
-                    if shouldResume { continuation.resume() }
-                }
-                let exitWaiters = state.withLock { slot -> [CheckedContinuation<Void, Never>] in
-                    slot.exited = true
-                    defer { slot.exitWaiters.removeAll() }
-                    return slot.exitWaiters
-                }
-                for waiter in exitWaiters { waiter.resume() }
-                return PlatformHTTPResponse(#"{"code":0}"#)
+            } onCancel: {
+                let waiter = state.withLock { $0.enterWaiters.removeValue(forKey: id) }
+                waiter?.resume(returning: false)
             }
         }
-        let transport = HangingTransport()
+
+        func releaseAndWaitExit(timeout: Duration = .seconds(5)) async -> Bool {
+            let (pending, shouldWait) = state.withLock { slot -> (CheckedContinuation<Void, Never>?, Bool) in
+                slot.released = true
+                let cont = slot.releaseContinuation
+                slot.releaseContinuation = nil
+                return (cont, slot.entered && !slot.exited)
+            }
+            pending?.resume()
+            guard shouldWait else { return true }
+            let id = UUID()
+            let timer = Task { [state] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                let waiter = state.withLock { $0.exitWaiters.removeValue(forKey: id) }
+                waiter?.resume(returning: false)
+            }
+            defer { timer.cancel() }
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate = state.withLock { slot -> Bool? in
+                        if slot.exited { return true }
+                        if Task.isCancelled { return false }
+                        slot.exitWaiters[id] = continuation
+                        return nil
+                    }
+                    if let immediate { continuation.resume(returning: immediate) }
+                }
+            } onCancel: {
+                let waiter = state.withLock { $0.exitWaiters.removeValue(forKey: id) }
+                waiter?.resume(returning: false)
+            }
+        }
+
+        func send(_ request: PlatformHTTPRequest) async throws -> PlatformHTTPResponse {
+            let waiters = state.withLock { slot -> [CheckedContinuation<Bool, Never>] in
+                slot.calls += 1
+                slot.entered = true
+                defer { slot.enterWaiters.removeAll() }
+                return Array(slot.enterWaiters.values)
+            }
+            for waiter in waiters { waiter.resume(returning: true) }
+            // 故意忽略取消，直至测试显式放行。
+            await withCheckedContinuation { continuation in
+                let shouldResume = state.withLock { slot -> Bool in
+                    if slot.released { return true }
+                    slot.releaseContinuation = continuation
+                    return false
+                }
+                if shouldResume { continuation.resume() }
+            }
+            let exitWaiters = state.withLock { slot -> [CheckedContinuation<Bool, Never>] in
+                slot.exited = true
+                defer { slot.exitWaiters.removeAll() }
+                return Array(slot.exitWaiters.values)
+            }
+            for waiter in exitWaiters { waiter.resume(returning: true) }
+            return lateResponse
+        }
+    }
+
+    @Test("已进入非协作慢传输后在总超时预算内立即返回 timeout 且迟到 HTTP 502 不触发备用请求")
+    func uncooperativeTimeoutAfterEnteringTransport() async throws {
+        let transport = HangingTransport(lateResponse: PlatformHTTPResponse("", status: 502))
         let service = PlatformSongListService(transport: transport, bridge: PlatformJSEngine(), fullFetchTimeout: 0.3)
         let fetch = Task {
-            try await service.getAllSongListDetail(platform: .tx, id: "42")
+            defer { transport.abortWaiters() }
+            return try await service.getAllSongListDetail(platform: .tx, id: "42")
         }
-        await transport.waitEntered()
+        let entered = await transport.waitEntered(timeout: .seconds(5))
+        #expect(entered)
         #expect(transport.calls == 1)
         // 传输仍处于挂起状态，若未独立结算则会一直阻塞此处。
         await #expect(throws: PlatformError.timeout) {
             try await fetch.value
         }
-        await transport.releaseAndWaitExit()
+        let exited = await transport.releaseAndWaitExit(timeout: .seconds(5))
+        #expect(exited)
+        try await Task.sleep(for: .milliseconds(30))
         #expect(transport.calls == 1)
     }
 
-    @Test("未进入传输前预算已耗尽时直接返回 timeout 且不发起请求")
+    @Test("未进入传输前预算已耗尽时直接返回 timeout，等待器不挂起且不发起请求")
     func zeroBudgetTimeoutBeforeTransport() async throws {
-        let transport = FixedPlatformHTTP([PlatformHTTPResponse(#"{"code":0}"#)])
+        let transport = HangingTransport()
         let service = PlatformSongListService(transport: transport, bridge: PlatformJSEngine(), fullFetchTimeout: 0)
-        await #expect(throws: PlatformError.timeout) {
-            try await service.getAllSongListDetail(platform: .tx, id: "42")
+        let fetch = Task {
+            defer { transport.abortWaiters() }
+            return try await service.getAllSongListDetail(platform: .tx, id: "42")
         }
-        #expect(await transport.requests.isEmpty)
+        let entered = await transport.waitEntered(timeout: .seconds(1))
+        #expect(!entered)
+        await #expect(throws: PlatformError.timeout) {
+            try await fetch.value
+        }
+        let exited = await transport.releaseAndWaitExit(timeout: .seconds(1))
+        #expect(exited)
+        #expect(transport.calls == 0)
+    }
+
+    @Test("等待传输进入的任务被提前取消时立即返回而不挂起")
+    func cancelledWaitEnteredReturnsImmediately() async throws {
+        let transport = HangingTransport()
+        let waiter = Task { await transport.waitEntered(timeout: .seconds(30)) }
+        try await Task.sleep(for: .milliseconds(20))
+        waiter.cancel()
+        let entered = await waiter.value
+        #expect(!entered)
+        #expect(transport.calls == 0)
     }
 }

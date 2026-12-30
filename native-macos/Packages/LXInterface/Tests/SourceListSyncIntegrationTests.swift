@@ -172,7 +172,7 @@ struct SourceListSyncIntegrationTests {
         try await verifyDB.close()
     }
 
-    @Test("500、501 与 50000 首来源歌单多次合并与冷重开零丢失", arguments: [500, 501])
+    @Test("500 与 501 首来源歌单经完整离线链路多次合并与冷重开零丢失", arguments: [500, 501])
     func largeSourceListSyncNoTruncation(total: Int) async throws {
         let (root, dbURL) = try makeTempDB("large-\(total)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -224,6 +224,11 @@ struct SourceListSyncIntegrationTests {
         #expect(merged.snapshot?.remoteIds.count == total)
         #expect(merged.musicIds.last == "kw_50000")
         try await db.close()
+
+        let reopened = try LibraryDatabaseStore(at: dbURL)
+        #expect(try await reopened.totalCount(listId: collected.id) == total)
+        #expect(try await reopened.locateTrack(listId: collected.id, trackId: "kw_50000")?.rowIndex == total - 1)
+        try await reopened.close()
     }
 
     @Test("双连接写锁竞争与等待写锁期间取消：拒绝过期覆盖、删除、保留与取消后提交")
@@ -591,5 +596,183 @@ struct SourceListSyncIntegrationTests {
         let cold = try #require(try await SQLiteSourceListStore(db: reopened).sourceList(id: done.id))
         #expect(!cold.isIncomplete && cold.musicIds == ["1_h1", "2_h2"])
         try await reopened.close()
+    }
+
+    @Test("P0-1 酷狗转接响应页码错误在合并、覆盖、自动更新中均拒收且冷重开保留两首")
+    func kgTransferWrongPagePreservesSQLitePlaylist() async throws {
+        let oneAudio = PlatformHTTPResponse(body: Data(#"{"errcode":0,"data":[[{"audio_info":{"audio_id":1,"audio_group_id":6,"hash":"h1","filesize":"1024"},"album_info":{"album_name":"专","album_id":8},"author_name":"甲","songname":"曲1"}]]}"#.utf8))
+        let shareURL = "https://www.kugou.com/share/abc.html"
+        let incompleteError = PlatformError.invalidResponse("来源列表不完整，已停止收藏或更新")
+
+        let cases: [(name: String, setup: (FixedPlatformTransport) -> Void)] = [
+            ("直返外层 page=2 一首", { http in
+                http.setResponses(for: "schain/transfer", [.init(body: Data(#"{"errcode":0,"page":2,"data":{"info":{"name":"t","count":1},"list":[{"hash":"h1"}]}}"#.utf8))])
+                http.setResponses(for: "gateway.kugou.com", [oneAudio])
+            }),
+            ("直返内层 data.page=2 一首", { http in
+                http.setResponses(for: "schain/transfer", [.init(body: Data(#"{"errcode":0,"page":1,"data":{"page":2,"info":{"name":"t","count":1},"list":[{"hash":"h1"}]}}"#.utf8))])
+                http.setResponses(for: "gateway.kugou.com", [oneAudio])
+            }),
+            ("直返内层 data.page=2 声明零首", { http in
+                http.setResponses(for: "schain/transfer", [.init(body: Data(#"{"errcode":0,"page":1,"data":{"page":2,"info":{"name":"t","count":0},"list":[]}}"#.utf8))])
+            }),
+            ("转接普通歌单但转接页码错", { http in
+                http.setResponses(for: "schain/transfer", [.init(body: Data(#"{"errcode":0,"page":2,"data":{"id":42,"info":{"name":"t","count":1}}}"#.utf8))])
+                http.setResponses(for: "m.kugou.com/share/", [.init(body: Data(#"var phpParam = {"specialname":"t","songcount":1};"#.utf8))])
+                http.setResponses(for: "get_other_list_file", [.init(body: Data(#"{"errcode":0,"page":1,"data":{"info":[{"hash":"h1"}]}}"#.utf8))])
+                http.setResponses(for: "gateway.kugou.com", [oneAudio])
+            }),
+            ("转接全局歌单但转接页码错", { http in
+                http.setResponses(for: "schain/transfer", [.init(body: Data(#"{"errcode":0,"data":{"page":2,"global_collection_id":"gcid_1","info":{"name":"t","count":1}}}"#.utf8))])
+                http.setResponses(for: "v2/zlist/list", [.init(body: Data(#"{"errcode":0,"page":1,"data":{"info":[{"name":"t","count":1}],"list":{"info":[{"hash":"h1"}],"page":1}}}"#.utf8))])
+                http.setResponses(for: "gateway.kugou.com", [oneAudio])
+            }),
+        ]
+
+        for item in cases {
+            let (root, dbURL) = try makeTempDB("kg-transfer-\(UUID().uuidString.prefix(8))")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let db = try LibraryDatabaseStore(at: dbURL)
+            let store = SQLiteSourceListStore(db: db)
+            let jsEngine = PlatformJSEngine()
+            let seed = try SourceListRemote(
+                tracks: [
+                    PlatformTrack(source: .kg, songmid: "1", name: "曲1", singer: "甲", hash: "h1"),
+                    PlatformTrack(source: .kg, songmid: "2", name: "曲2", singer: "甲", hash: "h2"),
+                ], total: 2, hasVerifiedTotal: true
+            )
+            let seedCoord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in seed }
+            let record = try #require(try await seedCoord.collect(source: .kg, sourceListId: shareURL, name: "转接"))
+            let originalSnapshot = record.snapshot
+
+            for mode in [LXNetwork.SourceListUpdateMode.merge, .overwrite] {
+                let http = FixedPlatformTransport()
+                item.setup(http)
+                let coord = SourceListSyncCoordinator(
+                    store: store,
+                    leaderboards: .init(transport: http, bridge: jsEngine),
+                    songLists: .init(transport: http, bridge: jsEngine)
+                )
+                await #expect(throws: incompleteError, "\(item.name) mode=\(mode)") {
+                    try await coord.update(listId: record.id, mode: mode)
+                }
+            }
+            let autoHTTP = FixedPlatformTransport()
+            item.setup(autoHTTP)
+            let autoCoord = SourceListSyncCoordinator(
+                store: store,
+                leaderboards: .init(transport: autoHTTP, bridge: jsEngine),
+                songLists: .init(transport: autoHTTP, bridge: jsEngine)
+            )
+            let failures = try await autoCoord.autoUpdate(listIds: [record.id])
+            #expect(failures.count == 1, "\(item.name)")
+            try await db.close()
+
+            let reopened = try LibraryDatabaseStore(at: dbURL)
+            let cold = try #require(try await SQLiteSourceListStore(db: reopened).sourceList(id: record.id))
+            #expect(cold.musicIds == ["1_h1", "2_h2"], "\(item.name)")
+            #expect(cold.snapshot == originalSnapshot, "\(item.name)")
+            try await reopened.close()
+        }
+    }
+
+    @Test("P0-2 酷狗全局歌单与酷狗码矛盾总数拒收首次收藏及全部更新，合法零首可完成")
+    func kgGlobalAndCodeContradictionsInSQLite() async throws {
+        let incompleteError = PlatformError.invalidResponse("来源列表不完整，已停止收藏或更新")
+        let cases: [(name: String, listId: String, matcher: String, body: String)] = [
+            ("全局 raw.total=2 songcount=0", "https://m.kugou.com/share/?global_collection_id=gcid_test", "special/info_v2",
+             #"{"errcode":0,"total":2,"data":{"specialname":"全球","songcount":0}}"#),
+            ("全局 data.total=2 songcount=0", "https://m.kugou.com/share/?global_collection_id=gcid_test", "special/info_v2",
+             #"{"errcode":0,"data":{"specialname":"全球","total":2,"songcount":0}}"#),
+            ("酷狗码 raw.total=2 info.count=0", "酷狗码:123456", "t.kugou.com/command/",
+             #"{"errcode":0,"total":2,"data":{"info":{"name":"码","count":0},"list":[]}}"#),
+            ("酷狗码 data.total=2 info.count=0", "酷狗码:123456", "t.kugou.com/command/",
+             #"{"errcode":0,"data":{"total":2,"info":{"name":"码","count":0},"list":[]}}"#),
+        ]
+
+        for item in cases {
+            // 1. 首次收藏拒绝写入为已完成空单。
+            let (firstRoot, firstDBURL) = try makeTempDB("kg-p02-first-\(UUID().uuidString.prefix(8))")
+            defer { try? FileManager.default.removeItem(at: firstRoot) }
+            let firstDB = try LibraryDatabaseStore(at: firstDBURL)
+            let firstStore = SQLiteSourceListStore(db: firstDB)
+            let jsEngine = PlatformJSEngine()
+            let firstHTTP = FixedPlatformTransport()
+            firstHTTP.setResponses(for: item.matcher, [PlatformHTTPResponse(body: Data(item.body.utf8))])
+            let firstCoord = SourceListSyncCoordinator(
+                store: firstStore,
+                leaderboards: .init(transport: firstHTTP, bridge: jsEngine),
+                songLists: .init(transport: firstHTTP, bridge: jsEngine)
+            )
+            await #expect(throws: incompleteError, "首次收藏 \(item.name)") {
+                try await firstCoord.collect(source: .kg, sourceListId: item.listId, name: "矛盾测试")
+            }
+            #expect(try await firstDB.listPlaylists().isEmpty, "\(item.name)")
+            try await firstDB.close()
+
+            // 2. 已有两首歌曲时 merge / overwrite / autoUpdate 均拒收且冷重开保留原歌曲和快照。
+            let (root, dbURL) = try makeTempDB("kg-p02-update-\(UUID().uuidString.prefix(8))")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let db = try LibraryDatabaseStore(at: dbURL)
+            let store = SQLiteSourceListStore(db: db)
+            let seed = try SourceListRemote(
+                tracks: [
+                    PlatformTrack(source: .kg, songmid: "1", name: "曲1", singer: "甲", hash: "h1"),
+                    PlatformTrack(source: .kg, songmid: "2", name: "曲2", singer: "甲", hash: "h2"),
+                ], total: 2, hasVerifiedTotal: true
+            )
+            let seedCoord = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in seed }
+            let record = try #require(try await seedCoord.collect(source: .kg, sourceListId: item.listId, name: "矛盾测试"))
+            let originalSnapshot = record.snapshot
+
+            for mode in [LXNetwork.SourceListUpdateMode.merge, .overwrite] {
+                let http = FixedPlatformTransport()
+                http.setResponses(for: item.matcher, [PlatformHTTPResponse(body: Data(item.body.utf8))])
+                let coord = SourceListSyncCoordinator(
+                    store: store,
+                    leaderboards: .init(transport: http, bridge: jsEngine),
+                    songLists: .init(transport: http, bridge: jsEngine)
+                )
+                await #expect(throws: incompleteError, "\(item.name) mode=\(mode)") {
+                    try await coord.update(listId: record.id, mode: mode)
+                }
+            }
+            let autoHTTP = FixedPlatformTransport()
+            autoHTTP.setResponses(for: item.matcher, [PlatformHTTPResponse(body: Data(item.body.utf8))])
+            let autoCoord = SourceListSyncCoordinator(
+                store: store,
+                leaderboards: .init(transport: autoHTTP, bridge: jsEngine),
+                songLists: .init(transport: autoHTTP, bridge: jsEngine)
+            )
+            let failures = try await autoCoord.autoUpdate(listIds: [record.id])
+            #expect(failures.count == 1, "\(item.name)")
+            try await db.close()
+
+            let reopened = try LibraryDatabaseStore(at: dbURL)
+            let cold = try #require(try await SQLiteSourceListStore(db: reopened).sourceList(id: record.id))
+            #expect(cold.musicIds == ["1_h1", "2_h2"], "\(item.name)")
+            #expect(cold.snapshot == originalSnapshot, "\(item.name)")
+            try await reopened.close()
+        }
+
+        // 3. 合法零首对照组正常完成收藏并持久化为空单。
+        let (okRoot, okDBURL) = try makeTempDB("kg-p02-empty-ok")
+        defer { try? FileManager.default.removeItem(at: okRoot) }
+        let okDB = try LibraryDatabaseStore(at: okDBURL)
+        let okStore = SQLiteSourceListStore(db: okDB)
+        let jsEngine = PlatformJSEngine()
+        let okHTTP = FixedPlatformTransport()
+        okHTTP.setResponses(for: "special/info_v2", [PlatformHTTPResponse(body: Data(#"{"errcode":0,"data":{"specialname":"空全球","songcount":0}}"#.utf8))])
+        okHTTP.setResponses(for: "t.kugou.com/command/", [PlatformHTTPResponse(body: Data(#"{"errcode":0,"data":{"info":{"name":"空码","count":0},"list":[]}}"#.utf8))])
+        let okCoord = SourceListSyncCoordinator(
+            store: okStore,
+            leaderboards: .init(transport: okHTTP, bridge: jsEngine),
+            songLists: .init(transport: okHTTP, bridge: jsEngine)
+        )
+        let emptyGlobal = try #require(try await okCoord.collect(source: .kg, sourceListId: "https://m.kugou.com/share/?global_collection_id=gcid_empty", name: "空全球"))
+        let emptyCode = try #require(try await okCoord.collect(source: .kg, sourceListId: "酷狗码:000001", name: "空码"))
+        #expect(!emptyGlobal.isIncomplete && emptyGlobal.musicIds.isEmpty)
+        #expect(!emptyCode.isIncomplete && emptyCode.musicIds.isEmpty)
+        try await okDB.close()
     }
 }

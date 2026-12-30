@@ -15,6 +15,9 @@ const server = createServer((req, res) => {
     process.stdin.pause()
     res.end(body.subarray(split))
   })
+  process.stdin.once('end', () => {
+    if (!res.writableEnded) process.exit(0)
+  })
 })
 server.on('close', () => clearTimeout(deadline))
 server.listen(0, '127.0.0.1', () => console.log(server.address().port))

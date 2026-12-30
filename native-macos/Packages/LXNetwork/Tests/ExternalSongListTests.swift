@@ -210,4 +210,66 @@ struct ExternalSongListTests {
             await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: .kg, id: link) }
         }
     }
+
+    @Test("酷狗转接响应页码错误时拒收直返、普通转接与全局转接分支")
+    func kgTransferWrongPageRejected() async throws {
+        let link = "https://www.kugou.com/share/abc.html"
+        let directOuter = PlatformHTTPResponse(#"{"errcode":0,"page":2,"data":{"info":{"name":"t","count":1},"list":[{"hash":"h1"}]}}"#)
+        let directInner = PlatformHTTPResponse(#"{"errcode":0,"page":1,"data":{"page":2,"info":{"name":"t","count":1},"list":[{"hash":"h1"}]}}"#)
+        let directEmpty = PlatformHTTPResponse(#"{"errcode":0,"page":1,"data":{"page":2,"info":{"name":"t","count":0},"list":[]}}"#)
+        let chainOrdinary = PlatformHTTPResponse(#"{"errcode":0,"page":2,"data":{"id":42,"info":{"name":"t","count":1}}}"#)
+        let chainGlobal = PlatformHTTPResponse(#"{"errcode":0,"data":{"page":2,"global_collection_id":"gcid_1","info":{"name":"t","count":1}}}"#)
+        for response in [directOuter, directInner, directEmpty, chainOrdinary, chainGlobal] {
+            let service = PlatformSongListService(transport: FixedPlatformHTTP([response]), bridge: PlatformJSEngine())
+            await #expect(throws: incompleteOnlineList) {
+                try await service.getAllSongListDetail(platform: .kg, id: link)
+            }
+        }
+    }
+
+    @Test("酷狗全局歌单与酷狗码在宣称零首前拒收矛盾总数，并放行合法零首")
+    func kgGlobalAndCodeTotalContradictions() async throws {
+        let globalCases = [
+            #"{"errcode":0,"total":2,"data":{"specialname":"全球","songcount":0}}"#,
+            #"{"errcode":0,"data":{"specialname":"全球","total":2,"songcount":0}}"#,
+        ]
+        for body in globalCases {
+            let http = FixedPlatformHTTP([PlatformHTTPResponse(body)])
+            let service = PlatformSongListService(transport: http, bridge: PlatformJSEngine())
+            await #expect(throws: incompleteOnlineList) {
+                try await service.getAllSongListDetail(platform: .kg, id: "https://m.kugou.com/share/?global_collection_id=gcid_test")
+            }
+            #expect(await http.requests.count == 1)
+        }
+        let codeCases = [
+            #"{"errcode":0,"total":2,"data":{"info":{"name":"码","count":0},"list":[]}}"#,
+            #"{"errcode":0,"data":{"total":2,"info":{"name":"码","count":0},"list":[]}}"#,
+        ]
+        for body in codeCases {
+            let http = FixedPlatformHTTP([PlatformHTTPResponse(body)])
+            let service = PlatformSongListService(transport: http, bridge: PlatformJSEngine())
+            await #expect(throws: incompleteOnlineList) {
+                try await service.getAllSongListDetail(platform: .kg, id: "酷狗码：123456")
+            }
+            #expect(await http.requests.count == 1)
+        }
+        // 酷狗码 userid 分支页码与总数矛盾也必须拒收。
+        let userMeta = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":{"id":"12","userid":"7","name":"码","count":1}}}"#)
+        let userBadPage = PlatformHTTPResponse(#"{"errcode":0,"page":2,"data":[{"hash":"h1"}]}"#)
+        let userBadTotal = PlatformHTTPResponse(#"{"errcode":0,"total":2,"data":[{"hash":"h1"}]}"#)
+        for bad in [userBadPage, userBadTotal] {
+            let service = PlatformSongListService(transport: FixedPlatformHTTP([userMeta, bad]), bridge: PlatformJSEngine())
+            await #expect(throws: incompleteOnlineList) {
+                try await service.getAllSongListDetail(platform: .kg, id: "酷狗码：123456")
+            }
+        }
+        // 合法零首对照组正常返回空单。
+        let emptyGlobal = PlatformHTTPResponse(#"{"errcode":0,"data":{"specialname":"空全球","songcount":0}}"#)
+        let emptyCode = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":{"name":"空码","count":0},"list":[]}}"#)
+        let okService = PlatformSongListService(transport: FixedPlatformHTTP([emptyGlobal, emptyCode]), bridge: PlatformJSEngine())
+        let globalResult = try await okService.getAllSongListDetail(platform: .kg, id: "https://m.kugou.com/share/?global_collection_id=gcid_empty")
+        #expect(globalResult.total == 0 && globalResult.list.isEmpty)
+        let codeResult = try await okService.getAllSongListDetail(platform: .kg, id: "酷狗码：000001")
+        #expect(codeResult.total == 0 && codeResult.list.isEmpty)
+    }
 }

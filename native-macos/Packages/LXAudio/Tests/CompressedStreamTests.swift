@@ -1,7 +1,100 @@
 #if DEBUG
 import AVFoundation
+import Darwin
+import os
 import Testing
 @testable import LXAudio
+
+private final class StreamServerProcess: Sendable {
+    private struct ExitState: Sendable {
+        var status: Int32?
+        var waiters: [UUID: CheckedContinuation<Int32?, Never>] = [:]
+    }
+
+    private let server = Process()
+    private let control = Pipe()
+    private let output = Pipe()
+    private let exitState = OSAllocatedUnfairLock(initialState: ExitState())
+
+    init(scriptPath: String, filePath: String) {
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        server.arguments = ["node", scriptPath, filePath]
+        server.standardInput = control
+        server.standardOutput = output
+    }
+
+    var input: FileHandle { control.fileHandleForWriting }
+    var outputHandle: FileHandle { output.fileHandleForReading }
+
+    func start() throws {
+        // 必须在 run() 之前注册退出回调，避免短命进程退出时漏发通知。
+        server.terminationHandler = { [exitState] process in
+            let status = process.terminationStatus
+            let waiters = exitState.withLock { state -> [CheckedContinuation<Int32?, Never>] in
+                state.status = status
+                defer { state.waiters.removeAll() }
+                return Array(state.waiters.values)
+            }
+            for waiter in waiters { waiter.resume(returning: status) }
+        }
+        try server.run()
+    }
+
+    func closeOutput() {
+        try? output.fileHandleForReading.close()
+    }
+
+    func stop(expectCleanExit: Bool) async throws {
+        try? control.fileHandleForWriting.close()
+        closeOutput()
+        var status = await waitForExit(timeout: .seconds(2))
+        if status == nil {
+            if server.isRunning { server.terminate() }
+            status = await waitForExit(timeout: .seconds(2))
+        }
+        if status == nil {
+            let pid = server.processIdentifier
+            if pid > 0 && kill(pid, 0) != 0 && errno == ESRCH {
+                status = exitState.withLock { $0.status }
+            } else if pid > 0 {
+                kill(pid, SIGKILL)
+                status = await waitForExit(timeout: .seconds(1))
+                if status == nil && kill(pid, 0) != 0 && errno == ESRCH {
+                    status = exitState.withLock { $0.status }
+                }
+            }
+        }
+        if expectCleanExit {
+            guard let status, status == 0 else {
+                throw LocalAudioError.failed("b06_stream_server 退出异常 status=\(status.map(String.init) ?? "timeout")")
+            }
+        }
+    }
+
+    private func waitForExit(timeout: Duration) async -> Int32? {
+        if let existing = exitState.withLock({ $0.status }) { return existing }
+        let id = UUID()
+        let timer = Task { [exitState] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            let waiter = exitState.withLock { $0.waiters.removeValue(forKey: id) }
+            waiter?.resume(returning: nil)
+        }
+        defer { timer.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let existing = exitState.withLock { state -> Int32? in
+                    if let status = state.status { return status }
+                    state.waiters[id] = continuation
+                    return nil
+                }
+                if let existing { continuation.resume(returning: existing) }
+            }
+        } onCancel: {
+            let waiter = exitState.withLock { $0.waiters.removeValue(forKey: id) }
+            waiter?.resume(returning: nil)
+        }
+    }
+}
 
 // B06 验证系统增量解码能否直接接入 B05。沿用真实下载器及其背压，仅在校验地址后转入本机 TCP。
 extension AudioIntegration {
@@ -19,44 +112,45 @@ extension AudioIntegration {
         try synthesize(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
                         "-ac", "2", "-threads", "1"] + flags, to: file)
         let length = try #require(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-        let server = Process(), control = Pipe(), output = Pipe()
-        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        server.arguments = ["node", onlineFixtures.deletingLastPathComponent()
-            .appendingPathComponent("Compatibility/Audio/b06_stream_server.mjs").path, file.path]
-        server.standardInput = control
-        server.standardOutput = output
-        try server.run()
-        defer {
-            if server.isRunning { server.terminate() }
-            server.waitUntilExit()
-        }
-        var lines = output.fileHandleForReading.bytes.lines.makeAsyncIterator()
-        let portLine = try await lines.next()
-        let port: Int = try #require(portLine.flatMap(Int.init))
-        let fixture = OnlineHTTPFixture(port: port)
-        let transfer = try MediaDownloader(adapt: fixture.adapt).open("https://media.example.invalid/signal",
-            offset: nil, validator: nil, options: .init(), bounded: true)
-        defer { transfer.cancel() }
-        let decoder = try CompressedSignal()
+        let scriptPath = onlineFixtures.deletingLastPathComponent()
+            .appendingPathComponent("Compatibility/Audio/b06_stream_server.mjs").path
+        let server = StreamServerProcess(scriptPath: scriptPath, filePath: file.path)
+        try server.start()
         var received = 0, prefixFrames = 0
-        for try await part in transfer.parts {
-            switch part {
-            case .response(let response):
-                try #require(response.statusCode == 200 && response.expectedContentLength == length)
-            case .bytes(let bytes, _):
-                received += bytes.count
-                for first in stride(from: 0, to: bytes.count, by: 1024) {
-                    try decoder.append(bytes.subdata(in: first..<min(first + 1024, bytes.count)))
-                }
-                transfer.consumed()
-                if received == length * 2 / 3 {
-                    prefixFrames = decoder.processed
-                    try #require(prefixFrames > 0 && decoder.audible && decoder.changed)
-                    try control.fileHandleForWriting.write(contentsOf: Data([1]))
+        let decoder = try CompressedSignal()
+        let fixture: OnlineHTTPFixture
+        do {
+            var lines = server.outputHandle.bytes.lines.makeAsyncIterator()
+            let portLine = try await lines.next()
+            server.closeOutput()
+            let port: Int = try #require(portLine.flatMap(Int.init))
+            fixture = OnlineHTTPFixture(port: port)
+            let transfer = try MediaDownloader(adapt: fixture.adapt).open("https://media.example.invalid/signal",
+                offset: nil, validator: nil, options: .init(), bounded: true)
+            defer { transfer.cancel() }
+            for try await part in transfer.parts {
+                switch part {
+                case .response(let response):
+                    try #require(response.statusCode == 200 && response.expectedContentLength == length)
+                case .bytes(let bytes, _):
+                    received += bytes.count
+                    for first in stride(from: 0, to: bytes.count, by: 1024) {
+                        try decoder.append(bytes.subdata(in: first..<min(first + 1024, bytes.count)))
+                    }
+                    transfer.consumed()
+                    if received == length * 2 / 3 {
+                        prefixFrames = decoder.processed
+                        try #require(prefixFrames > 0 && decoder.audible && decoder.changed)
+                        try server.input.write(contentsOf: Data([1]))
+                    }
                 }
             }
+            try decoder.finish()
+            try await server.stop(expectCleanExit: true)
+        } catch {
+            try? await server.stop(expectCleanExit: false)
+            throw error
         }
-        try decoder.finish()
         #expect(received == length && fixture.requests.count == 1)
         #expect(decoder.processed > prefixFrames && prefixFrames > 0)
         // FLAC 须解出末包的全部有效帧，其他编码可能在两端带有填充。
