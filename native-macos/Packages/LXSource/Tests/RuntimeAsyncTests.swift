@@ -3,6 +3,7 @@ import JavaScriptCore
 import os
 import Testing
 @testable import LXSource
+@testable import LXSourceHostRuntime
 
 extension DispatchGroup {
     func waitForInitialEvaluation() async {

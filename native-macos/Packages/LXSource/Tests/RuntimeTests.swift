@@ -2,6 +2,7 @@ import Foundation
 import JavaScriptCore
 import Testing
 @testable import LXSource
+@testable import LXSourceHostRuntime
 
 extension SourceHostEngine {
     func load(_ text: String = "void 0", generation: UInt64 = 1) -> HostResult {

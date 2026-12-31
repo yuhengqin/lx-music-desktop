@@ -4,7 +4,7 @@
 
 ## 证据与读法
 
-- 裸环境为本机 `JSContext()`。补齐环境通过 [SourceHostEngine.swift](../../../Packages/LXSource/Sources/SourceHostEngine.swift) 加载合成脚本。[RuntimeTests.swift](../../../Packages/LXSource/Tests/RuntimeTests.swift) 与 [RuntimeAsyncTests.swift](../../../Packages/LXSource/Tests/RuntimeAsyncTests.swift) 中的测试名对应下表各行。
+- 裸环境为本机 `JSContext()`。补齐环境通过 [SourceHostEngine.swift](../../../Packages/LXSource/Host/SourceHostEngine.swift) 加载合成脚本。[RuntimeTests.swift](../../../Packages/LXSource/Tests/RuntimeTests.swift) 与 [RuntimeAsyncTests.swift](../../../Packages/LXSource/Tests/RuntimeAsyncTests.swift) 中的测试名对应下表各行。
 - Electron 列沿用 [A01](protocol-spec.md#世界与加载状态) 与 [A 组](../../../../doc/macos-native-rewrite-plan.md) 的对照基线，结合 [窗口配置](../../../../src/main/modules/userApi/main.ts)、[CSP](../../../../src/main/modules/userApi/renderer/user-api.html) 和 [预加载桥](../../../../src/main/modules/userApi/renderer/preload.js) 核对。浏览器 API 列说明能力预期。本次未运行 Electron 或进行逐项浏览器差分。
 - 所有地址都是解析或拒绝用的合成输入。宿主只传给引导闭包定时、取消、异常计数、系统随机数和主机字面量转换函数。无 DNS、HTTP、套接字或代理实现。Release 服务的未定义符号检查可见 `inet_pton`、`SecRandomCopyBytes`，未见 `connect`、`socket`、`getaddrinfo`、`URLSession`。该检查与调用失败断言共同说明当前入口的边界，未做系统抓包。
 

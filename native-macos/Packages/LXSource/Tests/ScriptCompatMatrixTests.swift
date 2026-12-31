@@ -5,6 +5,7 @@ import Testing
 import os
 @testable import LXNetwork
 @_spi(HostCheck) @testable import LXSource
+@testable import LXSourceHostRuntime
 
 private let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

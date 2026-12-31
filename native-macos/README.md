@@ -7,7 +7,7 @@
 - 本机验证环境为 macOS 27.0（26A428，arm64）、Xcode 27.3（27C47）、macOS SDK 27.3、Swift 6.4.4。应用与包的最低部署目标均为 **macOS 14.0 Sonoma**。低版本系统尚未实机验证。
 - 构建需要完整 Xcode、Swift 6 工具链、SwiftPM（清单版本 6.0）和系统 `/bin/sh`。应用启用 Swift 6 与完整严格并发检查，包使用 Swift 6 语言模式。测试只用工具链自带的 Swift Testing。
 - 应用使用 AppKit 的 `NSApplication`、`NSApplicationDelegate`、`NSWindow`、`NSMenu` 和 macOS 14 起的 `activate()`。目录准备使用 Foundation 的 `URL.applicationSupportDirectory`、路径 API（macOS 13 起可用）和系统的 `openat`、`mkdirat`、`unlinkat`。自检使用 Swift 并发的 `Task.sleep(for:)`（macOS 13 起可用）。
-- 根目录的 `Package.swift` 声明七个 Swift 模块及对应测试目标。LXAudio 另链接内部 Objective-C 目标 [LXAudioGuard](Packages/LXAudio/Guard/LXAudioGuard.m)，用于旧系统音频节点的异常转换。Swift 源码和测试在 `Packages/<模块名>/{Sources,Tests}`。`LXDomain` 不引入 AppKit 或 SwiftUI。最小播放器已接入 AppKit、系统音频、受控网络流和隔离的脚本 XPC。独立列表入口已接入 D02 的 SQLite v7 分页，使用隔离样本。普通播放器仍以只读分片驱动队列。两者均不接触用户曲库。
+- 根目录的 `Package.swift` 声明七个业务模块及对应测试目标。宿主脚本单独放在 `LXPlatformJS` 和 `LXSourceHostRuntime`，见[宿主依赖与自检](SourceHost/README.md)。LXAudio 另链接内部 Objective-C 目标 [LXAudioGuard](Packages/LXAudio/Guard/LXAudioGuard.m)，用于旧系统音频节点的异常转换。Swift 源码和测试在 `Packages/<模块名>/{Sources,Tests}`。`LXDomain` 不引入 AppKit 或 SwiftUI。最小播放器已接入 AppKit、系统音频、受控网络流和隔离的脚本 XPC。独立列表入口已接入 D02 的 SQLite v7 分页，使用隔离样本。普通播放器仍以只读分片驱动队列。两者均不接触用户曲库。
 
 ## 构建和测试
 

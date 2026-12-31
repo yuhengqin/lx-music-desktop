@@ -3,6 +3,7 @@ import JavaScriptCore
 import Testing
 import os
 @testable import LXSource
+@testable import LXSourceHostRuntime
 
 private func loadVectors() throws -> SourceHostEngine {
     let location = URL(filePath: #filePath).deletingLastPathComponent()

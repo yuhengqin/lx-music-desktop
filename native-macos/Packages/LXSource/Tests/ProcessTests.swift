@@ -94,11 +94,11 @@ func processRecovery() async throws {
         .appendingPathComponent("Sources")
     let network = sources.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("LXNetwork/Sources")
     compiler.arguments = [
-        "-D", "LX_PIPE_TEST", network.appendingPathComponent("RequestGuard.swift").path,
+        "-package-name", "LXMusicPackages", "-D", "LX_PIPE_TEST", network.appendingPathComponent("RequestGuard.swift").path,
         network.appendingPathComponent("ScriptHTTPRequest.swift").path,
         "-swift-version", "6", "-warnings-as-errors", "-parse-as-library",
         sources.appendingPathComponent("SourceHostProtocol.swift").path,
-        sources.appendingPathComponent("SourceHostEngine.swift").path, #filePath, "-o", executable.path,
+        sources.deletingLastPathComponent().appendingPathComponent("Host/SourceHostEngine.swift").path, #filePath, "-o", executable.path,
     ]
     try compiler.run()
     let deadline = ContinuousClock.now + .seconds(30)

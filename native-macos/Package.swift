@@ -5,7 +5,7 @@ import PackageDescription
 let moduleDependencies: [String: [String]] = [
     "LXDomain": [],
     "LXNetwork": ["LXDomain"],
-    "LXSource": ["LXDomain", "LXNetwork", "LXPlatformJS"],
+    "LXSource": ["LXDomain", "LXNetwork"],
     "LXAudio": ["LXDomain", "LXNetwork", "LXAudioGuard"],
     "LXLibrary": ["LXDomain"],
     "LXPlayback": ["LXDomain", "LXAudio", "LXSource", "LXLibrary"],
@@ -29,11 +29,18 @@ let package = Package(
             dependencies: ["LXDomain", "LXNetwork"],
             path: "Packages/LXNetwork/PlatformJS"
         ),
+        // XPC 目标直接编译同一份宿主源码。SwiftPM 仅将其提供给需要真实引擎的测试。
+        .target(
+            name: "LXSourceHostRuntime",
+            dependencies: ["LXSource", "LXNetwork", "LXPlatformJS"],
+            path: "Packages/LXSource/Host"
+        ),
     ] + modules.flatMap { name -> [Target] in
         let deps = moduleDependencies[name] ?? []
         let targetDeps = deps.map { Target.Dependency.target(name: $0) }
         let extraTestDeps: [Target.Dependency] = switch name {
-        case "LXNetwork", "LXInterface": [.target(name: "LXPlatformJS")]
+        case "LXSource", "LXInterface": [.target(name: "LXPlatformJS"), .target(name: "LXSourceHostRuntime")]
+        case "LXNetwork": [.target(name: "LXPlatformJS")]
         default: []
         }
         let testDeps = ([name] + deps).map { Target.Dependency.target(name: $0) } + extraTestDeps

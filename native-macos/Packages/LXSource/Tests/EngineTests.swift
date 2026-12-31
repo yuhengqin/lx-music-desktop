@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LXSource
+@testable import LXSourceHostRuntime
 
 private extension SourceHostEngine {
     func run(_ text: String, generation: UInt64 = 1) -> HostResult {

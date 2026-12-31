@@ -12,18 +12,19 @@ public enum SourceHostError: String, Error, Codable, Sendable {
 
 // 每代托管请求由会话按入队顺序编号。取消和超时可能跳号，水位以下一律拒绝。
 // 外部任意 ID 不能安全淘汰，达到上限后拒收新 ID，直到换代。
-struct HostRequestIDs {
+package struct HostRequestIDs {
+    package init() {}
     static let opaqueLimit = 1024
     private var highWater: UInt64 = 0
     private var opaque = Set<String>()
-    var retainedCount: Int { opaque.count + (highWater == 0 ? 0 : 1) }
+    package var retainedCount: Int { opaque.count + (highWater == 0 ? 0 : 1) }
 
     func next() throws(SourceHostError) -> String {
         guard highWater < UInt64.max else { throw .invalidRequest }
         return "lx:\(highWater + 1)"
     }
 
-    mutating func admit(_ id: String) throws(SourceHostError) {
+    package mutating func admit(_ id: String) throws(SourceHostError) {
         if id.hasPrefix("lx:"), let number = UInt64(id.dropFirst(3)), number > 0, id == "lx:\(number)" {
             guard number > highWater else { throw .duplicateRequest }
             highWater = number
@@ -36,15 +37,15 @@ struct HostRequestIDs {
 }
 
 // 只有托管音源携带这五项，原文另传，来源、账号及请求身份不进入脚本。
-struct HostScriptInfo: Codable, Sendable, Equatable {
-    let name: String
-    let description: String
-    let version: String
-    let author: String
-    let homepage: String
+package struct HostScriptInfo: Codable, Sendable, Equatable {
+    package let name: String
+    package let description: String
+    package let version: String
+    package let author: String
+    package let homepage: String
 }
 
-enum HostCommand: Codable, Sendable, Equatable {
+package enum HostCommand: Codable, Sendable, Equatable {
     case ping
     case checkSandbox(UUID)
     case checkSyntax(String)
@@ -56,12 +57,12 @@ enum HostCommand: Codable, Sendable, Equatable {
     case unloadScript(generation: UInt64)
     case evaluate(generation: UInt64, requestId: String, expressionOrAction: String, timeout: Int)
 
-    static let platformLimit = 16 * 1024
-    static let platformBridgeLimit = 1024 * 1024
-    static let defaultTimeout = 20_000
+    package static let platformLimit = 16 * 1024
+    package static let platformBridgeLimit = 1024 * 1024
+    package static let defaultTimeout = 20_000
     static let scriptLimit = 2 * 1024 * 1024
     static let expressionLimit = 256 * 1024
-    static let resultLimit = 1024 * 1024
+    package static let resultLimit = 1024 * 1024
     // 二进制 plist 的非 ASCII 字符串可能使用 UTF-16。
     static let wireLimit = 2 * scriptLimit + 4096
 
@@ -80,7 +81,7 @@ enum HostCommand: Codable, Sendable, Equatable {
         return nil
     }
 
-    func validate() throws(SourceHostError) {
+    package func validate() throws(SourceHostError) {
         switch self {
         case .loadScript(_, let id, let text, let info):
             if let info {
@@ -119,7 +120,7 @@ struct HostRequest: Codable, Sendable {
     var mode: Mode = .regular
 }
 
-enum HostResult: Codable, Sendable, Equatable {
+package enum HostResult: Codable, Sendable, Equatable {
     case pid(Int32, startTime: UInt64)
     case done
     case accessDenied(Int32)
@@ -169,7 +170,7 @@ protocol SourceHostProtocol {
 }
 
 // 两端分别读取内核记录的启动时间（微秒），可识别握手回调送达前 PID 已复用的情况。
-func processStartTime(_ pid: Int32) throws -> UInt64? {
+package func processStartTime(_ pid: Int32) throws -> UInt64? {
     var info = proc_bsdinfo()
     let size = Int32(MemoryLayout.size(ofValue: info))
     let count = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
@@ -185,10 +186,11 @@ func processStartTime(_ pid: Int32) throws -> UInt64? {
 }
 
 // 同一会话重连时复用，候选会话独立。已撤销代次不能覆盖新代的记录。
-final class UpdateAlertClaims: Sendable {
+package final class UpdateAlertClaims: Sendable {
+    package init() {}
     private let last = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
 
-    func claim(_ generation: UInt64) -> Bool {
+    package func claim(_ generation: UInt64) -> Bool {
         last.withLock { value in
             if let value, value >= generation { return false }
             value = generation
@@ -213,9 +215,9 @@ struct HTTPIdentity: Codable, Hashable, Sendable {
 }
 
 // 身份单独编码，主进程只需解码小信封就能核对归属并预留正文预算。
-enum HTTPMessage {
+package enum HTTPMessage {
     static let identityLimit = 2048
-    static let ownerLimit = 16
+    package static let ownerLimit = 16
     static let connectionLimit = 64
     static let byteLimit = 32 * 1024 * 1024
     static let wireLimit = ScriptHTTPRequest.bodyLimit + 256 * 1024
@@ -232,7 +234,7 @@ enum HTTPReply: Codable, Sendable {
 }
 
 // 仅服务端使用。连接由 XPC 管理，弱引用避免服务、连接和引擎互相持有。
-final class RemoteHTTPExecutor: ScriptRequestExecutor, @unchecked Sendable {
+package final class RemoteHTTPExecutor: ScriptRequestExecutor, @unchecked Sendable {
     private weak var connection: NSXPCConnection?
     private let instanceId: String
     private let generation: UInt64
@@ -246,7 +248,7 @@ final class RemoteHTTPExecutor: ScriptRequestExecutor, @unchecked Sendable {
     }
 
     // 仅在首次发送时由独立脚本线程调用。主进程只核对在途请求并原子占位，不等待 JS 或网络。
-    func claimAlert() -> Bool {
+    package func claimAlert() -> Bool {
         let identity = HTTPIdentity(instanceId: instanceId, generation: generation, requestId: requestId, transferId: UUID())
         guard let key = try? PropertyListEncoder().encode(identity),
               let peer = connection?.synchronousRemoteObjectProxyWithErrorHandler({ _ in }) as? any SourceHTTPProtocol
@@ -256,7 +258,7 @@ final class RemoteHTTPExecutor: ScriptRequestExecutor, @unchecked Sendable {
         return result.withLock { $0 }
     }
 
-    func execute(_ request: ScriptHTTPRequest, completion: @escaping ScriptHTTPCompletion) -> ScriptHTTPCancel {
+    package func execute(_ request: ScriptHTTPRequest, completion: @escaping ScriptHTTPCompletion) -> ScriptHTTPCancel {
         let identity = HTTPIdentity(instanceId: instanceId, generation: generation, requestId: requestId, transferId: UUID())
         guard let data = try? PropertyListEncoder().encode(request), data.count <= HTTPMessage.wireLimit,
               let cancel = try? PropertyListEncoder().encode(identity), cancel.count <= HTTPMessage.identityLimit,

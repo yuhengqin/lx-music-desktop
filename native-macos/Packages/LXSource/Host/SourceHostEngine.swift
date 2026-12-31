@@ -6,6 +6,9 @@ import JavaScriptCore
 #if !LX_PIPE_TEST
 import LXNetwork
 import LXPlatformJS
+#if SWIFT_PACKAGE
+import LXSource
+#endif
 #endif
 import Security
 import os

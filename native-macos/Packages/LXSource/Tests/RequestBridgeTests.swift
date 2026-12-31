@@ -4,6 +4,7 @@ import LXNetwork
 import os
 import Testing
 @_spi(HostCheck) @testable import LXSource
+@testable import LXSourceHostRuntime
 
 private let origin = "https://source.example.invalid/"
 

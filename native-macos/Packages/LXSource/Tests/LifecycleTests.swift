@@ -7,6 +7,7 @@ import Testing
 import os
 import zlib
 @_spi(HostCheck) @testable import LXSource
+@testable import LXSourceHostRuntime
 
 private final class Transfers: ScriptRequestExecutor {
     struct Entry: Sendable {

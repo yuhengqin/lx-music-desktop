@@ -121,7 +121,7 @@
 
 ### gap-store Mac App Store 2.5.1
 
-[审核指南 2.5.1](https://developer.apple.com/app-store/review/guidelines/#software-requirements) 要求使用公开 API。[脚本宿主](../../../Packages/LXSource/Sources/SourceHostEngine.swift) 通过 `dlsym` 获取下列两个函数。本机 SDK 的 JavaScriptCore 动态库声明导出了这两个符号，公开头文件没有声明。动态解析不改变其公开性。
+[审核指南 2.5.1](https://developer.apple.com/app-store/review/guidelines/#software-requirements) 要求使用公开 API。[脚本宿主](../../../Packages/LXSource/Host/SourceHostEngine.swift) 通过 `dlsym` 获取下列两个函数。本机 SDK 的 JavaScriptCore 动态库声明导出了这两个符号，公开头文件没有声明。动态解析不改变其公开性。
 
 | 依赖 | 用途 | 缺失时的边界 |
 | --- | --- | --- |

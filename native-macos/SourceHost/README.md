@@ -42,11 +42,14 @@
 - JS 串行派发。超时为 1–20000 毫秒，默认 20000。入队时确定单调时钟截止时间，包含排队、
   退出确认、重连、重载和 JSON 解析。解析在会话 actor 外完成。取消或超时会丢弃迟到结果，
   已经开始的同步解析可能继续到结束，不会中止后续 JS 请求。
-- `cancel(generation:requestId:)` 只撤回目标请求。执行中的 JS 被取消或超时时，客户端断开连接，
+- `cancel(generation:requestId:)` 只撤回目标请求。执行中的用户脚本被取消或超时时，客户端断开连接，
   再次比对原 PID 和启动时间，仅对匹配实例发 SIGKILL。身份已变化时不发送信号。
   发送成功或 ESRCH 后最多轮询一秒确认退出，期间后续请求继续计时。权限错误、查询错误或
   无法确认退出会记录诊断并阻止本会话重连，后续请求返回 `.terminationFailed`。
   服务另有超出 JS 命令时限一秒的进程内看门狗。
+- `SourceHostSession.platform` 与用户音源使用不同的连接，可能共享同一宿主进程。`platformSDK` 和
+  `platformBridge` 只做内置计算。取消或超时会立即结束调用方的等待，丢弃在途回包后再发下一条，
+  不因这两种情况向共享 PID 发信号。同步计算仍可能占用执行线程，宿主崩溃和进程看门狗仍会影响共享连接。
 - 超时、取消、连接中断分别返回 `.timeout`、`.cancelled`、`.hostUnavailable`。
   清理成功后，下一条求值在新连接上重载最近成功的脚本。运行中对 JS 全局变量的修改会丢失。
   失败的表达式不会自动重放。旧连接的断连通知与迟到结果被丢弃。
@@ -64,7 +67,7 @@
 native-macos/SourceHost/verify_xpc.sh
 ```
 
-1. **原始构建产物签名检查**。核对架构、嵌入、服务标识、主程序与服务的动态依赖，单列原始签名结果。
+1. **原始构建产物签名检查**。核对架构、嵌入、服务标识、客户端静态库及主程序与服务的动态依赖，单列原始签名结果。
    对不带权限的原始服务直接运行拒绝测试，再用不带权限的 ad-hoc 副本模拟伪造容器环境变量。
    两者都应拒绝加载和求值。该反例直接走服务命令处理函数，不经过 launchd。
 2. **临时 ad-hoc 沙盒重签副本验收**。脚本只在临时目录签名，检查服务权限仅有 App Sandbox，
@@ -73,6 +76,8 @@ native-macos/SourceHost/verify_xpc.sh
    不返回文件内容，也不暴露给 JS。另行检查 `lx.utils` 的只读边界、JS 禁用全局、异常恢复、代次切换和卸载。
    定时器探针检查 `setTimeout` 拒绝字符串、第 1025 次注册抛出 `RangeError`，
    以及 `clearTimeout` 能释放名额，结束时清除全部探针定时器。
+   在音源 HTTP 仍在等待时，通过实际平台会话分别取消一条在途计算、让一条计算超时，
+   核对音源能完成、后续平台请求成功，且共享宿主 PID 未变。
    300 ms 死循环超时应在 300 ms 至 3 秒内返回。超时和主动强杀都需确认旧实例消失、
    PID 变化且重载后求值成功。自检总时限 60 秒。
 
@@ -80,8 +85,10 @@ native-macos/SourceHost/verify_xpc.sh
 出现 `4099 / lookup with error 159 - Sandbox restriction` 表示当前环境阻止服务查找，
 跨进程通信、运行时沙盒和真实 XPC 强杀恢复仍待宿主机验收。
 
-## 后续清理
+## 客户端与宿主依赖
 
-将 `SourceHostEngine` 拆为宿主专属 target。当前 SwiftPM 静态库仍含引擎代码，
-Release 主程序依赖链接器裁剪未使用实现。`verify_xpc.sh` 会用 `otool -L` 检查主程序
+SwiftPM 的 `LXSource` 客户端仅依赖 `LXDomain` 和 `LXNetwork`。需要引擎的包测试通过
+`LXSourceHostRuntime` 引入[引擎](../Packages/LXSource/Host/SourceHostEngine.swift)和 `LXPlatformJS`。
+Xcode 的 XPC 目标直接编译同一份引擎及共享协议。`verify_xpc.sh` 用 `ar -t` 和 `nm -u` 核对
+`libLXSource.a`、`libLXInterface.a` 不含引擎或平台脚本依赖，再用 `otool -L` 检查主程序
 未直接链接 JavaScriptCore，且嵌入的服务确实链接该框架。

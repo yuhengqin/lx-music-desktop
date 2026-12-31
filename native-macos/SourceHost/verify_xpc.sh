@@ -24,6 +24,17 @@ if grep -q JavaScriptCore "$root/main-deps"; then
     echo 'Release 主程序意外链接 JavaScriptCore' >&2
     exit 1
 fi
+# 单看主程序会漏掉被静态链接器裁剪的依赖。逐个检查交给主程序的完整归档。
+for product in LXSource LXInterface; do
+    archive="$native/.build/xcode/release/lib$product.a"
+    ar -t "$archive" > "$root/$product-symbols"
+    nm -u "$archive" >> "$root/$product-symbols"
+    if grep -Eq 'LXPlatformJS|SourceHostEngine|JavaScriptCore|_JSContext|_JSValue|_JSObject' "$root/$product-symbols"; then
+        echo "$product 静态库包含脚本引擎或直接引用 JavaScriptCore" >&2
+        exit 1
+    fi
+done
+echo 'LXSource 和 LXInterface 静态库均无脚本引擎依赖'
 otool -L "$xpc/$binary" > "$root/service-deps"
 grep JavaScriptCore "$root/service-deps"
 echo 'arm64 与嵌入位置通过，Release 主程序未直接链接 JavaScriptCore'

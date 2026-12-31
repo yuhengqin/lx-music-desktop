@@ -47,7 +47,7 @@
 		200000000000000000000006 /* LXSourceHost.xpc */ = {isa = PBXFileReference; explicitFileType = wrapper.xpc-service; includeInIndex = 0; path = LXSourceHost.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000007 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		200000000000000000000008 /* SourceHostProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/LXSource/Sources/SourceHostProtocol.swift; sourceTree = SOURCE_ROOT; };
-		200000000000000000000009 /* SourceHostEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/LXSource/Sources/SourceHostEngine.swift; sourceTree = SOURCE_ROOT; };
+		200000000000000000000009 /* SourceHostEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Packages/LXSource/Host/SourceHostEngine.swift; sourceTree = SOURCE_ROOT; };
 		20000000000000000000000A /* SourceHostCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceHostCheck.swift; sourceTree = "<group>"; };
 		20000000000000000000000B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		20000000000000000000000C /* LXSourceHost.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LXSourceHost.entitlements; sourceTree = "<group>"; };
@@ -262,6 +262,7 @@
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;
+				OTHER_SWIFT_FLAGS = ("$(inherited)", "-package-name", LXMusicPackages);
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = YES;
 				INFOPLIST_FILE = SourceHost/Info.plist;
@@ -280,6 +281,7 @@
 				SWIFT_INCLUDE_PATHS = ("$(DOMAIN_PRODUCTS)", "$(DOMAIN_PRODUCTS)/Modules");
 				CODE_SIGN_ENTITLEMENTS = SourceHost/LXSourceHost.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = SourceHost/SandboxCheck.h;
+				OTHER_SWIFT_FLAGS = ("$(inherited)", "-package-name", LXMusicPackages);
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = YES;
 				INFOPLIST_FILE = SourceHost/Info.plist;

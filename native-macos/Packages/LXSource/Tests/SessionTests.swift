@@ -3,6 +3,7 @@ import LXNetwork
 import Testing
 import os
 @_spi(HostCheck) @testable import LXSource
+@testable import LXSourceHostRuntime
 
 private struct Pending: Sendable {
     let id: String

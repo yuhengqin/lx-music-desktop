@@ -4,6 +4,7 @@ import Testing
 @testable import LXInterface
 @testable import LXPlayback
 @testable import LXSource
+@testable import LXSourceHostRuntime
 
 private let fixtures = ProcessInfo.processInfo.environment["LX_FIXTURES_DIR"].map { URL(filePath: $0) }
 
