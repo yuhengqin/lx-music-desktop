@@ -132,13 +132,13 @@
 
 ## 复跑
 
-本次基线为 `84aab50c`，macOS 27.0 arm64、Swift 6.4.4。以下命令在仓库根目录开始执行。测试在工作树 `.build` 下使用唯一临时目录并清理。逐条比对 JSON 快照，另校验 Markdown 统计和缺口锚点。若结果变化，先核实脚本摘要和行为，再审查对应行与统计。
+首次记录的基线为 `84aab50c`，macOS 27.0 arm64、Swift 6.4.4。以下命令在仓库根目录开始执行。脚本和状态文件按测试实例写入独立系统临时目录并清理，使用外部 `--scratch-path` 时也不依赖工作树中存在 `.build`。逐条比对 JSON 快照，另校验 Markdown 统计和缺口锚点。若结果变化，先核实脚本摘要和行为，再审查对应行与统计。
 
 ```sh
 cd native-macos
 export CLANG_MODULE_CACHE_PATH="$PWD/.clang-module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.clang-module-cache"
-swift test --disable-sandbox --filter "LXSourceTests.ScriptCompat" -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security
+swift test --filter "LXSourceTests.ScriptCompat" -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security
 python3 -m json.tool Tests/Compatibility/UserAPI/script-compat-matrix.json > /dev/null
 ```
 

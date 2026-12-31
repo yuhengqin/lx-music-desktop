@@ -176,7 +176,7 @@ private func waitFor(_ condition: () -> Bool) async throws {
 }
 
 private struct Rig: Sendable {
-    let root = package.appendingPathComponent(".build/ScriptCompat-\(UUID())")
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ScriptCompat-\(UUID())")
     let manager: SourceManager
 
     init(_ executor: any ScriptRequestExecutor, timeout: Int = SourceManager.requestTimeoutMs) throws {
@@ -247,6 +247,25 @@ private func describe(_ result: SourceResult) -> String {
 
 @Suite(.serialized)
 struct ScriptCompatMatrixTests {
+    @Test("脚本矩阵使用独立系统临时目录，清理一个实例不影响另一个实例")
+    func isolatedWorkspaces() throws {
+        let first = try Rig(Held())
+        defer { first.clean() }
+        #expect(first.root.deletingLastPathComponent().standardizedFileURL.path ==
+                FileManager.default.temporaryDirectory.standardizedFileURL.path)
+        _ = try first.input("first")
+        let removed: URL
+        do {
+            let second = try Rig(Held())
+            defer { second.clean() }
+            #expect(first.root != second.root)
+            _ = try second.input("second")
+            removed = second.root
+        }
+        #expect(!FileManager.default.fileExists(atPath: removed.path))
+        #expect(try String(contentsOf: first.root.appendingPathComponent("sample.js"), encoding: .utf8) == "first")
+    }
+
     @Test("逐份校验 P0-03 脚本原文、声明和取源终态")
     func fixedReplay() async throws {
         struct Manifest: Decodable { let sha256: [String: String] }
