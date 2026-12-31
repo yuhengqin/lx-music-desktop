@@ -2,6 +2,8 @@ import LXDomain
 
 /// 只合并指向同一歌单的字段。分页、转接和备用请求都必须遵守已经确认的总数与身份。
 struct KGListValidation {
+    static let globalKeys = ["global_collection_id", "global_specialid"]
+
     var total: Int?
     var globalID: String?
     var listID: String?
@@ -23,6 +25,15 @@ struct KGListValidation {
         known = value
     }
 
+    /// 筛选候选与最终校验共用同一套别名。不能用第一个非空字段掩盖另一个字段的冲突。
+    static func identifier(_ node: LegacyJSON, keys: [String]) throws -> String? {
+        var id: String?
+        for key in keys where node[key] != nil {
+            try confirm(node.require(key), against: &id)
+        }
+        return id
+    }
+
     mutating func bind(globalID: String? = nil, listID: String? = nil, specialID: String? = nil) throws {
         try Self.confirm(globalID, against: &self.globalID)
         try Self.confirm(listID, against: &self.listID)
@@ -37,11 +48,9 @@ struct KGListValidation {
                         "total_song_count", "total_count", "songCount", "totalCount", "songNum", "totalSongCount", "totalSongNum"] {
                 try Self.confirm(node.optionalCount(key), against: &total)
             }
-            for key in ["global_collection_id", "global_specialid"] where node[key] != nil {
-                try Self.confirm(node.require(key), against: &globalID)
-            }
-            if node["listid"] != nil { try Self.confirm(node.require("listid"), against: &listID) }
-            if node["specialid"] != nil { try Self.confirm(node.require("specialid"), against: &specialID) }
+            try bind(globalID: Self.identifier(node, keys: Self.globalKeys),
+                     listID: Self.identifier(node, keys: ["listid"]),
+                     specialID: Self.identifier(node, keys: ["specialid"]))
         }
     }
 
@@ -57,16 +66,27 @@ struct KGListValidation {
 
     /// 单条旧响应允许省略身份。多条候选必须明确且唯一地匹配目标，不能按返回顺序猜测。
     mutating func select(_ candidates: [LegacyJSON], page: Int) throws -> LegacyJSON {
-        let matches = candidates.filter { item in
-            if candidates.count == 1 { return true }
-            if let globalID { return item["global_collection_id"]?.scalar == globalID }
-            if let listID { return (item["listid"] ?? item["id"])?.scalar == listID }
-            return false
+        // 只有按 listid 寻址的候选才把 id 视为 listid。转接和酷狗码中的 id 另有含义。
+        let listKeys = listID == nil ? ["listid"] : ["listid", "id"]
+        var selected: LegacyJSON?
+        for item in candidates {
+            let global = try Self.identifier(item, keys: Self.globalKeys)
+            let list = try Self.identifier(item, keys: listKeys)
+            let special = try Self.identifier(item, keys: ["specialid"])
+            if candidates.count > 1 {
+                let matchesList = listID != nil && list == listID
+                let matchesTarget = globalID.map { $0 == global } ?? matchesList
+                guard matchesTarget else {
+                    // 主编号未命中但次级编号指向目标时，无法将此行安全排除。
+                    if matchesList || (specialID != nil && special == specialID) { throw incompleteOnlineList }
+                    continue
+                }
+            }
+            guard selected == nil else { throw incompleteOnlineList }
+            selected = item
         }
-        guard matches.count == 1, let selected = matches.first else { throw incompleteOnlineList }
-        if let listID, let id = selected["listid"] ?? selected["id"], id.scalar != listID {
-            throw incompleteOnlineList
-        }
+        guard let selected else { throw incompleteOnlineList }
+        try bind(listID: Self.identifier(selected, keys: listKeys))
         try check([selected], page: page)
         return selected
     }

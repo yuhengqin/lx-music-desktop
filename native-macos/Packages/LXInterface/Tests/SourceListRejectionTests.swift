@@ -190,6 +190,35 @@ struct SourceListRejectionTests {
         try await verifyRejection(global, [response("special/info_v2", #"{"errcode":0,"data":{"specialname":"甲","songcount":0,"info":[{"global_collection_id":"gcid_1","count":2}]}}"#)])
     }
 
+    @Test("酷狗候选中的同一身份不能借别名隐藏重复、数量或编号冲突")
+    func kgAliasConflicts() async throws {
+        let zlist = "https://m.kugou.com/share/zlist.html?global_collection_id=g1"
+        let first = #"{"name":"甲","global_collection_id":"g1","count":0}"#
+        let duplicate = #"{"name":"甲","global_specialid":"g1","count":2}"#
+        for rows in [
+            "[\(first),\(duplicate)]", "[\(duplicate),\(first)]",
+            #"[{"name":"甲","global_collection_id":"g1","count":0},{"global_collection_id":"g2","global_specialid":"g1","count":2}]"#
+        ] {
+            try await verifyRejection(zlist, [
+                response("zlist/list", #"{"errcode":0,"data":{"info":\#(rows),"list":{"info":[]}}}"#)
+            ])
+        }
+        try await verifyRejection("https://m.kugou.com/share/zlist.html?listid=42", [
+            response("zlist/list", #"{"errcode":0,"data":{"info":[{"listid":42,"id":99,"name":"甲","count":0}],"list":{"info":[]}}}"#)
+        ])
+        try await verifyRejection(code, [
+            response("/command/", #"{"errcode":0,"data":{"info":{"type":2,"global_collection_id":"g1","count":0}}}"#),
+            response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g1","specialname":"甲","songcount":0,"info":[\#(first),\#(duplicate)]}}"#)
+        ])
+        try await verifyRejection(global + "&global_specialid=gcid_2", [empty])
+        try await verifyRejection(chain + "&specialid=42", [
+            response("schain/transfer", #"{"errcode":0,"data":{"id":99,"info":{"specialname":"乙","count":0},"list":[]}}"#)
+        ])
+        try await verifyRejection(zlist + "&listid=42", [
+            response("zlist/list", #"{"errcode":0,"data":{"info":[\#(first),{"listid":42,"count":2}],"list":{"info":[]}}}"#)
+        ])
+    }
+
     @Test("解码和分享落地页不得丢弃同一目标的已知总数")
     func resolvedTotal() async throws {
         let meta = #"{"global_collection_id":"gcid_1","songcount":2}"#

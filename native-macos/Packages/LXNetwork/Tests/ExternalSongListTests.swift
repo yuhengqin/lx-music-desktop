@@ -93,6 +93,33 @@ struct KGListValidationTests {
         }
     }
 
+    @Test("酷狗唯一匹配的全局别名可用，其他歌单的总数不影响合法空单")
+    func kgGlobalAliasMatch() async throws {
+        for (key, other) in [("global_specialid", "global_collection_id"), ("global_collection_id", "global_specialid")] {
+            let rows = #"[{"name":"乙","\#(other)":"g2","count":2},{"name":"甲","\#(key)":"g1","count":0}]"#
+            let http = FixedPlatformHTTP([.init(#"{"errcode":0,"data":{"info":\#(rows),"list":{"info":[]}}}"#)])
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            let id = "https://m.kugou.com/share/zlist.html?global_collection_id=g1"
+            let detail = try await service.getAllSongListDetail(platform: .kg, id: id)
+            #expect(detail.info.name == "甲" && detail.total == 0 && detail.hasVerifiedTotal && detail.list.isEmpty)
+        }
+    }
+
+    @Test("酷狗全局编号的别名在分享页、解码结果与入口链接中均绑定同一歌单")
+    func kgAliasTransfers() async throws {
+        let meta = #"{"global_specialid":"g1","songcount":0}"#
+        let final = PlatformHTTPResponse(#"{"errcode":0,"data":{"global_collection_id":"g1","specialname":"甲","songcount":0}}"#)
+        let decoded = PlatformHTTPResponse(#"{"errcode":0,"data":{"list":[\#(meta)]}}"#)
+        for (path, replies) in [("songlist/example", [PlatformHTTPResponse(meta), final]),
+                                ("songlist/gcid_1", [decoded, final]), ("share/?global_specialid=g1", [final])] {
+            let http = FixedPlatformHTTP(replies)
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            let detail = try await service.getAllSongListDetail(platform: .kg, id: "https://m.kugou.com/" + path)
+            #expect(detail.info.name == "甲" && detail.total == 0 && detail.hasVerifiedTotal && detail.list.isEmpty)
+            #expect(await http.requests.last?.url.contains("global_specialid=g1") == true)
+        }
+    }
+
     @Test("酷狗码转接携带相同数量但不同歌曲时拒绝覆盖")
     func kgCodeDifferentHashes() async throws {
         let initial = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":{"type":2,"id":42,"count":2},"list":[{"hash":"h1"},{"hash":"bad"}]}}"#)

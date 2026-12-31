@@ -177,7 +177,7 @@ extension PlatformRuntime {
         var validation = prior
         for item in parts.queryItems ?? [] {
             switch item.name {
-            case "global_collection_id": try validation.bind(globalID: item.value)
+            case let key where KGListValidation.globalKeys.contains(key): try validation.bind(globalID: item.value)
             case "listid": try validation.bind(listID: item.value)
             case "specialid": try validation.bind(specialID: item.value)
             default: break
@@ -231,7 +231,9 @@ extension PlatformRuntime {
         }
         var validation = prior
         try validation.checkMetadata(item)
-        _ = try item.require("global_collection_id")
+        guard try KGListValidation.identifier(item, keys: KGListValidation.globalKeys) != nil else {
+            throw PlatformError.missingField("global_collection_id")
+        }
         return try await kgGlobal(validation)
     }
 
@@ -242,6 +244,9 @@ extension PlatformRuntime {
             let (raw, response) = try await kgEnvelope("http://m.kugou.com/schain/transfer?pagesize=10000&chain=\(escape(chain))&su=1&page=1&n=0.7928855356604456")
             try validation.checkMetadata(response, envelope: raw)
             try validation.check([response["list"]])
+            if validation.globalID == nil, response["id"] != nil {
+                try validation.bind(specialID: response.require("id"))
+            }
             if let rows = response["list"]?.elements {
                 let info = try response.field("info")
                 return KGList(meta: info, entries: rows, declared: validation.total)
@@ -252,7 +257,6 @@ extension PlatformRuntime {
             return try await kgGlobalChain(globalID, chain: chain, validation: validation)
         }
         guard let id = transfer?["id"]?.scalar, id.isOnlineNumber else { throw SongListLinkError.invalid }
-        try validation.bind(specialID: id)
         let meta = try await kgHTML("https://m.kugou.com/share/?chain=\(escape(chain))&id=\(escape(chain))", "shareHTML")
         try validation.checkMetadata(meta)
         var entries = [LegacyJSON]()

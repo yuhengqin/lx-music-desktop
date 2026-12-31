@@ -170,7 +170,7 @@ if (op === 'summaries') return result(p.map(i => onlineSummary('id_' + onlineId(
 if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   // 只读静态字面量，不执行页面脚本。字符串整体分词，URL 中的 // 和字符串里的赋值不参与匹配。
   const marker = {specialHTML:/\bglobal\b/, shareHTML:/\bphpParam\b/, pcHTML:/\bdataFromSmarty\b/,
-    shareId:/global_collection_id|encode_gic|encode_src_gid/}[op]
+    shareId:/global_collection_id|global_specialid|encode_gic|encode_src_gid/}[op]
   const scripts = [...p.matchAll(/<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
     .map(m => m[1]).filter(s => s != null)
   const source = scripts.length ? scripts.filter(s => marker.test(s)).join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
@@ -225,7 +225,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     for (const start of ends.keys()) {
       if (t[start] !== '{') continue
       const entries = fields(start)
-      if (entries.some(([key]) => ['global_collection_id','encode_gic','encode_src_gid'].includes(key))) {
+      if (entries.some(([key]) => ['global_collection_id','global_specialid','encode_gic','encode_src_gid'].includes(key))) {
         targets.push(metadata(entries))
       }
     }

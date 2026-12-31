@@ -90,10 +90,11 @@ public struct ExternalSongListLink: Equatable, Sendable {
             }
             if let id = path.firstGroup(#"/special/single/([1-9]\d*)(?:-5-9999)?\.html$"#) { return link("id_" + id) }
             let token = #"^[a-zA-Z0-9_]+$"#
-            for key in ["chain", "global_collection_id"] where items.contains(where: { $0.name == key }) {
+            let shareKeys = ["chain"] + KGListValidation.globalKeys
+            for key in shareKeys where items.contains(where: { $0.name == key }) {
                 guard parameter(key)?.range(of: token, options: .regularExpression) != nil else { throw SongListLinkError.invalid }
             }
-            if parameter("chain") != nil || parameter("global_collection_id") != nil ||
+            if items.contains(where: { shareKeys.contains($0.name) }) ||
                 path.range(of: #"/(?:share/\w+\.html|songlist/[\w-]+/?|(?:[^/]+/)*zlist\.html)$"#, options: .regularExpression) != nil {
                 return link(address, .kugouShare)
             }
