@@ -24,13 +24,20 @@ private var fixtures: URL? {
     ProcessInfo.processInfo.environment["LX_FIXTURES_DIR"].map { URL(fileURLWithPath: $0) }
 }
 
+private func pagingFixture(_ list: FixtureList, count: Int) throws -> FixturePlaylistAdapter {
+    // 五万首解码不能占用并行播放探针依赖的主线程。
+    #expect(!Thread.isMainThread)
+    return try fixtures.map { try list.read(from: $0) } ?? sample(Array(0..<count))
+}
+
 @Test("空单、各档首尾、跨页和随机跳转只保留两页摘要")
 @MainActor
 func fixturePages() async throws {
     for (list, count) in [(FixtureList.empty, 0), (.thousand, 1000), (.tenThousand, 10000), (.fiftyThousand, 50000)] {
-        let adapter = try fixtures.map { try list.read(from: $0) } ?? sample(Array(0..<count))
         let model = PlaylistViewModel()
-        await model.submit(list) { try result(adapter) }.value
+        await model.submit(list) { try result(pagingFixture(list, count: count)) }.value
+        if let failure = model.failure { throw failure }
+        let adapter = try #require(model.result?.adapter)
         #expect(adapter.totalCount == count)
         #expect(model.pages.count == 1)
         #expect(model.pages.first?.rows.count == min(count, 200))
@@ -54,13 +61,17 @@ func fixturePages() async throws {
             }
         }
         if count == 50000 {
-            var filtered = adapter
-            for index in 4567...4587 {
-                let target = try #require(try model.row(at: index))
-                let word = try #require(target.name.components(separatedBy: " (").first)
-                filtered = try filtered.filtering(word)
-                #expect(try filtered.anchor(at: 0)?.id == target.trackID)
-            }
+            let targets = try (4567...4587).map { try #require(try model.row(at: $0)) }
+            await model.submit(list) {
+                var filtered = adapter
+                for target in targets {
+                    let word = try #require(target.name.components(separatedBy: " (").first)
+                    filtered = try filtered.filtering(word)
+                    #expect(try filtered.anchor(at: 0)?.id == target.trackID)
+                }
+                return try result(filtered)
+            }.value
+            if let failure = model.failure { throw failure }
         }
     }
 }
