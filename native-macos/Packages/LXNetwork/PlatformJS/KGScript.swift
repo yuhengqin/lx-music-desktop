@@ -640,7 +640,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       if (t[i] !== '{') continue
       const entries = fields(i)
       if (entries.some(([key]) => ['global_collection_id','global_specialid','encode_gic','encode_src_gid'].includes(key))) {
-        targets.push(metadata(fields(i, true)))
+        targets.push(i)
       }
       continue
     }
@@ -654,7 +654,13 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   }
   if (op === 'shareId') {
     if (targets.length !== 1) invalid()
-    return result(targets[0])
+    // 只沿目标的包含路径收集直接属性。逐层交给宿主核对，保留外层失败状态和数量，排除旁支。
+    const layers = [metadata(fields(targets[0], true))]
+    for (let i = enclosing[targets[0]]; i >= 0; i = enclosing[i]) {
+      // 函数体等语句块也用花括号，只有声明了直接属性的对象才是候选。
+      if (t[i] === '{' && fields(i).length) layers.push(metadata(fields(i, true)))
+    }
+    return result(layers)
   }
   function literal(key, opening) {
     const start = assignments.get(key)

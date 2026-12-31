@@ -219,8 +219,9 @@ extension PlatformRuntime {
             default: throw SongListLinkError.redirect
             }
         }
-        let share = try await LegacyJSON.platformJSON(invoke("shareId", jsonData(jsonString(response.body))))
-        try validation.check([share])
+        let landing = try await LegacyJSON.platformJSON(invoke("shareId", jsonData(jsonString(response.body))))
+        guard let layers = landing.elements, let share = layers.first else { throw incompleteOnlineList }
+        try validation.check(layers)
         if validation.globalID != nil { return try await kgGlobal(validation) }
         return try await kgDecoded(share.require("gcid"), validation: validation)
     }

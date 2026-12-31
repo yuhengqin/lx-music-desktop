@@ -91,6 +91,22 @@ struct SourceListRejectionTests {
     private let code = "酷狗码:123456"
     private var empty: Step { response("special/info_v2", #"{"errcode":0,"data":{"specialname":"单","songcount":0,"global_collection_id":"gcid_1"}}"#) }
 
+    @Test("酷狗落地页不能丢掉包裹目标的失败状态、页码、数量或编号")
+    func kgLandingEnvelope() async throws {
+        let id = "https://m.kugou.com/songlist/example"
+        for page in [
+            #"{"status":0,"errcode":5,"data":{"global_collection_id":"gcid_1","songcount":0}}"#,
+            #"{"status":1,"errcode":0,"songcount":2,"data":{"global_collection_id":"gcid_1","songcount":0}}"#,
+            #"{"status":1,"data":{"error_code":9,"info":{"global_specialid":"gcid_1"}}}"#,
+            #"<script>var result={err_code:3,data:[{global_collection_id:"gcid_1"}]};</script>"#,
+            #"<script>var result={page:2,data:{list:{global_specialid:"gcid_1"}}};</script>"#,
+            #"{"specialid":99,"data":{"global_specialid":"gcid_1","specialid":42}}"#,
+            #"{"song_count":2,"data":{"global_collection_id":"gcid_1"}}"#
+        ] {
+            try await verifyRejection(id, [response("songlist/example", page), empty])
+        }
+    }
+
     @Test("酷狗普通页内联或单独赋值的失败状态不能清空收藏")
     func kgFailedStatus() async throws {
         for page in [

@@ -281,6 +281,28 @@ struct KGListValidationTests {
         }
     }
 
+    @Test("酷狗落地页核对目标的上层状态，忽略旁支，合法空单仍可读")
+    func kgLandingEnvelopeControls() async throws {
+        let id = "https://m.kugou.com/songlist/example"
+        let empty = PlatformHTTPResponse(#"{"errcode":0,"data":{"specialname":"空单","global_collection_id":"g1","songcount":0}}"#)
+        for page in [
+            #"{"status":1,"errcode":0,"data":{"global_collection_id":"g1","songcount":0}}"#,
+            #"<script>var state={other:{status:0,songcount:2},status:1,data:{list:[{global_specialid:"g1",songcount:0}]}};</script>"#,
+            #"<script>(function(){const state={specialid:42,data:{specialid:"042",global_collection_id:"g1"}};})();</script>"#
+        ] {
+            let http = FixedPlatformHTTP([.init(page), empty])
+            let detail = try await PlatformSongListService(transport: http, bridge: Self.bridge)
+                .getAllSongListDetail(platform: .kg, id: id)
+            #expect(detail.total == 0 && detail.hasVerifiedTotal && detail.list.isEmpty)
+        }
+        let failed = PlatformHTTPResponse(#"{"status":0,"data":{"status":1,"encode_gic":"gcid_1"}}"#)
+        let decoded = PlatformHTTPResponse(#"{"errcode":0,"data":{"list":[{"global_collection_id":"g1"}]}}"#)
+        let http = FixedPlatformHTTP([failed, decoded, empty])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        await #expect(throws: PlatformError.self) { try await service.getAllSongListDetail(platform: .kg, id: id) }
+        #expect(await http.requests.count == 1)
+    }
+
     @Test("酷狗唯一匹配的全局别名可用，其他歌单的总数不影响合法空单")
     func kgGlobalAliasMatch() async throws {
         for (key, other) in [("global_specialid", "global_collection_id"), ("global_collection_id", "global_specialid")] {
