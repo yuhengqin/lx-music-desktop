@@ -116,6 +116,9 @@ public struct KGPlatformAdapter: PlatformAdapter {
                 "isBuy": 0, "key": "e6f3306ff7e2afb494e89fbbda0becbf", "mid": mid, "show_album_tag": 0
             ]))
         let album = try firstRecord(body)
+        for node in [body, album] {
+            try node.validateTarget(id, keys: "album_id", "albumId", "AlbumID", mismatch: .albumMismatch)
+        }
         return try PlatformAlbumInfo(source: platform, albumId: id, name: album.require("album_name"),
                                      img: album["sizable_cover"]?.scalar?.replacingOccurrences(of: "{size}", with: "240"),
                                      author: album["author_name"]?.scalar, desc: album["intro"]?.scalar, total: nil, raw: album)

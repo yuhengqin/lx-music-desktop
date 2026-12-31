@@ -2,16 +2,18 @@ import Foundation
 import LXDomain
 
 extension PlatformRuntime {
-    func kwAlbum(id: String, page: PlatformPage) async throws -> LegacyJSON {
+    func kwAlbum(id: String, page: PlatformPage, mismatch: PlatformError = incompleteOnlineList) async throws
+        -> (raw: LegacyJSON, display: LegacyJSON) {
         let response = try await send("http://search.kuwo.cn/r.s?pn=\(page.page - 1)&rn=\(page.limit)" +
             "&stype=albuminfo&albumid=\(escape(id))&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0")
         let input = try (try? LegacyJSON(response.body))?.bytes ?? jsonData(jsonString(response.body))
-        let album = try await LegacyJSON.platformJSON(invoke("album", input))
+        let result = try await LegacyJSON.platformJSON(invoke("album", input))
+        let album = try result.field("raw")
         // 旧版单引号响应可能不含 result。存在时不能把失败页当作零首专辑。
         if album["result"] != nil { try album.success("result", "ok") }
-        try album.validateTarget(id, keys: "albumid", "albumId")
+        try album.validateTarget(id, keys: "albumid", "albumId", "ALBUMID", mismatch: mismatch)
         try album.validateDeclaredCount("pn", page.page - 1)
-        return album
+        return try (album, result.field("display"))
     }
 
     func kwDetail(_ link: ExternalSongListLink, page: PlatformPage?, limit: Int) async throws -> OnlineTracks {
@@ -30,16 +32,16 @@ extension PlatformRuntime {
         }
         return try await OnlineTracks.pages(page, limit: limit) { request in
             if digest == "digest-13" {
-                let album = try await kwAlbum(id: id, page: request)
+                let (album, display) = try await kwAlbum(id: id, page: request)
                 let total = try album.countValue("songnum")
-                let name = try album.require("name")
+                let name = try display.require("name")
                 var list = try await contentTracks(album.list("musiclist"))
                 for index in list.indices {
                     list[index].albumId = album["albumid"]?.scalar ?? id
                     list[index].albumName = name
                 }
                 let info = try await summary(link.id, name: name, img: album["img"]?.scalar ?? album["hts_img"]?.scalar,
-                    author: album["artist"]?.scalar, desc: album["info"]?.scalar, total: total)
+                    author: display["artist"]?.scalar, desc: display["info"]?.scalar, total: total)
                 return try OnlineTracks(list: list, total: total, info: info, pageSize: album.optionalCount("rn"))
             }
             let data = try await json("http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=\(playlist)&pn=\(request.page - 1)" +

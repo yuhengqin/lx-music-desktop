@@ -52,13 +52,10 @@ public struct KWPlatformAdapter: PlatformAdapter {
 
     public func getAlbumInfo(_ track: PlatformTrack) async throws -> PlatformAlbumInfo {
         let id = try required(track.albumId, "albumId")
-        let response = try await runtime.send("http://search.kuwo.cn/r.s?pn=0&rn=1000&stype=albuminfo&albumid=\(escape(id))" +
-            "&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0")
-        let input = try (try? LegacyJSON(response.body))?.bytes ?? jsonData(jsonString(response.body))
-        let data = try await LegacyJSON.platformJSON(runtime.invoke("album", input))
-        return try PlatformAlbumInfo(source: platform, albumId: id, name: data.require("name"),
+        let (data, display) = try await runtime.kwAlbum(id: id, page: PlatformPage(1, 1000), mismatch: .albumMismatch)
+        return try PlatformAlbumInfo(source: platform, albumId: id, name: display.require("name"),
                                      img: data["img"]?.scalar ?? data["hts_img"]?.scalar,
-                                     author: data["artist"]?.scalar, desc: data["info"]?.scalar,
+                                     author: display["artist"]?.scalar, desc: display["info"]?.scalar,
                                      total: data["songnum"]?.scalar.flatMap(Int.init), raw: data)
     }
 

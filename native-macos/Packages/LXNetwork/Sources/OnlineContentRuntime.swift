@@ -97,13 +97,6 @@ extension LegacyJSON {
     func validateDeclaredCount(_ key: String, _ expected: Int) throws {
         if let number = try optionalCount(key), number != expected { throw incompleteOnlineList }
     }
-
-    /// 旧响应可以省略列表编号。只核对当前节点的身份字段，显式空值或任一别名不符都拒绝。
-    func validateTarget(_ expected: String, keys: String...) throws {
-        for key in keys {
-            if let value = self[key], value.scalar != expected { throw incompleteOnlineList }
-        }
-    }
 }
 
 extension PlatformRuntime {

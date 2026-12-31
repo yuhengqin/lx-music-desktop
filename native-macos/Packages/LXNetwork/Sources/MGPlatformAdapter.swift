@@ -116,7 +116,10 @@ public struct MGPlatformAdapter: PlatformAdapter {
 
     public func getAlbumInfo(_ track: PlatformTrack) async throws -> PlatformAlbumInfo {
         let id = try required(track.albumId, "albumId")
-        let data = try await content(runtime.json("https://app.c.nf.migu.cn/MIGUM3.0/resource/album/v2.0?albumId=\(escape(id))"))
+        let body = try await runtime.json("https://app.c.nf.migu.cn/MIGUM3.0/resource/album/v2.0?albumId=\(escape(id))")
+        let data = try content(body)
+        try body.validateTarget(id, keys: "albumId", mismatch: .albumMismatch)
+        try data.validateTarget(id, keys: "albumId", "id", mismatch: .albumMismatch)
         return try PlatformAlbumInfo(source: platform, albumId: id, name: data.require("title"),
                                      img: data["imgItems"]?.elements?.first?["img"]?.scalar, author: data["singer"]?.scalar,
                                      desc: data["summary"]?.scalar, total: data["totalCount"]?.scalar.flatMap(Int.init), raw: data)

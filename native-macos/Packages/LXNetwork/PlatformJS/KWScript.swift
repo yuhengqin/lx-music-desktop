@@ -73,8 +73,11 @@ if (op === 'info') {
   })))
 }
 if (op === 'album') {
-  const album = typeof p === 'string' ? JSON.parse(p.replace(/('(?=(,\s*')))|('(?=:))|((?<=([:,]\s*))')|((?<={)')|('(?=}))/g, '"')) : p
-  return result({ ...album, name: decodeName(album.name), info: decodeName(album.info), artist: decodeName(album.artist) })
+  const raw = typeof p === 'string' ? p.replace(/('(?=(,\s*')))|('(?=:))|((?<=([:,]\s*))')|((?<={)')|('(?=}))/g, '"') : json
+  const album = typeof p === 'string' ? JSON.parse(raw) : p
+  // 原始编号和曲目由宿主按 JSON 原文读取，只有展示字段使用 JS 解码。
+  const display = result({ name: decodeName(album.name), info: decodeName(album.info), artist: decodeName(album.artist) })
+  return '{"raw":' + raw + ',"display":' + display + '}'
 }
 if (op === 'wbdEncode' || op === 'wbdDecode') {
   const key = hex([112, 87, 39, 61, 199, 250, 41, 191, 57, 68, 45, 114, 221, 94, 140, 228])

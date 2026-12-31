@@ -11,6 +11,85 @@ private func checkDetail(_ service: PlatformService, _ track: PlatformTrack, _ e
     #expect(try service.getMusicDetailPageUrl(track) == detail.url)
 }
 
+@Test("专辑编号不匹配不能套用请求编号，拒收后仍能查询正确专辑")
+func albumIdentity() async throws {
+    let f = try PlatformFixtures()
+    let cases: [(PlatformID, String, String)] = [
+        (.kw, #"{"albumid":99,"name":"乙"}"#, #"{"albumId":"42","name":"甲"}"#),
+        (.kg, #"{"errcode":0,"data":[{"album_id":99,"album_name":"乙"}]}"#,
+         #"{"errcode":0,"data":[{"album_id":"42","album_name":"甲"}]}"#),
+        (.mg, #"{"code":"000000","data":{"albumId":"99","title":"乙"}}"#,
+         #"{"code":"000000","data":{"albumId":42,"title":"甲"}}"#)
+    ]
+    for (source, wrong, correct) in cases {
+        let (service, _) = f.service([.init(wrong), .init(correct)])
+        let track = PlatformTrack(source: source, songmid: "7", albumId: "42")
+        await #expect(throws: PlatformError.invalidResponse("专辑编号与请求不一致")) {
+            try await service.getAlbumInfo(track)
+        }
+        let album = try await service.getAlbumInfo(track)
+        #expect(album.source == source && album.albumId == "42" && album.name == "甲")
+    }
+}
+
+@Test("专辑外层、别名或显式空编号不能和当前发行矛盾")
+func conflictingAlbumFields() async throws {
+    let f = try PlatformFixtures()
+    for (source, json) in [
+        (PlatformID.kw, #"{"albumid":42,"albumId":99,"name":"乙"}"#),
+        (.kw, #"{'albumid':'99','name':'乙'}"#),
+        (.kg, #"{"errcode":0,"album_id":99,"data":[{"album_id":42,"album_name":"乙"}]}"#),
+        (.kg, #"{"error_code":0,"data":[{"album_id":null,"album_name":"乙"}]}"#),
+        (.mg, #"{"returnCode":"000000","albumId":99,"data":{"albumId":42,"title":"乙"}}"#),
+        (.mg, #"{"code":"000000","data":{"albumId":false,"title":"乙"}}"#)
+    ] {
+        let (service, _) = f.service([.init(json)])
+        await #expect(throws: PlatformError.invalidResponse("专辑编号与请求不一致")) {
+            try await service.getAlbumInfo(.init(source: source, songmid: "7", albumId: "42"))
+        }
+    }
+}
+
+@Test("歌曲编号相同也不能用另一发行的单曲详情补全专辑、歌词或封面")
+func mismatchedReleaseDetail() async throws {
+    let f = try PlatformFixtures()
+    let cases: [(PlatformTrack, String)] = [
+        (.init(source: .kw, songmid: "101", albumId: "42"),
+         #"{"code":200,"data":{"rid":101,"name":"乙","albumid":99}}"#),
+        (.init(source: .kg, songmid: "102", albumId: "42", hash: "HA"),
+         #"{"error_code":0,"data":[[{"audio_info":{"hash":"HA","audio_id":102},"album_info":{"album_id":99},"songname":"乙"}]]}"#),
+        (.init(source: .tx, songmid: "S01", albumMid: "A01"),
+         #"{"code":0,"req":{"code":0,"data":{"track_info":{"mid":"S01","title":"乙","file":{"media_mid":"M01"},"album":{"mid":"A02","name":"乙"}}}}}"#),
+        (.init(source: .tx, songmid: "S01", albumId: "A01", albumMid: ""),
+         #"{"code":0,"req":{"code":0,"data":{"track_info":{"mid":"S01","title":"乙","file":{"media_mid":"M01"},"album":{"mid":"A02","name":"乙"}}}}}"#),
+        (.init(source: .wy, songmid: "104", albumId: "42"),
+         #"{"code":200,"songs":[{"id":104,"name":"乙","al":{"id":99,"name":"乙"}}],"privileges":[{"id":104,"maxbr":320000}]}"#),
+        (.init(source: .mg, songmid: "105", albumId: "42", copyrightId: "C105"),
+         #"{"code":"000000","resource":[{"songId":"105","copyrightId":"C105","songName":"乙","albumId":99}]}"#)
+    ]
+    for (track, json) in cases {
+        let (service, _) = f.service([.init(json)])
+        await #expect(throws: PlatformError.invalidResponse("专辑编号与请求不一致")) {
+            if track.source == .tx || track.source == .wy { _ = try await service.getAlbumInfo(track) }
+            else { _ = try await service.getMusicInfo(track) }
+        }
+    }
+}
+
+@Test("酷我专辑编号不能经过 JS 数值舍入后与目标误匹配")
+func albumNumberPrecision() async throws {
+    let f = try PlatformFixtures()
+    let (service, _) = f.service([
+        .init(#"{"albumid":9007199254740993,"name":"乙"}"#),
+        .init(#"{'albumid':9007199254740993,'name':'甲&amp;乙'}"#)
+    ])
+    await #expect(throws: PlatformError.invalidResponse("专辑编号与请求不一致")) {
+        try await service.getAlbumInfo(.init(source: .kw, songmid: "7", albumId: "9007199254740992"))
+    }
+    let valid = try await service.getAlbumInfo(.init(source: .kw, songmid: "7", albumId: "9007199254740993"))
+    #expect(valid.name == "甲&乙" && valid.raw?["albumid"]?.scalar == "9007199254740993")
+}
+
 @Test("五平台歌曲详情不得用其他曲目的响应补全当前歌曲")
 func mismatchedTrackDetail() async throws {
     let f = try PlatformFixtures()

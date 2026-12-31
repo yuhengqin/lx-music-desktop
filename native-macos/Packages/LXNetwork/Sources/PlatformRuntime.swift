@@ -2,6 +2,10 @@ import Foundation
 import LXDomain
 import os
 
+extension PlatformError {
+    static let albumMismatch = PlatformError.invalidResponse("专辑编号与请求不一致")
+}
+
 extension LegacyJSON {
     static func platformJSON(_ data: Data) throws -> LegacyJSON {
         guard !data.isEmpty else { throw PlatformError.emptyResponse }
@@ -42,6 +46,13 @@ extension LegacyJSON {
 
     func success(_ key: String = "code", _ expected: String = "200") throws {
         guard try require(key) == expected else { throw PlatformError.invalidResponse("平台返回失败状态") }
+    }
+
+    /// 旧响应可以省略编号。显式空值或任一别名与请求不符都拒绝。
+    func validateTarget(_ expected: String, keys: String..., mismatch: PlatformError = incompleteOnlineList) throws {
+        for key in keys {
+            if let value = self[key], value.scalar != expected { throw mismatch }
+        }
     }
 
     func countValue(_ key: String) throws -> Int {
@@ -281,6 +292,19 @@ struct PlatformRuntime: Sendable {
                 && agrees(requested.copyrightId, track.copyrightId) && agrees(requested.songId, track.songId)
         }
         guard matches else { throw PlatformError.invalidResponse("歌曲详情与请求的歌曲标识不一致") }
+        // QQ 的发行键是 album.mid，数值型 album.id 属于另一套编号。
+        let expected = id == .tx
+            ? [requested.albumMid, requested.albumId].compactMap { $0 }.first { !$0.isEmpty && $0 != "空" }
+            : requested.albumId
+        if let expected, !expected.isEmpty {
+            switch id {
+            case .kw: try row.validateTarget(expected, keys: "albumid", "albumId", "ALBUMID", mismatch: .albumMismatch)
+            case .kg: try row["album_info"]?.validateTarget(expected, keys: "album_id", mismatch: .albumMismatch)
+            case .tx: try row["album"]?.validateTarget(expected, keys: "mid", mismatch: .albumMismatch)
+            case .wy: try row["al"]?.validateTarget(expected, keys: "id", mismatch: .albumMismatch)
+            case .mg: try row.validateTarget(expected, keys: "albumId", mismatch: .albumMismatch)
+            }
+        }
         return track
     }
 
