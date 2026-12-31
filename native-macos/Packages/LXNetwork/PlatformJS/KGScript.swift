@@ -208,7 +208,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     const data = {}
     for (const [key, pos] of entries) {
       const isCount = /^(?:song_?(?:count|num)|total(?:_?song_?(?:count|num)|_?count)?|count)$/i.test(key)
-      if (!isCount && !['name','pic','page','specialid','listid','global_collection_id','encode_gic','encode_src_gid',
+      if (!isCount && !['name','pic','page','specialid','listid','global_collection_id','global_specialid','encode_gic','encode_src_gid',
                        'status','error_code','errcode','err_code'].includes(key)) continue
       if (key === 'name' || key === 'pic') { data[key] = scalar(t[pos]); continue }
       if (t[pos+1] && ![',','}',';'].includes(t[pos+1])) invalid()
@@ -236,6 +236,13 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   for (let i = 0; i < t.length; i++) {
     if (t[i-1] === '.') continue
     let key = t[i], next = i+1
+    // 页面顶层的 global 与 window.global 指向同一对象，跨脚本也只能赋一次列表。
+    if (op === 'specialHTML' && ['window','globalThis','self'].includes(key)) {
+      if (t[next] === '.' && t[next+1] === 'global') next += 2
+      else if (t[next] === '[' && ['"global"',"'global'"].includes(t[next+1]) && t[next+2] === ']') next += 3
+      else continue
+      key = 'global'
+    }
     if (op === 'specialHTML' && key === 'global') {
       if (t[next] === '.') { key += '.' + t[next+1]; next += 2 }
       else if (t[next] === '[' && t[next+2] === ']') { key += '.' + scalar(t[next+1]); next += 3 }

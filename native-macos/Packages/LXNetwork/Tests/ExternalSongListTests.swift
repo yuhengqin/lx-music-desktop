@@ -30,6 +30,34 @@ struct KGListValidationTests {
         #expect(try result.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
     }
 
+    @Test("酷狗普通页支持 window.global 及混合写法，忽略其他对象的同名属性")
+    func kgWindowDetail() async throws {
+        let f = try F03Fixtures(.kg)
+        for root in ["window.global", #"window["global"]"#, "global"] {
+            let page = #"""
+            <script>other.global.status=0; other.window.global.data=[];
+            \#(root)={name:"甲",specialid:42,songcount:2};window.global.total=2;
+            window.global.data=[{"hash":"h1"},{"hash":"h2"}];</script>
+            """#
+            let http = try FixedPlatformHTTP([.init(page), f.responses("detail")[1]])
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            let detail = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+            #expect(detail.info.name == "甲" && detail.hasVerifiedTotal && detail.total == 2)
+            #expect(try detail.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+        }
+    }
+
+    @Test("酷狗码与普通页身份相同时允许明确的空单")
+    func kgCodeEmptyMatch() async throws {
+        let http = FixedPlatformHTTP([
+            .init(#"{"errcode":0,"data":{"info":{"type":2,"id":42,"specialid":42,"count":0}}}"#),
+            .init(#"global={name:"甲",specialid:42,songcount:0};window.global.songcount=0;global.data=[];"#)
+        ])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        let detail = try await service.getAllSongListDetail(platform: .kg, id: "酷狗码:123456")
+        #expect(detail.hasVerifiedTotal && detail.total == 0 && detail.list.isEmpty)
+    }
+
     @Test("酷狗普通页与落地页不得忽略目标中声明的失败状态")
     func kgHTMLStatus() async throws {
         let special = PlatformHTTPResponse(#"global = {name:"单",err_code:5,songcount:0}; global.data = [];"#)

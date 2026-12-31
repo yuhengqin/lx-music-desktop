@@ -218,4 +218,16 @@ struct SourceListRejectionTests {
         try await verifyRejection("id_42", [response("special/single/42",
             #"global = {name:"单",songcount:0}; global.data = []; global.data = [{"hash":"h1"}];"#)])
     }
+
+    @Test("酷狗普通页混用 global 与 window.global 时仍须校验状态、数量、身份和列表唯一性")
+    func kgWindowConflict() async throws {
+        for extra in [
+            "window.global.songcount=2;", "window.global.total=2;", "window.global.status=0;",
+            "window.global.specialid=99;", #"window.global.data=[{"hash":"h1"}];"#,
+            #"</script><script>window.global.songcount=2;"#, #"window["global"]["total"]=2;"#
+        ] {
+            let html = #"<script>var global={name:"甲",specialid:42,songcount:0};global.data=[];\#(extra)</script>"#
+            try await verifyRejection("id_42", [response("special/single/42", html)])
+        }
+    }
 }
