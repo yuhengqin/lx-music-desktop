@@ -177,7 +177,8 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   const active = [], other = []
   for (const script of scripts) {
     const computed = script.includes('[') && /\b(?:window|globalThis|self|this)\s*(?:\?\.)?\s*\[/.test(script)
-    if (marker.test(script) || computed) active.push(script)
+    const alias = /(?:const|let|var)\s+[\w$]+\s*=\s*(?:\(+\s*)?[a-zA-Z_$][\w$]*\s*(?:\)+\s*)?(?:[,;]|$)/m.test(script)
+    if (marker.test(script) || computed || alias) active.push(script)
     else other.push(script)
   }
   const source = scripts.length ? active.join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
@@ -311,7 +312,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     if (t[body] === '{') {
       const end = ends.get(body)
-      if (!['(', '[', '.', '?.'].includes(t[end+1])) return end
+      if (!['(', '[', '.', '?.'].includes(t[end+1]) && !t[end+1]?.startsWith('\x60')) return end
     } else {
       // 换行可能触发自动分号插入，不跨行吞掉下一条页面赋值。
       for (let j = body; j < t.length; j++) {
@@ -324,6 +325,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   }
   // 只展开包住整个静态成员路径的括号。动态下标、列表变更和引用转交无法证明快照完整。
   const roots = new Set(['window','globalThis','self','this'])
+  const rootAliases = new Set()
   const target = {specialHTML:'global', shareHTML:'phpParam', pcHTML:'dataFromSmarty'}[op]
   const constants = new Map()
   function projectionEnd(pos) {
@@ -337,7 +339,8 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     return arrow+5
   }
   function pageAssignment(i) {
-    if (t[i+1] === ':' || (t[i] !== target && !roots.has(t[i]))) return
+    const alias = rootAliases.has(t[i])
+    if (t[i+1] === ':' || (t[i] !== target && !roots.has(t[i]) && !alias)) return
     let left = i, next = i+1
     function ungroup() {
       while (t[left-1] === '(' && ends.get(left-1) === next) { left--; next++ }
@@ -358,7 +361,14 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         return key
       }
     }
-    let root = t[i]
+    let root = alias ? 'window' : t[i]
+    ungroup()
+    if (roots.has(root) && depth[left] === 0 && t[left-1] === '=' &&
+        ['const', 'let', 'var', ','].includes(t[left-3]) &&
+        (!t[next] || [';', ','].includes(t[next]) || (breaks.has(next) && !['.', '?.', '[', '('].includes(t[next])))) {
+      rootAliases.add(t[left-2])
+      return
+    }
     while (roots.has(root)) {
       root = member()
       if (root === 'this') return
@@ -397,6 +407,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       return
     }
     // 条件块、回调或立即调用表达式里的写入不能证明页面顶层的最终值。
+    if (alias) invalid()
     const start = ['var','let','const'].includes(t[left-1]) ? left-1 : left
     if (depth[left] !== 0 || (start > 0 && ![';', '}'].includes(t[start-1]) && !breaks.has(start))) invalid()
     if ([')', '=>', 'else', 'do'].includes(t[start-1])) invalid()

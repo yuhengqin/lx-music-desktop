@@ -35,6 +35,8 @@ struct KGListValidationTests {
         "const hash=global.data[0].hash;",
         "const ids=global.data.map((item) => item.hash);",
         "const n=`${global.data.length}`;",
+        "const w=window;const len=w.global.data.length;",
+        "const w=window;const locale=w.navigator.language;",
         "const len=global.data.length;",
         "const first=global.data[0];",
         "const ids=global.data.map(item=>item.hash);",

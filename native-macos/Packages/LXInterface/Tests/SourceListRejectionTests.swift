@@ -345,6 +345,19 @@ struct SourceListRejectionTests {
         }
     }
 
+    @Test("标签模板调用及顶层全局对象别名中的写入不能被跳过")
+    func kgTaggedAndAliasedWrites() async throws {
+        let base = #"var global={name:"甲",specialid:42,songcount:0};global.data=[];"#
+        for extra in [
+            "const result=function(){global.status=0;}`now`;",
+            "const w=window;w.global.status=0;",
+            #"const a=self;const b=a;b["global"].data=[{"hash":"h1"}];"#,
+            "</script><script>const root=globalThis;</script><script>root.global.total=2;"
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", "<script>\(base)\(extra)</script>")])
+        }
+    }
+
     @Test("可选链、下标赋值和间接列表写入均不得提交快照")
     func kgIndirectWrites() async throws {
         let base = #"var global={name:"A",specialid:42,songcount:0};global.data=[];"#
