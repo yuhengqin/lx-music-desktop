@@ -143,12 +143,17 @@ extension PlatformRuntime {
         let info = try result.field("info")
         var validation = KGListValidation()
         try validation.check([raw, result, info])
+        // 只有歌单类型的 id 指向普通歌单。先绑定，再选择全局接口或普通页。
+        let isPlaylist = info["type"]?.scalar == "2"
+        if isPlaylist, info["id"] != nil {
+            try validation.bind(specialID: info.require("id"))
+        }
         let inline = try result["list"] == nil ? nil : result.list("list")
         if let inline, let total = validation.total, inline.count != total { throw incompleteOnlineList }
         let detail: KGList
         if validation.globalID != nil {
             detail = try await kgGlobal(validation)
-        } else if info["type"]?.scalar == "2" {
+        } else if isPlaylist {
             detail = try await kgSpecial(info.require("id"), validation: validation)
         } else if let user = info["userid"]?.scalar {
             let expected = try info.countValue("count")

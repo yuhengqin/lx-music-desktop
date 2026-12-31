@@ -127,6 +127,20 @@ struct KGListValidationTests {
         #expect(detail.hasVerifiedTotal && detail.total == 0 && detail.list.isEmpty)
     }
 
+    @Test("酷狗码歌单类型的 id 可与全局接口吻合，其他类型的 id 不当作歌单编号")
+    func kgCodeGlobalMatch() async throws {
+        for (type, id) in [(2, 42), (4, 99)] {
+            let http = FixedPlatformHTTP([
+                .init(#"{"errcode":0,"data":{"info":{"type":\#(type),"id":\#(id),"global_collection_id":"g1","count":0}}}"#),
+                .init(#"{"errcode":0,"data":{"global_specialid":"g1","specialid":42,"specialname":"甲","songcount":0}}"#)
+            ])
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            let detail = try await service.getAllSongListDetail(platform: .kg, id: "酷狗码:123456")
+            #expect(detail.info.name == "甲" && detail.hasVerifiedTotal && detail.total == 0 && detail.list.isEmpty)
+            #expect(await http.requests.count == 2)
+        }
+    }
+
     @Test("酷狗普通页与落地页不得忽略目标中声明的失败状态")
     func kgHTMLStatus() async throws {
         let special = PlatformHTTPResponse(#"global = {name:"单",err_code:5,songcount:0}; global.data = [];"#)

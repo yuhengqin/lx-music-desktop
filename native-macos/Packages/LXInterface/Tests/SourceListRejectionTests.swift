@@ -151,6 +151,17 @@ struct SourceListRejectionTests {
         ])
     }
 
+    @Test("酷狗码指定全局编号时仍要核对歌单类型的 id 与同页或后续 specialid")
+    func kgCodeGlobalSpecialIdentity() async throws {
+        let other = response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g1","specialid":99,"specialname":"乙","songcount":0}}"#)
+        for extra in [#","specialid":99"#, ""] {
+            try await verifyRejection(code, [
+                response("/command/", #"{"errcode":0,"data":{"info":{"type":2,"id":42,"global_collection_id":"g1","count":0\#(extra)}}}"#),
+                other
+            ])
+        }
+    }
+
     @Test("酷狗落地页、解码与分享接口降级不得换成另一张歌单")
     func kgShareIdentity() async throws {
         let meta = #"{"global_collection_id":"g1","listid":42,"songcount":0}"#
