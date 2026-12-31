@@ -171,14 +171,28 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   // 只读静态字面量，不执行页面脚本。字符串整体分词，URL 中的 // 和字符串里的赋值不参与匹配。
   const marker = {specialHTML:/\bglobal\b/, shareHTML:/\bphpParam\b/, pcHTML:/\bdataFromSmarty\b/,
     shareId:/global_collection_id|global_specialid|encode_gic|encode_src_gid/}[op]
+  const target = {specialHTML:'global', shareHTML:'phpParam', pcHTML:'dataFromSmarty'}[op]
+  const roots = new Set(['window','globalThis','self','this'])
   const scripts = [...p.matchAll(/<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
     .map(m => m[1]).filter(s => s != null)
   // 即使当前块不含完整的目标名，另一块定义的常量或转义键仍可能指向它。
-  const active = [], other = []
+  const active = [], other = [], possibleRoots = new Set(roots)
   for (const script of scripts) {
-    const computed = script.includes('[') && /\b(?:window|globalThis|self|this)\s*(?:\?\.)?\s*\[/.test(script)
-    const alias = /(?:const|let|var)\s+[\w$]+\s*=\s*(?:\(+\s*)?[a-zA-Z_$][\w$]*\s*(?:\)+\s*)?(?:[,;]|$)/m.test(script)
-    if (marker.test(script) || computed || alias) active.push(script)
+    let relevant = (!target || script.includes(target)) && marker.test(script)
+    // 预筛只决定是否分词。普通变量间的赋值不应使整段无关脚本成为歌单数据。
+    if (possibleRoots.size !== roots.size || [...roots].some(name => script.includes(name))) {
+      for (const [, name, value] of script.matchAll(/(?:const|let|var)\s+([\w$]+)\s*=\s*(?:\(+\s*)?([a-zA-Z_$][\w$]*)\s*(?:\)+\s*)?(?:[,;]|$)/gm)) {
+        if (!possibleRoots.has(value)) continue
+        possibleRoots.add(name)
+        relevant = true
+      }
+      if (!relevant && script.includes('[')) {
+        for (const [, name] of script.matchAll(/(?:^|[^\w$])([\w$]+)\s*(?:\?\.\s*)?(?=\[)/g)) {
+          if (possibleRoots.has(name)) { relevant = true; break }
+        }
+      }
+    }
+    if (relevant) active.push(script)
     else other.push(script)
   }
   const source = scripts.length ? active.join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
@@ -324,9 +338,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
   }
   // 只展开包住整个静态成员路径的括号。动态下标、列表变更和引用转交无法证明快照完整。
-  const roots = new Set(['window','globalThis','self','this'])
   const rootAliases = new Set()
-  const target = {specialHTML:'global', shareHTML:'phpParam', pcHTML:'dataFromSmarty'}[op]
   const constants = new Map()
   function projectionEnd(pos) {
     if (t[pos] !== '(') invalid()

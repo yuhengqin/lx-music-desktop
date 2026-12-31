@@ -37,6 +37,7 @@ struct KGListValidationTests {
         "const n=`${global.data.length}`;",
         "const w=window;const len=w.global.data.length;",
         "const w=window;const locale=w.navigator.language;",
+        #"</script><script>const text=labels;const brace=/[}]/;"#,
         "const len=global.data.length;",
         "const first=global.data[0];",
         "const ids=global.data.map(item=>item.hash);",
