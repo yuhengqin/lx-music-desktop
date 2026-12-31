@@ -93,6 +93,40 @@ private func librarySourceCommitCancellation(operation: SourceCommit) async thro
     withExtendedLifetime(fixture) {}
 }
 
+@Test("直接保存来源快照、来源更新及本地编辑都核对触发器写入后的状态", arguments: ["save", "update", "edit"])
+func libraryPersistedSnapshotRollback(operation: String) async throws {
+    let fixture = try LibraryFixture()
+    let db = try LibraryDatabaseStore(at: fixture.source)
+    try await db.createPlaylist(id: "收藏", name: "歌单", source: "kw", sourceListId: "42.0")
+    try await db.updateSample(["甲"])
+    let before = try #require(try await db.readSourceListRecord(listId: "收藏"))
+    let json = try LegacyJSON(Data("""
+        {"source":"kw","sourceListId":"42.0","updatedAt":5,"remoteIds":["甲"],"appliedIds":["甲"],
+        "localAddedIds":[],"localRemovedIds":[],"preserveLocalOrder":false}
+        """.utf8))
+    try await db.executeTestSQL("""
+        CREATE TEMP TRIGGER corrupt AFTER UPDATE OF state ON main.my_list_source_sync
+        WHEN NEW.state != '{}' BEGIN UPDATE my_list_source_sync SET state='{}' WHERE listId=NEW.listId; END;
+        """)
+    await #expect(throws: LibraryError.invalidValue("my_list_source_sync.state")) {
+        switch operation {
+        case "save":
+            try await db.saveSourceListSync(
+                listId: "收藏", source: "kw", sourceListId: "42.0", state: json, expectedVersion: before.version
+            )
+        case "update": try await db.updateSample(["乙"], mode: .overwrite)
+        default: try await db.addTracks(to: "收藏", tracks: libraryTracks(["乙"]))
+        }
+    }
+    #expect(try await db.playlistVersion(listId: "收藏") == before.version)
+    try await db.close()
+    let cold = try LibraryDatabaseStore(at: fixture.source)
+    let record = try #require(try await cold.readSourceListRecord(listId: "收藏"))
+    #expect(record.musicIds == before.musicIds && record.state == before.state)
+    try await cold.close()
+    withExtendedLifetime(fixture) {}
+}
+
 private enum SourceWrite: CaseIterable { case merge, overwrite, keep, remove, save }
 
 @Test("来源仓储的所有写入都拒绝同名同曲的重建歌单上的旧请求", arguments: SourceWrite.allCases)

@@ -162,7 +162,7 @@ extension LibraryDatabaseStore: SourceListRepository {
         listId: String, expectedVersion: String, expectedSource: String, expectedSourceListId: String,
         expectedName: String, mode: SourceListUpdateMode, state: LegacyJSON, insertTracks: [LibraryTrackInput]
     ) throws -> LibrarySourceListRecord {
-        let (list, ids) = try writeReturning {
+        let (list, ids, stored) = try writeReturning {
             let list = try requireSource(listId, expectedSource, expectedSourceListId, expectedVersion: expectedVersion)
             guard list.name.utf8.elementsEqual(expectedName.utf8) else { throw LibraryError.sourceListConflict }
             let validated = try validatedSnapshot(state, expectedSource, expectedSourceListId)
@@ -192,15 +192,36 @@ extension LibraryDatabaseStore: SourceListRepository {
                 try insertMusic(listId, tracks: missing.compactMap { insertById[$0] })
                 rewrite = !valid || local != targetIds
             }
-            let ids = targetIds.map(\.value)
-            if rewrite { try recenter(listId, ids: ids) }
-            let saved = try storeState(listId, expectedSource, expectedSourceListId, bytes: state.bytes)
-            let change = rewrite || saved ? Change(listId: listId, rewrite: rewrite, verifiedCount: ids.count) : nil
-            return ((list, ids), change)
+            if rewrite { try recenter(listId, ids: targetIds.map(\.value)) }
+            let saved = try storeState(listId, validated, bytes: state.bytes)
+            // AFTER 触发器可能改写目录或快照。只在当前写事务内核对最终值，不使用提交前的分页缓存。
+            let actual = try requireSource(listId, expectedSource, expectedSourceListId, expectedVersion: expectedVersion)
+            let ids = try verifiedSourceIDs(listId, expected: targetIds)
+            let directoryChanged = !actual.name.utf8.elementsEqual(list.name.utf8) ||
+                actual.position != list.position || actual.locationUpdateTime != list.locationUpdateTime
+            let change = rewrite || saved.changed || directoryChanged
+                ? Change(listId: listId, directory: directoryChanged, rewrite: rewrite, verifiedCount: ids.count) : nil
+            return ((actual, ids, saved.state), change)
         }
         return LibrarySourceListRecord(
-            list: list, version: revisions.version(listId), musicIds: ids, state: state, isIncomplete: false
+            list: list, version: revisions.version(listId), musicIds: ids, state: stored, isIncomplete: false
         )
+    }
+
+    private func verifiedSourceIDs(_ id: String, expected: [LibraryKey]) throws -> [String] {
+        let rows = try db.rows("""
+            SELECT m.id FROM my_list_music_info_order o
+            LEFT JOIN my_list_music_info m ON m.listId = o.listId AND m.id = o.musicInfoId
+            WHERE o.listId = ? ORDER BY o."order", o.rowid
+            """, [.text(id)]) { row in
+            guard let key = try row.optionalText(0) else { throw LibraryError.invalidValue("my_list_source_sync.state") }
+            return key
+        }
+        guard rows.elementsEqual(expected, by: { $0.utf8.elementsEqual($1.value.utf8) }),
+              try db.scalar("SELECT count(*) FROM my_list_music_info WHERE listId = ?", [.text(id)]) == expected.count else {
+            throw LibraryError.invalidValue("my_list_source_sync.state")
+        }
+        return rows
     }
 
     private func sourceState(_ id: String) throws -> LegacyJSON? {
@@ -229,24 +250,31 @@ extension LibraryDatabaseStore: SourceListRepository {
     ) throws {
         try write {
             _ = try requireSource(listId, source, sourceListId, expectedVersion: expectedVersion)
-            _ = try validatedSnapshot(state, source, sourceListId)
-            let changed = try storeState(listId, source, sourceListId, bytes: state.bytes)
-            return changed ? Change(listId: listId) : nil
+            let snapshot = try validatedSnapshot(state, source, sourceListId)
+            let saved = try storeState(listId, snapshot, bytes: state.bytes)
+            return saved.changed ? Change(listId: listId) : nil
         }
     }
 
-    @discardableResult
-    private func storeState(_ id: String, _ source: String, _ sourceListId: String, bytes: Data) throws -> Bool {
+    private func storeState(
+        _ id: String, _ snapshot: SourceSnapshot, bytes: Data
+    ) throws -> (changed: Bool, state: LegacyJSON) {
         let changed = try db.run("""
             INSERT INTO my_list_source_sync(listId, source, sourceListId, state) VALUES (?, ?, ?, ?)
             ON CONFLICT(listId) DO UPDATE SET
                 source = excluded.source, sourceListId = excluded.sourceListId, state = excluded.state
             WHERE source IS NOT excluded.source OR sourceListId IS NOT excluded.sourceListId OR state IS NOT excluded.state
-            """, [.text(id), .text(source), .text(sourceListId), .text(String(decoding: bytes, as: UTF8.self))])
-        if changed == 0, try sourceState(id)?.bytes != bytes {
+            """, [.text(id), .text(snapshot.source), .text(snapshot.sourceListId), .text(String(decoding: bytes, as: UTF8.self))])
+        guard let stored = try sourceState(id), changed > 0 || stored.bytes == bytes else {
             throw LibraryError.unexpectedRowCount(expected: 1, actual: 0)
         }
-        return changed > 0
+        if stored.bytes != bytes {
+            let actual = try validatedSnapshot(stored, snapshot.source, snapshot.sourceListId)
+            guard actual.appliedIds == snapshot.appliedIds, actual.incomplete == snapshot.incomplete else {
+                throw LibraryError.invalidValue("my_list_source_sync.state")
+            }
+        }
+        return (changed > 0, stored)
     }
 
     private func snapshot(_ id: String, _ source: String, _ sourceListId: String) throws -> SourceSnapshot? {
@@ -279,7 +307,7 @@ extension LibraryDatabaseStore: SourceListRepository {
     private func persist(_ id: String, _ state: SourceSnapshot) throws -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try storeState(id, state.source, state.sourceListId, bytes: encoder.encode(state))
+        return try storeState(id, state, bytes: encoder.encode(state)).changed
     }
 
     func sourceOrder(_ list: LibraryList?) throws -> [String]? {

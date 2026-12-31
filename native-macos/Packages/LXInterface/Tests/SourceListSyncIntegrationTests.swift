@@ -172,6 +172,78 @@ struct SourceListSyncIntegrationTests {
         try await verifyDB.close()
     }
 
+    @Test("触发器修改实际提交的时间和名称后可用返回记录继续同步，冷重开一致", arguments: [false, true])
+    func persistedSourceRecord(overwrite: Bool) async throws {
+        let (root, url) = try makeTempDB("persisted")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let seed = try LibraryDatabaseStore(at: url)
+        _ = try await seed.createIncompleteSourcePlaylist(preferredId: "x", name: "原名", source: "kw", sourceListId: "42")
+        try await seed.close()
+        try execRawSQLite(url, """
+            CREATE TRIGGER stamp AFTER UPDATE OF state ON my_list_source_sync
+            WHEN json_extract(NEW.state,'$.updatedAt') != 777
+            BEGIN
+                UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.updatedAt',777) WHERE listId=NEW.listId;
+                UPDATE my_list SET name='已保存' WHERE id=NEW.listId;
+            END;
+            """)
+        let db = try LibraryDatabaseStore(at: url)
+        let store = SQLiteSourceListStore(db: db)
+        let before = try #require(try await store.sourceList(id: "x"))
+        let directory = await db.directoryRevision
+        let song = PlatformTrack(source: .kw, songmid: "1", name: "甲")
+        let sync = SourceListSyncCoordinator(store: store) { _, _ in try SourceListRemote(tracks: [song], total: 1) }
+        let written = try await sync.update(before, mode: overwrite ? .overwrite : .merge)
+        let actual = try #require(try await store.sourceList(id: "x"))
+        #expect(actual.updatedAt == 777 && actual.name == "已保存" && actual.musicIds == ["kw_1"])
+        #expect(written == actual)
+        #expect(written.revision != before.revision)
+        #expect(await db.directoryRevision != directory)
+        let next = try await sync.update(written, mode: .merge)
+        #expect(try await store.sourceList(id: "x") == next)
+        try await db.close()
+        let cold = try LibraryDatabaseStore(at: url)
+        let record = try #require(try await SQLiteSourceListStore(db: cold).sourceList(id: "x"))
+        #expect(record.updatedAt == 777 && record.name == "已保存")
+        #expect(record.musicIds == written.musicIds && record.snapshot == written.snapshot && !record.isIncomplete)
+        try await cold.close()
+    }
+
+    @Test("来源写入被触发器改成坏快照、错序或缺曲时必须在提交前回滚", arguments: [
+        "UPDATE my_list_source_sync SET state='{}' WHERE listId=NEW.listId",
+        "UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.appliedIds',json('[]')) WHERE listId=NEW.listId",
+        "DELETE FROM my_list_music_info_order WHERE listId=NEW.listId",
+        "DELETE FROM my_list_music_info WHERE listId=NEW.listId"
+    ])
+    func invalidPersistedSourceRollback(effect: String) async throws {
+        let (root, url) = try makeTempDB("invalid-persisted")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let seed = try LibraryDatabaseStore(at: url)
+        _ = try await seed.createIncompleteSourcePlaylist(preferredId: "x", name: "单", source: "kw", sourceListId: "42")
+        try await seed.close()
+        try execRawSQLite(url, """
+            CREATE TRIGGER corrupt AFTER UPDATE OF state ON my_list_source_sync
+            WHEN json_array_length(NEW.state,'$.appliedIds') > 0 BEGIN \(effect); END;
+            """)
+        let db = try LibraryDatabaseStore(at: url)
+        let store = SQLiteSourceListStore(db: db)
+        let before = try #require(try await store.sourceList(id: "x"))
+        let sync = SourceListSyncCoordinator(store: store) { _, _ in
+            try SourceListRemote(tracks: [.init(source: .kw, songmid: "1", name: "甲")], total: 1)
+        }
+        await #expect(throws: LibraryError.invalidValue("my_list_source_sync.state")) {
+            try await sync.update(before, mode: .overwrite)
+        }
+        #expect(try await db.totalCount(listId: "x") == 0)
+        #expect(try await db.playlistVersion(listId: "x") == before.revision)
+        try await db.close()
+        let cold = try LibraryDatabaseStore(at: url)
+        let record = try #require(try await SQLiteSourceListStore(db: cold).sourceList(id: "x"))
+        #expect(record.musicIds.isEmpty && record.snapshot == before.snapshot && record.isIncomplete)
+        #expect(record.updatedAt == before.updatedAt)
+        try await cold.close()
+    }
+
     @Test("500 与 501 首来源歌单经完整离线链路多次合并与冷重开零丢失", arguments: [500, 501])
     func largeSourceListSyncNoTruncation(total: Int) async throws {
         let (root, dbURL) = try makeTempDB("large-\(total)")
