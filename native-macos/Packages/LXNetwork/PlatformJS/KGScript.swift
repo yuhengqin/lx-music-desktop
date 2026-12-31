@@ -174,12 +174,18 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   const scripts = [...p.matchAll(/<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
     .map(m => m[1]).filter(s => s != null)
   const source = scripts.length ? scripts.filter(s => marker.test(s)).join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
-  const tokens = source.match(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\w$]+|===?|=>|\S/g) || []
-  const t = tokens.filter(s => !s.startsWith('//') && !s.startsWith('/*'))
+  const tokenize = text => text.match(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\w$]+|===?|=>|[\n\r\u2028\u2029]|\S/g) || []
+  const t = [], breaks = new Set()
+  for (const token of tokenize(source)) {
+    if (token.startsWith('//') || token.startsWith('/*') || /^\s$/.test(token)) {
+      if (/[\n\r\u2028\u2029]/.test(token)) breaks.add(t.length)
+    } else t.push(token)
+  }
   const invalid = () => { throw Error('无效或不唯一的酷狗歌单数据') }
-  const ends = new Map(), stack = []
+  const ends = new Map(), stack = [], depth = new Uint32Array(t.length)
   const opening = { '}':'{', ']':'[', ')':'(' }
   for (let i = 0; i < t.length; i++) {
+    depth[i] = stack.length
     if (['{','[','('].includes(t[i])) stack.push(i)
     if (Object.hasOwn(opening, t[i])) {
       const start = stack.pop()
@@ -234,22 +240,59 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     return data
   }
-  if (op === 'shareId') {
-    const targets = []
-    for (const start of ends.keys()) {
-      if (t[start] !== '{') continue
-      const entries = fields(start)
-      if (entries.some(([key]) => ['global_collection_id','global_specialid','encode_gic','encode_src_gid'].includes(key))) {
-        targets.push(metadata(fields(start, true)))
-      }
+  // 未被引用的具名函数和方法有自己的作用域。引用可能在不含目标字段的另一段脚本中。
+  const uses = new Map()
+  function countNames(tokens) {
+    for (let i = 0; i < tokens.length; i++) {
+      let name = tokens[i]
+      if (tokens[i-1] === '[' && /^['"]/.test(name)) name = propertyName(name)
+      if (/^[a-zA-Z_$][\w$]*$/.test(name)) uses.set(name, (uses.get(name) || 0) + 1)
     }
-    if (targets.length !== 1) invalid()
-    return result(targets[0])
+  }
+  countNames(t)
+  for (const script of scripts) if (!marker.test(script)) countNames(tokenize(script))
+  function unusedFunctionEnd(i) {
+    let name, params, body
+    if (t[i] === 'function' && (i === 0 || [';', '{', '}'].includes(t[i-1]))) {
+      name = t[i+1]
+      params = i+2
+    } else if (['{', ','].includes(t[i-1]) && t[i+1] === '(' && !['if','for','while','switch','catch','with'].includes(t[i])) {
+      name = t[i]
+      params = i+1
+    } else if (['var','let','const'].includes(t[i]) && t[i+2] === '=') {
+      name = t[i+1]
+      if (t[i+3] === 'function') {
+        params = t[i+4] === '(' ? i+4 : i+5
+      } else {
+        const arrow = t[i+3] === '(' ? ends.get(i+3)+1 : i+4
+        if (t[arrow] !== '=>') return
+        body = arrow+1
+      }
+    } else return
+    if (uses.get(name) !== 1) return
+    if (params != null) {
+      if (t[params] !== '(') return
+      body = ends.get(params)+1
+      if (t[body] !== '{') return
+    }
+    if (t[body] === '{') {
+      const end = ends.get(body)
+      if (!['(', '[', '.'].includes(t[end+1])) return end
+    } else {
+      // 换行可能触发自动分号插入，不跨行吞掉下一条页面赋值。
+      for (let j = body; j < t.length; j++) {
+        if (j > body && breaks.has(j)) return j-1
+        if (ends.has(j)) j = ends.get(j)
+        else if (t[j] === ';' || t[j] === ',') return j-1
+      }
+      return t.length-1
+    }
   }
   // 只展开包住整个静态成员路径的括号。动态下标、列表变更和引用转交无法证明快照完整。
   const roots = new Set(['window','globalThis','self','this'])
-  function specialAssignment(i) {
-    if (t[i+1] === ':' || (t[i] !== 'global' && !roots.has(t[i]))) return
+  const target = {specialHTML:'global', shareHTML:'phpParam', pcHTML:'dataFromSmarty'}[op]
+  function pageAssignment(i) {
+    if (t[i+1] === ':' || (t[i] !== target && !roots.has(t[i]))) return
     let left = i, next = i+1
     function ungroup() {
       while (t[left-1] === '(' && ends.get(left-1) === next) { left--; next++ }
@@ -272,28 +315,50 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       root = member()
       if (root === 'this') return
     }
-    if (root !== 'global') return
+    if (root !== target) return
     const field = member()
     ungroup()
     if (t[left-1] === 'delete' || (['+', '-'].includes(t[left-1]) && t[left-2] === t[left-1])) invalid()
+    if (op !== 'specialHTML' && field != null && ['=', '('].includes(t[next])) invalid()
+    if (field === 'data' && t[next] === '.' && t[next+1] === 'length') {
+      next += 2
+      if (t[next] === '=') invalid()
+    } else if (field === 'data' && ['.', '[', '('].includes(t[next])) invalid()
     if (t[next] !== '=') {
-      if ((field == null || field === 'data') && ['(', '=', ','].includes(t[left-1])) invalid()
-      if (field === 'data' && ['.', '[', '('].includes(t[next])) invalid()
-      if (['+', '-', '*', '/', '%', '|', '&', '?', '^', '<', '>'].includes(t[next]) &&
+      const logical = ['&', '|'].includes(t[next]) && t[next+1] === t[next] && t[next+2] !== '='
+      if (!logical && (field == null || field === 'data') && ['(', '=', ','].includes(t[left-1])) invalid()
+      if (!logical && ['+', '-', '*', '/', '%', '|', '&', '?', '^', '<', '>'].includes(t[next]) &&
           (t[next+1] === '=' || t[next+1] === t[next])) invalid()
       return
     }
-    return [field == null ? 'global' : 'global.' + field, next+1]
+    // 条件块、回调或立即调用表达式里的写入不能证明页面顶层的最终值。
+    const start = ['var','let','const'].includes(t[left-1]) ? left-1 : left
+    if (depth[left] !== 0 || (start > 0 && ![';', '}'].includes(t[start-1]) && !breaks.has(start))) invalid()
+    if ([')', '=>', 'else', 'do'].includes(t[start-1])) invalid()
+    return [field == null ? target : target + '.' + field, next+1]
   }
-  const assignments = new Map()
+  const assignments = new Map(), targets = []
   for (let i = 0; i < t.length; i++) {
     if (t[i-1] === '.') continue
-    const entry = op === 'specialHTML' ? specialAssignment(i)
-      : t[i] === (op === 'shareHTML' ? 'phpParam' : 'dataFromSmarty') && t[i+1] === '=' ? [t[i], i+2] : null
+    const end = unusedFunctionEnd(i)
+    if (end != null) { i = end; continue }
+    if (op === 'shareId') {
+      if (t[i] !== '{') continue
+      const entries = fields(i)
+      if (entries.some(([key]) => ['global_collection_id','global_specialid','encode_gic','encode_src_gid'].includes(key))) {
+        targets.push(metadata(fields(i, true)))
+      }
+      continue
+    }
+    const entry = pageAssignment(i)
     if (!entry) continue
     const [key, pos] = entry
     if (assignments.has(key)) invalid()
     assignments.set(key, pos)
+  }
+  if (op === 'shareId') {
+    if (targets.length !== 1) invalid()
+    return result(targets[0])
   }
   function literal(key, opening) {
     const start = assignments.get(key)

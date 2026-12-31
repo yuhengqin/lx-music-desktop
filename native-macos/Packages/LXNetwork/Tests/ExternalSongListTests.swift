@@ -47,6 +47,61 @@ struct KGListValidationTests {
         }
     }
 
+    @Test("酷狗普通页不把未调用函数的参数和局部变量当作页面歌单")
+    func kgLocalScopes() async throws {
+        let f = try F03Fixtures(.kg)
+        for local in [
+            #"function preview(window) { window.global.status=0; }"#,
+            #"/* preview */ function preview(window) { window.global.status=0; }"#,
+            #"function preview() { window.global.status=0; }"#,
+            #"const preview = (globalThis) => { globalThis.global.total=0; };"#,
+            #"function preview() { const global={name:"局部"}; global.data=[]; }"#,
+            #"const preview = window => window.global.status=0;"#,
+            #"const demo = {preview(self) { self.global.data=[]; }};"#
+        ] {
+            let html = #"""
+            <script>var global={name:"A",specialid:42,songcount:2};
+            \#(local)
+            global.data=[{"hash":"h1"},{"hash":"h2"}];</script>
+            """#
+            let http = try FixedPlatformHTTP([.init(html), f.responses("detail")[1]])
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            let detail = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+            #expect(detail.info.name == "A" && detail.total == 2 && detail.hasVerifiedTotal)
+            #expect(try detail.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+        }
+    }
+
+    @Test("落地页、分享页和 PC 备用页忽略未调用函数中的局部样例")
+    func kgShareLocalScopes() async throws {
+        let landing = PlatformHTTPResponse(#"function demo(){var x={"global_collection_id":"g2"};}var target={"global_collection_id":"g1"};"#)
+        let meta = PlatformHTTPResponse(#"{"errcode":0,"data":{"global_collection_id":"g1","specialname":"甲","songcount":0}}"#)
+        let initial = PlatformHTTPResponse(#"{"errcode":0,"data":{"id":42,"info":{"count":0}}}"#)
+        let share = PlatformHTTPResponse(#"function demo(){var phpParam={"songcount":1};}var phpParam={"specialname":"甲","songcount":0};"#)
+        let pc = PlatformHTTPResponse(#"function demo(){var dataFromSmarty=[{"hash":"h1"}];}var dataFromSmarty=[];"#)
+        let http = FixedPlatformHTTP([landing, meta, initial, share, .init("", status: 502), pc])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        for path in ["songlist/example", "share/?chain=abc"] {
+            let detail = try await service.getAllSongListDetail(platform: .kg, id: "https://m.kugou.com/" + path)
+            #expect(detail.info.name == "甲" && detail.list.isEmpty && detail.hasVerifiedTotal && detail.total == 0)
+        }
+        #expect(await http.requests.count == 6)
+    }
+
+    @Test("读取页面歌单的长度和数量不等于修改歌单")
+    func kgReadOnlyReferences() async throws {
+        let f = try F03Fixtures(.kg)
+        let page = #"""
+        <script>var global={name:"A",specialid:42,songcount:2};global.data=[{"hash":"h1"},{"hash":"h2"}];
+        if (window.global && window.global.data.length === window.global.songcount) { showCount(global.songcount); }</script>
+        """#
+        let http = try FixedPlatformHTTP([.init(page), f.responses("detail")[1]])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        let detail = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+        #expect(detail.total == 2 && detail.hasVerifiedTotal)
+        #expect(try detail.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+    }
+
     @Test("酷狗普通页支持带括号的静态目标、计算属性和带引号的下标")
     func kgStaticTarget() async throws {
         let f = try F03Fixtures(.kg)

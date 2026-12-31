@@ -283,4 +283,37 @@ struct SourceListRejectionTests {
             try await verifyRejection("id_42", [response("special/single/42", "<script>\(page)</script>")])
         }
     }
+
+    @Test("不能把调用中的函数、立即执行表达式或条件分支中的写入当作可信顶层数据")
+    func kgAmbiguousScope() async throws {
+        for page in [
+            #"<script>var global={name:"A",songcount:0};global.data=[];function change(){window.global.status=0;}</script><script>change();</script>"#,
+            #"var global={name:"A",songcount:0};global.data=[];(function change(){global.total=2;})();"#,
+            #"function init(){var global={name:"局部",songcount:0};global.data=[];}init();"#,
+            #"if (enabled) { var global={name:"条件",songcount:0};global.data=[]; }"#,
+            #"if (enabled) window.global={name:"条件",songcount:0};if (enabled) window.global.data=[];"#,
+            """
+            var global={name:"A",songcount:0};global.data=[];
+            const preview = window => window.global.status=1
+            window.global.total=2;
+            """,
+            #"const init = () => {var global={name:"局部",songcount:0};global.data=[];};init();"#
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", page)])
+        }
+    }
+
+    @Test("分享与备用页不能忽略全局别名对有效元信息或列表的再次写入")
+    func kgShareScopeConflicts() async throws {
+        let initial = response("schain/transfer", #"{"errcode":0,"data":{"id":42,"info":{"count":0}}}"#)
+        let meta = #"var phpParam={"specialname":"甲","songcount":0};"#
+        try await verifyRejection(chain, [
+            initial, response("m.kugou.com/share/", meta + "(window.phpParam).songcount=2;"),
+            response("get_other_list_file", #"{"errcode":0,"data":{"info":[]}}"#)
+        ])
+        try await verifyRejection(chain, [
+            initial, response("m.kugou.com/share/", meta), response("get_other_list_file", "", status: 502),
+            response("www.kugou.com/share/", #"var dataFromSmarty=[];window.dataFromSmarty=[{"hash":"h1"}];"#)
+        ])
+    }
 }
