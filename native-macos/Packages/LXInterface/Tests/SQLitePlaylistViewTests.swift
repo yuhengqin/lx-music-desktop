@@ -61,6 +61,45 @@ struct SQLitePlaylistViewTests {
         }
     }
 
+    @Test("从空表打开及清除零命中筛选后显示真实首行，连续换词复用行并恢复选择")
+    func emptyToVisibleRows() async throws {
+        try await withLibrary { store, root in
+            _ = NSApplication.shared
+            let panel = PlaylistViewController(directory: root, store: store)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentViewController = panel
+            let table = panel.table
+            @MainActor func show(_ list: FixtureList, _ word: String = "") async throws -> NSTextField? {
+                panel.picker.selectItem(at: list.rawValue)
+                panel.search.stringValue = word
+                await panel.request().value
+                panel.view.layoutSubtreeIfNeeded()
+                table.layoutSubtreeIfNeeded()
+                #expect(panel.model.failure == nil && panel.displayError == nil)
+                guard table.numberOfRows > 0 else { return nil }
+                let field = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+                #expect(!field.visibleRect.isEmpty)
+                let first = try #require(try panel.model.row(at: 0))
+                #expect(field.stringValue == first.name)
+                return field
+            }
+            #expect(try await show(.empty) == nil)
+            let initial = try #require(try await show(.thousand))
+            #expect(table.numberOfRows == 411 && panel.model.pages.count == 1)
+            table.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+            let filtered = try #require(try await show(.thousand, "歌手 1"))
+            #expect(filtered === initial && filtered.stringValue == "\(FixtureList.thousand.title) · 1")
+            #expect(table.selectedRow == 1)
+            #expect(try await show(.thousand, "无匹配") == nil)
+            #expect(table.numberOfRows == 0 && table.selectedRow == -1)
+            let restored = try #require(try await show(.thousand))
+            #expect(restored.stringValue == "\(FixtureList.thousand.title) · 0")
+            #expect(table.numberOfRows == 411 && table.selectedRow == 3)
+            #expect(panel.model.selection?.id.value == "wy_3")
+        }
+    }
+
     @Test("查询沿用数据库坐标，筛除、恢复及跨单按成员重定位，旧页不能覆盖新一代")
     func searchAndSwitch() async throws {
         try await withLibrary { store, root in

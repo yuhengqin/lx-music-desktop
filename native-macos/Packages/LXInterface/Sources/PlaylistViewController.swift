@@ -108,12 +108,17 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
         }
         displayError = nil
         updating = true
-        // reloadData 会丢弃所有行视图。连续换词时仅调整末尾行数，保留并重填在用视图。
         let count = model.result?.totalCount ?? 0
         if table.numberOfRows != count {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
-                table.noteNumberOfRowsChanged()
+                if table.numberOfRows == 0 {
+                    // 空表没有在用的行，让 AppKit 在布局时按需创建首屏。
+                    table.reloadData()
+                } else {
+                    // 连续换词只调整行数，保留并重填已有视图。
+                    table.noteNumberOfRowsChanged()
+                }
             }
         }
         if count > 0 { table.scrollRowToVisible(0) }
