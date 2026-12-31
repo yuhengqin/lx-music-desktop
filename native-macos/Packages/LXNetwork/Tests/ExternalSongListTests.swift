@@ -32,6 +32,8 @@ struct KGListValidationTests {
 
     @Test("读取长度、首项、哈希或无关属性不改变两首歌单", arguments: [
         "const first=global.data[0];const name=first.hash;",
+        "const first=global.data[0];const name=((first.hash));",
+        "const first=global.data[0];const names=[first.hash];",
         "const hash=global.data[0].hash;",
         "const ids=global.data.map((item) => item.hash);",
         "const n=`${global.data.length}`;",
@@ -61,6 +63,28 @@ struct KGListValidationTests {
         let result = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
         #expect(result.hasVerifiedTotal && result.total == 2 && result.info.name == "甲")
         #expect(try result.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+    }
+
+    @Test("首项哈希在分组、解构或独立脚本中被改写时不能按原歌单返回", arguments: [
+        "((first.hash))='h3';",
+        "((first.hash))+='3';",
+        "delete ((first.hash));",
+        "[first.hash,other]=values;",
+        "({key:first.hash}=entry);",
+        "({items:[first.hash]}=entry);",
+        "for ([first.hash] of entries) {}",
+        "</script><script>((first.hash))='h3';",
+        "</script><script>({key:first.hash}=entry);"
+    ])
+    func kgChangedAlias(_ edit: String) async throws {
+        let f = try F03Fixtures(.kg)
+        let page = #"<script>var global={name:"甲",specialid:42,songcount:2};global.data=[{"hash":"h1"},{"hash":"h2"}];const first=global.data[0];\#(edit)</script>"#
+        let http = try FixedPlatformHTTP([.init(page), f.responses("detail")[1]])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        await #expect(throws: PlatformError.invalidResponse("无效或不唯一的酷狗歌单数据")) {
+            try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+        }
+        #expect(await http.requests.count == 1)
     }
 
     @Test("歌曲列表包含负数字段时词法器仍可交由 JSON 完整解析")

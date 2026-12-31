@@ -368,24 +368,31 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   }
   const source = scripts.length ? active.join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
   const { tokens: t, breaks } = lex(source, true)
-  const ends = new Map(), stack = [], depth = new Uint32Array(t.length), braceDepth = new Uint32Array(t.length), enclosing = new Int32Array(t.length)
-  const opening = { '}':'{', ']':'[', ')':'(' }
-  let curBrace = 0
-  for (let i = 0; i < t.length; i++) {
-    depth[i] = stack.length
-    braceDepth[i] = curBrace
-    enclosing[i] = stack.length ? stack[stack.length - 1] : -1
-    if (t[i] === '{' || t[i] === '\x24{') { stack.push(i); curBrace++ }
-    else if (t[i] === '[' || t[i] === '(') stack.push(i)
-    else if (Object.hasOwn(opening, t[i])) {
-      const start = stack.pop()
-      if (start == null) invalid()
-      if (t[start] !== opening[t[i]] && !(t[i] === '}' && t[start] === '\x24{')) invalid()
-      if (t[i] === '}') curBrace--
-      ends.set(start, i)
+  function groupIndex(tokens, depth, braceDepth) {
+    const ends = new Map(), stack = [], enclosing = new Int32Array(tokens.length)
+    const opening = { '}':'{', ']':'[', ')':'(' }
+    let curBrace = 0
+    for (let i = 0; i < tokens.length; i++) {
+      if (depth) depth[i] = stack.length
+      if (braceDepth) braceDepth[i] = curBrace
+      enclosing[i] = stack.length ? stack[stack.length - 1] : -1
+      const token = tokens[i]
+      if (token === '{' || token === '\x24{') { stack.push(i); curBrace++ }
+      else if (token === '[' || token === '(') stack.push(i)
+      else if (Object.hasOwn(opening, token)) {
+        const start = stack.pop()
+        if (start == null) invalid()
+        if (tokens[start] !== opening[token] && !(token === '}' && tokens[start] === '\x24{')) invalid()
+        if (token === '}') curBrace--
+        ends.set(start, i)
+      }
     }
+    if (stack.length) invalid()
+    return { ends, enclosing }
   }
-  if (stack.length) invalid()
+  const depth = new Uint32Array(t.length), braceDepth = new Uint32Array(t.length)
+  const groups = groupIndex(t, depth, braceDepth)
+  const { ends, enclosing } = groups
   function scalar(s) {
     if (!s) invalid()
     if (s.startsWith('"')) return JSON.parse(s)
@@ -438,15 +445,20 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     uses.set(name, (uses.get(name) || 0) + 1)
   }
   function countNames(tokens, declarations) {
+    let index = tokens === t ? groups : null
     for (let i = 0; i < tokens.length; i++) {
       let name = tokens[i]
       if (tokens[i+1] === ':' && ['{', ','].includes(tokens[i-1])) continue
       if (declarations && ['const','let','var','function'].includes(tokens[i-1])) declarations.add(name)
       if (['.', '?.'].includes(tokens[i+1]) && tokens[i+2] === 'hash') {
-        const after = tokens[i+3]
-        const badPrev = ['delete','++','--'].includes(tokens[i-1])
-        const badNext = after === '=' || after === '(' || compoundOps.has(after) || (after === ')' && tokens[i+4] === '=')
-        if (!badPrev && !badNext) continue
+        // 只有纯读取可忽略。先剥掉包围整个成员的括号，再检查赋值和解构。
+        index ??= groupIndex(tokens)
+        let left = i, next = i+3
+        while (tokens[left-1] === '(' && index.ends.get(left-1) === next) { left--; next++ }
+        const after = tokens[next]
+        const badPrev = ['delete','++','--'].includes(tokens[left-1])
+        const badNext = ['=','(','of','in'].includes(after) || compoundOps.has(after)
+        if (!badPrev && !badNext && !isDestructuringTarget(left, tokens, index)) continue
       }
       if (tokens[i-1] === '[' && /^['"]/.test(name) && tokens[i+1] === ']' &&
           (/^[\w$]/.test(tokens[i-2] || '') || ['?.',')',']'].includes(tokens[i-2]))) name = propertyName(name)
@@ -516,14 +528,14 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         !/^[a-zA-Z_$][\w$]*$/.test(t[arrow+3]) || ends.get(pos) !== arrow+4) invalid()
     return arrow+5
   }
-  function isDestructuringTarget(pos) {
+  function isDestructuringTarget(pos, tokens = t, { ends, enclosing } = groups) {
     let p = enclosing[pos]
-    while (p >= 0 && (t[p] === '[' || t[p] === '{')) {
+    while (p >= 0 && (tokens[p] === '[' || tokens[p] === '{')) {
       let close = ends.get(p)
-      while (enclosing[p] >= 0 && t[enclosing[p]] === '(' && ends.get(enclosing[p]) === close + 1) {
+      while (enclosing[p] >= 0 && tokens[enclosing[p]] === '(' && ends.get(enclosing[p]) === close + 1) {
         p = enclosing[p]; close++
       }
-      if (t[close + 1] === '=') return true
+      if (['=', 'of', 'in'].includes(tokens[close + 1])) return true
       p = enclosing[p]
     }
     return false
@@ -662,17 +674,20 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     return result(layers)
   }
-  function literal(key, opening) {
+  function literalStart(key, opening) {
     const start = assignments.get(key)
     if (start == null) throw Error('缺少字段 ' + key)
     const end = ends.get(start)
     if (t[start] !== opening || end == null || (t[end+1] && t[end+1] !== ';')) invalid()
-    return t.slice(start, end+1).join(' ')
+    return start
+  }
+  function literal(key, opening) {
+    const start = literalStart(key, opening)
+    return t.slice(start, ends.get(start)+1).join(' ')
   }
   if (op === 'shareHTML') return literal('phpParam', '{')
   if (op === 'pcHTML') return literal('dataFromSmarty', '[')
-  const start = assignments.get('global')
-  if (start != null && t[start] !== '{') invalid()
+  const start = assignments.has('global') ? literalStart('global', '{') : null
   const entries = start == null ? [] : fields(start, true)
   if (entries.some(([key]) => key === 'data') || assignments.get('global.data') < start) invalid()
   for (const [key, pos] of assignments) {

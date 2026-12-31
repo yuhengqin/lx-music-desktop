@@ -117,6 +117,16 @@ struct SourceListRejectionTests {
         }
     }
 
+    @Test("酷狗普通页的复合赋值不能按左侧对象清空收藏", arguments: [
+        #"&& {status:0,songcount:2}"#,
+        #"? {status:0,songcount:2} : {}"#,
+        #".metadata"#
+    ])
+    func kgCompoundMetadata(_ suffix: String) async throws {
+        let page = #"<script>var global={name:"甲",specialid:42,songcount:0} \#(suffix);global.data=[];</script>"#
+        try await verifyRejection("id_42", [response("special/single/42", page)])
+    }
+
     @Test("咪咕歌曲页和详情的外层编号不能被内层正确编号掩盖")
     func miguEnvelope() async throws {
         for (page, info) in [(99, 42), (42, 99)] {
