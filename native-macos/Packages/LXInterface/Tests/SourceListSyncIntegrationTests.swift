@@ -209,7 +209,67 @@ struct SourceListSyncIntegrationTests {
         try await cold.close()
     }
 
+    @Test("触发器不能清除删后重加的意图，拒绝后冷重开仍能合并保留", arguments: [false, true])
+    func sourceEditIntentRollback(duringEdit: Bool) async throws {
+        let (root, url) = try makeTempDB("intent")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let one = PlatformTrack(source: .kw, songmid: "1", name: "甲")
+        let two = PlatformTrack(source: .kw, songmid: "2", name: "乙")
+        let remote = try SourceListRemote(tracks: [one, two], total: 2)
+        let seed = try LibraryDatabaseStore(at: url)
+        let initial = SQLiteSourceListStore(db: seed)
+        let sync = SourceListSyncCoordinator(store: initial, location: .bottom) { _, _ in remote }
+        let list = try #require(try await sync.collect(source: .kw, sourceListId: "42", name: "单"))
+        try await seed.removeTracks(from: list.id, ids: ["kw_1"])
+        if !duringEdit {
+            try await seed.addTracks(to: list.id, tracks: [one.toLibraryTrackInput()], location: .bottom)
+            let edited = try #require(try await initial.sourceList(id: list.id))
+            let snapshot = try #require(edited.snapshot)
+            #expect(snapshot.localAddedIds == ["kw_1"])
+        }
+        try await seed.close()
+        try execRawSQLite(url, """
+            UPDATE my_list_source_sync SET state=json_set(state,'$.updatedAt',5);
+            CREATE TRIGGER erase_add AFTER UPDATE OF state ON my_list_source_sync
+            WHEN json_array_length(NEW.state,'$.localAddedIds') > 0 BEGIN
+                UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.localAddedIds',json('[]')) WHERE listId=NEW.listId;
+            END;
+            """)
+        let db = try LibraryDatabaseStore(at: url)
+        let store = SQLiteSourceListStore(db: db)
+        let before = try #require(try await store.sourceList(id: list.id))
+        let coordinator = SourceListSyncCoordinator(store: store, location: .bottom) { _, _ in remote }
+        await #expect(throws: LibraryError.invalidValue("my_list_source_sync.state")) {
+            if duringEdit {
+                try await db.addTracks(to: list.id, tracks: [one.toLibraryTrackInput()], location: .bottom)
+            } else {
+                try await coordinator.update(before, mode: .merge)
+            }
+        }
+        #expect(try await store.sourceList(id: list.id) == before)
+        try await db.close()
+        try execRawSQLite(url, "DROP TRIGGER erase_add")
+        let cold = try LibraryDatabaseStore(at: url)
+        let reopened = SQLiteSourceListStore(db: cold)
+        let record = try #require(try await reopened.sourceList(id: list.id))
+        #expect(record.snapshot == before.snapshot && record.updatedAt == before.updatedAt && record.musicIds == before.musicIds)
+        if duringEdit {
+            try await cold.addTracks(to: list.id, tracks: [one.toLibraryTrackInput()], location: .bottom)
+        }
+        let next = SourceListSyncCoordinator(store: reopened, location: .bottom) { _, _ in
+            try SourceListRemote(tracks: [two], total: 1)
+        }
+        let merged = try await next.update(listId: list.id, mode: .merge)
+        #expect(merged.musicIds == ["kw_2", "kw_1"] && merged.snapshot?.localAddedIds == ["kw_1"])
+        try await cold.close()
+    }
+
     @Test("来源写入被触发器改成坏快照、错序或缺曲时必须在提交前回滚", arguments: [
+        "UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.remoteIds',json('[]')) WHERE listId=NEW.listId",
+        "UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.localRemovedIds',json_array('kw_2')) WHERE listId=NEW.listId",
+        "UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.preserveLocalOrder',json('true')) WHERE listId=NEW.listId",
+        "UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.hasRemoteSnapshot',json('false')) WHERE listId=NEW.listId",
+        "UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.resetId','other') WHERE listId=NEW.listId",
         "UPDATE my_list_source_sync SET state='{}' WHERE listId=NEW.listId",
         "UPDATE my_list_source_sync SET state=json_set(NEW.state,'$.appliedIds',json('[]')) WHERE listId=NEW.listId",
         "DELETE FROM my_list_music_info_order WHERE listId=NEW.listId",

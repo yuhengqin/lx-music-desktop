@@ -170,11 +170,10 @@ extension LibraryDatabaseStore: SourceListRepository {
             let uniqueInsert = try Self.distinctTracks(insertTracks)
             let insertById = Dictionary(uniqueKeysWithValues: uniqueInsert.map { (LibraryKey($0.id), $0) })
             let targetIds = validated.appliedIds
-            let retained = Set(targetIds)
             var rewrite = true
             switch mode {
             case .overwrite:
-                guard retained.isSubset(of: insertById.keys) else {
+                guard targetIds.allSatisfy({ insertById[$0] != nil }) else {
                     throw LibraryError.invalidValue("insertTracks")
                 }
                 let ordered = targetIds.compactMap { insertById[$0] }
@@ -183,6 +182,12 @@ extension LibraryDatabaseStore: SourceListRepository {
             case .merge:
                 let valid = try orderSummary(listId).reliable
                 let local = try (valid ? orderedIDs(listId) : legacyIDs(listId)).map(LibraryKey.init)
+                // 同成员同顺序不构造两份差集。排序缺行仍须修复，落库后仍复核实际成员。
+                if local == targetIds {
+                    rewrite = !valid
+                    break
+                }
+                let retained = Set(targetIds)
                 let existing = Set(local)
                 let missing = targetIds.filter { !existing.contains($0) }
                 guard Set(missing).isSubset(of: insertById.keys) else {
@@ -190,7 +195,6 @@ extension LibraryDatabaseStore: SourceListRepository {
                 }
                 try deleteMusic(listId, ids: local.filter { !retained.contains($0) }.map(\.value), rebuildingOrder: true)
                 try insertMusic(listId, tracks: missing.compactMap { insertById[$0] })
-                rewrite = !valid || local != targetIds
             }
             if rewrite { try recenter(listId, ids: targetIds.map(\.value)) }
             let saved = try storeState(listId, validated, bytes: state.bytes)
@@ -201,7 +205,7 @@ extension LibraryDatabaseStore: SourceListRepository {
                 actual.position != list.position || actual.locationUpdateTime != list.locationUpdateTime
             let change = rewrite || saved.changed || directoryChanged
                 ? Change(listId: listId, directory: directoryChanged, rewrite: rewrite, verifiedCount: ids.count) : nil
-            return ((actual, ids, saved.state), change)
+            return ((actual, ids, saved.rewritten ?? state), change)
         }
         return LibrarySourceListRecord(
             list: list, version: revisions.version(listId), musicIds: ids, state: stored, isIncomplete: false
@@ -224,12 +228,24 @@ extension LibraryDatabaseStore: SourceListRepository {
         return rows
     }
 
-    private func sourceState(_ id: String) throws -> LegacyJSON? {
+    private func sourceStateBytes(_ id: String) throws -> Data? {
         try db.rows("""
             SELECT s.state FROM my_list_source_sync s JOIN my_list l
                 ON l.id = s.listId AND l.source = s.source AND l.sourceListId = s.sourceListId
             WHERE s.listId = ?
-            """, [.text(id)]) { try $0.json(0, "my_list_source_sync.state") }.first
+            """, [.text(id)]) { row in
+            do { return Data(try row.text(0).utf8) }
+            catch { throw LibraryError.invalidValue("my_list_source_sync.state") }
+        }.first
+    }
+
+    private func sourceState(_ id: String) throws -> LegacyJSON? {
+        try sourceStateBytes(id).map(decodeSourceState)
+    }
+
+    private func decodeSourceState(_ bytes: Data) throws -> LegacyJSON {
+        do { return try LegacyJSON(bytes) }
+        catch { throw LibraryError.invalidValue("my_list_source_sync.state") }
     }
 
     private func requireSource(
@@ -258,23 +274,30 @@ extension LibraryDatabaseStore: SourceListRepository {
 
     private func storeState(
         _ id: String, _ snapshot: SourceSnapshot, bytes: Data
-    ) throws -> (changed: Bool, state: LegacyJSON) {
+    ) throws -> (changed: Bool, rewritten: LegacyJSON?) {
         let changed = try db.run("""
             INSERT INTO my_list_source_sync(listId, source, sourceListId, state) VALUES (?, ?, ?, ?)
             ON CONFLICT(listId) DO UPDATE SET
                 source = excluded.source, sourceListId = excluded.sourceListId, state = excluded.state
             WHERE source IS NOT excluded.source OR sourceListId IS NOT excluded.sourceListId OR state IS NOT excluded.state
             """, [.text(id), .text(snapshot.source), .text(snapshot.sourceListId), .text(String(decoding: bytes, as: UTF8.self))])
-        guard let stored = try sourceState(id), changed > 0 || stored.bytes == bytes else {
+        guard let stored = try sourceStateBytes(id), changed > 0 || stored == bytes else {
             throw LibraryError.unexpectedRowCount(expected: 1, actual: 0)
         }
-        if stored.bytes != bytes {
-            let actual = try validatedSnapshot(stored, snapshot.source, snapshot.sourceListId)
-            guard actual.appliedIds == snapshot.appliedIds, actual.incomplete == snapshot.incomplete else {
-                throw LibraryError.invalidValue("my_list_source_sync.state")
-            }
+        // 逐字节相同即可复用已校验快照。允许触发器校正时间，不能改变下一次合并的基线和本地意图。
+        if stored == bytes { return (changed > 0, nil) }
+        let rewritten = try decodeSourceState(stored)
+        let actual = try validatedSnapshot(rewritten, snapshot.source, snapshot.sourceListId)
+        guard actual.remoteIds == snapshot.remoteIds, actual.appliedIds == snapshot.appliedIds,
+              Set(actual.localAddedIds) == Set(snapshot.localAddedIds),
+              Set(actual.localRemovedIds) == Set(snapshot.localRemovedIds),
+              actual.preserveLocalOrder == snapshot.preserveLocalOrder,
+              actual.hasRemoteSnapshot == snapshot.hasRemoteSnapshot,
+              actual.resetId.map(LibraryKey.init) == snapshot.resetId.map(LibraryKey.init),
+              actual.incomplete == snapshot.incomplete else {
+            throw LibraryError.invalidValue("my_list_source_sync.state")
         }
-        return (changed > 0, stored)
+        return (true, rewritten)
     }
 
     private func snapshot(_ id: String, _ source: String, _ sourceListId: String) throws -> SourceSnapshot? {
@@ -294,7 +317,8 @@ extension LibraryDatabaseStore: SourceListRepository {
         }
         let applied = Set(state.appliedIds)
         guard state.updatedAt > 0,
-              [state.remoteIds, state.appliedIds, state.localAddedIds, state.localRemovedIds].allSatisfy({
+              applied.count == state.appliedIds.count,
+              [state.remoteIds, state.localAddedIds, state.localRemovedIds].allSatisfy({
                   Set($0).count == $0.count
               }),
               state.localAddedIds.allSatisfy(applied.contains), applied.isDisjoint(with: state.localRemovedIds) else {
