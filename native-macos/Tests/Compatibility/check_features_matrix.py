@@ -189,6 +189,8 @@ def check(markdown):
             continue
         key = match[1]
         where = f"第 {number} 行 {kind} {key}"
+        if row["状态"] == "已通过" and re.search(r"未测|未验证|待外网验证|待联调", row["已知差异"]):
+            errors.append(f"{where} 仍注明未验证内容，请核对通过范围和状态")
         if key in seen[kind]:
             errors.append(f"{where} 与第 {seen[kind][key]} 行重复")
         seen[kind][key] = number
