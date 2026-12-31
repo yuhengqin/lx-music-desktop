@@ -300,6 +300,24 @@ function observe(child, stderr, ctx) {
   ctx.cursor = end
 }
 
+async function nextWindowMark(ctx, lines, point) {
+  const { done, value } = await lines.next()
+  if (done) {
+    // stdout 与 stderr 可以先后关闭。让 run 等待进程退出，再使用完整的探针诊断。
+    ctx.missingWindowMark = '窗口在第 ' + (ctx.record.reopens.length + 1) + ' 次 ' + point + ' 前退出'
+    return
+  }
+  const mark = JSON.parse(value)
+  assert(mark.point === point && Number(mark.pid) === ctx.child.pid, '窗口标记无效')
+  return mark
+}
+
+function checkWindowExit(ctx, result) {
+  if (!ctx.missingWindowMark) return
+  const diagnostic = result.stderr.split('\n').findLast(line => line.startsWith('播放探针失败，'))
+  throw new Error(ctx.missingWindowMark + '，' + (diagnostic || '探针退出码 ' + result.code))
+}
+
 async function player(ctx) {
   const { record, child, elapsed } = ctx
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
@@ -324,18 +342,12 @@ async function player(ctx) {
   }
   if (record.withWindow && record.hidden) {
     record.reopens = []
-    const next = async point => {
-      const { done, value } = await lines.next()
-      assert(!done, '窗口在 ' + point + ' 前退出')
-      const mark = JSON.parse(value)
-      assert(mark.point === point && Number(mark.pid) === child.pid, '窗口标记无效')
-      return mark
-    }
     for (let i = 1; i <= 20; i++) {
-      await next('released')
+      if (!await nextWindowMark(ctx, lines, 'released')) return
       const released = await sample(ctx, 'released/' + i)
       child.stdin.write('reopen\n')
-      const mark = await next('reopen')
+      const mark = await nextWindowMark(ctx, lines, 'reopen')
+      if (!mark) return
       assert(/^\d+$/.test(mark.durationNs) && Number.isSafeInteger(+mark.durationNs), '窗口重开时长无效')
       const visible = await sample(ctx, 'reopen/' + i)
       record.reopens.push({ released, visible, latencyMs: +mark.durationNs / 1e6 })
@@ -401,6 +413,7 @@ async function measure(record, work, out, contents) {
       },
     })
     record.exitCode = result.code
+    checkWindowExit(ctx, result)
     if (result.code === 77) return missing('当前无可用图形会话')
     if (record.mark?.hostFault === 'hostUnavailable') return missing('真实 XPC 不可用，探针只执行了本地隔离检查')
     if (result.code) throw new Error(result.stderr.trim().split('\n').at(-1) || '探针退出码 ' + result.code)
@@ -582,6 +595,13 @@ async function check(work, electron) {
   observe(r, 'LX_PLAYER_XPC_PID=51\n{"point":"hidden","pid":"50","monotonicNs":"99"}\nLX_PLAYER_XPC_PID=51\n', ctx)
   assert.equal(r.hidden.receivedNs, 100)
   assert.deepEqual(r.peers, [51])
+  const windowProbe = { child: { pid: 50 }, record: { reopens: Array(8) } }
+  const lines = { next: async () => ({ done: true }) }
+  assert.equal(await nextWindowMark(windowProbe, lines, 'reopen'), undefined)
+  assert.throws(() => checkWindowExit(windowProbe, { code: 1, stderr: '播放探针失败，缺少重开指令\n' }),
+    /第 9 次 reopen 前退出，播放探针失败，缺少重开指令/)
+  assert.throws(() => checkWindowExit(windowProbe, { code: 0, stderr: '' }),
+    /第 9 次 reopen 前退出，探针退出码 0/)
   const group = owned(table, r, '/copy')
   assert.deepEqual(group.map(p => p.pid), [50, 51, 52, 54])
   const processes = group.map(({ pid, type }) => ({ pid, type }))
