@@ -1,6 +1,6 @@
 # F03 排行榜、在线歌单与评论
 
-本阶段交付 `LXNetwork` 的服务和会话、独立平台宿主中的纯函数、曲库适配契约与离线验收。调用者注入 `PlatformHTTPTransport` 和 `PlatformJSBridge`。应用整合时沿用 F01 的 XPC 桥，测试在本地使用独立的 `LXPlatformJS` 目标。未改动包清单、应用工程、用户脚本宿主或曲库。
+本阶段交付 `LXNetwork` 的服务和会话、独立平台宿主中的纯函数、曲库适配契约与离线验收。调用者注入 `PlatformHTTPTransport` 和 `PlatformJSBridge`。应用整合沿用 F01 的 XPC 桥。离线联调使用独立的 `LXPlatformJS` 目标、`LXNetwork` 服务和 `SQLiteSourceListStore`，数据写入隔离的真实 SQLite 库。
 
 ## 平台能力
 
@@ -16,7 +16,7 @@
 
 `getSongListSorts` 的 `id`、`tid` 使用旧排序编号的字符串形式。分类保留父类名称与平台提供的父类编号，热门标签独立返回。酷狗列表使用接口返回的页宽，咪咕浏览模板没有提供实际总数时沿用旧版 99999 的翻页上界，仅用于浏览。歌单详情与收藏从独立接口确认歌曲数量。
 
-`LeaderboardSession`、`SongListSession`、`CommentSession` 各自管理请求代次。切换目标、重新加载或关闭时取消前一任务，提交结果或报告失败前再检查代次。榜单翻页在途时刷新会重取当前请求的目标页。调用方取消会传给传输和桥接操作。评论单页失败保留已显示页，`retry()` 重试失败页，`refresh()` 重新取第一页。咪咕最新在同一首歌、页签和页宽内从最近有效游标连续补取至多 10 页，失败可复用已成功的中间游标。刷新或更换页宽失败时保留原有效位置。QQ 的并发热评和最新评论共享同一首歌的在途编号查询，失败后允许重试。评论和楼层保留平台返回的图片和属地，旧数据缺省时分别解码为无图片和无属地。显示时间随本机时间变化，黄金对照使用时间原值。
+`LeaderboardSession`、`SongListSession`、`CommentSession` 各自管理请求代次。切换目标、重新加载或关闭时取消前一任务，提交结果或报告失败前再检查代次。榜单翻页在途时刷新会重取当前请求的目标页。调用方取消会传给传输和桥接操作。评论单页失败保留已显示页，`retry()` 重试失败页，`refresh()` 重新取第一页。咪咕最新在同一首歌、页签和页宽内从最近有效游标连续补取至多 10 页，失败可复用已成功的中间游标。刷新或更换页宽失败时保留原有效位置。`CommentSession` 按平台、歌曲和页宽记录最新页签的有效游标。网易云和咪咕若仍有下一页却返回前序游标，拒绝当前页并保留原展示页。咪咕补页遇到循环立即停止，重试仍从最近有效游标开始。回退、同页重访和成功刷新可重新取得相同游标。QQ 的并发热评和最新评论共享同一首歌的在途编号查询，失败后允许重试。评论和楼层保留平台返回的图片和属地，旧数据缺省时分别解码为无图片和无属地。显示时间随本机时间变化，黄金对照使用时间原值。
 
 ## 外部入口
 
@@ -38,16 +38,16 @@
 酷狗整榜和歌单按以下条件判断响应能否写入。
 
 - 平台数据请求拒绝 HTTP 206 和带 `Content-Range` 的部分响应。列表响应中出现的 `error_code`、`errcode`、`err_code` 均须为零，`status` 若出现则须为 `1`。普通页的 `global` 对象、独立的 `global.status` 赋值和落地页目标对象都受此检查。媒体分段下载和用户脚本的 Range 请求走独立传输层。
-- `KGListValidation` 核对各层声明的页码、歌曲总数和目标标识。转接、落地页和备用请求沿用同一目标已知的总数。批量解码只取目标歌单的数量，忽略描述解码任务数的外层数量。酷狗码同时提供内嵌列表和转接结果时，两份歌曲哈希序列须一致。
-- `zlist` 的多条元信息必须能按目标唯一匹配。普通页、分享页和 PC 备用页只读取静态赋值，跳过脚本注释和字符串中的示例。重复的歌曲列表赋值会使读取失败。允许有明确且一致的零首声明的空单，缺少独立总数时仅允许浏览非空结果。
+- `KGListValidation` 核对各层声明的页码、歌曲总数和目标标识。酷狗码、分享转接、落地页、批量解码和全局接口降级均沿用已知总数与 `global_collection_id`、`listid`、`specialid`。酷狗码的 `type=2` 转到普通页时，`info.id` 必须与已知 `specialid` 一致。批量解码只取目标歌单的数量，忽略描述解码任务数的外层数量。酷狗码同时提供内嵌列表和转接结果时，两份歌曲哈希序列须一致。
+- `zlist` 的多条元信息必须能按目标唯一匹配。普通页、分享页和 PC 备用页只读取静态赋值，跳过脚本注释和字符串中的示例。普通页将 `global` 与 `window.global` 的静态赋值一起核对，支持点号与带引号的方括号写法。跨脚本重复赋值列表或数量、状态、身份冲突都会失败。允许有明确且一致的零首声明的空单，缺少独立总数时仅允许浏览非空结果。
 
 `SourceListMerge.merge(base:local:remote:)` 以旧版歌曲键合并。酷狗使用 `songmid_hash`，其余使用 `平台_songmid`。远端输入 `SourceListRemote` 必须带已确认的总数，数量不符、混源、重复键或缺失必要发行标识均拒绝。QQ 缺少 `file.media_mid` 时可单页浏览，不能写入来源快照。基线保留上次远端顺序、实际应用顺序、手动加入和排除集合、排序意图及重置标识。
 
 - 同键保留本地歌曲元数据。未手动排序时跟随远端顺序，本地独有项按配置置顶或置底。手动重排后保留本地相对顺序，远端新增项按配置加入。手动删除的歌曲在远端删除又恢复时仍被排除，本地主动加入的歌曲不随远端退出而消失。
 - 无基线或 `hasRemoteSnapshot == false` 的历史单首次合并保留本地歌曲与顺序。曲库应在本地编辑时调用 `accountEdits`，以记录两次更新之间删除再加入的操作。显式覆盖清除本地意图，协调器为这次重置生成独立的 `resetId`。
 - D02 实现 `SourceListStore`。按平台及原始来源编号查找，优先精确匹配，酷我普通单再匹配 `digest-8__` 别名。榜单来源键为 `board__平台__编号`。创建事务要再次按来源查重，原本地 ID 被已保留歌单占用时分配新 ID。首批写曲前持久化 `isIncomplete`，失败或取消后可原地重试。重复点击不会自动覆盖已收藏单。
-- 读取返回 `SourceListRecord`。每次改名、成员变化、来源变化和删除重建都要换版。写入时在同一事务内比较预期记录、复核取消状态，冲突抛出 `SourceListError.changed`。合并只提供新增曲目，覆盖提供全部曲目，按 `snapshot.appliedIds` 写入顺序。将快照和 `source`、`sourceListId`、毫秒 `updatedAt` 组合为旧端状态，连同曲目、完成标志和更新时间原子提交。
-- 手动更新必须将确认前的记录传给 `update(_:mode:)`，发起请求前和提交事务时均复核记录。`update(listId:mode:)` 用于无需跨越确认窗口的即时更新。更新与取消收藏按本地 ID 和版本互斥，旧请求结束只释放自己所在版本的占用。批量入口接收上层已选中的本地歌单 ID，依次合并，返回含本地 ID 和错误的失败项。单项取消记录后继续，批次任务自身取消才终止。取消收藏传入确认前读取的记录，`keep` 保留歌曲并清除来源、更新设置和快照，`remove(expectedMusicIds:)` 还须在删除事务中再次核对有序歌曲键。
+- 读取返回 `SourceListRecord`。成员变化、来源变化和删除重建都会更改内容版本。仅改名时更新目录版本，手动同步与取消收藏另行核对名称。写入时在同一事务内比较预期记录、复核取消状态，冲突抛出 `SourceListError.changed`。合并只提供新增曲目，覆盖提供全部曲目，按 `snapshot.appliedIds` 写入顺序。将快照和 `source`、`sourceListId`、毫秒 `updatedAt` 组合为旧端状态，连同曲目、完成标志和更新时间原子提交。`applySourceListSync` 在提交前最后一次检查取消，提交成功后返回本次写入结果和新版本。没有发生写入的合并保留原版本。
+- 手动更新必须将确认前的记录传给 `update(_:mode:)`，发起请求前和提交事务时均复核记录。`update(listId:mode:)` 用于无需跨越确认窗口的即时更新。更新与取消收藏按本地 ID 和版本互斥，旧请求结束只释放自己所在版本的占用。批量入口接收上层已选中的本地歌单 ID，依次合并，返回含本地 ID 和错误的失败项。单项取消记录后继续，批次任务自身取消才终止。取消收藏传入确认前读取的记录，`keep` 保留歌曲并清除来源和快照，更新设置持久化待 D04 验收。`remove(expectedMusicIds:)` 还须在删除事务中再次核对有序歌曲键。
 
 ## 复验与范围
 
@@ -57,10 +57,16 @@
 node native-macos/Tests/Compatibility/PlatformSDK/verify_f01_fixtures.mjs
 node native-macos/Tests/Compatibility/PlatformSDK/verify_f03_fixtures.mjs
 cd native-macos
-swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter 'LXNetworkTests|SourceListSyncIntegrationTests|SourceListRejectionTests'
+swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter 'LXNetworkTests|SourceListSyncIntegrationTests|SourceListRejectionTests|libraryStaleSourceWrite|librarySourceCommitCancellation'
 ```
 
 平台脚本沿用每次独占的上下文，WebAssembly 锁定为 undefined，默认桥接输入和输出各限 1 MiB，解压限 4 MiB。服务测试使用固定响应，`LXInterfaceTests` 另用真实 `SQLiteSourceListStore` 和隔离数据库验证事务。`OnlineListIdentityTests` 验证五平台合法空单、错榜、换页、转接与备用接口。`SourceListRejectionTests` 对酷狗失败状态和其余四平台错单等异常独立执行首次收藏、合并、覆盖和自动更新，检查未建单或版本未变，冷重开后核对原曲、本地新增曲、快照和更新时间。离线测试不覆盖账号访问、在线接口、TLS、代理或真实限流。酷我、酷狗、QQ 评论和网易云部分接口仍使用明文 HTTP，可能受 ATS 阻止。
+
+### 转接、页面赋值和评论翻页复验
+
+`kgCodeIdentity` 与 `kgShareIdentity` 覆盖 6 组身份冲突，`kgWindowConflict` 覆盖 7 组静态赋值冲突。每组独立运行首次收藏、合并、覆盖和自动更新。52 次均拒收，冷重开保持原状。`kgCodeEmptyMatch`、`kgWindowDetail` 验证明确的零首和合法两首，后者还检查曲目键及顺序。仅 URL 解析失败、HTTP 替身耗尽或请求走错路径不计作响应校验通过。
+
+`cursorCycle` 在咪咕和网易云重放 `A → B → A`，拒绝第三页后重试，再回退、重访和刷新。`mgFillCycle` 从第一页跳至第五页，第四次请求遇到 `A → B → C → A` 即停止，重试仍使用 `C`，六次请求内取得第五页。
 
 ### 首次交付时的环境记录
 

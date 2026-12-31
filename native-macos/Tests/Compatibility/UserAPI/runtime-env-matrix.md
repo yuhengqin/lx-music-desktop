@@ -74,7 +74,7 @@
 
 ## 验证范围
 
-在仓库根目录运行以下命令，使用合成脚本。A03 首次交付时 50 项通过（A02 22 项、A03 28 项）。本次在 arm64、Swift 6.4.4 下执行全包严格并发测试，`LXSourceTests` 132 项通过、0 跳过。
+在仓库根目录运行以下命令，使用合成脚本。A03 首次交付时 50 项通过（A02 22 项、A03 28 项）。`ab93bcb8` 的 `LXSourceTests` 为 132 项通过、0 跳过。`07683d56` 增加平台桥超限测试后，arm64、Swift 6.4.4 两轮严格并发全包测试中该模块均为 133 项通过、0 跳过。
 
 ```sh
 NATIVE="$PWD/native-macos"
@@ -88,4 +88,4 @@ swift test --package-path "$NATIVE" --scratch-path "$NATIVE/.build" \
 
 A03 首次交付时另用独立构建目录 `.build/tsan` 和 `--sanitize=thread` 运行 `LXSourceTests.*(isolated|deferred|timer)`。15 项通过，未报告数据竞争。本次未重跑 TSAN。
 
-Release arm64 主程序未直接链接 JavaScriptCore，嵌入的 XPC 服务链接该框架。缺少沙盒权限时服务自检返回 sandboxRequired。[SourceHostCheck.swift](../../../SourceHost/SourceHostCheck.swift) 的隔离探针验证定时器类型、字符串拒绝、配额与清除复用，同时检查 Node、网络和原生入口仍不可用。探针脚本已通过独立引擎验证。尚未验证签名后的真实 XPC 全链路、外部网络、A04/A05 桥或 A07 真实脚本。
+Release arm64 主程序未直接链接 JavaScriptCore，嵌入的 XPC 服务链接该框架。缺少沙盒权限时服务自检返回 sandboxRequired。[SourceHostCheck.swift](../../../SourceHost/SourceHostCheck.swift) 的隔离探针验证定时器类型、字符串拒绝、配额与清除复用，同时检查 Node、网络和原生入口仍不可用。`verify_xpc.sh` 对临时 ad-hoc 重签副本验证了真实 XPC 的隔离、反向 HTTP、取消、超时重启和重连。原始产物未携带沙盒权限，按预期拒绝加载与求值。正式签名分发、外部网络和真实用户脚本不在本次复验范围。

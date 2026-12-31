@@ -1,6 +1,6 @@
 # F01 五平台服务
 
-F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 Swift 宿主已在本地对照。正式应用的进程链接和外网可用性仍需整合阶段验收。
+F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 Swift 宿主已在本地对照。Release arm64 的链接边界已核对，外网可用性待联调。
 
 ## 宿主与链接边界
 
@@ -8,7 +8,8 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 - `PlatformJS/` 内嵌五个平台的纯 JS。`PlatformJSEngine` 在独占串行队列上为每次调用创建独立的 `JSContext`，结束时清空异常。排队任务与取消回调通过锁竞争一次性执行权。排队取消立即恢复调用方，跳过上下文创建。已执行的同步计算结束后再检查取消。
 - 摘要、AES、RSA、随机字节、编码和 zlib 仅通过局部闭包提供。平台上下文与用户脚本完全分离，不提供网络、文件、账号凭据或 `lx`。`WebAssembly` 固定为不可写、不可配置的 `undefined`。桥接输入和输出默认各限 1 MiB，单次解压按块检查 4 MiB 上限。
 - 每个 HTTP 请求独占临时 `URLSession`，关闭缓存、凭据存储、Cookie 存储和自动设置 Cookie，不跟随重定向。每次请求采用独立的代理配置与请求头。正文上限 5 MiB，声明长度和实际接收量均校验。429 和带 `Retry-After` 的 503 在响应头到达时立即终止传输，优先于正文超限和超时。等待时间支持非负整数秒和 HTTP 日期。
-- 整合阶段已将 `PlatformJS/` 从 `LXNetwork/Sources/` 移至 `Packages/LXNetwork/PlatformJS/`，在 `Package.swift` 中拆为独立静态库 `LXPlatformJS`（依赖 `LXDomain`、`LXNetwork`），并接入 `LXSourceHost.xpc`（`HostCommand.platformBridge` + `SourceHostSession: PlatformJSBridge`）。`LXNetwork` 编译期不再依赖或链接 `JavaScriptCore`；`LXMusicNative` 仅链接 `LXDomain`/`LXNetwork`/`LXSource`/`LXInterface`，`otool -L` 与 `nm -u` 均零 `JavaScriptCore` 依赖。
+- 整合阶段已将 `PlatformJS/` 从 `LXNetwork/Sources/` 移至 `Packages/LXNetwork/PlatformJS/`，在 `Package.swift` 中拆为独立静态库 `LXPlatformJS`（依赖 `LXDomain`、`LXNetwork`），并接入 `LXSourceHost.xpc`（`HostCommand.platformBridge` + `SourceHostSession: PlatformJSBridge`）。`LXNetwork` 编译期不再依赖或链接 `JavaScriptCore`。主程序 `otool -L` 和 `nm -u` 无 `JavaScriptCore` 或 `JSContext` 命中，嵌入的 XPC 链接 `JavaScriptCore`。
+- `07683d56` 统一平台桥输入、输出超限的 `PlatformError.responseTooLarge`。`f01PlatformBridgeOversizedInput` 通过 `PlatformService` 向直连引擎及宿主会话测试连接提交同一份酷我响应。响应 1,048,705 字节，在 HTTP 上限内，提取的曲目数组超过桥接上限。两条路径均拒绝，后续正常搜索成功。`f01PlatformBridgeMissingField` 继续核对 `N_MINFO` 缺失。
 
 ## 能力矩阵
 
@@ -35,7 +36,7 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 
 ## ATS 风险与未测范围
 
-**默认 macOS App Transport Security（ATS）会阻断下列保留的明文 HTTP 请求。** 本次没有将地址改成未经实测的 HTTPS，也未修改 ATS 配置。
+**下列保留的明文 HTTP 请求可能受默认 macOS App Transport Security（ATS）限制。** 本次没有将地址改成未经实测的 HTTPS，也未修改 ATS 配置。
 
 | 平台 | 仍使用 `http://` 的接口域名 |
 | --- | --- |
@@ -45,7 +46,7 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 
 真实外网联调前应逐域验证 HTTPS、证书、路径、签名和返回体。只有无法使用 HTTPS 的必要域名才评估最小范围的 ATS 例外，严禁全局放宽 ATS。平台返回的动态图片和歌词地址也需要核实协议。
 
-本次未连接外网，未验证真实 TLS、接口可用性、代理隧道、在线限流或运营商差异。未测 macOS 14/15 实机、正式 XPC 传输与应用链接、端到端播放换源和长时负载。搜索文本覆盖常用 HTML 标签及命名和数字实体，Node 以固定文本替身模拟 `DOMParser`，未覆盖浏览器完整 HTML 解析规则。酷狗 `infSign` 覆盖旧版使用的 H5 签名分支。
+本次未连接外网，未验证真实 TLS、接口可用性、代理隧道、在线限流或运营商差异。未测 macOS 14/15 实机、正式签名分发、真实 XPC 跨进程五平台搜索、端到端播放换源和长时负载。搜索文本覆盖常用 HTML 标签及命名和数字实体，Node 以固定文本替身模拟 `DOMParser`，未覆盖浏览器完整 HTML 解析规则。酷狗 `infSign` 覆盖旧版使用的 H5 签名分支。
 
 ## 本地复验
 
@@ -55,7 +56,11 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 node native-macos/Tests/Compatibility/PlatformSDK/verify_f01_fixtures.mjs
 grep -rn "import JavaScriptCore" native-macos/Packages/LXNetwork/Sources/ native-macos/Packages/LXNetwork/PlatformJS/
 cd native-macos
-swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXNetworkTests
+swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter 'LXNetworkTests|f01PlatformBridge'
 ```
 
-本次在 macOS 27.0 arm64、Swift 6.4.4、Node.js 26.15.0 上验证。原命令受全局模块缓存写入权限与 SwiftPM 嵌套沙盒限制。按 [工程说明](../../../README.md) 将 `CLANG_MODULE_CACHE_PATH` 和 `SWIFTPM_MODULECACHE_OVERRIDE` 指向工程 `.build/clang-module-cache`，仅给本次 `swift test` 增加 `--disable-sandbox` 后，严格编译零警告，35 项 F01 测试全过。LXNetwork 共登记 42 项，既有真实 TCP 回环测试因未设置 `LX_HTTP_FIXTURE_URL` 跳过。Node 核验通过，旧版 `stripTypeScriptTypes` 发出实验性 API 提示。生产源码的 JavaScriptCore 导入仅出现在 `PlatformJS/PlatformJSEngine.swift`。
+`c99ae3fc` 的两轮全包测试均保留 SwiftPM 沙盒。每轮 `LXSource` 133 项通过，`LXNetwork` 110 项通过，1 项真实 TCP 回环因缺少本地夹具跳过。`verify_xpc.sh` 的临时重签副本验证真实 XPC 隔离与重连，以上超限反例使用会话测试连接。
+
+### 首次交付时的环境记录
+
+当时在 macOS 27.0 arm64、Swift 6.4.4、Node.js 26.15.0 上验证。原命令受全局模块缓存写入权限与 SwiftPM 嵌套沙盒限制。按 [工程说明](../../../README.md) 将 `CLANG_MODULE_CACHE_PATH` 和 `SWIFTPM_MODULECACHE_OVERRIDE` 指向工程 `.build/clang-module-cache`，当时给 `swift test` 增加 `--disable-sandbox` 后，严格编译零警告，35 项 F01 测试全过。LXNetwork 共登记 42 项，既有真实 TCP 回环测试因未设置 `LX_HTTP_FIXTURE_URL` 跳过。Node 核验通过，旧版 `stripTypeScriptTypes` 发出实验性 API 提示。生产源码的 JavaScriptCore 导入仅出现在 `PlatformJS/PlatformJSEngine.swift`。

@@ -41,11 +41,13 @@ try await store.close()
 
 `SourceListRepository` 是供 F03 使用的公开 actor 协议。原始快照以 `LegacyJSON` 读写。合并和本地编辑使用旧版的 `remoteIds`、`appliedIds`、`localAddedIds`、`localRemovedIds` 与 `preserveLocalOrder`。来源、歌曲、排序和编辑意图在同一事务内核对或写入。
 
+- 更新、保存快照和取消收藏都必须传入调用方在操作前读取的 `expectedVersion`。`applySourceListSync`、`updateSourceList`、`saveSourceListSync` 和 `uncollectSourceList` 在取得写锁后核对来源和版本。即使重建歌单沿用原编号、名称和成员，旧版本也会触发 `staleVersion`。
+- `createIncompleteSourcePlaylist` 与 `applySourceListSync` 在写事务内准备返回数据。事务开始前、取得写锁后、提交前检查取消。提交成功后直接返回已提交的状态与发布后的版本，避免再次读库时把已提交的操作报成取消。首次收藏的建单与写曲分两次提交，两次提交间取消仍可从未完成标记继续。
 - `saveSourceListSync` 保存前与后续编辑共用来源、必填字段、时间和成员集合校验，合法快照保留原文字节。
 - `.merge` 可传 `baseIds`，省略时使用已保存的远端基线。首次传入基线只补推未记录的差异，已明确删除后又加回的歌曲仍受保护。没有基线的旧单首次合并保留本地顺序与本地独有成员。
 - `location` 由调用方传入实际的 `list.addMusicLocationType`，省略时沿用旧版默认值 `.top`。保留本地顺序时，远端新增歌曲按设置置顶或追加。跟随远端顺序时，本地独有歌曲按设置放在远端歌曲之前或之后。两种方向都保留共有歌曲的本地元数据。
 - `.overwrite` 以去重后的远端为准，更新基线并重置手动意图。调用方应只提交已获取完整的远端结果。
-- 取消收藏时事务内复核来源、来源歌单标识和名称。`.keep` 只解除关联并删除快照。`.remove` 额外逐一比较完整有序成员键，确认后发生变化则抛出 `sourceListConflict`。
+- 取消收藏时事务内复核来源、来源歌单标识和名称。`.keep` 只解除关联并删除快照。`.remove` 额外逐一比较完整有序成员键，版本一致但来源、名称或所确认的成员不符时抛出 `sourceListConflict`。
 
 ## 五万首测量
 
@@ -66,11 +68,17 @@ D02 重复添加 歌曲写入=0 排序写入=0 来源写入=0 版本保持=true
 swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swiftpm-config --security-path .swiftpm-security -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete --filter LXLibraryTests
 ```
 
-本次自检在包清单阶段退出，退出码为 1。首次执行时默认 Clang 模块缓存目录不可写。仅在当前进程将 `CLANG_MODULE_CACHE_PATH` 和 `SWIFTPM_MODULECACHE_OVERRIDE` 指向测试临时目录后，SwiftPM 报出 `sandbox-exec: sandbox_apply: Operation not permitted`。按约束停止，未关闭或绕过沙盒。需要允许 SwiftPM 正常创建子沙盒的环境才能完成自检。
+首次交付时的自检在包清单阶段退出，退出码为 1。首次执行时默认 Clang 模块缓存目录不可写。仅在当前进程将 `CLANG_MODULE_CACHE_PATH` 和 `SWIFTPM_MODULECACHE_OVERRIDE` 指向测试临时目录后，SwiftPM 报出 `sandbox-exec: sandbox_apply: Operation not permitted`。按约束停止，未关闭或绕过沙盒。需要允许 SwiftPM 正常创建子沙盒的环境才能完成自检。
 
 定向修复后，已用 `swiftc` 按 Swift 6、完整严格并发和警告视为错误编译 LXDomain 与 LXLibrary，对 D01 的 27 项和 D02 的 31 项测试做类型检查，均通过。五万首断言先解包坐标，再以两个 `Int64` 比较，避免测试宏将可选值与乘法表达式转为 `AnyHashable` 比较。
 
-独立的临时库检查覆盖建库失败清理、来源基线与置顶及追加、非法快照和发行字段、目录删除被忽略、超界行号、旧单修复与置顶、D01 快照读取。批量移动、删除、更新和去重分别在中途触发 `RAISE(ABORT)` 和 `RAISE(IGNORE)`，8 组均保留版本与原页面，重开后数据一致。以上检查不能替代完整 SwiftPM 套件，宿主机仍需复跑。
+独立的临时库检查覆盖建库失败清理、来源基线与置顶及追加、非法快照和发行字段、目录删除被忽略、超界行号、旧单修复与置顶、D01 快照读取。批量移动、删除、更新和去重分别在中途触发 `RAISE(ABORT)` 和 `RAISE(IGNORE)`，8 组均保留版本与原页面，重开后数据一致。后续宿主机已复跑完整 SwiftPM 套件。
+
+## 来源写入与分页复验
+
+`266453b7` 和 `5625e7ee` 补齐来源写操作的版本约束和提交边界。`libraryStaleSourceWrite` 逐项验证合并、覆盖、保存快照、保留和移除。`librarySourceCommitCancellation` 通过 SQLite `SQLITE_TRACE_PROFILE` 在 `COMMIT` 完成且自动提交已恢复时取消任务。三种写入均返回提交后的版本，成员、快照和完成标志与冷重开一致。写锁等待期间的取消和双连接竞争仍由 `SourceListSyncIntegrationTests` 验证。
+
+在 `c99ae3fc` 对应代码上，严格并发全包两轮的 `LXLibrary` 各通过 64 项、跳过 0 项。五万首重复添加在歌曲、排序、来源表均为零写入，版本未变。Debug `SQLitePlaylistAdapter` 两轮首屏 100 行分别为 18.241 和 18.565 ms，定位 43,210 均为 1.148 ms，冷重开首屏分别为 91.577 和 92.043 ms。只测适配器，界面切换待 G02。
 
 ## 宿主机独立复跑与 C02 真实 SQLite 复测
 
