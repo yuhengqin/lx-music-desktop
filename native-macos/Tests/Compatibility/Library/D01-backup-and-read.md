@@ -4,6 +4,8 @@
 
 LXLibrary 接收调用方指定的隔离 SQLite 文件。正式版的 `~/Library/Application Support/lx-music-desktop` 整棵目录始终受保护，范围包括 `LxDatas` 和 `Partitions`。测试只在 `FileManager.default.temporaryDirectory` 下构造样本。`LegacyPathGuard` 允许添加受保护的测试前缀，`allowProtectedSourceRead` 只放行这些额外前缀的读取。
 
+`dbcb6e7a` 同时保护 `getpwuid_r(getuid())` 返回的账户主目录、`NSHomeDirectory()` 和进程中绝对路径形式的 `HOME`，包括各自的 `/System/Volumes/Data` 映射。账户主目录查询失败时拒绝继续。用临时 `HOME` 和 `CFFIXED_USER_HOME` 运行 [productionHomes](../../../Packages/LXLibrary/Tests/SQLiteSnapshotSafetyTests.swift)，只比较路径字符串，不探测正式目录。
+
 ```swift
 let version = try SQLiteSnapshotService().snapshot(from: input, to: output)
 let reader = LibrarySnapshotReader()
@@ -31,13 +33,17 @@ if version == 7 {
 
 `read(from:)` 只接收独立快照。发现 `-wal` 或 `-journal` 时拒绝直接读取，防止忽略待处理日志。备份阶段校验 SQLite 物理完整性和结构，读取阶段再校验 JSON、列类型和歌词编码。读取失败不会把异常数据当作空列表。
 
+`5fcf3116` 按 UTF-8 字段读取 SQLite TEXT 和 Base64 解码后的歌词。与旧端的 `better-sqlite3` 和 `Buffer.toString()` 一致，保留键与正文开头的 U+FEFF。JSON 列直接复制原始字节，只有字符串内部的 U+FEFF 可以作为正文。对象前的额外字符、非法 UTF-8 及无效 JSON 均返回字段错误。两种备份用 [snapshotLeadingScalar](../../../Packages/LXLibrary/Tests/LibraryRoundTripTests.swift) 核对键、歌词和按键取回的结果。
+
+另用旧端 `tables.ts`、`better-sqlite3`、`musicsAdd` 和 `rawLyricAdd` 写入两首同名曲，键及标题只差开头的 U+FEFF。用 `18a98c25` Release 库分别做 Online Backup 和 `VACUUM INTO`。每份副本均可区分两个键，按 U+FEFF 搜索后只移动对应成员。两次旧端冷读均核对了来源单、目标单、歌曲编号、标题和两份独立歌词。
+
 | 数据 | 保留与核对方式 |
 | --- | --- |
 | `db_info`、`my_list`、`my_list_source_sync` | 保留所有元信息、来源文本、可空时间及来源状态 JSON。SQL 的 `NULL` 与空字符串分开。 |
 | `my_list_music_info`、`my_list_music_info_order` | 保留文本键、可空时长、原始 `meta`、稀疏排序值和快照内的 `rowid`。按歌单与歌曲组成的键统计孤立、缺失及多出的排序行。 |
 | `dislike_list`、`music_info_other_source` | 保留规则、可空元信息和已保存的换源记录。换源按 `order` 升序。 |
 | `music_url`、`music_url_cache` | 保留全部地址、提供方及修订、时间和请求序号，不更新使用时间，不过滤过期项。 |
-| `download_list` | 保留旧拼写 `isComplate`、进度、可空地址及歌曲 JSON。`pendingDownloads` 列出 `isComplate == 0` 且 `__lxDownload.tempPath` 或顶层 `tempPath` 为非空字符串的任务，供 D04 核对。不访问下载文件、Chromium LevelDB 或完成凭据，不据此重下。 |
+| `download_list` | 保留旧拼写 `isComplate`、进度、可空地址及歌曲 JSON。`pendingDownloads` 只列出 `isComplate == 0` 且有临时路径的任务。优先使用非空字符串 `__lxDownload.tempPath`，缺省、null、空串或非字符串时再读顶层 `tempPath`。两种备份均用 [pendingDownloadFallback](../../../Packages/LXLibrary/Tests/LibraryRoundTripTests.swift) 核对。不访问下载文件、Chromium LevelDB 或完成凭据，不据此重下。 |
 | `lyric` | 按 `rowid ASC` 保留所有行，严格验证 Base64 及 UTF-8。未知来源或类型保留原行并报告，非法编码抛出带行号的错误。 |
 | `recent_play` | 按 `sequence DESC` 读取，保留可空 `downloadId` 及歌曲 JSON。 |
 

@@ -52,6 +52,18 @@
 - 读取返回 `SourceListRecord`。成员变化、来源变化和删除重建都会更改内容版本。仅改名时更新目录版本，手动同步与取消收藏另行核对名称。写入时在同一事务内比较预期记录、复核取消状态，冲突抛出 `SourceListError.changed`。合并只提供新增曲目，覆盖提供全部曲目，按 `snapshot.appliedIds` 写入顺序。将快照和 `source`、`sourceListId`、毫秒 `updatedAt` 组合为旧端状态，连同曲目、完成标志和更新时间原子提交。`applySourceListSync` 在写事务内读回触发器执行后的目录、快照与有序成员，核对实际曲目和排序，再检查取消并提交。成功后仅发布版本，返回记录可直接用于下一次手动更新。没有发生写入的合并保留原版本。
 - 手动更新必须将确认前的记录传给 `update(_:mode:)`，发起请求前和提交事务时均复核记录。`update(listId:mode:)` 用于无需跨越确认窗口的即时更新。更新与取消收藏按本地 ID 和版本互斥，旧请求结束只释放自己所在版本的占用。批量入口接收上层已选中的本地歌单 ID，依次合并，返回含本地 ID 和错误的失败项。单项取消记录后继续，批次任务自身取消才终止。取消收藏传入确认前读取的记录，`keep` 保留歌曲并清除来源和快照，更新设置持久化待 D04 验收。`remove(expectedMusicIds:)` 还须在删除事务中再次核对有序歌曲键。
 
+## 明文 HTTP 请求范围
+
+`18a98c25` 中的榜单、歌单和评论代码显式构造了 17 个 HTTP 请求域名。其中 `search.kuwo.cn`、`gateway.kugou.com`、`interface.music.163.com` 也在 [F01 的 10 个域名](F01-five-platforms.md#ats-风险与未测范围)中。两个范围合计 24 个不同域名。下表列出 F03 额外的 14 个。
+
+| 平台 | 额外域名 | 请求位置 |
+|---|---|---|
+| 酷我 | `mobileinterfaces.kuwo.cn`、`wapi.kuwo.cn`、`nplserver.kuwo.cn`、`qukudata.kuwo.cn`、`ncomment.kuwo.cn` | [分类和目录](../../../Packages/LXNetwork/Sources/PlatformSongListService.swift)、[歌单详情](../../../Packages/LXNetwork/Sources/SongListDetails.swift)、[评论](../../../Packages/LXNetwork/Sources/PlatformCommentService.swift) |
+| 酷狗 | `everydayrec.service.kugou.com`、`mobilecdnbj.kugou.com`、`www2.kugou.kugou.com`、`t.kugou.com`、`m.kugou.com`、`www.kugou.com`、`pubsongscdn.tx.kugou.com`、`m.comment.service.kugou.com` | [榜单](../../../Packages/LXNetwork/Sources/PlatformLeaderboardService.swift)、[歌单与转接](../../../Packages/LXNetwork/Sources/KGSongListDetail.swift)、分类和评论 |
+| QQ 音乐 | `c.y.qq.com` | [评论](../../../Packages/LXNetwork/Sources/PlatformCommentService.swift) |
+
+只统计服务内部直接构造的请求。来源详情展示链接、Referer、返回的图片地址和用户提供的链接另计。离线回放未验证这些域名的线上可用性、ATS 行为、HTTPS 替代地址或代理隧道。本轮没有新增 ATS 例外。
+
 ## 复验与范围
 
 在仓库根目录执行以下离线验收。Node 脚本读取旧 SDK 和 `src/common/utils/listSync.ts`，通过固定队列执行旧函数，逐项比较 `f03-golden-fixtures.json`。Swift 测试使用同一文件，补充失败、重入、取消、迟到及重试路径。
@@ -145,6 +157,16 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 - 首次收藏、合并、覆盖和自动更新各自开库，操作后重新打开文件核对歌曲、本地新增项、来源快照和更新时间。新增 14 组异常，修复前 56 次异常操作均被接受，修复后均拒绝。明确匹配的空单和同值别名仍按业务语义处理。
 
 独立探针链接 Release 静态库，通过真实沙盒 XPC 回放固定 HTTP 响应。原 13 组和追加的 8 组各执行四种操作，共 84 次。56 次异常请求均拒收，28 次合法对照按预期写入。另用旧端 `updateSourceList` 核对合并顺序，新远端 `kw_17` 位于本地新增 `local_x` 之前。这里的回放与上面的回归有交集，不能相加计算独立样本数。
+
+### 酷狗普通页复合表达式和哈希写入
+
+`2543c095` 要求 `global = {...}` 的对象闭合后紧跟分号或到达输入末尾。附加逻辑与、三元表达式或属性读取时不能只使用左侧的零首数据。[kgCompoundMetadata](../../../Packages/LXInterface/Tests/SourceListRejectionTests.swift) 对这三种输入分别执行首次收藏、合并、覆盖和自动更新。修复前 12 次均被误收。修复后均拒收，冷重开未出现新单或原单数据变化。这组测试与上面的 84 次独立 XPC 回放分开记录。
+
+`2543c095`、`2cf4bdf3` 的 [kgChangedAlias 和 kgPureReads](../../../Packages/LXNetwork/Tests/ExternalSongListTests.swift) 区分多层括号、解构、循环目标、另一段脚本中的改写和纯读取。15 组写入均在后续请求前拒绝，29 组读取均保留两首的原顺序。复核中发现的 6 组误拒包括 `first.hash in seen` 和 `cache[first.hash]=1`。页面脚本始终只作为输入文本处理。
+
+独立探针另以 `18a98c25` 的真实 XPC 平台会话回放 10 组固定响应。3 组复合表达式和 4 组哈希改写共 28 次均只发出一次请求，冷读成员、快照和更新时间未变。1 组合法空单与 2 组只读访问共 12 次符合预期。每组均执行上述四种操作，不与包测试重复计数。
+
+以上验证只覆盖固定响应、会话和隔离的 v7 库。收藏按钮、手动更新确认弹窗、评论界面和真实线上平台均未验收。
 
 ### 首次交付时的环境记录
 

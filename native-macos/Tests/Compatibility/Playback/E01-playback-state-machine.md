@@ -1,6 +1,6 @@
 # E01 播放状态机
 
-[PlaybackStateMachine](../../../Packages/LXPlayback/Sources/PlaybackStateMachine.swift) 在主执行域维护一个当前播放意图。E01 新增独立入口，保留 `PlayerSession` 和 `PreloadHandoffCoordinator` 的既有行为。对照旧版 [选曲与播放](../../../../src/renderer/core/player/action.ts)、[列表请求](../../../../src/renderer/core/player/listPlayback.ts) 和[播放队列约定](../../../../doc/play-queue.md)。
+[PlaybackStateMachine](../../../Packages/LXPlayback/Sources/PlaybackStateMachine.swift) 在主执行域维护一个当前播放意图。E01 的入口目前独立。C03 最小播放器仍走 `PlayerSession`、`PreloadHandoffCoordinator` 和 `PlayerAudio`。生产取址和实际输出接入留给 E02、E04、E05 联调。对照旧版 [选曲与播放](../../../../src/renderer/core/player/action.ts)、[列表请求](../../../../src/renderer/core/player/listPlayback.ts) 和[播放队列约定](../../../../doc/play-queue.md)。
 
 ## 状态与事件
 
@@ -32,15 +32,16 @@
 
 ## 断流、重试与跳歌
 
-[PlaybackRetryPolicy](../../../Packages/LXPlayback/Sources/PlaybackRetryPolicy.swift) 默认每轮连续故障最多刷新两次，退避时间为 `baseDelay` 的一倍、两倍，即 250、500 毫秒。测试可注入 `sleep` 控制等待。首次取址与准备的超时由对应实现抛出。
+[PlaybackRetryPolicy](../../../Packages/LXPlayback/Sources/PlaybackRetryPolicy.swift) 默认每轮连续故障最多刷新两次，退避时间为 `baseDelay` 的一倍、两倍，即 250、500 毫秒。测试可注入 `sleep` 控制等待。状态机还用 `ContinuousClock` 限制取址、准备和实际起播的等待时间。
 
+- 在线取址默认 20 秒，在线准备默认 10 秒，刷新后的恢复定位计入准备时间。本地元数据加载和准备共用 10 秒。每次实际起播另限 10 秒。驱动挂起且忽略取消时，状态机仍按时撤销该代任务，迟到返回不能提交。设备起播超时和本地加载超时直接失败。在线取址或准备超时使用剩余重试预算。
 - 断流时记录独立的位置基准，重复等待通知不延后 10 秒期限。进度从 60 秒回落到 40 秒再走到 50 秒仍算等待。超过 60 秒或收到当前游标的可信恢复通知才撤销计时。
 - `retryCount` 统计连续故障的自动刷新次数，每次发起刷新时递增。刷新、起播或收到恢复通知都不重置预算，只有实际播放进度超过恢复位置才归零。此后独立故障重新获得两次机会，与[旧版断流回归](../../../../tests/player-buffering-recovery.test.cjs#L415-L431)一致。
-- 显式定位成功时，用驱动确认的实际位置更新仍在使用的断流和重试基准。定位本身不算播放推进。
+- 显式定位成功时，用驱动确认的实际位置更新仍在使用的断流和重试基准。定位本身不算播放推进。当前游标回报的新时长即使在原位置也生效。时长缩短时限制快照位置，不能因此清空重试次数或解除缓冲。
 
 | 输入 | 处理 |
 | --- | --- |
-| 在线断流、网络超时、瞬时连接错误、服务端 500 或 502 至 504、明确过期 | 在剩余预算内重新取址。适配器也可用 `PlaybackEngineError` 标记瞬时的 `networkFailed` 或 `sourceResolveFailed` |
+| 在线断流、网络超时、瞬时连接错误、媒体 HTTP 429、服务端 500 或 502 至 504、明确过期 | 在剩余预算内重新取址。适配器也可用 `PlaybackEngineError` 标记瞬时的 `networkFailed` 或 `sourceResolveFailed` |
 | 设备不可用、绑定失败、本地文件缺失或损坏、解码错误、永久错误、未知错误 | 零重试，直接失败 |
 | 取消、被替换、用户停止 | 立即结束，不推荐跳歌 |
 
@@ -52,10 +53,11 @@
 
 - [DefaultLocalTrackLoader](../../../Packages/LXPlayback/Sources/LocalTrackLoader.swift) 校验路径及可读性，直接调用 `LocalAudio(url).metadata()`。缺失或不可读映射到 `sourceResolveFailed`，空文件、截断、容器或编解码错误映射到 `decodeFailed`。本地目标不经过在线取址。标题、歌手、专辑、时长、`interval`、封面及歌词在确认意图后一起挂载，`currentLyrics` 直接取自当前元数据。
 - 沿用 LXAudio 的同名 JPG、PNG 和内嵌封面优先级，保留 LRC 编码检测、KRC、内嵌歌词和 `[awlrc:...]` 的原文、翻译、罗马音与逐字轨道。FLAC 与 Ogg FLAC 时长直接取自 LXAudio。
-- 读取同名 LRC 或 KRC 报文件错误时，先重新确认音频本体可读并核对错误路径。如果只有歌词附件读取失败，按 Ogg FLAC 时序或 `AVAudioFile` 重新确认时长，使用文件名作为标题继续播放。此降级路径不提供歌手、专辑、封面或歌词，不因附件失败建议跳歌。
+- 读取同名 LRC 或 KRC 报文件错误时，先重新确认音频本体可读并核对错误路径。如果只有歌词附件读取失败，按 Ogg FLAC 时序或 `AVAudioFile` 重新确认时长。`AVAudioFile.length` 为零时与正常路径共用 `durationFromFrames()`，按实际解码帧数和采样率测时。使用文件名作为标题继续播放。此降级路径不提供歌手、专辑、封面或歌词，不因附件失败建议跳歌。
 - **E02** 将完整发行、输出设备和队列版本传给 `play(target:outputDevice:queueVersion:)`。从 `ended` 或 `failed` 事件取得原意图，实际推进前复核选择、队列版本和跳歌建议。队列顺序及是否允许切歌由 E02 决定。
 - **E04** 实现 [PlaybackURLResolving](../../../Packages/LXPlayback/Sources/PlaybackEngineDriver.swift)，按完整发行、脚本代次和账号隔离地址。`refresh: true` 要求绕过旧地址。响应取消并返回 HTTP(S) 地址和可空有效期，缓存、音质降档和换源由 E04 处理。
-- **媒体驱动** 在 `prepare` 中只准备资源，可返回时长。仅 `start(intent:cursor:validateBeforeStart:)` 允许出声。驱动完成异步绑定并复核媒体及实际路由后，紧贴出声操作同步调用 `validateBeforeStart()`，中间不能再挂起。校验失败须原样抛错并禁止起播。`seek(intent:to:cursor:)` 更新后续通知的游标，`stop` 同步撤销旧实例的通知。异步操作通过对应调用返回错误，播放中错误通过 `handleFailure` 上报。
+- **媒体驱动** 在 `prepare` 中只准备资源，可返回时长。仅 `start(intent:at:cursor:validateBeforeStart:)` 允许出声，`at` 传入实际确认的位置，包含首次起播前的暂停定位和刷新恢复。驱动完成异步绑定并复核媒体及实际路由后，紧贴出声操作同步调用 `validateBeforeStart()`，中间不能再挂起。校验失败须原样抛错并禁止起播。`seek(intent:to:cursor:)` 更新后续通知的游标，`stop` 同步撤销旧实例的通知。异步操作通过对应调用返回错误，播放中错误通过 `handleFailure` 上报。
+- `pause`、`stop` 先同步撤销旧输出许可。还需异步控制时，驱动返回绑定原媒体实例的 `PlaybackMediaControl`。状态机按登记顺序等待这些操作，准备、定位、恢复和新曲起播不能越过未完成的控制。驱动不能另起未等待的暂停任务，也不能在挂起后重新查找当前媒体。
 
 ## 复验
 
@@ -69,11 +71,17 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 | --- | --- |
 | `PlaybackStateMachineTests` | 13 阶段及编解码、定位游标与在途曲尾、暂停定位成功、失败或取消后的恢复，重复暂停、停止和切歌撤销恢复、连切、同步取消与终态重入、停止后原始起播错误迟到 |
 | `PlaybackRecoveryTests` | 断流基准、连续故障预算、恢复位置与时长、退避取消、绑定期间到期与回拨、暂停错误分类、跳歌开关 |
+| [PlaybackDeadlineTests](../../../Packages/LXPlayback/Tests/PlaybackDeadlineTests.swift) | 取址、准备和起播挂起，超时刷新、迟到结果、切歌与本地超时 |
+| [PlaybackControlTests](../../../Packages/LXPlayback/Tests/PlaybackControlTests.swift) | 首次起播位置、真实流 actor 暂停与恢复、定位、停止、切歌和跨意图顺序 |
 | `LocalTrackLoaderTests` | 临时目录中的静音 WAV、FLAC、Ogg FLAC，同名封面路径、LRC、复合歌词、KRC、不可读的歌词附件、音频缺失与损坏、迟到元数据 |
 
-在线取址和媒体控制使用可控替身。本地测试调用真实元数据读取入口，封面仅检查路径。以上测试不验证硬件出声、线上音源或完整应用联调。
+取址和媒体驱动使用可控替身。`pauseAndResumeStream` 通过替身调用实际的 `OnlineStreamPlayer` actor，在取址挂起时验证事件顺序。本地用真实元数据入口测得未声明帧数且歌词不可读的合成 FLAC 时长为 1 秒。以上结果不证明硬件出声、线上音源或完整应用联调。
 
 ### 验证记录
+
+`dcd31817`、`f22b98f2`、`e28c7c8d` 和 `49040647` 覆盖附件降级、重试和驱动控制。媒体 429 的三次请求之间分别记录到 250 和 500 毫秒的退避，400、401、422 各只尝试一次。用缩短的测试期限分别挂起取址、准备、起播，核对超时终态和迟到返回。暂停时先定位到 23.5 秒，首次启动使用 23.5 秒。播放至 38 秒后断流刷新，从 38 秒重启，整个意图只有一次 `started`。
+
+另以 `18a98c25` Release 库、临时驱动和实际 `OnlineStreamPlayer` 做两次离线端到端回放。HTTP 仅经 127.0.0.1 上的合成媒体服务。首次先返回两次 429，再返回 200，三次请求的间隔分别为 254.45、504.40 毫秒。第二次在首次起播前暂停并定位到 1.25 秒，服务返回 206。每次都执行 20 轮快速暂停和恢复。两次各只有一个 `started`，从头和从定位点消费的 320,000、300,000 字节 PCM 分别与合成 WAV 的对应区间逐字节一致。此项覆盖媒体字节和状态顺序，未经过输出设备或 C03 的 `PlayerSession`。
 
 `9256489d` 和 `88c74582` 补充 [PlaybackCallbackTests](../../../Packages/LXPlayback/Tests/PlaybackCallbackTests.swift)。严格并发定向测试和 `--no-parallel` 各 94 项通过，1 项真机交接跳过。Release 静态库使用独立驱动回放 11 种同步时序、50 次排队通知和 40 次监听器重入。旧游标超时未触发新位置重试，定位至 30 秒后新故障停在 30 秒，已有曲尾也不会被迟到的故障改写。驱动替身不能证明实际设备已出声。
 

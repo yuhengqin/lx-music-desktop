@@ -9,6 +9,8 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 - 摘要、AES、RSA、随机字节、编码和 zlib 仅通过局部闭包提供。平台上下文与用户脚本完全分离，不提供网络、文件、账号凭据或 `lx`。`WebAssembly` 固定为不可写、不可配置的 `undefined`。桥接输入和输出默认各限 1 MiB，单次解压按块检查 4 MiB 上限。
 - 每个 HTTP 请求独占临时 `URLSession`，关闭缓存、凭据存储、Cookie 存储和自动设置 Cookie，不跟随重定向。每次请求采用独立的代理配置与请求头。正文上限 5 MiB，声明长度和实际接收量均校验。429 和带 `Retry-After` 的 503 在响应头到达时立即终止传输，优先于正文超限和超时。等待时间支持非负整数秒和 HTTP 日期。
 - 整合阶段已将 `PlatformJS/` 从 `LXNetwork/Sources/` 移至 `Packages/LXNetwork/PlatformJS/`，在 `Package.swift` 中拆为独立静态库 `LXPlatformJS`（依赖 `LXDomain`、`LXNetwork`），并接入 `LXSourceHost.xpc`（`HostCommand.platformBridge` + `SourceHostSession: PlatformJSBridge`）。`LXNetwork` 编译期不再依赖或链接 `JavaScriptCore`。主程序 `otool -L` 和 `nm -u` 无 `JavaScriptCore` 或 `JSContext` 命中，嵌入的 XPC 链接 `JavaScriptCore`。
+- `815e1866` 将 [SourceHostEngine](../../../Packages/LXSource/Host/SourceHostEngine.swift) 移入宿主目录。SwiftPM 测试经 `LXSourceHostRuntime` 使用同一实现，客户端 `LXSource` 只依赖 `LXDomain`、`LXNetwork`。[verify_xpc.sh](../../../SourceHost/verify_xpc.sh) 在检查可执行文件前，先用 `ar -t`、`nm -u` 检查 `LXSource`、`LXInterface` 两份静态库。
+- `2858ab32`、`f62824a7` 区分内置平台计算与用户脚本。平台计算取消或超时时立即通知调用方，迟到回包仅用于释放串行队列。已经丢弃的错号回包按原截止时间结算，不能再等待第二个回包。真实 XPC 自检在音源 HTTP 请求未完成时取消平台计算、触发超时、再次查询，核对同一 PID 和音源结果。用户脚本死循环仍会强制结束宿主。共享进程异常退出和看门狗触发仍会影响连接。
 - `07683d56` 统一平台桥输入、输出超限的 `PlatformError.responseTooLarge`。`f01PlatformBridgeOversizedInput` 通过 `PlatformService` 向直连引擎及宿主会话测试连接提交同一份酷我响应。响应 1,048,705 字节，在 HTTP 上限内，提取的曲目数组超过桥接上限。两条路径均拒绝，后续正常搜索成功。`f01PlatformBridgeMissingField` 继续核对 `N_MINFO` 缺失。
 
 ## 能力矩阵
@@ -37,7 +39,7 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 
 ## ATS 风险与未测范围
 
-**下列保留的明文 HTTP 请求可能受默认 macOS App Transport Security（ATS）限制。** 本次没有将地址改成未经实测的 HTTPS，也未修改 ATS 配置。
+**F01 平台适配器保留的 10 个明文 HTTP 请求域名可能受默认 macOS App Transport Security（ATS）限制。** F03 的榜单、歌单和评论另有 [14 个不同域名](F03-online-content-and-comments.md#明文-http-请求范围)。 本次没有将地址改成未经实测的 HTTPS，也未修改 ATS 配置。
 
 | 平台 | 仍使用 `http://` 的接口域名 |
 | --- | --- |
@@ -73,6 +75,14 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 `0c603512`、`13a4752a` 在 [PlatformAdapterTests](../../../Packages/LXNetwork/Tests/PlatformAdapterTests.swift) 增加发行回归。酷我、酷狗和咪咕查询专辑 `42` 时，真实 XPC 与固定响应对照均接受 `42`、拒绝 `99`。酷我保留单引号响应，展示字段单独解码，编号与曲目直接读 JSON 原文。`9007199254740992` 和 `9007199254740993` 不再因 JS 舍入而误配。
 
 五平台的单曲详情均核对已知发行。QQ 优先使用有效 `albumMid`，缺少时回到 `albumId`，不与数值型 `album.id` 混用。酷狗除歌曲编号和哈希外，还核对已知专辑及音轨编号。旧响应省略音轨时保留已知值，明确返回不同值时拒收。酷狗的 `error_code`、`errcode`、`err_code` 及咪咕的 `code`、`returnCode` 并存时须一致成功。实际 XPC 回放了酷狗三个别名或音轨冲突和两平台各一个状态冲突，五组均拒收，一致对照保留专辑 `42`、音轨 `202`。
+
+### 空字段和缺省值
+
+`686be592` 的 [适配器回归](../../../Packages/LXNetwork/Tests/PlatformAdapterTests.swift) 使用固定响应。QQ 封面和详情共用专辑标识选择，`albumMid` 缺省、为空串或为“空”时回退到旧字段 `albumId`。无可用专辑时封面才尝试歌手编号。歌词遇到缺省或空的 `songId` 时先按 `songmid` 补查，样本由 `S01` 得到 `71001`。
+
+网易歌曲权限缺省或显式为 null 时，只使用 `privileges` 内同编号条目构造音质信息。内联权限优先，保留返回的歌曲原文。五个平台的矩阵均为部分通过，真实 XPC 只重放已列出的固定响应，未覆盖所有动作或线上服务。
+
+在 `18a98c25` 临时重签的 Release 副本上，通过实际平台会话与固定传输复核。QQ 空专辑 mid 使用旧字段生成封面 URL，未发 HTTP 请求。空歌曲编号补查与歌词合计两次请求。网易返回的权限数组先放另一首歌曲，当前歌曲仍得到对应的两档音质，原始 `privilege` 仍为 null。
 
 ### 首次交付时的环境记录
 
