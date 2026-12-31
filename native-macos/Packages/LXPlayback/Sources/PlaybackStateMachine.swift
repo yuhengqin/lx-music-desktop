@@ -21,6 +21,7 @@ public final class PlaybackStateMachine {
         var cursorSequence: UInt64 = 0
         var cursor: PlaybackCursor
         var pendingSeekCursor: PlaybackCursor?
+        var endedSeekRevisions: Set<UInt64> = []
         var bufferingAnchorSeconds: Double?
         var retryAnchorSeconds: Double?
         var retired: Bool { media == .backoff || media == .needsReload }
@@ -53,6 +54,7 @@ public final class PlaybackStateMachine {
         func detachSeek() -> Task<Double, any Error>? {
             resumeAfterSeek = false
             pendingSeekCursor = nil
+            endedSeekRevisions.removeAll()
             defer { seek = nil }
             return seek
         }
@@ -168,9 +170,11 @@ public final class PlaybackStateMachine {
         attempt.seek = seeking
         defer {
             if attempt.seek == seeking {
-                // 定位失败或取消不撤销独立的恢复请求，起播沿用最后确认的位置。
+                // 驱动返回前，新旧游标都可能报告曲尾。只结算最终生效的那个。
+                let ended = attempt.endedSeekRevisions.contains(attempt.cursor.revision)
                 let shouldResume = attempt.resumeAfterSeek
                 _ = attempt.detachSeek()
+                if ended { handleEnded(cursor: attempt.cursor) }
                 if active === attempt, shouldResume, attempt.paused, attempt.media == .ready { resume() }
             }
         }
@@ -207,7 +211,11 @@ public final class PlaybackStateMachine {
     }
 
     public func handleEnded(cursor: PlaybackCursor) {
-        guard let attempt = playing(cursor), attempt.seek == nil else { return }
+        guard let attempt = playing(cursor, includingPendingSeek: true) else { return }
+        if attempt.seek != nil {
+            attempt.endedSeekRevisions.insert(cursor.revision)
+            return
+        }
         if snapshot.durationSeconds > 0 { snapshot.positionSeconds = snapshot.durationSeconds }
         finish(attempt, .ended)
     }
@@ -239,10 +247,8 @@ public final class PlaybackStateMachine {
     }
 
     public func handleFailure(cursor: PlaybackCursor, error: any Error) {
-        guard let active, !active.paused,
-              active.cursor == cursor || active.pendingSeekCursor == cursor,
-              active.media == .playing || active.media == .stalled else { return }
-        recover(active, error)
+        guard let attempt = playing(cursor, includingPendingSeek: true) else { return }
+        recover(attempt, error)
     }
 
     public func drainEvents() -> [PlaybackEvent] {
@@ -250,8 +256,9 @@ public final class PlaybackStateMachine {
         return events
     }
 
-    private func playing(_ cursor: PlaybackCursor) -> Attempt? {
-        guard let active, active.cursor == cursor, !active.paused,
+    private func playing(_ cursor: PlaybackCursor, includingPendingSeek: Bool = false) -> Attempt? {
+        guard let active, !active.paused,
+              active.cursor == cursor || (includingPendingSeek && active.pendingSeekCursor == cursor),
               active.media == .playing || active.media == .stalled else { return nil }
         return active
     }

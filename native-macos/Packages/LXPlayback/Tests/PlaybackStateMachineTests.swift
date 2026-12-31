@@ -142,6 +142,105 @@ struct PlaybackStateMachineTests {
         #expect(machine.snapshot.phase == .ended)
     }
 
+    enum SeekAtEnd: CaseIterable { case failure, cancel, success, pause, stop, replace }
+
+    @Test("定位期间到达的原游标曲尾只在定位未提交且播放意图仍有效时结算一次", arguments: SeekAtEnd.allCases)
+    func endedDuringSeek(_ action: SeekAtEnd) async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        let intent = try machine.select()
+        await machine.settle()
+        let original = try #require(driver.cursor)
+        machine.handleProgress(cursor: original, positionSeconds: 119.9, durationSeconds: 120)
+        let gate = Gate(.buffering, respondsToCancellation: false)
+        driver.beforeSeek = {
+            try await gate.pause()
+            if action == .cancel { try Task.checkCancellation() }
+            if action != .success { throw LocalAudioError.invalidSeek }
+        }
+        let seeking = Task { try await machine.seek(to: 30) }
+        await gate.entered.wait()
+        machine.handleEnded(cursor: original)
+        machine.handleEnded(cursor: original)
+        #expect(machine.snapshot.phase == .started && driver.stops.isEmpty)
+        switch action {
+        case .failure, .success: break
+        case .cancel: seeking.cancel()
+        case .pause: machine.pause()
+        case .stop: machine.stop()
+        case .replace: try machine.select("B")
+        }
+        gate.resume.send()
+        switch action {
+        case .success: try await seeking.value
+        case .cancel: await #expect(throws: CancellationError.self) { try await seeking.value }
+        default: await #expect(throws: LocalAudioError.invalidSeek) { try await seeking.value }
+        }
+        await machine.settle()
+        let ends = machine.phases(for: intent).filter { $0 == .ended }
+        switch action {
+        case .failure, .cancel:
+            #expect(ends.count == 1 && driver.stops == [intent])
+            #expect(machine.snapshot.activeIntent == nil && machine.snapshot.phase == .ended)
+            #expect(machine.snapshot.positionSeconds == 120)
+        case .success:
+            #expect(ends.isEmpty && machine.snapshot.positionSeconds == 30)
+            machine.handleProgress(cursor: try #require(driver.cursor), positionSeconds: 31, durationSeconds: 120)
+            #expect(machine.snapshot.positionSeconds == 31)
+        case .pause: #expect(ends.isEmpty && machine.snapshot.phase == .paused)
+        case .stop: #expect(ends.isEmpty && machine.snapshot.phase == .stopped)
+        case .replace: #expect(ends.isEmpty && machine.snapshot.activeIntent == driver.starts.last && driver.starts.count == 2)
+        }
+    }
+
+    @Test("缓冲中定位失败时结算原游标曲尾并取消断流计时，不触发取址重试")
+    func endedDuringSeekWhileStalled() async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        let intent = try machine.select()
+        await machine.settle()
+        let original = try #require(driver.cursor)
+        let timer = Gate(.buffering, respondsToCancellation: true)
+        driver.sleep = { _ in try await timer.pause() }
+        machine.handleBufferingStarted(cursor: original)
+        await timer.entered.wait()
+        driver.beforeSeek = {
+            machine.handleEnded(cursor: original)
+            throw LocalAudioError.invalidSeek
+        }
+        await #expect(throws: LocalAudioError.invalidSeek) { try await machine.seek(to: 30) }
+        driver.beforeSeek = nil
+        #expect(machine.snapshot.phase == .ended && driver.stops == [intent])
+        #expect(machine.work == nil)
+        machine.stop()
+        await timer.exited.wait()
+        #expect(timer.cancelled && driver.refreshes == [false])
+    }
+
+    @Test("已提交定位的新游标曲尾不能被旧游标通知覆盖，提交后取消仍结算新曲尾", arguments: [false, true])
+    func committedSeekEnd(cancelled: Bool) async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        let intent = try machine.select()
+        await machine.settle()
+        let original = try #require(driver.cursor)
+        var seeking: Task<Void, any Error>?
+        driver.afterSeekCommit = { [weak driver] in
+            guard let cursor = driver?.cursor else { return }
+            machine.handleEnded(cursor: cursor)
+            machine.handleEnded(cursor: original)
+            if cancelled { seeking?.cancel() }
+        }
+        let task = Task { try await machine.seek(to: 119.9) }
+        seeking = task
+        if cancelled { await #expect(throws: CancellationError.self) { try await task.value } }
+        else { try await task.value }
+        driver.afterSeekCommit = nil
+        #expect(machine.phases(for: intent).filter { $0 == .ended }.count == 1)
+        #expect(machine.snapshot.phase == .ended && machine.snapshot.positionSeconds == 120)
+        #expect(driver.stops == [intent])
+    }
+
     @Test("定位失败时保留当前有效游标，后续进度与结束通知仍正常推进")
     func failedSeekPreservesCursor() async throws {
         let driver = MachineDriver()
