@@ -103,6 +103,12 @@ func playlistMetadataStrings() throws {
     else { throw ContractError.invalidField("meta") }
     #expect(name.utf8.elementsEqual(raw.utf8))
     #expect(id == "a\\b\"c\0")
+    let nested = Data(#"{"K":"字母","K":"符号","名":[2,{"id":"7"}]}"#.utf8)
+    let padded = prefix + nested + prefix
+    let sliced = try LegacyJSON(padded.dropFirst(prefix.count).dropLast(prefix.count))
+    #expect(sliced["K"]?.bytes == Data(#""字母""#.utf8))
+    #expect(sliced["K"]?.bytes == Data(#""符号""#.utf8))
+    #expect(try elements(sliced["名"]).last?["id"]?.bytes == Data(#""7""#.utf8))
     for control in UInt8(0)...31 {
         let input = prefix + Data([34, 65, control, 34])
         #expect(throws: ContractError.invalidJSON(byteOffset: 2)) {

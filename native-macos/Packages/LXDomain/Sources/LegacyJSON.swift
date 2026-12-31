@@ -39,15 +39,20 @@ public struct LegacyJSON: Codable, Hashable, Sendable {
 
     public subscript(key: String) -> LegacyJSON? {
         guard case .object(let members) = value else { return nil }
-        return members.first { $0.key.utf8.elementsEqual(key.utf8) }?.value
+        let count = key.utf8.count
+        return members.first { $0.key.utf8.count == count && $0.key.utf8.elementsEqual(key.utf8) }?.value
     }
 
     public init(_ data: Data) throws {
-        var parser = Parser(data: data, index: data.startIndex)
-        parser.skipWhitespace()
-        value = try parser.read(depth: 0).value
-        parser.skipWhitespace()
-        guard parser.index == data.endIndex else { throw parser.error }
+        // 顺序扫描只借用一次缓冲区。节点持有原 Data 的切片，不保留借用的地址。
+        value = try data.withUnsafeBytes { buffer in
+            var parser = Parser(data: data, buffer: buffer.bindMemory(to: UInt8.self), index: data.startIndex)
+            parser.skipWhitespace()
+            let parsed = try parser.read(depth: 0).value
+            parser.skipWhitespace()
+            guard parser.index == data.endIndex else { throw parser.error }
+            return parsed
+        }
         bytes = data
     }
 
@@ -74,9 +79,12 @@ public struct LegacyJSON: Codable, Hashable, Sendable {
     // 键序、数值拼法与节点范围在 Foundation 转换为字典或数值后都不可恢复。
     private struct Parser {
         let data: Data
+        let buffer: UnsafeBufferPointer<UInt8>
         var index: Int
-        var error: ContractError { .invalidJSON(byteOffset: index - data.startIndex) }
-        var next: UInt8? { index < data.endIndex ? data[index] : nil }
+        // Data 切片可从非零下标开始，缓冲区及错误位置均从零计。
+        var offset: Int { index - data.startIndex }
+        var error: ContractError { .invalidJSON(byteOffset: offset) }
+        var next: UInt8? { offset < buffer.count ? buffer[offset] : nil }
 
         mutating func skipWhitespace() {
             while let byte = next, byte == 32 || byte == 9 || byte == 10 || byte == 13 { index += 1 }
@@ -98,8 +106,9 @@ public struct LegacyJSON: Codable, Hashable, Sendable {
                 if byte == UInt8(ascii: "\"") {
                     // 歌单批量读取时，普通键和值只需校验 UTF-8。转义和代理对仍交给系统解码。
                     if escaped { return try JSONDecoder().decode(String.self, from: data[start..<index]) }
-                    guard let value = String(legacyUTF8: data[(start + 1)..<(index - 1)]) else {
-                        throw ContractError.invalidJSON(byteOffset: start - data.startIndex)
+                    let begin = start - data.startIndex
+                    guard let value = String(legacyUTF8: buffer[(begin + 1)..<(offset - 1)]) else {
+                        throw ContractError.invalidJSON(byteOffset: begin)
                     }
                     return value
                 }
