@@ -53,22 +53,35 @@ struct OnlineStreamTests {
         #expect(ttft >= 110)
         print("延迟媒体首字节耗时（毫秒）", ttft)
         #expect(try await player.drain() == wave.dropFirst(44))
+        try await checkRefill(player, pauseBeforeRecovery: true)
+        try await checkRefill(player, pauseBeforeRecovery: false)
+    }
+
+    private func checkRefill(_ player: OnlineStreamPlayer, pauseBeforeRecovery: Bool) async throws {
         let song = try OnlineSong()
         await player.select(song.intent, primary: song.request) { _ in try song.result("/slow") }
         try await eventually { await player.bufferedFrames >= 4096 }
-        let first = try await player.render(maxFrames: 160000)
-        #expect(!first.isEmpty && first.count < 320000)
-        #expect(await player.waiting)
-        #expect(try await player.render().isEmpty)
-        await player.pause()
+        let (first, _) = try await player.consumeToWaiting { stream in
+            if pauseBeforeRecovery { stream.pause() }
+        }
         await player.waitForDownload()
+        var second = Data()
+        if !pauseBeforeRecovery {
+            // 先恢复时第二次读取会消费真实数据，必须一起比对。
+            second = try await player.render()
+            #expect(!second.isEmpty)
+            await player.pause()
+        }
+        #expect(await player.paused)
         #expect(try await player.render().isEmpty)
         await player.resume()
-        #expect(try await first + player.drain() == wave.dropFirst(44))
+        #expect(try await first + second + player.drain() == wave.dropFirst(44))
         let metrics = await player.metrics
         #expect(metrics.waitingCount == 1 && metrics.recoveryCount == 1)
         #expect(metrics.mediaRequests == 1 && metrics.sourceRequests == 1)
-        #expect(await player.events == [.selected, .resolved, .ready, .started, .waiting, .paused, .recovered, .resumed, .ended])
+        let transition: [OnlinePlaybackEvent] = pauseBeforeRecovery ? [.paused, .recovered] : [.recovered, .paused]
+        let expected: [OnlinePlaybackEvent] = [.selected, .resolved, .ready, .started, .waiting] + transition + [.resumed, .ended]
+        #expect(await player.events == expected)
     }
 
     private func interrupted(_ http: OnlineHTTPFixture, path: String = "/interrupted") async throws {

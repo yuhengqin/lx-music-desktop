@@ -157,9 +157,9 @@ struct OnlinePlaybackTests {
         await player.select(a.intent, primary: a.request, options: options) { _ in try a.result("/slow") }
         let old = await player.generation
         try await eventually { await player.bufferedFrames >= 4096 }
-        let first = try await player.render(maxFrames: 160000)
-        #expect(await player.waiting)
-        let skipped = await player.select(b.intent, primary: b.request) { _ in try b.result("/media.wav?B") }
+        let (first, skipped) = try await player.consumeToWaiting { stream in
+            stream.select(b.intent, primary: b.request) { _ in try b.result("/media.wav?B") }
+        }
         #expect(skipped?.sourceRequests == 1 && skipped?.mediaRequests == 1)
         #expect(skipped?.skippedBytes == first.count + 44)
         await player.waitForDownload()

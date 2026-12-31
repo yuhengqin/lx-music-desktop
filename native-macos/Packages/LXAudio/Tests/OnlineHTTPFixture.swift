@@ -307,6 +307,18 @@ func eventually(_ condition: () async -> Bool) async throws {
 }
 
 extension OnlineStreamPlayer {
+    // 同一次 actor 调用中耗尽当前缓存、观察等待并执行用户操作。
+    // 分开的 await 会允许下一块 TCP 数据先完成恢复，改变要验证的事件顺序。
+    func consumeToWaiting<T: Sendable>(
+        then action: @Sendable (isolated OnlineStreamPlayer) -> T
+    ) throws -> (Data, T) {
+        let first = try render(maxFrames: 160000)
+        #expect(!first.isEmpty && first.count < 320000)
+        #expect(waiting)
+        #expect(try render().isEmpty)
+        return (first, action(self))
+    }
+
     func load(_ path: String, options: OnlinePlaybackOptions = .init()) async throws {
         let song = try OnlineSong()
         select(song.intent, primary: song.request, options: options) { _ in try song.result(path) }
