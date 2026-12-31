@@ -47,7 +47,7 @@ F01 按 A08 路线二实现。五个平台的固定响应、旧版纯函数和 S
 
 真实外网联调前应逐域验证 HTTPS、证书、路径、签名和返回体。只有无法使用 HTTPS 的必要域名才评估最小范围的 ATS 例外，严禁全局放宽 ATS。平台返回的动态图片和歌词地址也需要核实协议。
 
-本次未连接外网，未验证真实 TLS、接口可用性、代理隧道、在线限流或运营商差异。未测 macOS 14/15 实机、正式签名分发、真实 XPC 跨进程五平台搜索、端到端播放换源和长时负载。搜索文本覆盖常用 HTML 标签及命名和数字实体，Node 以固定文本替身模拟 `DOMParser`，未覆盖浏览器完整 HTML 解析规则。酷狗 `infSign` 覆盖旧版使用的 H5 签名分支。
+本次未连接外网，未验证真实 TLS、接口可用性、代理隧道、在线限流或运营商差异。已用固定响应和真实 XPC 复验五平台搜索。未测 macOS 14/15 实机、正式签名分发、端到端播放换源和长时负载。搜索文本覆盖常用 HTML 标签及命名和数字实体，Node 以固定文本替身模拟 `DOMParser`，未覆盖浏览器完整 HTML 解析规则。酷狗 `infSign` 覆盖旧版使用的 H5 签名分支。
 
 ## 本地复验
 
@@ -61,6 +61,12 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 ```
 
 `c99ae3fc` 的两轮全包测试均保留 SwiftPM 沙盒。每轮 `LXSource` 133 项通过，`LXNetwork` 110 项通过，1 项真实 TCP 回环因缺少本地夹具跳过。`verify_xpc.sh` 的临时重签副本验证真实 XPC 隔离与重连，以上超限反例使用会话测试连接。
+
+### 单曲身份与真实 XPC 复验
+
+`44a2e28a` 的 `mismatchedTrackDetail` 拒收五平台共 11 组标识冲突。`missingDetailIdentifier` 拒收缺少 `rid` 和布尔值 `rid`。`legacyDetailIdentifiers` 验证旧酷狗哈希和咪咕版权编号仍能补出真实歌曲编号。QQ 的热评和最新、咪咕的最新页在补查冲突后均不发评论请求，重试使用正确编号。
+
+同版 Release 的临时探针链接生产静态库，使用 `SourceHostSession`、临时沙盒重签的 `LXSourceHost.xpc` 和固定 HTTP 响应。五平台搜索按 kw、kg、tx、wy、mg 次序返回 1、1、3、1、1 首。酷我缺字段和桥接输入超限后均能再次搜索。网易请求 `104` 收到 `999`、QQ 请求 `S02` 收到 `S01` 时均报告 `invalidResponse`。QQ 正常对照只用 `71002` 加载评论。五个平台分别区分 429、空响应和字段缺失，探针前后的宿主 PID 相同。另用 `URLProtocol` 拦截五次请求，核对每次代理配置及取消回调，未穿过真实代理隧道。
 
 ### 首次交付时的环境记录
 

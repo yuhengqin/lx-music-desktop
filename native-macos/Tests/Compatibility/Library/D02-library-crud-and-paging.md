@@ -75,6 +75,14 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 
 独立的临时库检查覆盖建库失败清理、来源基线与置顶及追加、非法快照和发行字段、目录删除被忽略、超界行号、旧单修复与置顶、D01 快照读取。批量移动、删除、更新和去重分别在中途触发 `RAISE(ABORT)` 和 `RAISE(IGNORE)`，8 组均保留版本与原页面，重开后数据一致。后续宿主机已复跑完整 SwiftPM 套件。
 
+## 旧端来源编号与五万首逐页对照
+
+`5e1fccc1` 修正数值来源编号。`legacyNumericSourceLookup` 核对锁内查重、负数和前导零，`legacyNumericSourceEdit` 覆盖有无规范编号快照两种旧单。`legacyNumericSourceID` 经实际协调器执行收藏、合并和冷重开。`legacyNumericSourceExplicitText` 验证新建文本单不串到整数编号。
+
+用 `44a2e28a` Release 库独立回放。旧端 `tables.ts` 的 v7 样本含 WAL 中已提交和未提交的事务。两种 D01 备份都只读出三张已提交的歌单，原始主库、WAL、SHM 的 SHA-256 均未改变。两份副本都能用 `42` 命中旧单，合并后重新收藏没有增加歌单。在副本中另建显式文本单 `42.0` 后，原生目录和旧端 `queryAllUserList` 读出的来源编号均为 `42`、`43.0`、`group.0`、`42.0`，三份已有同步状态都通过旧端 `isSourceListSyncState` 校验。
+
+旧端 `musicOverwrite` 将 P0-03 五万首写入文件库，`SQLitePlaylistAdapter` 每次读取 100 行。500 页的成员 ID 与旧端次序逐一相同，定位 `mg_43210` 返回从零计的 43,210，冷重开末页一致。这里验证适配器，`PlaylistViewModel` 和 `PlaylistProbe` 仍使用夹具，SQLite 界面接入留待 G02。
+
 ## 来源写入与分页复验
 
 `266453b7` 和 `5625e7ee` 补齐来源写操作的版本约束和提交边界。`libraryStaleSourceWrite` 逐项验证合并、覆盖、保存快照、保留和移除。`librarySourceCommitCancellation` 通过 SQLite `SQLITE_TRACE_PROFILE` 在 `COMMIT` 完成且自动提交已恢复时取消任务。三种写入均返回提交后的版本，成员、快照和完成标志与冷重开一致。写锁等待期间的取消和双连接竞争仍由 `SourceListSyncIntegrationTests` 验证。

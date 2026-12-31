@@ -65,6 +65,12 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 
 平台脚本沿用每次独占的上下文，WebAssembly 锁定为 undefined，默认桥接输入和输出各限 1 MiB，解压限 4 MiB。服务测试使用固定响应，`LXInterfaceTests` 另用真实 `SQLiteSourceListStore` 和隔离数据库验证事务。`OnlineListIdentityTests` 验证五平台合法空单、错榜、换页、转接与备用接口。`SourceListRejectionTests` 对酷狗失败状态和其余四平台错单等异常独立执行首次收藏、合并、覆盖和自动更新，检查未建单或版本未变，冷重开后核对原曲、本地新增曲、快照和更新时间。离线测试不覆盖账号访问、在线接口、TLS、代理或真实限流。酷我、酷狗、QQ 评论和网易云部分接口仍使用明文 HTTP，可能受 ATS 阻止。
 
+### 落地页、旧单与评论复验
+
+- `666a6ed3` 的 7 组异常覆盖外层失败、嵌套对象或数组中的错误码、页码、总数及编号冲突。每组走四种操作，共 28 次拒收。首次收藏不建单，更新前后的两首来源曲和一首本地曲、快照、更新时间及版本均保持不变，关库重开后核对持久状态。
+- `44a2e28a` 的独立 Release 回放使用临时重签的真实 XPC。直接失败、外层失败、外层数量冲突共 12 次均在第一次响应后停止。合法零首的四种操作均完成，合并和自动更新保留本地新增曲，覆盖清空成员。与上述测试有重合，不累计。
+- `5e1fccc1` 已核对旧数值单的首次查重、别名查找、更新和重开，详见 [D02 双端对照](../Library/D02-library-crud-and-paging.md#旧端来源编号与五万首逐页对照)。`44a2e28a` 在两种 QQ 页签和咪咕最新页分别验证补查冲突后只发送一次详情请求，重试取回正确评论，详见 [F01 单曲身份](F01-five-platforms.md#单曲身份与真实-xpc-复验)。
+
 ### 转接、页面赋值和评论翻页复验
 
 `kgCodeIdentity` 与 `kgShareIdentity` 覆盖 6 组身份冲突，`kgWindowConflict` 覆盖 7 组静态赋值冲突。每组独立运行首次收藏、合并、覆盖和自动更新。52 次均拒收，冷重开保持原状。`kgCodeEmptyMatch`、`kgWindowDetail` 验证明确的零首和合法两首，后者还检查曲目键及顺序。仅 URL 解析失败、HTTP 替身耗尽或请求走错路径不计作响应校验通过。
