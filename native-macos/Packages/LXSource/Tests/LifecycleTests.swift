@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import LXDomain
 import LXNetwork
+import LXPlatformJS
 import Testing
 import os
 import zlib
@@ -1284,6 +1285,30 @@ func f01PlatformBridge() async throws {
     #expect(probe.bytes == Data(#"[42,"undefined"]"#.utf8))
     try await host.unloadScript(generation: 9)
     #expect(try await host.invoke(invocation) == response)
+    #expect(executor.entries.isEmpty)
+}
+
+@Test("F01 搜索结果转桥超过 1 MiB 时直连与宿主报相同的大小错误，下一次请求可用")
+func f01PlatformBridgeOversizedInput() async throws {
+    struct Response: PlatformHTTPTransport {
+        let name: String
+        func send(_ request: PlatformHTTPRequest) async throws -> PlatformHTTPResponse {
+            let body = #"{"TOTAL":1,"abslist":[{"MUSICRID":"MUSIC_12","SONGNAME":"\#(name)","ARTIST":"test","N_MINFO":"level:h,bitrate:320,format:mp3,size:5Mb"}]}"#
+            return .init(body: Data(body.utf8))
+        }
+    }
+    let executor = Transfers(), replies = Replies()
+    let host = SourceHostSession { TestConnection(executor, replies, disconnect: $0) }
+    let large = Response(name: String(repeating: "x", count: 1024 * 1024))
+    for bridge: any PlatformJSBridge in [PlatformJSEngine() as any PlatformJSBridge, host as any PlatformJSBridge] {
+        let service = PlatformService(transport: large, bridge: bridge)
+        await #expect(throws: PlatformError.responseTooLarge) {
+            try await service.searchMusic(.kw, query: "test")
+        }
+        let healthy = PlatformService(transport: Response(name: "正常"), bridge: bridge)
+        let result = try await healthy.searchMusic(.kw, query: "test")
+        #expect(result.total == 1 && result.list.first?.name == "正常")
+    }
     #expect(executor.entries.isEmpty)
 }
 

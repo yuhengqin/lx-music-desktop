@@ -20,8 +20,8 @@ public actor SourceHostSession {
 
     package func platformBridge(_ invocation: PlatformBridgeInvocation) async throws -> Data {
         let command = HostCommand.platformBridge(invocation)
-        try command.validate()
         do {
+            try command.validate()
             switch try await submit(command) {
             case .json(let result):
                 return result.bytes
@@ -30,7 +30,7 @@ public actor SourceHostSession {
             default:
                 throw SourceHostError.invalidResponse
             }
-        } catch SourceHostError.responseTooLarge {
+        } catch SourceHostError.expressionTooLarge, SourceHostError.responseTooLarge {
             throw PlatformError.responseTooLarge
         } catch SourceHostError.cancelled {
             throw CancellationError()
