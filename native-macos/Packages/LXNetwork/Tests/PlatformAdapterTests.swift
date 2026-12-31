@@ -11,6 +11,65 @@ private func checkDetail(_ service: PlatformService, _ track: PlatformTrack, _ e
     #expect(try service.getMusicDetailPageUrl(track) == detail.url)
 }
 
+@Test("五平台歌曲详情不得用其他曲目的响应补全当前歌曲")
+func mismatchedTrackDetail() async throws {
+    let f = try PlatformFixtures()
+    let cases: [(PlatformTrack, String)] = [
+        (.init(source: .kw, songmid: "101"),
+         #"{"code":200,"data":{"rid":999,"name":"乙","artist":"歌手"}}"#),
+        (.init(source: .kg, songmid: "102", hash: "HA"),
+         #"{"error_code":0,"data":[[{"audio_info":{"hash":"HB","audio_id":102},"songname":"乙"}]]}"#),
+        (.init(source: .kg, songmid: "102", hash: "HA"),
+         #"{"error_code":0,"data":[[{"audio_info":{"hash":"HA","audio_id":999},"songname":"乙"}]]}"#),
+        (.init(source: .tx, songmid: "S02"),
+         #"{"code":0,"req":{"code":0,"data":{"track_info":{"id":71001,"mid":"S01","title":"乙","file":{"media_mid":"M01"}}}}}"#),
+        (.init(source: .tx, songmid: "S02", songId: "71002"),
+         #"{"code":0,"req":{"code":0,"data":{"track_info":{"id":71001,"mid":"S02","title":"乙","file":{"media_mid":"M02"}}}}}"#),
+        (.init(source: .tx, songmid: "S02", strMediaMid: "M02"),
+         #"{"code":0,"req":{"code":0,"data":{"track_info":{"id":71002,"mid":"S02","title":"乙","file":{"media_mid":"M01"}}}}}"#),
+        (.init(source: .wy, songmid: "104"),
+         #"{"code":200,"songs":[{"id":999,"name":"乙","al":{"id":888,"name":"乙"}}],"privileges":[{"id":999,"maxbr":320000}]}"#),
+        (.init(source: .wy, songmid: "104"),
+         #"{"code":200,"songs":[{"id":104,"name":"乙","privilege":{"id":999,"maxbr":320000}}]}"#),
+        (.init(source: .mg, songmid: "105", copyrightId: "C105"),
+         #"{"code":"000000","resource":[{"songId":"999","copyrightId":"C105","songName":"乙"}]}"#),
+        (.init(source: .mg, songmid: "C105", songId: "105", copyrightId: "C105"),
+         #"{"code":"000000","resource":[{"songId":"999","copyrightId":"C105","songName":"乙"}]}"#),
+        (.init(source: .mg, songmid: "C105", copyrightId: "C105"),
+         #"{"code":"000000","resource":[{"songId":"105","copyrightId":"C999","songName":"乙"}]}"#)
+    ]
+    for (track, json) in cases {
+        let (service, _) = f.service([.init(json)])
+        do {
+            _ = try await service.getMusicInfo(track)
+            Issue.record("\(track.source) 接受了另一首歌的详情")
+        } catch PlatformError.invalidResponse { }
+    }
+}
+
+@Test("酷我详情缺失或无效的 rid 不得用请求编号补出一致性")
+func missingDetailIdentifier() async throws {
+    let f = try PlatformFixtures()
+    for json in [#"{"code":200,"data":{"name":"未知"}}"#, #"{"code":200,"data":{"name":"未知","rid":false}}"#] {
+        let (service, _) = f.service([.init(json)])
+        await #expect(throws: PlatformError.missingField("rid")) {
+            try await service.getMusicInfo(.init(source: .kw, songmid: "101"))
+        }
+    }
+}
+
+@Test("旧酷狗哈希与咪咕版权编号允许解析为对应的歌曲编号")
+func legacyDetailIdentifiers() async throws {
+    let hash = "0123456789ABCDEF0123456789ABCDEF"
+    let f = try PlatformFixtures()
+    let (service, _) = f.service([
+        .init(#"{"error_code":0,"data":[[{"audio_info":{"hash":"\#(hash.lowercased())","audio_id":102},"songname":"甲"}]]}"#),
+        .init(#"{"code":"000000","resource":[{"songId":"105","copyrightId":"C105","songName":"乙"}]}"#)
+    ])
+    #expect(try await service.getMusicInfo(.init(source: .kg, songmid: hash, hash: hash)).songmid == "102")
+    #expect(try await service.getMusicInfo(.init(source: .mg, songmid: "C105", copyrightId: "C105")).songmid == "105")
+}
+
 @Test("五平台搜索与原始 JS 黄金结果逐项对照", arguments: PlatformID.allCases)
 func platformSearch(_ platform: PlatformID) async throws {
     let f = try PlatformFixtures()

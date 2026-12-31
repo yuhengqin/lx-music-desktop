@@ -43,6 +43,31 @@ private actor TXCommentHTTP: PlatformHTTPTransport {
 
 @Suite("评论与游标")
 struct OnlineCommentTests {
+    @Test("QQ 补查返回另一首歌时不发评论请求，重试按当前歌曲编号加载", arguments: [CommentTab.hot, .latest])
+    func mismatchedCommentSong(_ tab: CommentTab) async throws {
+        let f = try F03Fixtures(.tx)
+        let wrong = PlatformHTTPResponse(#"{"code":0,"req":{"code":0,"data":{"track_info":{"id":71001,"mid":"S01","title":"甲","file":{"media_mid":"M01"}}}}}"#)
+        let right = PlatformHTTPResponse(#"{"code":0,"req":{"code":0,"data":{"track_info":{"id":71002,"mid":"S02","title":"乙","file":{"media_mid":"M02"}}}}}"#)
+        let http = try FixedPlatformHTTP([wrong, right] + f.responses(tab.rawValue))
+        let session = CommentSession(service: .init(transport: http, bridge: f.bridge))
+        let track = PlatformTrack(source: .tx, songmid: "S02")
+        await #expect(throws: PlatformError.self) { try await session.load(track: track, tab: tab, limit: 1) }
+        #expect(await session.current == nil)
+        #expect(await session.failedPage == 1)
+        try #require(await http.requests.count == 1)
+        let page = try await session.retry()
+        try f.compare(page.list, tab.rawValue)
+        #expect(await session.current == page)
+        let requests = await http.requests
+        try #require(requests.count == 3)
+        if tab == .hot {
+            let query = try LegacyJSON(#require(requests[2].body))
+            #expect(query["req"]?["param"]?["BizId"]?.scalar == "71002")
+        } else {
+            #expect(try form(requests[2])["topid"] == "71002")
+        }
+    }
+
     @Test("QQ 并发热评与最新共用一次编号查询，单方取消不影响另一方，失败后可重查",
           arguments: ["成功", "取消热评", "失败重试"])
     func sharedSongID(_ scenario: String) async throws {
@@ -275,6 +300,22 @@ struct OnlineCommentTests {
         #expect(await session.current == current)
         #expect(await session.failedPage == nil)
         #expect(await http.gate.cancelled)
+    }
+
+    @Test("旧咪咕版权编号补查不一致时停止，重试只请求正确歌曲的评论")
+    func mismatchedCopyright() async throws {
+        let f = try F03Fixtures(.mg)
+        let wrong = PlatformHTTPResponse(#"{"code":"000000","resource":[{"copyrightId":"other","songId":"wrong","songName":"乙"}]}"#)
+        let right = PlatformHTTPResponse(#"{"code":"000000","resource":[{"copyrightId":"cp","songId":"real","songName":"甲"}]}"#)
+        let http = try FixedPlatformHTTP([wrong, right] + f.responses("latest"))
+        let session = CommentSession(service: .init(transport: http, bridge: f.bridge))
+        let track = PlatformTrack(source: .mg, songmid: "cp", copyrightId: "cp")
+        await #expect(throws: PlatformError.self) { try await session.load(track: track, tab: .latest, limit: 1) }
+        #expect(await session.current == nil)
+        try #require(await http.requests.count == 1)
+        let page = try await session.retry()
+        try f.compare(page.list, "latest")
+        #expect(await http.requests.last?.url.contains("resourceId=real&") == true)
     }
 
     @Test("旧咪咕版权编号先查歌曲，取消后不继续访问评论")

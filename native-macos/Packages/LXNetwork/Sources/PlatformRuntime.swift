@@ -251,10 +251,36 @@ struct PlatformRuntime: Sendable {
         return .init(source: id, list: tracks, page: page.page, limit: page.limit, total: total)
     }
 
-    func info(_ row: LegacyJSON, fallback: PlatformTrack, payload: Data? = nil) async throws -> PlatformTrack {
-        guard let track = try await project([row], operation: "info", payload: payload, fallback: fallback).first else {
+    func info(_ row: LegacyJSON, fallback requested: PlatformTrack, payload: Data? = nil) async throws -> PlatformTrack {
+        guard let track = try await project([row], operation: "info", payload: payload, fallback: requested).first else {
             throw PlatformError.missingField("track")
         }
+        guard requested.source == id else { throw PlatformError.invalidResponse("歌曲与来源平台不一致") }
+        func agrees(_ known: String?, _ actual: String?) -> Bool {
+            guard let known, !known.isEmpty else { return true }
+            return known == actual
+        }
+
+        // 详情会被评论、歌词和封面继续使用。旧酷狗和咪咕可能把哈希或版权号存作 songmid。
+        let sameID = track.songmid == requested.songmid
+        let matches: Bool
+        switch id {
+        case .kw:
+            matches = sameID
+        case .kg:
+            let hash = requested.hash?.lowercased()
+            let legacy = requested.songmid.count == 32 && requested.songmid.lowercased() == hash
+            matches = track.hash?.lowercased() == hash && (sameID || legacy || requested.songmid.isEmpty)
+        case .tx:
+            matches = sameID && agrees(requested.songId, track.songId) && agrees(requested.strMediaMid, track.strMediaMid)
+        case .wy:
+            let privilegeID = row["privilege"]?["id"]
+            matches = sameID && (privilegeID == nil || privilegeID?.scalar == requested.songmid)
+        case .mg:
+            matches = (sameID || requested.songmid == requested.copyrightId)
+                && agrees(requested.copyrightId, track.copyrightId) && agrees(requested.songId, track.songId)
+        }
+        guard matches else { throw PlatformError.invalidResponse("歌曲详情与请求的歌曲标识不一致") }
         return track
     }
 
@@ -280,8 +306,8 @@ struct PlatformRuntime: Sendable {
             case .kw:
                 if operation == "boardTracks" || operation == "listTracks" {
                     mid = try raw.require("id")
-                } else if let fallback {
-                    mid = raw["rid"]?.scalar ?? fallback.songmid
+                } else if fallback != nil {
+                    mid = try raw.require("rid")
                 } else {
                     mid = try raw.require("MUSICRID").replacingOccurrences(of: "MUSIC_", with: "")
                 }
