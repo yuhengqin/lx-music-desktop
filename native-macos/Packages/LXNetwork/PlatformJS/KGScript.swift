@@ -457,7 +457,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         while (tokens[left-1] === '(' && index.ends.get(left-1) === next) { left--; next++ }
         const after = tokens[next]
         const badPrev = ['delete','++','--'].includes(tokens[left-1])
-        const badNext = ['=','(','of','in'].includes(after) || compoundOps.has(after)
+        const badNext = ['=','('].includes(after) || compoundOps.has(after) || isLoopTarget(left, next, tokens)
         if (!badPrev && !badNext && !isDestructuringTarget(left, tokens, index)) continue
       }
       if (tokens[i-1] === '[' && /^['"]/.test(name) && tokens[i+1] === ']' &&
@@ -528,14 +528,23 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         !/^[a-zA-Z_$][\w$]*$/.test(t[arrow+3]) || ends.get(pos) !== arrow+4) invalid()
     return arrow+5
   }
+  function isLoopTarget(left, next, tokens = t) {
+    // hash in cache 是读取，只有位于 for 头部时才会向左侧写入键。
+    if (!['in','of'].includes(tokens[next]) || tokens[left-1] !== '(') return false
+    return tokens[left-2] === 'for' || (tokens[left-2] === 'await' && tokens[left-3] === 'for')
+  }
   function isDestructuringTarget(pos, tokens = t, { ends, enclosing } = groups) {
     let p = enclosing[pos]
     while (p >= 0 && (tokens[p] === '[' || tokens[p] === '{')) {
+      // cache[first.hash] 的赋值目标是缓存项。独立的 [first.hash] 则可能是解构目标。
+      const prev = tokens[p-1]
+      if (tokens[p] === '[' && /^[a-zA-Z_$][\w$]*$/.test(prev || '') && !regexPrev.has(prev) &&
+          !['let','var','const','break','continue','debugger','default','instanceof','extends'].includes(prev)) return false
       let close = ends.get(p)
       while (enclosing[p] >= 0 && tokens[enclosing[p]] === '(' && ends.get(enclosing[p]) === close + 1) {
         p = enclosing[p]; close++
       }
-      if (['=', 'of', 'in'].includes(tokens[close + 1])) return true
+      if (tokens[close+1] === '=' || isLoopTarget(p, close+1, tokens)) return true
       p = enclosing[p]
     }
     return false
@@ -626,7 +635,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     if (t[next] !== '=') {
       if (compoundOps.has(t[next])) invalid()
-      if (t[next] === 'of' || t[next] === 'in' || isDestructuringTarget(left)) invalid()
+      if (isLoopTarget(left, next) || isDestructuringTarget(left)) invalid()
       if (!read && (field == null || field === 'data')) {
         if (['typeof','void','!'].includes(t[left-1]) || inConditionGuard(left, next)) return
         invalid()
