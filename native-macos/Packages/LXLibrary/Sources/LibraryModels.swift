@@ -108,9 +108,12 @@ public struct LibraryDownload: Sendable {
 
     var pending: PendingDownload? {
         guard isComplate == 0 else { return nil }
-        let path = musicInfo["__lxDownload"]?["tempPath"] ?? musicInfo["tempPath"]
-        guard case .string(let text) = path?.value, !text.isEmpty else { return nil }
-        return PendingDownload(id: id, tempPath: text, filePath: filePath)
+        for path in [musicInfo["__lxDownload"]?["tempPath"], musicInfo["tempPath"]] {
+            if case .string(let text) = path?.value, !text.isEmpty {
+                return PendingDownload(id: id, tempPath: text, filePath: filePath)
+            }
+        }
+        return nil
     }
 }
 

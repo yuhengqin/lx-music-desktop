@@ -2,8 +2,34 @@ import Darwin
 import Foundation
 
 public struct LegacyPathGuard: Sendable {
-    // 仅构造字符串。初始化、解析其他路径和测试均不探测正式目录。
-    private static let production = NSHomeDirectory() + "/Library/Application Support/lx-music-desktop"
+    // 沙盒及隔离测试可重定向进程主目录。另从账户记录取宿主目录，只构造路径，不探测正式库。
+    private static let production: Result<Set<String>, LibraryError> = {
+        var capacity = max(4096, sysconf(_SC_GETPW_R_SIZE_MAX))
+        while capacity <= 1 << 20 {
+            var account = passwd()
+            var found: UnsafeMutablePointer<passwd>?
+            var bytes = [CChar](repeating: 0, count: capacity)
+            let result: Result<String, LibraryError> = bytes.withUnsafeMutableBufferPointer { buffer in
+                let code = getpwuid_r(getuid(), &account, buffer.baseAddress!, buffer.count, &found)
+                guard code == 0 else { return .failure(.file("查询宿主目录", code)) }
+                guard let path = found?.pointee.pw_dir, let home = String(validatingCString: path),
+                      home.hasPrefix("/") else { return .failure(.invalidPath) }
+                return .success(home)
+            }
+            switch result {
+            case .failure(.file(_, ERANGE)): capacity *= 2
+            case .failure(let error): return .failure(error)
+            case .success(let home):
+                var homes = Set([home, NSHomeDirectory()])
+                if let env = ProcessInfo.processInfo.environment["HOME"], env.hasPrefix("/") { homes.insert(env) }
+                return .success(Set(homes.map { path in
+                    let base = "/" + path.split(separator: "/").joined(separator: "/")
+                    return (base == "/" ? "" : base) + "/Library/Application Support/lx-music-desktop"
+                }))
+            }
+        }
+        return .failure(.file("查询宿主目录", ERANGE))
+    }()
     private let additionalProtectedPrefixes: [URL]
     private let allowProtectedSourceRead: Bool
 
@@ -111,8 +137,8 @@ public struct LegacyPathGuard: Sendable {
         return root == "/" || file == root || file.hasPrefix(root + "/")
     }
 
-    private static func excludeProduction(_ path: String) throws {
-        if contains(production, path) || contains("/System/Volumes/Data" + production, path) {
+    static func excludeProduction(_ path: String) throws {
+        for prefix in try production.get() where contains(prefix, path) || contains("/System/Volumes/Data" + prefix, path) {
             throw LibraryError.protectedPath
         }
     }

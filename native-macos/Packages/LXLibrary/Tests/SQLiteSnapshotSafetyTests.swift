@@ -1,6 +1,27 @@
+import Darwin
 import Foundation
-import LXLibrary
+@testable import LXLibrary
 import Testing
+
+@Test("进程 HOME 与系统账户目录分离时，原库与数据卷前缀都不能放行")
+func productionHomes() throws {
+    var account = passwd()
+    var found: UnsafeMutablePointer<passwd>?
+    var bytes = [CChar](repeating: 0, count: 65536)
+    let home = try bytes.withUnsafeMutableBufferPointer { buffer in
+        try #require(getpwuid_r(getuid(), &account, buffer.baseAddress!, buffer.count, &found) == 0)
+        return try #require(found.flatMap { String(validatingCString: $0.pointee.pw_dir) })
+    }
+    let homes = [home, NSHomeDirectory(), ProcessInfo.processInfo.environment["HOME"]].compactMap { $0 }
+    // 仅对字符串做断言，不能以探测真实用户曲库的方式测试。
+    for prefix in Set(homes) {
+        let root = prefix + "/Library/Application Support/lx-music-desktop"
+        for path in [root, root + "/LxDatas/lx.data.db", "/System/Volumes/Data" + root + "/Partitions"] {
+            #expect(throws: LibraryError.protectedPath) { try LegacyPathGuard.excludeProduction(path) }
+        }
+        try LegacyPathGuard.excludeProduction(root + "-测试")
+    }
+}
 
 @Test("保护旧版根目录及两层数据，拒绝不存在末级的符号链接穿透")
 func protectedDestinations() throws {

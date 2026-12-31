@@ -42,6 +42,25 @@ func emptySnapshot(strategy: SnapshotStrategy) throws {
     #expect(try fixture.names(in: fixture.root) == [fixture.inputDirectory.lastPathComponent, fixture.destination.lastPathComponent].sorted())
 }
 
+@Test("下载待核对摘要优先嵌套有效路径，显式空值或空串仍核对旧顶层路径", arguments: strategies)
+func pendingDownloadFallback(strategy: SnapshotStrategy) throws {
+    let fixture = try LibraryFixture()
+    try fixture.seed("""
+        INSERT INTO download_list VALUES
+        ('a',0,'暂停','待恢复',0,0,NULL,'flac','flac','一','目标一','{"__lxDownload":{"tempPath":null},"tempPath":"旧一"}',0),
+        ('b',0,'暂停','待恢复',0,0,NULL,'flac','flac','二','目标二','{"__lxDownload":{"tempPath":""},"tempPath":"旧二"}',1),
+        ('c',0,'暂停','待恢复',0,0,NULL,'flac','flac','三','目标三','{"__lxDownload":{"tempPath":"新三"},"tempPath":"旧三"}',2),
+        ('d',1,'完成','已下载',1,1,NULL,'flac','flac','四','目标四','{"tempPath":"旧四"}',3),
+        ('e',0,'暂停','待恢复',0,0,NULL,'flac','flac','五','目标五','{"tempPath":""}',4);
+        """)
+    try SQLiteSnapshotService().snapshot(from: fixture.source, to: fixture.destination, strategy: strategy)
+    let snapshot = try fixture.reader.read(from: fixture.destination)
+    #expect(snapshot.pendingDownloads.map(\.id) == ["a", "b", "c"])
+    #expect(snapshot.pendingDownloads.map(\.tempPath) == ["旧一", "旧二", "新三"])
+    #expect(snapshot.report.pendingDownloadCount == 3)
+    #expect(snapshot.downloads.count == 5)
+}
+
 private let allTables = """
     INSERT INTO db_info (field_name, field_value) VALUES (NULL,''), ('',NULL);
     INSERT INTO my_list VALUES
