@@ -31,6 +31,68 @@ private extension LibraryDatabaseStore {
     }
 }
 
+private extension LibraryDatabaseStore {
+    // 在 SQLite 已恢复自动提交、写入不可回滚时精确取消当前任务。
+    func cancelAfterCommit<T>(_ operation: @Sendable (isolated LibraryDatabaseStore) throws -> T) throws -> T {
+        let rc = sqlite3_trace_v2(db.handle, UInt32(SQLITE_TRACE_PROFILE), { _, _, stmt, _ in
+            guard let stmt, let sql = sqlite3_sql(OpaquePointer(stmt)), String(cString: sql) == "COMMIT",
+                  let handle = sqlite3_db_handle(OpaquePointer(stmt)), sqlite3_get_autocommit(handle) == 1 else { return 0 }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return 0
+        }, nil)
+        try #require(rc == SQLITE_OK)
+        defer { sqlite3_trace_v2(db.handle, 0, nil, nil) }
+        return try operation(self)
+    }
+}
+
+private enum SourceCommit: CaseIterable { case create, merge, overwrite }
+
+@Test("来源写事务提交后的取消仍返回本次提交的成员、快照与版本", arguments: SourceCommit.allCases)
+private func librarySourceCommitCancellation(operation: SourceCommit) async throws {
+    let fixture = try LibraryFixture()
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    let state = try LegacyJSON(Data("""
+        {"source":"kw","sourceListId":"42.0","updatedAt":10,"remoteIds":["乙"],"appliedIds":["乙"],
+        "localAddedIds":[],"localRemovedIds":[],"preserveLocalOrder":false}
+        """.utf8))
+    if operation != .create {
+        try await store.createPlaylist(id: "收藏", name: "歌单", source: "kw", sourceListId: "42.0")
+        try await store.updateSample(["甲"])
+    }
+    let old = try await store.readSourceListRecord(listId: "收藏")
+    let task = Task {
+        try await store.cancelAfterCommit { db in
+            if operation == .create {
+                return try db.createIncompleteSourcePlaylist(
+                    preferredId: "收藏", name: "歌单", source: "kw", sourceListId: "42.0"
+                )
+            }
+            return try db.applySourceListSync(
+                listId: "收藏", expectedVersion: #require(old).version, expectedSource: "kw",
+                expectedSourceListId: "42.0", expectedName: "歌单", mode: operation == .merge ? .merge : .overwrite,
+                state: state, insertTracks: libraryTracks(["乙"])
+            )
+        }
+    }
+    let outcome = await task.result
+    try #require(task.isCancelled)
+    let current = try #require(try await store.readSourceListRecord(listId: "收藏"))
+    #expect(current.version != old?.version)
+    try await store.close()
+    let cold = try LibraryDatabaseStore(at: fixture.source)
+    let saved = try #require(try await cold.readSourceListRecord(listId: "收藏"))
+    #expect(saved.musicIds == (operation == .create ? [] : ["乙"]))
+    #expect(saved.isIncomplete == (operation == .create))
+    if operation != .create { #expect(saved.state == state) }
+    try await cold.close()
+    let result = try outcome.get()
+    #expect(result.version == current.version)
+    #expect(result.musicIds == saved.musicIds && result.state == saved.state)
+    #expect(result.isIncomplete == saved.isIncomplete)
+    withExtendedLifetime(fixture) {}
+}
+
 private enum SourceWrite: CaseIterable { case merge, overwrite, keep, remove, save }
 
 @Test("来源仓储的所有写入都拒绝同名同曲的重建歌单上的旧请求", arguments: SourceWrite.allCases)

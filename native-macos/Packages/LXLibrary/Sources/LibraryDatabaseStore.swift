@@ -121,9 +121,17 @@ public actor LibraryDatabaseStore {
     /// 写入入口仅在确有变更时返回分类。COMMIT 成功前不发布版本和新行数。
     @discardableResult
     func write(_ operation: () throws -> Change?) throws -> Bool {
-        var summary: PlaylistOrderSummary?
-        let pending = try transaction(writing: true) {
+        try writeReturning {
             let change = try operation()
+            return (change != nil, change)
+        }
+    }
+
+    /// 在同一事务中取得返回值。提交后只发布内存版本，不再启动可能被取消的读事务。
+    func writeReturning<T>(_ operation: () throws -> (T, Change?)) throws -> T {
+        var summary: PlaylistOrderSummary?
+        let (value, pending) = try transaction(writing: true) {
+            let (value, change) = try operation()
             if let id = change?.listId, let count = change?.verifiedCount {
                 // 自动分配的 rowid 可能越过 JS 安全范围。分开查主键两端，避免每次编辑扫描整单。
                 let unsafe = try db.scalar("""
@@ -134,9 +142,9 @@ public actor LibraryDatabaseStore {
                     """, [.text(id)])
                 summary = PlaylistOrderSummary(count: count, reliable: unsafe == 0)
             }
-            return change
+            return (value, change)
         }
-        guard let change = pending else { return false }
+        guard let change = pending else { return value }
         revisions.publish(change)
         if let id = change.listId {
             let key = LibraryKey(id)
@@ -147,7 +155,7 @@ public actor LibraryDatabaseStore {
             }
             recentCursors.removeAll { $0.listId.value.utf8.elementsEqual(id.utf8) }
         }
-        return true
+        return value
     }
 }
 
