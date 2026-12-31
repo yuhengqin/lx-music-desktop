@@ -144,7 +144,7 @@ extension PlatformRuntime {
         var validation = KGListValidation()
         try validation.check([raw, result, info])
         // 只有歌单类型的 id 指向普通歌单。先绑定，再选择全局接口或普通页。
-        let isPlaylist = info["type"]?.scalar == "2"
+        let isPlaylist = try KGListValidation.isPlaylistCode(info["type"])
         if isPlaylist, info["id"] != nil {
             try validation.bind(specialID: info.require("id"))
         }
@@ -177,7 +177,7 @@ extension PlatformRuntime {
     }
 
     private func kgShare(_ link: ExternalSongListLink, validation prior: KGListValidation = .init()) async throws -> KGList {
-        guard let parts = URLComponents(string: link.id) else { throw SongListLinkError.invalid }
+        guard let parts = link.kugouRoute, let address = parts.string else { throw SongListLinkError.invalid }
         func field(_ key: String) -> String? { parts.queryItems?.first { $0.name == key }?.value }
         var validation = prior
         for item in parts.queryItems ?? [] {
@@ -188,6 +188,7 @@ extension PlatformRuntime {
             default: break
             }
         }
+        if let id = parts.kugouSpecialID { return try await kgSpecial(id, validation: validation) }
         // zlist.html 也是合法的 share 路径，必须先于普通分享码分派。
         if parts.path.hasSuffix("/zlist.html") {
             var url = URLComponents()
@@ -207,8 +208,8 @@ extension PlatformRuntime {
             return try await kgChain(chain, validation: validation)
         }
         if validation.globalID != nil { return try await kgGlobal(validation) }
-        if let gcid = link.id.firstGroup(#"(gcid_[a-zA-Z0-9_]+)"#) { return try await kgDecoded(gcid, validation: validation) }
-        let response = try await send(link.id, headers: shareHeaders, inspectOnlineStatus: true)
+        if let gcid = address.firstGroup(#"(gcid_[a-zA-Z0-9_]+)"#) { return try await kgDecoded(gcid, validation: validation) }
+        let response = try await send(address, headers: shareHeaders, inspectOnlineStatus: true)
         if (300..<400).contains(response.statusCode) {
             let target = try link.following(response)
             switch target.kind {

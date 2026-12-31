@@ -25,6 +25,7 @@ public struct ExternalSongListLink: Equatable, Sendable {
     public let id: String
     public let kind: Kind
     private var redirected = false
+    private(set) var kugouRoute: URLComponents?
 
     public static func parse(source: String, input: String) throws -> Self {
         try parse(source: onlinePlatform(source), input: input)
@@ -60,7 +61,8 @@ public struct ExternalSongListLink: Equatable, Sendable {
         else if belongs("migu.cn") { actual = .mg }
         else { throw SongListLinkError.invalid }
         guard actual == source else { throw SongListLinkError.wrongSource }
-        let fragment = parts.fragment.flatMap { $0.hasPrefix("/") ? URLComponents(string: $0) : nil }
+        let fragmentText = source == .kg ? parts.percentEncodedFragment : parts.fragment
+        let fragment = fragmentText.flatMap { $0.hasPrefix("/") ? URLComponents(string: $0) : nil }
         let path = fragment?.path ?? parts.path
         let items = fragment?.queryItems ?? parts.queryItems ?? []
         func parameter(_ names: String...) -> String? {
@@ -75,8 +77,11 @@ public struct ExternalSongListLink: Equatable, Sendable {
             if let id = path.firstGroup(#"/playlist(?:_detail)?/([1-9]\d*)/?$"#) { return link(id) }
             if short && (host == "t.kuwo.cn" || path.hasPrefix("/s/")) { return link(address, .shortLink) }
         case .kg:
+            // 片段路由与外层查询共同约束同一歌单。保留原始收藏键，实际请求只用此处解析的路径和参数。
+            let route = try kugouShareRoute(parts, fragment: fragment)
+            let items = route.queryItems ?? []
             let conceptHosts = ["gn", "gainian", "concept", "kgconcept", "kg-concept"]
-            let conceptPath = path.lowercased().split(separator: "/").contains {
+            let conceptPath = (parts.path + "/" + path).lowercased().split(separator: "/").contains {
                 ["concept", "concept.html", "kgconcept", "gainian", "概念版"].contains($0)
             }
             let conceptApp = items.contains { item in
@@ -88,15 +93,17 @@ public struct ExternalSongListLink: Equatable, Sendable {
             if conceptHosts.contains(where: { belongs($0 + ".kugou.com") }) || conceptPath || conceptApp {
                 throw SongListLinkError.kugouConcept
             }
-            if let id = path.firstGroup(#"/special/single/([1-9]\d*)(?:-5-9999)?\.html$"#) { return link("id_" + id) }
-            let token = #"^[a-zA-Z0-9_]+$"#
             let shareKeys = ["chain"] + KGListValidation.globalKeys
-            for key in shareKeys where items.contains(where: { $0.name == key }) {
-                guard parameter(key)?.range(of: token, options: .regularExpression) != nil else { throw SongListLinkError.invalid }
+            if let id = route.kugouSpecialID,
+               !items.contains(where: { ["specialid", "listid"].contains($0.name) || shareKeys.contains($0.name) }) {
+                return link("id_" + id)
             }
             if items.contains(where: { shareKeys.contains($0.name) }) ||
+                route.kugouSpecialID != nil ||
                 path.range(of: #"/(?:share/\w+\.html|songlist/[\w-]+/?|(?:[^/]+/)*zlist\.html)$"#, options: .regularExpression) != nil {
-                return link(address, .kugouShare)
+                var result = link(address, .kugouShare)
+                result.kugouRoute = route
+                return result
             }
             if short && (host.range(of: #"^t\d*\.kugou\.com$"#, options: .regularExpression) != nil ||
                          path.hasPrefix("/s/")) { return link(address, .shortLink) }
@@ -120,6 +127,32 @@ public struct ExternalSongListLink: Equatable, Sendable {
             if short && (host == "c.migu.cn" || path.hasPrefix("/s/")) { return link(address, .shortLink) }
         }
         throw SongListLinkError.invalid
+    }
+
+    private static func kugouShareRoute(_ outer: URLComponents, fragment: URLComponents?) throws -> URLComponents {
+        var route = outer
+        guard fragment?.host == nil else { throw SongListLinkError.invalid }
+        if let fragment { route.percentEncodedPath = fragment.percentEncodedPath }
+        route.fragment = nil
+        let keys = ["chain", "listid", "specialid"] + KGListValidation.globalKeys
+        var query = [URLQueryItem]()
+        for layer in [outer.queryItems, fragment?.queryItems] {
+            var seen = Set<String>()
+            for item in layer ?? [] {
+                if keys.contains(item.name) {
+                    guard seen.insert(item.name).inserted,
+                          let value = item.value, value.range(of: #"^[a-zA-Z0-9_]+$"#, options: .regularExpression) != nil
+                    else { throw SongListLinkError.invalid }
+                    if let prior = query.first(where: { $0.name == item.name }) {
+                        guard prior.value == value else { throw incompleteOnlineList }
+                        continue
+                    }
+                }
+                query.append(item)
+            }
+        }
+        route.queryItems = query.isEmpty ? nil : query
+        return route
     }
 
     /// 旧版已存的纯数字酷狗来源是命令码，不能将它转换成整数或用于新输入。
@@ -151,6 +184,10 @@ public struct ExternalSongListLink: Equatable, Sendable {
         result.redirected = true
         return result
     }
+}
+
+extension URLComponents {
+    var kugouSpecialID: String? { path.firstGroup(#"/special/single/([1-9]\d*)(?:-5-9999)?\.html$"#) }
 }
 
 extension String {

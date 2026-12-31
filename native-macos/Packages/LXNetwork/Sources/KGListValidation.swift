@@ -1,3 +1,4 @@
+import Foundation
 import LXDomain
 
 /// 只合并指向同一歌单的字段。分页、转接和备用请求都必须遵守已经确认的总数与身份。
@@ -8,6 +9,21 @@ struct KGListValidation {
     var globalID: String?
     var listID: String?
     var specialID: String?
+
+    /// 旧响应可省略类型。JSON 数字保留原拼法，2.0、2e0 和 2 均表示歌单。
+    static func isPlaylistCode(_ type: LegacyJSON?) throws -> Bool {
+        guard let type else { return false }
+        guard let text = type.scalar else { throw incompleteOnlineList }
+        let number: Int
+        if text.utf8.allSatisfy({ (48...57).contains($0) }), let value = Int(text) {
+            number = value
+        } else {
+            do { number = try JSONDecoder().decode(Int.self, from: Data(text.utf8)) }
+            catch { throw incompleteOnlineList }
+        }
+        guard number > 0 else { throw incompleteOnlineList }
+        return number == 2
+    }
 
     static func checkStatus(_ node: LegacyJSON, required: Bool = false) throws {
         if let status = node["status"], status.scalar != "1" {
@@ -68,26 +84,26 @@ struct KGListValidation {
     mutating func select(_ candidates: [LegacyJSON], page: Int) throws -> LegacyJSON {
         // 只有按 listid 寻址的候选才把 id 视为 listid。转接和酷狗码中的 id 另有含义。
         let listKeys = listID == nil ? ["listid"] : ["listid", "id"]
-        var selected: LegacyJSON?
-        for item in candidates {
-            let global = try Self.identifier(item, keys: Self.globalKeys)
-            let list = try Self.identifier(item, keys: listKeys)
-            let special = try Self.identifier(item, keys: ["specialid"])
-            if candidates.count > 1 {
-                let matchesList = listID != nil && list == listID
-                let matchesTarget = globalID.map { $0 == global } ?? matchesList
-                guard matchesTarget else {
-                    // 主编号未命中但次级编号指向目标时，无法将此行安全排除。
-                    if matchesList || (specialID != nil && special == specialID) { throw incompleteOnlineList }
-                    continue
-                }
-            }
-            guard selected == nil else { throw incompleteOnlineList }
-            selected = item
+        let identities = try candidates.map { item in
+            (global: try Self.identifier(item, keys: Self.globalKeys),
+             list: try Self.identifier(item, keys: listKeys),
+             special: try Self.identifier(item, keys: ["specialid"]))
         }
-        guard let selected else { throw incompleteOnlineList }
-        try bind(listID: Self.identifier(selected, keys: listKeys))
-        try check([selected], page: page)
-        return selected
+        guard let index = identities.firstIndex(where: { row in
+            if identities.count == 1 { return true }
+            if let globalID { return row.global == globalID }
+            return listID != nil && row.list == listID
+        }) else { throw incompleteOnlineList }
+
+        // 目标行可能首次提供其他编号。补齐身份后再与所有行比较，包括先于目标返回的行。
+        let selected = identities[index]
+        try bind(globalID: selected.global, listID: selected.list, specialID: selected.special)
+        for (other, row) in identities.enumerated() where other != index {
+            if (globalID != nil && row.global == globalID) ||
+                (listID != nil && row.list == listID) ||
+                (specialID != nil && row.special == specialID) { throw incompleteOnlineList }
+        }
+        try check([candidates[index]], page: page)
+        return candidates[index]
     }
 }

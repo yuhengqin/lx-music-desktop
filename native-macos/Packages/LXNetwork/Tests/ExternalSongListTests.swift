@@ -116,6 +116,37 @@ struct KGListValidationTests {
         #expect(try detail.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
     }
 
+    @Test("片段内全局编号和 zlist 路径沿用到实际请求，同值别名不冲突")
+    func kgFragmentRoute() async throws {
+        let meta = PlatformHTTPResponse(#"{"errcode":0,"data":{"global_specialid":"g1","specialname":"甲","songcount":0}}"#)
+        let list = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":[{"listid":75,"name":"甲","count":0}],"list":{"info":[]}}}"#)
+        for (link, expected, reply) in [
+            ("https://m.kugou.com/#/share/?global_specialid=g1", "global_specialid=g1", meta),
+            ("https://m.kugou.com/?global_specialid=g1#/share/?global_collection_id=g1", "global_specialid=g1", meta),
+            ("https://m.kugou.com/#/share/zlist.html?listid=75", "/zlist/list?listid=75", list)
+        ] {
+            let http = FixedPlatformHTTP([reply])
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            let result = try await service.getAllSongListDetail(platform: .kg, id: link)
+            #expect(result.hasVerifiedTotal && result.total == 0 && result.info.name == "甲")
+            let requests = await http.requests
+            #expect(requests.count == 1 && requests.first?.url.contains(expected) == true)
+        }
+    }
+
+    @Test("歌单类型的完整数字表示保留普通页入口，其他类别的 id 继续独立")
+    func kgNumericTypeRoute() async throws {
+        for type in ["2.0", "2e0", "20e-1", #""2""#] {
+            let info = PlatformHTTPResponse(#"{"errcode":0,"data":{"info":{"type":\#(type),"id":42,"count":0}}}"#)
+            let page = PlatformHTTPResponse(#"global={name:"甲",specialid:42,songcount:0};global.data=[];"#)
+            let http = FixedPlatformHTTP([info, page])
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            let result = try await service.getAllSongListDetail(platform: .kg, id: "酷狗码:123456")
+            #expect(result.hasVerifiedTotal && result.total == 0 && result.info.name == "甲")
+            #expect(await http.requests.last?.url.contains("special/single/42") == true)
+        }
+    }
+
     @Test("酷狗码与普通页身份相同时允许明确的空单")
     func kgCodeEmptyMatch() async throws {
         let http = FixedPlatformHTTP([

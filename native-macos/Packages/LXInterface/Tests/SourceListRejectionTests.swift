@@ -151,6 +151,47 @@ struct SourceListRejectionTests {
         ])
     }
 
+    @Test("片段内的酷狗身份不能被落地页、外层参数或另一张全局歌单替换")
+    func kgFragmentIdentity() async throws {
+        let wrong = response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g99","specialname":"乙","songcount":0}}"#)
+        let landing = response("m.kugou.com/", #"{"global_collection_id":"g99","songcount":0}"#)
+        for id in [
+            "https://m.kugou.com/#/share/?global_specialid=g1",
+            "https://m.kugou.com/#/share/?global_collection_id=g1",
+            "https://m.kugou.com/share/?global_collection_id=g99#/share/?global_specialid=g1",
+            "https://m.kugou.com/share/?global_specialid=g99#/share/?global_specialid=g1"
+        ] {
+            try await verifyRejection(id, [landing, wrong])
+        }
+    }
+
+    @Test("先从命中行取得次级编号再排除其他候选，任一顺序均拒收同单不同总数")
+    func kgDerivedIdentity() async throws {
+        let id = "https://m.kugou.com/share/zlist.html?global_collection_id=g1"
+        let first = #"{"name":"甲","global_collection_id":"g1","specialid":42,"listid":75,"count":0}"#
+        for keys in [#""specialid":42,"listid":75"#, #""specialid":42"#, #""global_specialid":"g2","listid":75"#] {
+            let second = #"{"name":"甲",\#(keys),"count":2}"#
+            for rows in ["\(first),\(second)", "\(second),\(first)"] {
+                let payload = #"{"errcode":0,"data":{"info":[\#(rows)],"list":{"info":[]}}}"#
+                try await verifyRejection(id, [response("zlist/list", payload)])
+            }
+        }
+        let listOnly = "https://m.kugou.com/share/zlist.html?listid=75"
+        let peer = #"{"global_specialid":"g1","listid":76,"count":2}"#
+        try await verifyRejection(listOnly, [
+            response("zlist/list", #"{"errcode":0,"data":{"info":[\#(peer),\#(first)],"list":{"info":[]}}}"#)
+        ])
+    }
+
+    @Test("酷狗码歌单类型的等值写法与损坏类型均不能放行另一张歌单")
+    func kgNumericIdentity() async throws {
+        let other = response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g1","specialid":99,"specialname":"乙","songcount":0}}"#)
+        for type in ["2.0", "2e0", "20e-1", #""2.0""#, "2.1", "false", "null", #""2bad""#] {
+            let payload = #"{"errcode":0,"data":{"info":{"type":\#(type),"id":42,"global_collection_id":"g1","count":0}}}"#
+            try await verifyRejection(code, [response("/command/", payload), other])
+        }
+    }
+
     @Test("酷狗码指定全局编号时仍要核对歌单类型的 id 与同页或后续 specialid")
     func kgCodeGlobalSpecialIdentity() async throws {
         let other = response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g1","specialid":99,"specialname":"乙","songcount":0}}"#)
