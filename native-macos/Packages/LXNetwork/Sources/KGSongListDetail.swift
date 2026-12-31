@@ -25,7 +25,7 @@ private struct KGSharePages {
         let list = try data.field("list")
         try validation.check([raw, data, list], page: page)
         if page == 1 || data["info"] != nil {
-            let selected = try validation.select(data.list("info"), page: page)
+            let selected = try validation.select(data.list("info"), page: page, idAsListID: true)
             if first == nil {
                 _ = try selected.countValue("count")
                 first = selected
@@ -154,7 +154,7 @@ extension PlatformRuntime {
         if validation.globalID != nil {
             detail = try await kgGlobal(validation)
         } else if isPlaylist {
-            detail = try await kgSpecial(info.require("id"), validation: validation)
+            detail = try await kgSpecial(try validation.specialID ?? info.require("id"), validation: validation)
         } else if let user = info["userid"]?.scalar {
             let expected = try info.countValue("count")
             let args: [String: Any] = ["id": try info.require("id"), "type": 3, "userid": user,
@@ -178,8 +178,8 @@ extension PlatformRuntime {
 
     private func kgShare(_ link: ExternalSongListLink, validation prior: KGListValidation = .init()) async throws -> KGList {
         guard let parts = link.kugouRoute, let address = parts.string else { throw SongListLinkError.invalid }
-        func field(_ key: String) -> String? { parts.queryItems?.first { $0.name == key }?.value }
         var validation = prior
+        try validation.bind(specialID: link.kugouIdentity.specialID)
         for item in parts.queryItems ?? [] {
             switch item.name {
             case let key where KGListValidation.globalKeys.contains(key): try validation.bind(globalID: item.value)
@@ -204,9 +204,10 @@ extension PlatformRuntime {
                 if let result = try pages.append(raw: raw, data: response) { return result }
             }
         }
-        if let chain = field("chain") ?? parts.path.firstGroup(#"/share/([a-zA-Z0-9_]+)\.html$"#) {
+        if let chain = link.kugouIdentity.chain {
             return try await kgChain(chain, validation: validation)
         }
+        if let gcid = link.kugouIdentity.gcid { return try await kgDecoded(gcid, validation: validation) }
         if validation.globalID != nil { return try await kgGlobal(validation) }
         if let gcid = address.firstGroup(#"(gcid_[a-zA-Z0-9_]+)"#) { return try await kgDecoded(gcid, validation: validation) }
         let response = try await send(address, headers: shareHeaders, inspectOnlineStatus: true)

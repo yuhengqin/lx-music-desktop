@@ -15,6 +15,12 @@ public enum SongListLinkError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
+struct KGLinkIdentity: Equatable, Sendable {
+    var specialID: String?
+    var chain: String?
+    var gcid: String?
+}
+
 public struct ExternalSongListLink: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case identifier, shortLink, kugouCode(String), kugouShare, bodian
@@ -26,6 +32,7 @@ public struct ExternalSongListLink: Equatable, Sendable {
     public let kind: Kind
     private var redirected = false
     private(set) var kugouRoute: URLComponents?
+    private(set) var kugouIdentity = KGLinkIdentity()
 
     public static func parse(source: String, input: String) throws -> Self {
         try parse(source: onlinePlatform(source), input: input)
@@ -61,9 +68,15 @@ public struct ExternalSongListLink: Equatable, Sendable {
         else if belongs("migu.cn") { actual = .mg }
         else { throw SongListLinkError.invalid }
         guard actual == source else { throw SongListLinkError.wrongSource }
-        let fragmentText = source == .kg ? parts.percentEncodedFragment : parts.fragment
-        let fragment = fragmentText.flatMap { $0.hasPrefix("/") ? URLComponents(string: $0) : nil }
-        let path = fragment?.path ?? parts.path
+        let fragment: URLComponents?
+        let replacePath: Bool
+        if source == .kg {
+            (fragment, replacePath) = try Self.parseKugouFragment(parts.percentEncodedFragment)
+        } else {
+            fragment = parts.fragment.flatMap { $0.hasPrefix("/") ? URLComponents(string: $0) : nil }
+            replacePath = fragment != nil
+        }
+        let path = (replacePath ? fragment?.path : nil) ?? parts.path
         let items = fragment?.queryItems ?? parts.queryItems ?? []
         func parameter(_ names: String...) -> String? {
             let fields = items.filter { names.contains($0.name) }
@@ -78,10 +91,11 @@ public struct ExternalSongListLink: Equatable, Sendable {
             if short && (host == "t.kuwo.cn" || path.hasPrefix("/s/")) { return link(address, .shortLink) }
         case .kg:
             // 片段路由与外层查询共同约束同一歌单。保留原始收藏键，实际请求只用此处解析的路径和参数。
-            let route = try kugouShareRoute(parts, fragment: fragment)
+            let (route, identity) = try kugouShareRoute(parts, fragment: fragment, replacePath: replacePath)
             let items = route.queryItems ?? []
+            let fragPath = replacePath ? (fragment?.path ?? "") : ""
             let conceptHosts = ["gn", "gainian", "concept", "kgconcept", "kg-concept"]
-            let conceptPath = (parts.path + "/" + path).lowercased().split(separator: "/").contains {
+            let conceptPath = (parts.path + "/" + fragPath).lowercased().split(separator: "/").contains {
                 ["concept", "concept.html", "kgconcept", "gainian", "概念版"].contains($0)
             }
             let conceptApp = items.contains { item in
@@ -94,19 +108,21 @@ public struct ExternalSongListLink: Equatable, Sendable {
                 throw SongListLinkError.kugouConcept
             }
             let shareKeys = ["chain"] + KGListValidation.globalKeys
-            if let id = route.kugouSpecialID,
+            if let id = route.kugouSpecialID, identity.specialID == id, identity.chain == nil, identity.gcid == nil,
                !items.contains(where: { ["specialid", "listid"].contains($0.name) || shareKeys.contains($0.name) }) {
                 return link("id_" + id)
             }
+            let routePath = route.path
             if items.contains(where: { shareKeys.contains($0.name) }) ||
-                route.kugouSpecialID != nil ||
-                path.range(of: #"/(?:share/\w+\.html|songlist/[\w-]+/?|(?:[^/]+/)*zlist\.html)$"#, options: .regularExpression) != nil {
+                route.kugouSpecialID != nil || identity.specialID != nil || identity.chain != nil || identity.gcid != nil ||
+                routePath.range(of: #"/(?:share/\w+\.html|songlist/[\w-]+/?|(?:[^/]+/)*zlist\.html)$"#, options: .regularExpression) != nil {
                 var result = link(address, .kugouShare)
                 result.kugouRoute = route
+                result.kugouIdentity = identity
                 return result
             }
             if short && (host.range(of: #"^t\d*\.kugou\.com$"#, options: .regularExpression) != nil ||
-                         path.hasPrefix("/s/")) { return link(address, .shortLink) }
+                         routePath.hasPrefix("/s/")) { return link(address, .shortLink) }
         case .tx:
             if let id = path.firstGroup(#"/(?:playlist|playsquare)/([1-9]\d*)(?:\.html)?/?$"#) { return link(id) }
             if path.range(of: #"/(?:taoge|playlist|playsquare)(?:\.html)?/?$"#, options: .regularExpression) != nil,
@@ -129,13 +145,56 @@ public struct ExternalSongListLink: Equatable, Sendable {
         throw SongListLinkError.invalid
     }
 
-    private static func kugouShareRoute(_ outer: URLComponents, fragment: URLComponents?) throws -> URLComponents {
+    private static func parseKugouFragment(_ rawFragment: String?) throws -> (URLComponents?, Bool) {
+        guard let rawFragment, !rawFragment.isEmpty else { return (nil, false) }
+        let identityPrefixes = ["chain=", "listid=", "specialid=", "global_collection_id=", "global_specialid="]
+        if rawFragment.hasPrefix("/") {
+            guard let parsed = URLComponents(string: rawFragment), parsed.host == nil, parsed.scheme == nil else {
+                throw SongListLinkError.invalid
+            }
+            return (parsed, true)
+        }
+        if rawFragment.hasPrefix("?") {
+            guard let parsed = URLComponents(string: "/" + rawFragment), parsed.host == nil, parsed.scheme == nil else {
+                throw SongListLinkError.invalid
+            }
+            return (parsed, false)
+        }
+        if rawFragment.contains("="), identityPrefixes.contains(where: rawFragment.contains) {
+            guard let parsed = URLComponents(string: "/?" + rawFragment), parsed.host == nil, parsed.scheme == nil else {
+                throw SongListLinkError.invalid
+            }
+            return (parsed, false)
+        }
+        return (nil, false)
+    }
+
+    private static func kugouShareRoute(
+        _ outer: URLComponents, fragment: URLComponents?, replacePath: Bool
+    ) throws -> (route: URLComponents, identity: KGLinkIdentity) {
         var route = outer
-        guard fragment?.host == nil else { throw SongListLinkError.invalid }
-        if let fragment { route.percentEncodedPath = fragment.percentEncodedPath }
+        guard fragment?.host == nil, fragment?.scheme == nil else { throw SongListLinkError.invalid }
+        func merge(_ lhs: String?, _ rhs: String?, numeric: Bool = false) throws -> String? {
+            let left = try numeric ? lhs.map(KGListValidation.normalizedNumericID) : lhs
+            let right = try numeric ? rhs.map(KGListValidation.normalizedNumericID) : rhs
+            if let left, let right, left != right { throw incompleteOnlineList }
+            return left ?? right
+        }
+        let outerSpecial = outer.kugouSpecialID
+        let outerChain = outer.kugouPathChain
+        let outerGCID = outer.kugouPathGCID
+        let fragSpecial = replacePath ? fragment?.kugouSpecialID : nil
+        let fragChain = replacePath ? fragment?.kugouPathChain : nil
+        let fragGCID = replacePath ? fragment?.kugouPathGCID : nil
+        var specialID = try merge(outerSpecial, fragSpecial, numeric: true)
+        var chain = try merge(outerChain, fragChain)
+        let gcid = try merge(outerGCID, fragGCID)
+        if replacePath, let fragment { route.percentEncodedPath = fragment.percentEncodedPath }
         route.fragment = nil
         let keys = ["chain", "listid", "specialid"] + KGListValidation.globalKeys
         var query = [URLQueryItem]()
+        var globalID: String?
+        var listID: String?
         for layer in [outer.queryItems, fragment?.queryItems] {
             var seen = Set<String>()
             for item in layer ?? [] {
@@ -143,16 +202,35 @@ public struct ExternalSongListLink: Equatable, Sendable {
                     guard seen.insert(item.name).inserted,
                           let value = item.value, value.range(of: #"^[a-zA-Z0-9_]+$"#, options: .regularExpression) != nil
                     else { throw SongListLinkError.invalid }
+                    if item.name == "specialid" {
+                        specialID = try merge(specialID, value, numeric: true)
+                    } else if item.name == "chain" {
+                        chain = try merge(chain, value)
+                    } else if item.name == "listid" {
+                        listID = try merge(listID, value, numeric: true)
+                    } else if KGListValidation.globalKeys.contains(item.name) {
+                        globalID = try merge(globalID, value)
+                    }
                     if let prior = query.first(where: { $0.name == item.name }) {
-                        guard prior.value == value else { throw incompleteOnlineList }
+                        let numeric = item.name == "specialid" || item.name == "listid"
+                        _ = try merge(prior.value, value, numeric: numeric)
                         continue
                     }
                 }
                 query.append(item)
             }
         }
+        if replacePath {
+            if let outerChain, fragChain == nil,
+               !query.contains(where: { $0.name == "chain" && $0.value == outerChain }) {
+                throw incompleteOnlineList
+            }
+            if outerGCID != nil, fragGCID == nil {
+                throw incompleteOnlineList
+            }
+        }
         route.queryItems = query.isEmpty ? nil : query
-        return route
+        return (route, KGLinkIdentity(specialID: specialID, chain: chain, gcid: gcid))
     }
 
     /// 旧版已存的纯数字酷狗来源是命令码，不能将它转换成整数或用于新输入。
@@ -188,6 +266,10 @@ public struct ExternalSongListLink: Equatable, Sendable {
 
 extension URLComponents {
     var kugouSpecialID: String? { path.firstGroup(#"/special/single/([1-9]\d*)(?:-5-9999)?\.html$"#) }
+    var kugouPathChain: String? {
+        path.hasSuffix("/zlist.html") ? nil : path.firstGroup(#"/share/([a-zA-Z0-9_]+)\.html$"#)
+    }
+    var kugouPathGCID: String? { path.firstGroup(#"(?:^|/)(gcid_[a-zA-Z0-9_]+)(?:/|$)"#) }
 }
 
 extension String {

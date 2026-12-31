@@ -10,19 +10,29 @@ struct KGListValidation {
     var listID: String?
     var specialID: String?
 
+    /// 归一化酷狗数值编号与类型。支持纯数字、前导零及等值 JSON 数字写法（如 2.0、2e0、75.0）。
+    static func normalizedNumericID(_ text: String) throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw incompleteOnlineList }
+        if trimmed.utf8.allSatisfy({ (48...57).contains($0) }) {
+            if let value = Int(trimmed) { return String(value) }
+            let stripped = trimmed.drop { $0 == "0" }
+            return stripped.isEmpty ? "0" : String(stripped)
+        }
+        let number: Int
+        do { number = try JSONDecoder().decode(Int.self, from: Data(trimmed.utf8)) }
+        catch { throw incompleteOnlineList }
+        guard number >= 0 else { throw incompleteOnlineList }
+        return String(number)
+    }
+
     /// 旧响应可省略类型。JSON 数字保留原拼法，2.0、2e0 和 2 均表示歌单。
     static func isPlaylistCode(_ type: LegacyJSON?) throws -> Bool {
         guard let type else { return false }
         guard let text = type.scalar else { throw incompleteOnlineList }
-        let number: Int
-        if text.utf8.allSatisfy({ (48...57).contains($0) }), let value = Int(text) {
-            number = value
-        } else {
-            do { number = try JSONDecoder().decode(Int.self, from: Data(text.utf8)) }
-            catch { throw incompleteOnlineList }
-        }
-        guard number > 0 else { throw incompleteOnlineList }
-        return number == 2
+        let normalized = try normalizedNumericID(text)
+        guard normalized != "0" else { throw incompleteOnlineList }
+        return normalized == "2"
     }
 
     static func checkStatus(_ node: LegacyJSON, required: Bool = false) throws {
@@ -42,18 +52,20 @@ struct KGListValidation {
     }
 
     /// 筛选候选与最终校验共用同一套别名。不能用第一个非空字段掩盖另一个字段的冲突。
-    static func identifier(_ node: LegacyJSON, keys: [String]) throws -> String? {
+    static func identifier(_ node: LegacyJSON, keys: [String], numeric: Bool = false) throws -> String? {
         var id: String?
         for key in keys where node[key] != nil {
-            try confirm(node.require(key), against: &id)
+            let raw = try node.require(key)
+            let value = try numeric ? normalizedNumericID(raw) : raw
+            try confirm(value, against: &id)
         }
         return id
     }
 
     mutating func bind(globalID: String? = nil, listID: String? = nil, specialID: String? = nil) throws {
         try Self.confirm(globalID, against: &self.globalID)
-        try Self.confirm(listID, against: &self.listID)
-        try Self.confirm(specialID, against: &self.specialID)
+        try Self.confirm(listID.map(Self.normalizedNumericID), against: &self.listID)
+        try Self.confirm(specialID.map(Self.normalizedNumericID), against: &self.specialID)
     }
 
     mutating func check(_ nodes: [LegacyJSON?], page: Int = 1) throws {
@@ -65,8 +77,8 @@ struct KGListValidation {
                 try Self.confirm(node.optionalCount(key), against: &total)
             }
             try bind(globalID: Self.identifier(node, keys: Self.globalKeys),
-                     listID: Self.identifier(node, keys: ["listid"]),
-                     specialID: Self.identifier(node, keys: ["specialid"]))
+                     listID: Self.identifier(node, keys: ["listid"], numeric: true),
+                     specialID: Self.identifier(node, keys: ["specialid"], numeric: true))
         }
     }
 
@@ -81,13 +93,14 @@ struct KGListValidation {
     }
 
     /// 单条旧响应允许省略身份。多条候选必须明确且唯一地匹配目标，不能按返回顺序猜测。
-    mutating func select(_ candidates: [LegacyJSON], page: Int) throws -> LegacyJSON {
-        // 只有按 listid 寻址的候选才把 id 视为 listid。转接和酷狗码中的 id 另有含义。
-        let listKeys = listID == nil ? ["listid"] : ["listid", "id"]
+    mutating func select(_ candidates: [LegacyJSON], page: Int, idAsListID: Bool = false) throws -> LegacyJSON {
+        // 只有 zlist 或按 listid 寻址的候选才把 id 视为 listid。转接和酷狗码中的 id 另有含义。
+        let useIDAsList = idAsListID || listID != nil
+        let listKeys = useIDAsList ? ["listid", "id"] : ["listid"]
         let identities = try candidates.map { item in
             (global: try Self.identifier(item, keys: Self.globalKeys),
-             list: try Self.identifier(item, keys: listKeys),
-             special: try Self.identifier(item, keys: ["specialid"]))
+             list: try Self.identifier(item, keys: listKeys, numeric: true),
+             special: try Self.identifier(item, keys: ["specialid"], numeric: true))
         }
         guard let index = identities.firstIndex(where: { row in
             if identities.count == 1 { return true }
@@ -102,6 +115,10 @@ struct KGListValidation {
             if (globalID != nil && row.global == globalID) ||
                 (listID != nil && row.list == listID) ||
                 (specialID != nil && row.special == specialID) { throw incompleteOnlineList }
+            if !useIDAsList, let listID, row.list == nil, row.special == nil, candidates[other]["id"] != nil,
+               try Self.identifier(candidates[other], keys: ["id"], numeric: true) == listID {
+                throw incompleteOnlineList
+            }
         }
         try check([candidates[index]], page: page)
         return candidates[index]
