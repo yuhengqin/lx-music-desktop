@@ -139,6 +139,33 @@ struct SourceListRejectionTests {
         try await verifyRejection(code, [response("/command/", #"{"errcode":0,"data":{"info":{"global_collection_id":"gcid_1","count":0},"list":[{"hash":"h1"}]}}"#), empty])
     }
 
+    @Test("酷狗码转接普通页或全局接口时不得丢弃已知身份")
+    func kgCodeIdentity() async throws {
+        try await verifyRejection(code, [
+            response("/command/", #"{"errcode":0,"data":{"info":{"type":2,"id":42,"specialid":99,"count":0}}}"#),
+            response("special/single/42", #"global={name:"乙",specialid:42,songcount:0};global.data=[];"#)
+        ])
+        try await verifyRejection(code, [
+            response("/command/", #"{"errcode":0,"data":{"info":{"type":2,"global_collection_id":"g1","specialid":42,"count":0}}}"#),
+            response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g1","specialid":99,"specialname":"乙","songcount":0}}"#)
+        ])
+    }
+
+    @Test("酷狗落地页、解码与分享接口降级不得换成另一张歌单")
+    func kgShareIdentity() async throws {
+        let meta = #"{"global_collection_id":"g1","listid":42,"songcount":0}"#
+        let other = response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g1","listid":99,"specialname":"乙","songcount":0}}"#)
+        try await verifyRejection("https://m.kugou.com/share/?global_collection_id=g1&listid=42", [other])
+        try await verifyRejection("https://m.kugou.com/songlist/example", [response("/songlist/example", meta), other])
+        try await verifyRejection("https://m.kugou.com/songlist/gcid_1", [
+            response("batch_decode", #"{"errcode":0,"data":{"list":[\#(meta)]}}"#), other
+        ])
+        try await verifyRejection(chain, [
+            response("schain/transfer", #"{"errcode":0,"data":\#(meta)}"#),
+            response("zlist/list", "", status: 502), other
+        ])
+    }
+
     @Test("分享页同义总数冲突，主接口和 PC 备用均不得清空收藏")
     func share() async throws {
         let initial = response("schain/transfer", #"{"errcode":0,"data":{"id":42,"info":{"count":0}}}"#)

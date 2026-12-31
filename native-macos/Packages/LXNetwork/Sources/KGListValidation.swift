@@ -23,6 +23,12 @@ struct KGListValidation {
         known = value
     }
 
+    mutating func bind(globalID: String? = nil, listID: String? = nil, specialID: String? = nil) throws {
+        try Self.confirm(globalID, against: &self.globalID)
+        try Self.confirm(listID, against: &self.listID)
+        try Self.confirm(specialID, against: &self.specialID)
+    }
+
     mutating func check(_ nodes: [LegacyJSON?], page: Int = 1) throws {
         for case let node? in nodes {
             try Self.checkStatus(node)
