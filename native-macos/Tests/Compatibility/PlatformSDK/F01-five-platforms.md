@@ -68,6 +68,12 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 
 同版 Release 的临时探针链接生产静态库，使用 `SourceHostSession`、临时沙盒重签的 `LXSourceHost.xpc` 和固定 HTTP 响应。五平台搜索按 kw、kg、tx、wy、mg 次序返回 1、1、3、1、1 首。酷我缺字段和桥接输入超限后均能再次搜索。网易请求 `104` 收到 `999`、QQ 请求 `S02` 收到 `S01` 时均报告 `invalidResponse`。QQ 正常对照只用 `71002` 加载评论。五个平台分别区分 429、空响应和字段缺失，探针前后的宿主 PID 相同。另用 `URLProtocol` 拦截五次请求，核对每次代理配置及取消回调，未穿过真实代理隧道。
 
+### 专辑及音轨身份复验
+
+`0c603512`、`13a4752a` 在 [PlatformAdapterTests](../../../Packages/LXNetwork/Tests/PlatformAdapterTests.swift) 增加发行回归。酷我、酷狗和咪咕查询专辑 `42` 时，真实 XPC 与固定响应对照均接受 `42`、拒绝 `99`。酷我保留单引号响应，展示字段单独解码，编号与曲目直接读 JSON 原文。`9007199254740992` 和 `9007199254740993` 不再因 JS 舍入而误配。
+
+五平台的单曲详情均核对已知发行。QQ 优先使用有效 `albumMid`，缺少时回到 `albumId`，不与数值型 `album.id` 混用。酷狗除歌曲编号和哈希外，还核对已知专辑及音轨编号。旧响应省略音轨时保留已知值，明确返回不同值时拒收。酷狗的 `error_code`、`errcode`、`err_code` 及咪咕的 `code`、`returnCode` 并存时须一致成功。实际 XPC 回放了酷狗三个别名或音轨冲突和两平台各一个状态冲突，五组均拒收，一致对照保留专辑 `42`、音轨 `202`。
+
 ### 首次交付时的环境记录
 
 当时在 macOS 27.0 arm64、Swift 6.4.4、Node.js 26.15.0 上验证。原命令受全局模块缓存写入权限与 SwiftPM 嵌套沙盒限制。按 [工程说明](../../../README.md) 将 `CLANG_MODULE_CACHE_PATH` 和 `SWIFTPM_MODULECACHE_OVERRIDE` 指向工程 `.build/clang-module-cache`，当时给 `swift test` 增加 `--disable-sandbox` 后，严格编译零警告，35 项 F01 测试全过。LXNetwork 共登记 42 项，既有真实 TCP 回环测试因未设置 `LX_HTTP_FIXTURE_URL` 跳过。Node 核验通过，旧版 `stripTypeScriptTypes` 发出实验性 API 提示。生产源码的 JavaScriptCore 导入仅出现在 `PlatformJS/PlatformJSEngine.swift`。

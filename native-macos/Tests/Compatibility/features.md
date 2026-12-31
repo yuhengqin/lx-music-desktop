@@ -147,7 +147,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 配置 | `player.audioVisualization` | 播放详情频谱 | `false` | `C/layout/PlayDetail/components/MoreTools.vue` | 切换显示并检查不可见时绘制 | B05,G03 | 待验 | — |
 | 配置 | `player.waitPlayEndStop` | 定时等曲终 | `true` | `S/PlayTimeoutModal.vue` | 到点区分正在播放和取址缓冲 | E05,G05 | 待验 | — |
 | 配置 | `player.waitPlayEndStopTime` | 定时分钟数 | `''` | `S/PlayTimeoutModal.vue` | 记录上次输入，超过 1440 截至上限 | E05,G05 | 待验 | — |
-| 配置 | `player.autoSkipOnError` | 播放错误跳过 | `true` | `S/SettingPlay.vue` | 失败时核对停留和切歌 | E01,G05 | 部分通过 | E01 已实现有限重试与错误终止状态机，待 G05 设置界面联动。 |
+| 配置 | `player.autoSkipOnError` | 播放错误跳过 | `true` | `S/SettingPlay.vue` | 失败时核对停留和切歌 | E01,G05 | 部分通过 | E01 验证故障终态与有限重试，迟到的旧游标故障不会建议跳歌。待 G05 设置界面及队列行为联调。 |
 | 配置 | `player.isAutoCleanPlayedList` | 同列表点播清空历史 | `false` | `S/SettingPlay.vue` | 随机模式检查已播歌曲重新参与 | E02,G05 | 待验 | — |
 
 ## 播放详情与音效配置
@@ -219,7 +219,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 配置 | `list.isClickPlayList` | 点歌切换播放列表 | `false` | `S/SettingList.vue` | 榜单、在线歌单、红心分别点播 | G02,E02,G05 | 待验 | — |
 | 配置 | `list.isShowSource` | 显示来源 | `true` | `S/SettingList.vue` | 我的列表中核对来源列变化 | G02,G05 | 待验 | — |
 | 配置 | `list.isSaveScrollLocation` | 记住滚动位置 | `true` | `S/SettingList.vue` | 我的列表切单再返回，核对定位 | G02,D04 | 待验 | — |
-| 配置 | `list.addMusicLocationType` | 添加歌曲位置 | `'top'` | `S/SettingList.vue` | 批量添加至顶部和底部，批内顺序不变 | G02,D02 | 待验 | — |
+| 配置 | `list.addMusicLocationType` | 添加歌曲位置 | `'top'` | `S/SettingList.vue` | 批量添加至顶部和底部，批内顺序不变 | G02,D02 | 部分通过 | D02 单内添加与跨单移动均验证置顶、置底、批内顺序和目标重复项。待 G02 入口。 |
 | 配置 | `list.actionButtonsVisible` | 快捷操作常驻 | `false` | `S/SettingList.vue` | 开关后比较悬停和 Tab 聚焦 | G02,G05 | 待验 | — |
 | 配置 | `download.enable` | 启用下载 | `false` | `S/SettingDownload.vue` | 开关核对侧栏和歌曲行下载入口 | H01,G05 | 待验 | — |
 | 配置 | `download.isSavePathGroupByListName` | 按列表分目录 | `false` | `S/SettingDownload.vue` | 不同列表同名文件隔离 | H01,G05 | 待验 | — |
@@ -314,11 +314,11 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 
 | 类别 | 标识 | 入口与功能 | 默认值或前提 | 旧实现 | 对照用例 | 迁移任务 | 状态 | 已知差异 |
 |---|---|---|---|---|---|---|---|---|
-| 功能 | `sdk.kw` | 酷我音乐 | kw | `R/utils/musicSdk/kw/index.js` | 核对输入建议 tipSearch、歌曲和专辑字段、歌词、封面、来源详情 | F01 | 已通过 | 固定响应经真实 XPC 搜索通过，缺字段和桥接超限后可再查。单曲缺少有效 rid 或返回其他编号时拒收。明文 HTTP 的 ATS 兼容性待外网核实。 |
-| 功能 | `sdk.kg` | 酷狗音乐 | kg | `R/utils/musicSdk/kg/index.js` | 核对 hash 与专辑身份、封面、KRC 和来源详情 | F01,A08 | 已通过 | 固定响应经真实 XPC 搜索通过。单曲核对哈希和已知音频编号，兼容旧版哈希编号与大小写差异。明文 HTTP 的 ATS 兼容性待外网核实。 |
-| 功能 | `sdk.tx` | QQ 音乐 | tx | `R/utils/musicSdk/tx/index.js` | 核对歌曲与专辑标识、封面、QRC 固定样本和来源详情 | F01,A08 | 已通过 | 真实 XPC 固定响应搜索通过。单曲核对 mid、已知歌曲编号和媒体编号。S02 收到 S01 时停止，正常补查以 71002 加载评论。离线 QRC 的 248 字节解密块和 289 字节 XML 与旧端一致。 |
-| 功能 | `sdk.wy` | 网易云音乐 | wy | `R/utils/musicSdk/wy/index.js` | 核对 songmid、专辑封面、歌词，搜索为空时云搜索补查当前页一次 | F01,F02 | 部分通过 | F01 离线搜索、歌词 eapi、HTTP 400 空页补查已验。真实 XPC 固定响应中请求 104 收到 999 时拒收，另验内嵌权限编号冲突。待 F02 聚合换源和实际 ATS 联调。 |
-| 功能 | `sdk.mg` | 咪咕音乐 | mg | `R/utils/musicSdk/mg/index.js` | 核对 copyrightId、封面、歌词变体及来源详情 | F01 | 已通过 | 真实 XPC 固定响应搜索通过。单曲核对版权和歌曲编号，允许按旧版权编号补查，拒绝串歌。缺 mrcUrl 时补查详情且保留短明文。 |
+| 功能 | `sdk.kw` | 酷我音乐 | kw | `R/utils/musicSdk/kw/index.js` | 核对输入建议 tipSearch、歌曲和专辑字段、歌词、封面、来源详情 | F01 | 已通过 | 固定响应经真实 XPC 搜索通过。单曲核对 rid 与专辑，专辑核对编号别名，保留单引号响应与超过 JS 安全范围的原始编号。缺字段和桥接超限后可继续查询。ATS 待外网验证。 |
+| 功能 | `sdk.kg` | 酷狗音乐 | kg | `R/utils/musicSdk/kg/index.js` | 核对 hash 与专辑身份、封面、KRC 和来源详情 | F01,A08 | 已通过 | 真实 XPC 固定响应覆盖搜索、专辑和单曲。核对哈希、已知歌曲、专辑及音轨编号，保留旧哈希形式，拒收并存的失败码。ATS 待外网验证。 |
+| 功能 | `sdk.tx` | QQ 音乐 | tx | `R/utils/musicSdk/tx/index.js` | 核对歌曲与专辑标识、封面、QRC 固定样本和来源详情 | F01,A08 | 已通过 | 真实 XPC 固定响应搜索通过。单曲核对 mid、歌曲编号、媒体编号和有效专辑 mid。A08 三路线各 9/9。QRC 解密块 248 字节、XML 289 字节与旧端一致。 |
+| 功能 | `sdk.wy` | 网易云音乐 | wy | `R/utils/musicSdk/wy/index.js` | 核对 songmid、专辑封面、歌词，搜索为空时云搜索补查当前页一次 | F01,F02 | 部分通过 | 离线验证搜索、歌词 eapi、HTTP 400 空页补查、歌曲、权限与专辑编号冲突。真实 XPC 重放固定搜索。待 F02 聚合换源及 ATS 外网验证。 |
+| 功能 | `sdk.mg` | 咪咕音乐 | mg | `R/utils/musicSdk/mg/index.js` | 核对 copyrightId、封面、歌词变体及来源详情 | F01 | 已通过 | 真实 XPC 固定响应覆盖搜索和专辑。核对版权号、歌曲及专辑编号，保留旧版权补查和短歌词。并存的 code 与 returnCode 须一致成功。 |
 | 功能 | `sdk.legacy` | 历史平台标识 | xm、bd | `R/utils/musicSdk/index.js、xm.js` | 旧曲可识别，缺失能力不误作当前搜索或播放源 | F01,D04 | 部分通过 | xm/bd 可识别，在线动作拒绝。D02 通过 103 首混排分页、定位和未知来源拒收测试。待 D04 迁移兼容复核。 |
 | 功能 | `search.history` | 历史搜索 | 默认两行 | `C/layout/Toolbar/SearchInput.vue、C/material/SearchCandidates.vue` | 展开、单条删除或右击删除、确认清空，保留本次运行的「上次搜索」，翻页刷新不记历史 | F02 | 待验 | — |
 | 功能 | `search.paste` | 搜索框右击粘贴 | 有选区或光标 | `C/material/SearchInput.vue、V/List/MusicList/components/SearchList.vue` | 剪贴板多行文本压缩空白并替换选区，顶部清除后恢复焦点，输入法合成期间回车不误提交 | F02,G02 | 待验 | — |
@@ -337,34 +337,34 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 
 | 类别 | 标识 | 入口与功能 | 默认值或前提 | 旧实现 | 对照用例 | 迁移任务 | 状态 | 已知差异 |
 |---|---|---|---|---|---|---|---|---|
-| 功能 | `online.board` | 排行榜目录和歌曲 | kw / kw__16 | `V/Leaderboard` | 切平台、榜单、翻页，刷新目录和当前页，失效提示，右击播放全部、收藏、更新及取消 | F03,G02 | 部分通过 | 离线验证五平台目录、分页、整榜和刷新，酷狗拒绝错页、总数冲突和错误榜单编号。待 G02 界面与右键交互（f4f98fd8）。 |
-| 功能 | `online.browse` | 歌单分类与标签 | kw / new / 空标签 | `V/songList/List` | 切来源、排序、标签与分页，打开卡片再返回恢复滚动 | F03,G01 | 部分通过 | 离线验证五平台分类、标签、排序和分页。待 G01 页面返回滚动恢复（f4f98fd8）。 |
-| 功能 | `online.open` | 打开外部歌单 | 来源与链接或 ID | `V/songList/List/components/OpenListModal.vue` | 检查来源匹配、错误链接、输入保留，酷狗普通链接和酷狗码分别测 | F03 | 部分通过 | 离线验证错误链接、历史酷狗码、受限重定向及 zlist，片段和外层标识共同约束目标。落地页跨对象和数组核对状态及歌单编号，忽略无关旁支。界面输入保留待联调。 |
-| 功能 | `online.detail` | 歌单详情 | 在线单或搜索结果 | `V/songList/Detail` | 查看信息、分批加载、播放全部及网易心动，连续打开两单时旧页不覆盖 | F03,G02 | 部分通过 | 离线验证分页、转接、共享超时和编号，迟到 HTTP 502 不切备用。酷狗静态页保留 21 组合法读取，落地页外层失败或总数冲突即停止，合法空单仍可读。待 G02 界面联动。 |
-| 功能 | `online.collect` | 收藏榜单和歌单 | 未收藏 | `C/common/ListCollectionButton.vue` | 保存来源与顺序，重复点击不重复建单，未完整加载不可当成空单 | F03,D02 | 已通过 | SQLite 文件库验证发行身份、建单回滚及无独立总数拒收。7 组酷狗落地页异常均未建单。旧数值 42.0 按 42 查重，已有精确文本记录时保留原键。未测按钮交互。 |
-| 功能 | `online.update` | 手动更新 | 有来源 | `R/store/list/syncSourceList.ts` | 合并保留本地编辑，覆盖以远端为准，旧无基线、取消与分页失败分测 | F03,D02 | 已通过 | 离线验证合并、覆盖、锁竞争、触发器回读和提交前后取消。新增 7 组落地页异常在两种更新下均保留原曲、本地曲、快照和更新时间。无精确同步记录的旧数值单可更新并冷重开。 |
-| 功能 | `online.auto` | 批量管理来源更新 | 按单选择 | `V/List/MyList/components/ListUpdateModal.vue、U/listAutoUpdate.ts` | 核对上次时间和开关，启动串行合并，单项失败继续其余项 | F03,D04 | 部分通过 | 离线验证串行合并、单项失败后继续。新增 7 组落地页异常均返回对应失败歌单 ID，冷重开原记录不变。待 D04 设置持久化与界面管理。 |
+| 功能 | `online.board` | 排行榜目录和歌曲 | kw / kw__16 | `V/Leaderboard` | 切平台、榜单、翻页，刷新目录和当前页，失效提示，右击播放全部、收藏、更新及取消 | F03,G02 | 部分通过 | 离线验证五平台目录、分页、整榜和刷新，核对分层编号、总数、页码及状态别名。待 G02 界面与右键交互。 |
+| 功能 | `online.browse` | 歌单分类与标签 | kw / new / 空标签 | `V/songList/List` | 切来源、排序、标签与分页，打开卡片再返回恢复滚动 | F03,G01 | 部分通过 | 固定响应验证五平台分类、标签、排序及分页，酷我检查返回页码。待 G01 页面返回滚动恢复。 |
+| 功能 | `online.open` | 打开外部歌单 | 来源与链接或 ID | `V/songList/List/components/OpenListModal.vue` | 检查来源匹配、错误链接、输入保留，酷狗普通链接和酷狗码分别测 | F03 | 部分通过 | 拒绝跨平台、路径与片段编号冲突、百分号编码键冲突及歧义重定向。保留同值别名、酷狗码和 zlist。待界面输入保留。 |
+| 功能 | `online.detail` | 歌单详情 | 在线单或搜索结果 | `V/songList/Detail` | 查看信息、分批加载、播放全部及网易心动，连续打开两单时旧页不覆盖 | F03,G02 | 部分通过 | 五平台验证分页、转接、共享超时和迟到响应。核对 QQ 主备曲数、酷我专辑成员、波点页码及用户、网易与咪咕分层身份。合法空单可读。待 G02 播放及界面联动。 |
+| 功能 | `online.collect` | 收藏榜单和歌单 | 未收藏 | `C/common/ListCollectionButton.vue` | 保存来源与顺序，重复点击不重复建单，未完整加载不可当成空单 | F03,D02 | 已通过 | SQLite 文件库验证发行、建单回滚、旧数字编号查重及独立总数。新增 14 组失败或身份冲突均未建单，冷重开核对。未测按钮交互。 |
+| 功能 | `online.update` | 手动更新 | 有来源 | `R/store/list/syncSourceList.ts` | 合并保留本地编辑，覆盖以远端为准，旧无基线、取消与分页失败分测 | F03,D02 | 已通过 | 验证合并、覆盖、锁竞争、触发器、提交前后取消与旧来源更新。新增 14 组异常在两种更新后均保留原曲、本地新增项、快照和更新时间。 |
+| 功能 | `online.auto` | 批量管理来源更新 | 按单选择 | `V/List/MyList/components/ListUpdateModal.vue、U/listAutoUpdate.ts` | 核对上次时间和开关，启动串行合并，单项失败继续其余项 | F03,D04 | 部分通过 | 串行合并时单项失败不阻塞后续项。新增 14 组异常均返回失败歌单 ID，重开后原记录不变。待 D04 开关持久化及界面。 |
 | 功能 | `online.detach` | 取消来源收藏 | 已收藏 | `R/store/list/syncSourceList.ts` | 保留本地并停止更新、移除整单和取消分测，确认间内容改变不得误删 | F03,D02,H02 | 部分通过 | 生产适配器与仓储均核对确认前版本，保留和移除覆盖双连接锁竞争，同名同曲删除重建后旧确认失效。待 H02 设备同步协同。 |
-| 功能 | `online.comments` | 播放详情评论 | 热门或最新 | `C/layout/PlayDetail/components/MusicComment` | 切页签、查看楼层回复、滚动游标加载、刷新、失败重试、关闭与切曲，旧响应不混入 | F03,G03 | 部分通过 | 离线覆盖楼层、图片、属地、游标循环和 QQ 共享查询。QQ 两个页签及咪咕旧版权编号补查错歌时不发送评论请求，重试使用正确编号。待 G03 界面。 |
+| 功能 | `online.comments` | 播放详情评论 | 热门或最新 | `C/layout/PlayDetail/components/MusicComment` | 切页签、查看楼层回复、滚动游标加载、刷新、失败重试、关闭与切曲，旧响应不混入 | F03,G03 | 部分通过 | 离线覆盖楼层、图片、属地、游标和共享查询。QQ、咪咕错歌不发评论请求，酷狗和咪咕冲突状态不返回成功空页。待 G03 界面。 |
 
 ## 歌曲行、我的列表与本地音频
 
 | 类别 | 标识 | 入口与功能 | 默认值或前提 | 旧实现 | 对照用例 | 迁移任务 | 状态 | 已知差异 |
 |---|---|---|---|---|---|---|---|---|
 | 功能 | `row.primary` | 序号、双击、右键播放 | 悬停或 Tab 聚焦 | `C/material/SongTable` | 三种点播入口核对发行和队列，依次复验搜索、榜单、在线单、红心、最近与本地单 | G02,E02 | 待验 | — |
-| 功能 | `row.select` | 单选、多选与全选 | Command、Shift、Command+A | `C/material/SongTable/useSelection.ts` | 正反连选、逐首增减和跨页全选，改列表版本后禁用失效选区 | G02,D02 | 待验 | — |
+| 功能 | `row.select` | 单选、多选与全选 | Command、Shift、Command+A | `C/material/SongTable/useSelection.ts` | 正反连选、逐首增减和跨页全选，改列表版本后禁用失效选区 | G02,D02 | 部分通过 | SQLite 表格单选、跨页补载、跳页和换单定位通过。连续筛选复用在用控件，零命中后清空筛选恢复原选中项。Command、Shift、全选和多选区失效待 G02。 |
 | 功能 | `row.menu` | 更多与完整右键菜单 | 选区内批量 | `C/material/SongTable/useSongMenu.ts` | 比较播放、稍后播放、心动、红心、加入、下载、不喜欢，核对曲数，选区外及行内按钮仅当前曲，窄窗下载移入更多 | G02,E03 | 待验 | — |
 | 功能 | `row.keyboard` | 菜单键盘操作 | 键盘模式 | `C/base/Menu.vue` | 上下键循环聚焦，回车或空格执行，长按不重复，Esc 或 Tab 关闭，隐藏后不可聚焦 | G02 | 待验 | — |
 | 功能 | `row.info` | 搜索、复制与来源详情 | 按来源能力 | `C/material/SongTable/useSongMenu.ts` | 复制歌名、右击已选文字复制、发起站内搜索、打开平台原页，缺来源链接时不误开 | G02,F02 | 待验 | — |
-| 功能 | `row.add` | 加入指定歌单或新建歌单 | 单曲或批量 | `C/common/ListAddModal.vue` | 查已有项，Command 连续添加保持弹窗，移动时关闭，核对顶底顺序 | G02,D02 | 待验 | — |
-| 功能 | `row.local` | 移动、调整位置与移除 | 可管理列表 | `V/List/MusicList/index.vue` | 跨列表移动、批量指定位置、取消移除与确认，核对其余顺序和正在播放曲 | G02,D02 | 待验 | — |
+| 功能 | `row.add` | 加入指定歌单或新建歌单 | 单曲或批量 | `C/common/ListAddModal.vue` | 查已有项，Command 连续添加保持弹窗，移动时关闭，核对顶底顺序 | G02,D02 | 部分通过 | D02 重复添加零写，首尾批量添加和移动保留请求顺序。弹窗、连续添加和键盘操作待 G02。 |
+| 功能 | `row.local` | 移动、调整位置与移除 | 可管理列表 | `V/List/MusicList/index.vue` | 跨列表移动、批量指定位置、取消移除与确认，核对其余顺序和正在播放曲 | G02,D02 | 部分通过 | D02 跨单移动原子更新两端及来源意图，目标同键保留原发行。六处故障回滚、503 首及旧端冷读通过。待 G02 移除确认与播放联动。 |
 | 功能 | `row.replace` | 本地歌单手动换源 | 单首 | `V/List/MusicList/components/MusicToggleModal.vue` | 核对搜索候选、换源与取消，保存后冷读，排除同曲不同发行污染 | G02,E04,D02 | 待验 | — |
-| 功能 | `list.manage` | 默认、我的收藏及自建列表 | default、love | `V/List/MyList/useMenu.js、useEditList.ts` | 新建、改名、回车或失焦保存、移除与取消，区分内置单权限，检查来源详情及导入导出 | G02,D02 | 待验 | — |
-| 功能 | `list.sort` | 歌单排序 | 用户列表 | `V/List/MyList/useDarg.ts` | Command 拖动重排歌单，内置单不动，输入时不触发拖动 | G02,D02 | 待验 | — |
+| 功能 | `list.manage` | 默认、我的收藏及自建列表 | default、love | `V/List/MyList/useMenu.js、useEditList.ts` | 新建、改名、回车或失焦保存、移除与取消，区分内置单权限，检查来源详情及导入导出 | G02,D02 | 部分通过 | D02 核对新建、改名、内置单限制、来源快照与删除过期版本。界面确认、焦点及导入导出待后续任务。 |
+| 功能 | `list.sort` | 歌单排序 | 用户列表 | `V/List/MyList/useDarg.ts` | Command 拖动重排歌单，内置单不动，输入时不触发拖动 | G02,D02 | 部分通过 | D02 目录重排保留被动移位项的原时间。Command 拖动及输入抑制待 G02。 |
 | 功能 | `list.order` | 右键排序歌曲 | 当前列表 | `V/List/MyList/components/ListSortModal.vue` | 按歌名、歌手、专辑、时长、来源升降排序或随机乱序，取消不写入，重开核对顺序 | G02,D02 | 待验 | — |
 | 功能 | `list.duplicate` | 检查重复歌曲 | 当前列表 | `V/List/MyList/components/DuplicateMusicModal.vue` | 预听、逐项移除、失败重试与无重复状态，保留不同版本 | G02,D02 | 待验 | — |
 | 功能 | `list.search` | 歌单内搜索和跳转 | Command+F | `V/List/MusicList/components/SearchList.vue、V/List/MusicList/useSearch.js` | 输入法、粘贴、精确及模糊结果，上下键和回车定位，Command 选中播放，Esc 退出，失效页不跳错 | D03,G02 | 待验 | — |
-| 功能 | `list.index` | 大单索引与滚动 | 空、千、万、五万首 | `V/List/MusicList/playlistPages.ts、V/List/scrollIndex.ts` | 命中位置与同分顺序对照全量重建，改名、换封面、置顶、预热、后台回收和切单取消 | D03,C02,G02 | 待验 | — |
+| 功能 | `list.index` | 大单索引与滚动 | 空、千、万、五万首 | `V/List/MusicList/playlistPages.ts、V/List/scrollIndex.ts` | 命中位置与同分顺序对照全量重建，改名、换封面、置顶、预热、后台回收和切单取消 | D03,C02,G02 | 部分通过 | C02 已接入 SQLite，核对版本、精确匹配、定位、换单取消和旧索引失效。60 Hz 超时 6/1,201，独立 75 Hz 探针按显示截止时间超时 2/1,499。120 Hz 未测。D03 模糊匹配、排序、预热与回收待验。 |
 | 功能 | `list.import` | 选择本地文件 | 支持多选 | `V/List/MyList/actions.ts` | 分别选择 mp3、flac、ogg、oga、wav、m4a，特殊路径、取消、损坏、混合失败核对读入数和失败数 | G02,B01 | 待验 | — |
 | 功能 | `local.tags` | 本地元数据和封面 | local，路径身份 | `R/utils/music.ts` | 核对曲名、歌手、专辑、时长、内嵌封面及同名 .jpg 和 .png，缺失文件可诊断 | B01,G02 | 待验 | — |
 | 功能 | `local.decode` | 播放与定位 | 各容器和系统版本 | `R/plugins/player/index.ts` | 以合成样本分测 44.1、48、96 kHz，OGG/OGA 下 Vorbis、Opus、FLAC 对照解码帧、时长、Seek 与正常 EOF | B01,B07 | 待验 | 长度为零不能单独判坏，分别记 AVPlayer、AVAudioFile、AVAssetReader |
@@ -392,8 +392,8 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 
 | 类别 | 标识 | 入口与功能 | 默认值或前提 | 旧实现 | 对照用例 | 迁移任务 | 状态 | 已知差异 |
 |---|---|---|---|---|---|---|---|---|
-| 功能 | `play.intent` | 点播和播放全部 | 最新意图生效 | `R/core/player/listPlayback.ts、action.ts` | 选曲、取址、缓冲、就绪、起播、暂停、停止、结束和失败分记，快速切 A→B→C、暂停或停止后迟到结果不抢播 | E01,P0-05 | 部分通过 | E01 定位失败或提交前取消按原游标结算曲尾，成功或提交后取消只认新游标。重复通知只结束一次，暂停、停止和切歌优先，暂停中请求的恢复仍有效。待 E02/E05 播放器联动。 |
-| 功能 | `play.network` | 在线播放和断流 | 受控媒体地址 | `R/plugins/player/index.ts、U/usePlayer/usePlayEvent.ts` | 首字节、Range 拖动、重定向、代理、过期、超时、断流和有限重试（MAX_FAULT_REFRESHES 为 2），分开统计脚本与媒体请求 | B02,E01 | 部分通过 | 离线分层验证 Range 续传、断流刷新与两次重试预算。缓冲中定位失败遇曲尾会结束一次并撤销断流计时。未验证真实代理、线上取址与媒体端到端联动。 |
+| 功能 | `play.intent` | 点播和播放全部 | 最新意图生效 | `R/core/player/listPlayback.ts、action.ts` | 选曲、取址、缓冲、就绪、起播、暂停、停止、结束和失败分记，快速切 A→B→C、暂停或停止后迟到结果不抢播 | E01,P0-05 | 部分通过 | E01 按起播或定位实际生效的游标结算进度、缓冲、故障、曲尾，首个终态生效一次。重入回调不能抢先，暂停、停止和切歌优先。待 E02/E05 播放器联动。 |
+| 功能 | `play.network` | 在线播放和断流 | 受控媒体地址 | `R/plugins/player/index.ts、U/usePlayer/usePlayEvent.ts` | 首字节、Range 拖动、重定向、代理、过期、超时、断流和有限重试（MAX_FAULT_REFRESHES 为 2），分开统计脚本与媒体请求 | B02,E01 | 部分通过 | 离线验证 Range、断流刷新和有限重试。同游标二次断流及回拖时旧超时不能提前触发重试。真实代理、线上取址与设备联调待验。 |
 | 功能 | `play.cache` | 取址、降档与缓存 | 首选 128k | `R/core/music、R/utils/musicSdk/api-source.js` | 内存和 SQLite 跨启动命中，过期、刷新、手动换源、清缓存、脚本变更和迟到写入，检查 music_info_other_source | E04,A06 | 待验 | 常量 QUALITYS 还列 wav、ape、192k，不等于脚本开放档位 |
 | 功能 | `play.preload` | 预载和双实例交接 | 曲尾 10 秒 | `U/usePlayer/usePreloadNextMusic.ts` | 取址中、缓冲、已就绪、失败及过期分别手切与自然结束，回拖、插播、切源、切设备后复核目标和有效期 | B04,E04 | 待验 | — |
 | 功能 | `play.devices` | 指定或跟随系统设备 | default | `U/usePlayer/useMediaDevice.ts` | 耳机、蓝牙、USB 和多声道切换、拔出和唤醒，绑定失败不误外放，旧回调不夺回设备 | B03,G03 | 待验 | 旧音频上下文不支持选输出时高级音效有切换限制 |
@@ -491,9 +491,9 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 
 | 类别 | 标识 | 入口与功能 | 默认值或前提 | 旧实现 | 对照用例 | 迁移任务 | 状态 | 已知差异 |
 |---|---|---|---|---|---|---|---|---|
-| 功能 | `data.snapshot` | 迁移前一致性副本 | SQLite v7 | `main/worker/dbService/tables.ts` | 离线副本核对已提交 WAL、db_info、my_list、my_list_source_sync、my_list_music_info、my_list_music_info_order，损坏、未知版本或空间不足不写原库 | D01,D05 | 部分通过 | 旧端 v7 合成 WAL 经 Online Backup 和 VACUUM INTO 只保留已提交记录。主库、WAL、SHM 摘要不变，两个产物均可供 D02 写入和重开。待 D05 真实迁移与回退。 |
-| 功能 | `data.tables` | 核对曲库附属数据 | 同一快照 | `main/worker/dbService/tables.ts` | 比对 dislike_list、music_info_other_source、music_url、music_url_cache、lyric、download_list、recent_play，缺失与空值分开 | D01 | 已通过 | 12 张核心表与 7 个索引已验。保留 isComplate，双策略均读到 lyric 的最后一条 edited 及独立 raw，D01 保留来源编号原文。 |
-| 功能 | `data.pages` | 五万首歌单读写 | 分页摘要与稀疏排序 | `main/worker/dbService/modules/list` | 核对游标、版本、按 ID 定位、首尾增量、批量移动与去重、并发回滚和冷读，重复添加无冗余排序写 | D02,P0-05 | 已通过 | LXLibrary 68 项通过。旧端写入五万首，SQLitePlaylistAdapter 每页 100 行，500 页逐个 ID 同序，定位 43,210 和冷重开末页正确。重复添加零歌曲、排序和来源写入，版本保持。 |
+| 功能 | `data.snapshot` | 迁移前一致性副本 | SQLite v7 | `main/worker/dbService/tables.ts` | 离线副本核对已提交 WAL、db_info、my_list、my_list_source_sync、my_list_music_info、my_list_music_info_order，损坏、未知版本或空间不足不写原库 | D01,D05 | 部分通过 | 旧端写入的隔离 v7 库同时保留已提交和未提交 WAL 事务。两种备份只含已提交记录，主库、WAL、SHM 摘要不变，产物可写且可冷读。D05 真实迁移与回退待验。 |
+| 功能 | `data.tables` | 核对曲库附属数据 | 同一快照 | `main/worker/dbService/tables.ts` | 比对 dislike_list、music_info_other_source、music_url、music_url_cache、lyric、download_list、recent_play，缺失与空值分开 | D01 | 已通过 | 两种备份均检查 12 张非空表、7 个索引和文件头 (1,1)，保留 isComplate、原始歌词、末条编辑歌词和来源编号原文。 |
+| 功能 | `data.pages` | 五万首歌单读写 | 分页摘要与稀疏排序 | `main/worker/dbService/modules/list` | 核对游标、版本、按 ID 定位、首尾增量、批量移动与去重、并发回滚和冷读，重复添加无冗余排序写 | D02,P0-05 | 已通过 | LXLibrary 72 项通过。旧端五万首逐页逐 ID 同序，定位 43,210，重开末页正确。重复添加三表零写。跨单移动校验双版本，六处故障均回滚。实窗首批 100 行、缓存至多 200 行。 |
 | 功能 | `data.json` | 迁移设置和会话状态 | 7 个活跃 JSON 存储 | `common/constants.ts、main/utils/migrate.ts` | 核对 config_v2、data、heart_queue、hot_key、user_api、theme、sound_effect，复核页面、播放、心动进度、历史、滚动、选中、更新与忽略版本 | D04 | 待验 | lyrics、lyrics_edited 和 sync.json 仅历史兼容，歌词现存 SQLite |
 | 功能 | `data.layers` | 导入与回退演练 | 两层数据分别复制 | `M/netease/session.ts、M/sync、M/winMain/main.ts` | 核对 LxDatas 库和 sync/client、sync/server，以及上层 netease.session、.likes、.logout 和下载兜底，写后回旧版冷读、离线编辑和重连 | D05,D04,F04 | 待验 | 凭据安全迁移或重登，冲突保留两份，禁双写 |
 | 功能 | `backup.all` | 设置 · 全部导入导出 | allData、allData_v2 | `S/SettingBackup.vue、common/utils/backup.ts` | .lxmc 往返设置和歌单，兼容早期 defaultList，列表成功但设置失败须提示 | D04 | 待验 | 全部备份仅含设置与歌单，不覆盖完整运行数据 |
@@ -574,7 +574,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 类别 | 标识 | 入口与功能 | 默认值或前提 | 旧实现 | 对照用例 | 迁移任务 | 状态 | 已知差异 |
 |---|---|---|---|---|---|---|---|---|
 | 套件 | `heart-mode` | 登录、心动、普通队列和恢复 | 模拟账号与音频 | `heart-mode/electron.cjs` | 含 recent-plays.electron.cjs、play-progress.cjs、song-table.cjs、heart-mode/quit-flush.cjs，对照重启前后状态 | F04,F05,E03,E05,G03 | 待验 | — |
-| 套件 | `library-view` | 五万首歌单 | 隔离建库 | `library-view.electron.cjs` | 核对分页、菜单、跨页批量、定位及失败恢复 | D02,D03,G02 | 部分通过 | D02 已用旧端 v7 文件逐页核对五万首、定位及重开。PlaylistViewModel 和 PlaylistProbe 仍使用样本适配器，待 D03/G02 搜索和界面接入。 |
+| 套件 | `library-view` | 五万首歌单 | 隔离建库 | `library-view.electron.cjs` | 核对分页、菜单、跨页批量、定位及失败恢复 | D02,D03,G02 | 部分通过 | D02 以 SQLite 驱动 NSTableView，20 轮真实窗口首开、20 轮冷粘贴和 400 次预热换词零失败，验证跳页、取消、复用与选中恢复。多选菜单、模糊搜索和完整编辑界面待 D03/G02。 |
 | 套件 | `search-songs` | 歌曲搜索 | 仅 songs | `search-navigation.electron.cjs songs` | 联用 search-results.cjs、song-table.cjs 验分组、发行及行操作 | F02,G02 | 待验 | — |
 | 套件 | `toolbar-navigation` | 工具栏导航 | 隔离历史 | `toolbar-navigation.electron.cjs` | 比较前进后退、刷新、滚动恢复与来源更新 | G01,F03 | 待验 | — |
 | 套件 | `source-list-device-sync` | 双实例同步 | 默认未传旧版目录 | `source-list-device-sync.electron.cjs` | 对照多端来源状态与快照，旧版矩阵需依次另传三个 dist | H02,D05 | 待验 | — |
@@ -589,9 +589,9 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 对照 | `fullscreen` | 原生全屏 | 可切换全屏的桌面 | `fullscreen.electron.cjs` | 全屏、退出、顶部避让与恢复 | G01,G03 | 待验 | 不在七套之内 |
 | 对照 | `package` | Mac 安装包 | 隔离构建 | `mac-package.cjs` | 核对包结构及启动，原生补验应用与 XPC 签名、升级及安全回退 | Z02 | 待验 | — |
 | 对照 | `fixtures` | 曲库与运行样本 | 固定种子 | `library-perf-fixture.cjs、runtime-perf.cjs` | 两次生成业务值及事件相同，含旧 ID、重复插播、混合语言、缺字段和失败响应 | P0-03,P0-05 | 待验 | — |
-| 对照 | `bench.library` | 数据库和列表性能 | 隔离串行 | `run-perf-benchmarks.cjs、library-perf.cjs、library-perf-worker.cjs、perf-b0-scenarios.cjs` | 空库与五万首首屏、分页、切单、缓存和深跳，区分原型与正式库 | P0-04,C02,D02 | 待验 | — |
+| 对照 | `bench.library` | 数据库和列表性能 | 隔离串行 | `run-perf-benchmarks.cjs、library-perf.cjs、library-perf-worker.cjs、perf-b0-scenarios.cjs` | 空库与五万首首屏、分页、切单、缓存和深跳，区分原型与正式库 | P0-04,C02,D02 | 部分通过 | Release SQLite 五万首，开库后首批 100 行 P50 7.60 ms，深跳 1.13 ms。窗口切单至首行 15.76 ms，首帧回调 29.54 ms，立即粘贴 215.34 ms，连续换词 4.85 ms。未与 Electron 同机配对重测。 |
 | 对照 | `bench.runtime` | 启动、隐藏和播放测量 | 同设备同负载 | `runtime-perf.cjs、runtime-memory.cjs、library-view.electron.cjs` | 按共享场景记录所有进程、冷启动、120 Hz 滚动、换词、交接、隐藏 5/60/150 秒、音效和频谱，单列事件和实声 | P0-05,P0-04,P0-06,C01,C04,C05 | 待验 | 旧入口 --mute-audio，--memory 未加载音源窗口，--handoff 不代表持续有声功耗 |
-| 对照 | `bench.prototype` | 最小播放器联调 | 隔离 Release | `library-view.electron.cjs、user-api-cancel.electron.cjs` | 选择音源、查歌、播放、切歌、设备、隐藏恢复和退出，单次起播，宿主失败仍可本地播 | C03,C06 | 待验 | — |
+| 对照 | `bench.prototype` | 最小播放器联调 | 隔离 Release | `library-view.electron.cjs、user-api-cancel.electron.cjs` | 选择音源、查歌、播放、切歌、设备、隐藏恢复和退出，单次起播，宿主失败仍可本地播 | C03,C06 | 部分通过 | 临时签名的 Release 包分别用窗口和无窗口验证真实 XPC、回环 TCP 流、隐藏恢复和宿主中断。每轮四个意图各起播一次。离线 PCM 输出，真机切换未在本轮复测。 |
 | 对照 | `bench.stability` | 功能开启后的长测 | 同一组进程 | `runtime-perf.cjs` | 连续播放 8 小时及至少 30 分钟交互循环，核对异常、内存与功耗，含候选兼容进程 | C06,C04,C05,Z02 | 待验 | — |
 | 对照 | `audit.flows` | 功能逐行验收 | 完整原生构建 | `README.md、run-electron-tests.cjs` | 搜索选发行至红心下载本地播，导入编辑至同步离线重连，隐藏唤醒退出至续播，追踪未测与差异 | Z01,Z02 | 待验 | — |
 
@@ -614,11 +614,11 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 回归 | `heart-mode/audio` | 设备和处理链 | npm test | `heart-mode/audio.test.cjs、media-device-sound-effect.test.cjs` | 对照选定设备继承与切换失败 | B03,B05 | 待验 | — |
 | 回归 | `heart-mode/auth` | 登录和红心 | npm test | `heart-mode/auth.test.cjs、heart-mode/likeMatch.test.cjs、heart-mode/likes.test.cjs` | 对照凭据降级、跨平台歧义、写入确认及离线状态 | F04 | 待验 | — |
 | 回归 | `heart-mode/cover` | 本地封面 | npm test | `heart-mode/cover.test.cjs` | 核对内嵌与同名图片 | B01 | 待验 | — |
-| 回归 | `heart-mode/list-playback` | 列表播放 | npm test | `heart-mode/list-playback.test.cjs、player-list-intent.test.cjs、library-playback.test.cjs` | 核对写入次序、迟到选曲、重启定位 | E01,E02 | 部分通过 | 旧端 npm 回归通过。E01 覆盖迟到结果隔离、定位期间新旧游标曲尾、取消和恢复意图。待 E02 队列与重启定位联调。 |
+| 回归 | `heart-mode/list-playback` | 列表播放 | npm test | `heart-mode/list-playback.test.cjs、player-list-intent.test.cjs、library-playback.test.cjs` | 核对写入次序、迟到选曲、重启定位 | E01,E02 | 部分通过 | 旧端 npm 回归通过。E01 验证定位前后两游标、取消、重入、断流及恢复意图。待 E02 队列与重启定位联调。 |
 | 回归 | `heart-mode/normalization` | 心动模式 | npm test | `heart-mode/normalization.test.cjs、heart-mode/playback.test.cjs、heart-mode/queue.test.cjs、heart-mode/recommendation.test.cjs、heart-mode/refill.test.cjs` | 核对种子、归一化、实际起播、队列、换批和补充 | F05,E05 | 待验 | — |
 | 回归 | `heart-mode/quit-flush` | 退出和进度 | npm test | `heart-mode/quit-flush.test.cjs、play-progress-persistence.test.cjs` | 核对目标窗口确认、超时与进度持久化 | E05,H03 | 待验 | — |
 | 回归 | `heart-mode/search` | 聚合与发行 | npm test | `heart-mode/search.test.cjs、hot-search.test.cjs、search-candidates.test.cjs、search-request-cache.test.cjs、search-staged-display.test.cjs` | 核对来源选择、回退、候选、分批、缓存和热搜 | F02,E04 | 待验 | — |
-| 回归 | `library-ipc` | 歌单读写与分页 | npm test | `library-ipc.test.cjs、library-noop.test.cjs、library-order.test.cjs、library-queries.test.cjs、library-snapshot.test.cjs、library-view.test.cjs、list-operations.test.cjs` | 核对版本、空操作、排序、查询、快照、分页和批量移动 | D02,G02 | 部分通过 | 旧端 npm 回归通过。D02 覆盖版本、空操作、稀疏排序、快照、分页和回滚。同名重建拒绝旧请求，提交后取消可读回。旧来源编号查询和建单事务按同一规则查重。待 G02 界面联调。 |
+| 回归 | `library-ipc` | 歌单读写与分页 | npm test | `library-ipc.test.cjs、library-noop.test.cjs、library-order.test.cjs、library-queries.test.cjs、library-snapshot.test.cjs、library-view.test.cjs、list-operations.test.cjs` | 核对版本、空操作、排序、查询、快照、分页和批量移动 | D02,G02 | 部分通过 | 旧端 npm 回归通过。双端对同一份 v7 库的副本执行 176 次移动，四张歌单共 704 组内容、顺序和来源意图一致，含 16 次冷重开。另验版本、回滚、空操作及排序。完整编辑界面待 G02。 |
 | 回归 | `library-v8` | 候选布局实验 | npm test | `library-v8.test.cjs、library-v8-benchmark.test.cjs` | 对照 library-v8-fixture.cjs 的候选布局，正式基线仍为 v7 | D01,P0-04 | 待验 | — |
 | 回归 | `list-search` | 列表内搜索 | npm test | `list-search.test.cjs` | 核对精确与模糊排序、重名和同分 | D03,G02 | 待验 | — |
 | 回归 | `lyric-db` | 歌词持久化及显示 | npm test | `lyric-db.test.cjs、lyric-playback.test.cjs` | 核对原词、编辑、转换与本地文件替换 | G04,E05 | 待验 | — |
@@ -626,12 +626,12 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 回归 | `music-url-cache` | 取址与缓存 | npm test | `music-url-cache.test.cjs、player-music-requests.test.cjs` | 检查旧请求、切源、缓存晚写和有限重试 | E04,E01 | 待验 | — |
 | 回归 | `navigation-history` | 历史和刷新 | npm test | `navigation-history.test.cjs、toolbar-refresh.test.cjs` | 核对历史边界、刷新结果和失败保留 | G01,F02 | 待验 | — |
 | 回归 | `needle-url` | 请求 URL | npm test | `needle-url.test.cjs` | 验证脚本和渲染请求路径 | A05,F01 | 待验 | — |
-| 回归 | `online-comments` | 在线内容 | npm test | `online-comments.test.cjs、online-content.test.cjs、playlist-collection.test.cjs` | 核对游标、残缺列表、重复收藏与更新 | F03,F01 | 已通过 | 两套 Node 黄金夹具及旧端 npm 回归通过。新增 7 组酷狗异常的四种操作共 28 次拒收并冷重开核对，另验 QQ 和咪咕错歌补查及重试。未测在线平台和界面。 |
+| 回归 | `online-comments` | 在线内容 | npm test | `online-comments.test.cjs、online-content.test.cjs、playlist-collection.test.cjs` | 核对游标、残缺列表、重复收藏与更新 | F03,F01 | 已通过 | 两套 Node 黄金夹具和旧端回归通过。真实沙盒 XPC 配合固定响应回放 84 次收藏操作，56 次拒收并保持原状态，28 次合法对照符合预期。未测线上平台及完整界面。 |
 | 回归 | `open-api-lifecycle` | 外部服务 | npm test | `open-api-lifecycle.test.cjs` | 交错启动、停止与重配，检查监听释放 | H04 | 待验 | — |
 | 回归 | `p2-resources-import` | 频谱与资源 | npm test | `p2-resources-import.test.cjs` | 可见性改变后检查动画循环和资源导入 | B05,G04 | 待验 | — |
-| 回归 | `player-buffering-recovery` | 播放中断 | npm test | `player-buffering-recovery.test.cjs` | 缓冲恢复位置和 Range 重复字节 | B02,E01 | 部分通过 | 旧端 npm 回归通过。B02 离线断流从 8192 字节处续传且逐样本一致，E01 恢复位置及缓冲中定位曲尾已验。真实媒体驱动联调待验。 |
+| 回归 | `player-buffering-recovery` | 播放中断 | npm test | `player-buffering-recovery.test.cjs` | 缓冲恢复位置和 Range 重复字节 | B02,E01 | 部分通过 | 慢流在内存与真实 TCP 回环中分测暂停先于恢复、恢复先于暂停，逐字节核对完整 PCM。E01 旧计时与迟到故障不抢占新位置。实际媒体驱动联调待验。 |
 | 回归 | `recent-plays` | 本机最近播放 | npm test | `recent-plays.test.cjs` | 对照记录、筛选和清空 | E05 | 待验 | — |
 | 回归 | `setting-hot-key` | 快捷键设置 | npm test | `setting-hot-key.test.cjs` | 核对全局注册失败状态 | H03,G05 | 待验 | — |
-| 回归 | `source-list-merge` | 来源歌单 | npm test | `source-list-merge.test.cjs、source-list-sync-db.test.cjs` | 检查三方增删及来源状态冷读 | F03,H02 | 部分通过 | 旧端 npm 回归通过。原生端在两种 v7 副本上更新旧数值单并另建同形文本单，旧端重读区分 42 与 42.0，三份状态均有效。五万首合并与冷重开一致。待 H02 同步协同。 |
+| 回归 | `source-list-merge` | 来源歌单 | npm test | `source-list-merge.test.cjs、source-list-sync-db.test.cjs` | 检查三方增删及来源状态冷读 | F03,H02 | 部分通过 | 旧端回归通过。两种 v7 副本均保留 42 与 42.0 的区分，旧端可读回原生跨单移动的增删意图。覆盖五万首合并、残缺响应回滚和冷重开。待 H02 同步联调。 |
 | 回归 | `sync-auth-data` | 配对与快照 | npm test | `sync-auth-data.test.cjs、sync-snapshots.test.cjs` | 验证重启复用、损坏和写盘失败 | H02,D05 | 待验 | — |
 | 回归 | `user-api-lifecycle` | 用户脚本 | npm test | `user-api-lifecycle.test.cjs、user-api-removal.test.cjs、user-api-security.test.cjs、user-api-storage.test.cjs` | 对照生命周期、删除、请求边界和存储失败 | A06,A05 | 待验 | — |

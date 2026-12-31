@@ -7,11 +7,11 @@
 - 本机验证环境为 macOS 27.0（26A428，arm64）、Xcode 27.3（27C47）、macOS SDK 27.3、Swift 6.4.4。应用与包的最低部署目标均为 **macOS 14.0 Sonoma**。低版本系统尚未实机验证。
 - 构建需要完整 Xcode、Swift 6 工具链、SwiftPM（清单版本 6.0）和系统 `/bin/sh`。应用启用 Swift 6 与完整严格并发检查，包使用 Swift 6 语言模式。测试只用工具链自带的 Swift Testing。
 - 应用使用 AppKit 的 `NSApplication`、`NSApplicationDelegate`、`NSWindow`、`NSMenu` 和 macOS 14 起的 `activate()`。目录准备使用 Foundation 的 `URL.applicationSupportDirectory`、路径 API（macOS 13 起可用）和系统的 `openat`、`mkdirat`、`unlinkat`。自检使用 Swift 并发的 `Task.sleep(for:)`（macOS 13 起可用）。
-- 根目录的 `Package.swift` 声明七个 Swift 模块及对应测试目标。LXAudio 另链接内部 Objective-C 目标 [LXAudioGuard](Packages/LXAudio/Guard/LXAudioGuard.m)，用于旧系统音频节点的异常转换。Swift 源码和测试在 `Packages/<模块名>/{Sources,Tests}`。`LXDomain` 不引入 AppKit 或 SwiftUI。最小播放器已接入 AppKit、系统音频、受控网络流和隔离的脚本 XPC。曲库使用只读样本，尚未接入正式数据库。
+- 根目录的 `Package.swift` 声明七个 Swift 模块及对应测试目标。LXAudio 另链接内部 Objective-C 目标 [LXAudioGuard](Packages/LXAudio/Guard/LXAudioGuard.m)，用于旧系统音频节点的异常转换。Swift 源码和测试在 `Packages/<模块名>/{Sources,Tests}`。`LXDomain` 不引入 AppKit 或 SwiftUI。最小播放器已接入 AppKit、系统音频、受控网络流和隔离的脚本 XPC。独立列表入口已接入 D02 的 SQLite v7 分页，使用隔离样本。普通播放器仍以只读分片驱动队列。两者均不接触用户曲库。
 
 ## 构建和测试
 
-以下命令均从仓库根目录执行。普通宿主机无需添加沙盒参数。本次受限环境不允许 SwiftPM 嵌套创建沙盒，报错为 `sandbox-exec: sandbox_apply: Operation not permitted`。仅在这种环境中，对下方 `swift test` 增加 `--disable-sandbox`，对 `xcodebuild` 增加 `SWIFTPM_SANDBOX_OPTION=--disable-sandbox`。这些选项仅用于本地包的 SwiftPM 子进程，不修改系统配置。
+以下命令均从仓库根目录执行。普通宿主机无需添加沙盒参数。本轮宿主机验收保留了沙盒。部分受限环境不允许 SwiftPM 嵌套创建沙盒，报错为 `sandbox-exec: sandbox_apply: Operation not permitted`。仅在这种环境中，对下方 `swift test` 增加 `--disable-sandbox`，对 `xcodebuild` 增加 `SWIFTPM_SANDBOX_OPTION=--disable-sandbox`。这些选项仅用于本地包的 SwiftPM 子进程，不修改系统配置。
 
 ```sh
 export NATIVE="$PWD/native-macos"
@@ -45,6 +45,8 @@ nm "$exe" | grep LXDomain
 应仅有 `arm64`，`minos` 为 `14.0`，Bundle ID 为 `com.lxmusic.native.validation`，没有 `CFBundleURLTypes`。可检查 `Packages/LXDomain/Sources` 与 `.build/xcode` 下的 `LXDomain-primary.d`，确认源码与 Release 编译依赖均不含 AppKit、SwiftUI。
 
 ## 隔离与窗口验收
+
+`--list-probe` 从空单切换到 SQLite 歌单，支持原始 P0-03、历史分片和预先准备的 v7 样本。基准脚本使用支持直接加载 TypeScript 和内置 `node:sqlite` 的 Node.js，从旧端建表语句生成独立文件。详见[列表入口和读数口径](Scripts/README.md#c02-原生大列表)。
 
 正常启动默认使用 `~/Library/Application Support/LXMusicNativeValidation/`。设置 `LX_NATIVE_DATA_DIR` 可覆盖为绝对路径。应用在初始化 AppKit 前创建缺失目录，在目标目录独占创建并立即移除随机空文件，检查写入与清理权限。失败时向标准错误输出原因并以 1 退出，不回退到其他目录。
 

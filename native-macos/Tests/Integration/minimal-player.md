@@ -92,7 +92,7 @@ C03 探针在 mg_4 曲尾继续推进会话，直到索引切换到 local_5，�
 
 - 物理起播前后均复核地址有效期、请求归属、选曲代次和输出，确认首轮 IO 后再发布 started。若等待中到期，立即暂停并释放媒体，不发布 started。`AudioDeviceManager.start(generation:beforePlay:play:)`、`LocalPlayer.play(beforeStart:)` 与 `OnlineAudioDevicePlayer.play(beforeStart:)` 均已在最后一次同步业务校验与实际起播之间消除 `await` 空窗，校验期间若调用 `stop()`/`pause()` 会立即取消起播。
 - 初测仅有内置扬声器。可控双设备替身覆盖不同 UID 切换、暂停恢复、旧预载失效和失效选择不回退。后续的内置扬声器到外接显示器切换记录见 [C06 开盖补测](C06-stability-and-route-review.md)。
-- C02 的 prototypeFixtureAdapter 仍使用只读摘要。播放时按合成样本构造发行信封，队列仅展开当前与相邻曲目。未接入 D02 数据库。
+- C03 播放器保留只读分片 `prototypeFixtureAdapter`，按合成样本构造发行信封，队列仅展开当前与相邻曲目。独立 `--list-probe` 已由 D02 切换到 `sqliteLibraryAdapter`，两组读数分开统计。
 - B02 离线消费端按块读取并校验 PCM，可在下载尚未完成时开始消费。真实设备在线播放路径由 `OnlineAudioDevicePlayer` 直接消费 `OnlineStreamPlayer` 网络 PCM16 流（无需先读取本地 WAV 或比对整段 PCM）。macOS 14–26 使用 [节点起播异常保护](../Compatibility/Audio/output-devices.md)，仍需实机验证。B06 实时流式设备音效链、B07 数字回环和物理无缝程度尚待验证。
 - C06 用 `--sdk-route2` 通过已有的沙盒 XPC 执行 A08 路线二，单独统计调用次数和失败。当前主程序没有平台 JS 引擎。
-- 沙盒无图形会话、XPC 不可连接或禁止监听时，分别记为未测。Debug 集成测试使用 URLProtocol 驱动真实 B02；Release 回环、真实 XPC 强杀、物理听测、合盖输出、C04 整组内存与 C05 功耗均需在具备条件的宿主机复验。
+- 沙盒无图形会话、XPC 不可连接或禁止监听时，相应项目记为未测。Debug 集成测试使用 URLProtocol 驱动真实 B02。`b7ef50e1` 的临时签名 Release 包分别用 `verify_player.mjs --xpc --stream` 和追加 `--headless` 验证窗口、无窗口两种模式。两轮均使用回环流和离线 PCM，实测各两次取址、四个播放意图各起播一次，强制结束验证宿主后仍可本地播放。这里不评估物理听感、合盖输出、长期内存与功耗。
