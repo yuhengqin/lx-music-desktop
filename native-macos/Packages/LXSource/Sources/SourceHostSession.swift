@@ -76,6 +76,7 @@ public actor SourceHostSession {
         let deadline: ContinuousClock.Instant
         let continuation: CheckedContinuation<Outcome, Never>
         let timer: Task<Void, Never>
+        var receivedPlatformReply = false
 
         var expired: Bool { ContinuousClock.now >= deadline }
 
@@ -365,9 +366,9 @@ public actor SourceHostSession {
             } else {
                 command = job.command
             }
-            // 建连本身也可能耗时，不能留下跳过握手的连接。
+            // 发送之前过期时只清理未握手的新连接。已绑定的宿主尚未执行这条命令。
             if job.expired {
-                reset(terminate: instanceId != nil)
+                if instanceId == nil { reset(terminate: false) }
                 continue
             }
             if job.isolated, command == job.command {
@@ -422,8 +423,10 @@ public actor SourceHostSession {
             return
         }
         guard inFlight == token, let job = jobs.first else { return }
+        // 一次 XPC 调用只有一个回包。即使标识不符需要等原截止时间，也不能再次等这个回包。
+        if command.isPlatformCalculation { jobs[0].receivedPlatformReply = true }
         let reply: HostReply
-        do { reply = try response.get() } catch { return abort(job.id, reason: error, replyReceived: true) }
+        do { reply = try response.get() } catch { return abort(job.id, reason: error) }
         guard reply.generation == command.generation, reply.requestId == command.requestId else {
             Logger(subsystem: "com.lxmusic.native.validation", category: "SourceHost")
                 .error("丢弃代次或请求标识不匹配的宿主响应")
@@ -436,7 +439,7 @@ public actor SourceHostSession {
                 .error("宿主实例标识不匹配，已中断连接")
             return abort(job.id, reason: .instanceMismatch)
         }
-        guard !job.expired else { return abort(job.id, reason: .timeout, replyReceived: true) }
+        guard !job.expired else { return abort(job.id, reason: .timeout) }
         inFlight = nil
         let outcome: Outcome
         switch (command, reply.result) {
@@ -564,7 +567,7 @@ public actor SourceHostSession {
         dispatchNext()
     }
 
-    private func abort(_ id: UUID, reason: SourceHostError, replyReceived: Bool = false) {
+    private func abort(_ id: UUID, reason: SourceHostError) {
         if let job = isolatedJobs.removeValue(forKey: id) {
             let request = HostRequest(command: job.command, expectedInstanceId: instanceId, mode: .cancel)
             let deadline = ContinuousClock.now + .milliseconds(Self.cleanupTimeout)
@@ -596,7 +599,7 @@ public actor SourceHostSession {
                     reset(terminate: false)
                 } else {
                     inFlight = nil
-                    if !replyReceived { discardedPlatformReply = token }
+                    if !jobs[index].receivedPlatformReply { discardedPlatformReply = token }
                 }
             } else {
                 reset(terminate: reason != .cancelled || !registeringManagedScript)

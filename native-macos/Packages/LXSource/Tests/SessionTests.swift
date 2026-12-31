@@ -33,7 +33,7 @@ private func nextEvent<Event: Sendable>(_ stream: AsyncStream<Event>) async thro
 }
 
 private final class ControlledHost: HostConnection {
-    typealias BridgeReply = @Sendable (Data) -> Void
+    typealias BridgeReply = @Sendable (Data, String?) -> Void
     enum LoadTiming {
         case normal, stalled, late
         case stallUnload(AsyncStream<UInt64>.Continuation)
@@ -97,8 +97,8 @@ private final class ControlledHost: HostConnection {
             reply(.done)
         case .platformSDK, .platformBridge:
             guard let bridge else { return reply(.failure(.invalidRequest)) }
-            bridge.yield { [instanceId] bytes in
-                respond(.success(HostReply(generation: nil, requestId: nil, instanceId: instanceId, result: .json(bytes))))
+            bridge.yield { [instanceId] bytes, id in
+                respond(.success(HostReply(generation: nil, requestId: id, instanceId: instanceId, result: .json(bytes))))
             }
         case .checkSandbox, .checkSyntax: reply(.failure(.invalidRequest))
         case .evaluate where delayAfterReply:
@@ -145,12 +145,33 @@ func platformCancellationIsolation(cancel: Bool) async throws {
     }
     let next = Task { try await host.invoke(invocation) }
     pending.reply(.json(Data("1".utf8)))
-    late(Data("2".utf8))
+    late(Data("2".utf8), nil)
     let current = try await nextEvent(responses)
-    current(Data("3".utf8))
+    current(Data("3".utf8), nil)
     #expect(try await next.value == Data("3".utf8))
     #expect(terminations.withLock { $0 } == 0)
     #expect(try await user.value.bytes == Data("1".utf8))
+}
+
+@Test("已丢弃的平台错号回包只等原请求超时，不阻塞下一次派发")
+func platformMismatchedReply() async throws {
+    let (_, channel) = AsyncStream<Pending>.makeStream()
+    let (responses, bridge) = AsyncStream<ControlledHost.BridgeReply>.makeStream()
+    defer { channel.finish(); bridge.finish() }
+    let terminations = OSAllocatedUnfairLock(initialState: 0)
+    let host = SourceHostSession {
+        ControlledHost(channel, $0, cleanup: { terminations.withLock { $0 += 1 } }, bridge: bridge)
+    }
+    let invocation = PlatformBridgeInvocation(platform: .kg, operation: "boards", payload: Data("{}".utf8))
+    let first = Task { try await host.platformBridge(invocation, timeout: 120) }
+    let wrong = try await nextEvent(responses)
+    wrong(Data("1".utf8), "unrelated")
+    await #expect(throws: PlatformError.timeout) { try await first.value }
+    let next = Task { try await host.platformBridge(invocation, timeout: 1000) }
+    let valid = try await nextEvent(responses)
+    valid(Data("2".utf8), nil)
+    #expect(try await next.value == Data("2".utf8))
+    #expect(terminations.withLock { $0 } == 0)
 }
 
 @Test("新连接即使知道当前实例标识也必须先握手，旧实例命令无法执行")
