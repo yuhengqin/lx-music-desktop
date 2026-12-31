@@ -39,6 +39,8 @@ try await store.close()
 
 ## 跨歌单移动
 
+从仓库根目录运行 `native-macos/Scripts/test.sh D02`。该命令使用仓库的 TypeScript 和与当前 Node.js 匹配的 `better-sqlite3`。[旧端对照](verify_d02.cjs) 用原版建表和歌单模块写入冻结的五万首样本，冷读生成期望 ID 和独立移动序列。[原生探针](D02Reference.swift) 链接当前 Release 库，对两种快照各逐页核对 50,000 个 ID、游标、定位和冷重开末页，再对另一份副本执行移动。旧端逐步核对原生结果并回读文件。发生差异时命令以非零状态退出。临时库随测试结束清理。
+
 `moveTracks(from:to:ids:location:expectedSourceVersion:expectedDestinationVersion:)` 在同一 `BEGIN IMMEDIATE` 中校验双端版本，从来源读取所选成员，沿用原始 `meta` 字节。按 ID 在请求中首次出现的顺序置顶或置底。目标已有的同键歌曲保留原发行和位置，来源中对应成员仍移除。同单、空批或均未命中时不写入。目标全部重复时只发布来源的版本。单内移动仍由 `moveTracks(in:ids:to:expectedVersion:)` 完成。
 
 `b506e468` 的 [跨单测试](../../../Packages/LXLibrary/Tests/CrossPlaylistMoveTests.swift) 覆盖 503 首、UTF-8 不同但显示相同的键、双连接过期、旧游标和六种故障。两端曲目、排序和手动增删快照一同提交，提交后再发布内存版本。旧端建库后，向来源删除注入失败，双端冷读仍为 `[a,b,c]` 和 `[d,b]`。解除故障后置顶移动 `a,b`，两端分别为 `[c]` 和 `[a,d,b]`，旧端可读回两张单的 `appliedIds` 和本地增删意图，目标原有的 `b` 没有被覆盖。

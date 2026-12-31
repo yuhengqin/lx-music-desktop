@@ -1,6 +1,6 @@
 # 原生测试与性能入口
 
-在仓库根目录执行。脚本使用 Bash、Git 和 Node.js 标准库，沿用 [原生构建环境](../README.md)、[P0-03 样本工具](../Tests/Fixtures/README.md) 和 [P0-05 双端规范](../Tests/Compatibility/Contracts/benchmark-spec.md)。P0-01 调用已有的 Python 3 校验器，P0-05 需要能直接加载 TypeScript 的 Node.js。无需安装 npm 包。
+在仓库根目录执行。脚本使用 Bash、Git 和 Node.js 标准库，沿用 [原生构建环境](../README.md)、[P0-03 样本工具](../Tests/Fixtures/README.md) 和 [P0-05 双端规范](../Tests/Compatibility/Contracts/benchmark-spec.md)。P0-01 调用已有的 Python 3 校验器，P0-05 需要能直接加载 TypeScript 的 Node.js。仅 D02 双端对照需要旧端测试所用的 TypeScript 和能由当前 Node.js 加载的 `better-sqlite3`。
 
 ## 测试
 
@@ -9,6 +9,7 @@ S=native-macos/Scripts
 "$S/test.sh" P0-01
 "$S/test.sh" P0-02
 "$S/test.sh" P0-05
+"$S/test.sh" D02
 "$S/verify_scripts.sh"
 ```
 
@@ -19,6 +20,7 @@ S=native-macos/Scripts
 | P0-03 | 双次生成样本、核对清单、音频与 HTTP 替身 |
 | P0-05 | 冻结的 JSONL 自检、旧版 IPC 映射和 LXDomain 测试 |
 | P0-06 | 运行 verify_scripts.sh，覆盖控制流、采样器、19 个场景和非法参数 |
+| D02 | 构建 arm64 Release，运行[双端曲库对照](../Tests/Compatibility/Library/verify_d02.cjs)，检查两种备份各 500 页、176 次移动及旧端回读 |
 | LXDomain | 仅运行 LXDomainTests |
 
 新增任务时在 [test.mjs](test.mjs) 的 `tasks` 中登记配置与参数数组。执行目录固定为 `native-macos/`。命令输出原样保留，每条命令前后另写 JSON 日志，含任务、HEAD、配置、UTC 时间、参数、状态、退出码和失败原因。命令失败即停并传递非零退出码。未知任务或参数错误返回 2。

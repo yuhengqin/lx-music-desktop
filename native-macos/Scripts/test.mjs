@@ -22,6 +22,11 @@ const tasks = new Map([
     ['node', contracts + 'validate_benchmark_jsonl.mjs', '--self-test'],
     ['node', contracts + 'validate_source_ipc.mjs'], domain]],
   ['P0-06', ['scripts', ['Scripts/verify_scripts.sh']]],
+  ['D02', ['SwiftPM Release + Electron v7',
+    ['swift', 'build', '--product', 'LXInterface', '--arch', 'arm64', '-c', 'release',
+      '--scratch-path', '.build/d02', '--cache-path', '.swiftpm-cache', '--config-path', '.swiftpm-config',
+      '--security-path', '.swiftpm-security', ...(sandbox ? [sandbox] : [])],
+    ['node', 'Tests/Compatibility/Library/verify_d02.cjs']]],
   ['LXDomain', ['SwiftPM Debug', domain]],
 ])
 const [task, ...extra] = process.argv.slice(2)
