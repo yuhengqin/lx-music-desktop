@@ -123,6 +123,54 @@ struct OnlineCommentTests {
         }
     }
 
+    @Test("最新游标跨页成环时保留原页，重试、回退重访和刷新仍有效", arguments: [PlatformID.mg, .wy])
+    func cursorCycle(source: PlatformID) async throws {
+        func page(_ cursor: String) -> PlatformHTTPResponse {
+            if source == .mg {
+                return .init(#"{"code":"000000","data":{"commentNums":90,"comments":[{"commentId":"\#(cursor)","commentInfo":"正文"}]}}"#)
+            }
+            return .init(#"{"code":200,"data":{"totalCount":90,"comments":[{"commentId":"\#(cursor)","content":"正文","user":{"nickname":"甲"}}],"cursor":"\#(cursor)"}}"#)
+        }
+        let http = FixedPlatformHTTP(["A", "B", "A", "C", "B", "C", "A", "B"].map(page))
+        let session = CommentSession(service: .init(transport: http, bridge: PlatformJSEngine()))
+        let track = PlatformTrack(source: source, songmid: "42")
+        try await session.load(track: track, tab: .latest, limit: 1)
+        let second = try await session.load(track: track, tab: .latest, page: 2, limit: 1)
+        await #expect(throws: PlatformError.invalidResponse("评论游标循环")) {
+            try await session.load(track: track, tab: .latest, page: 3, limit: 1)
+        }
+        #expect(await session.current == second)
+        #expect(await session.failedPage == 3)
+        let third = try await session.retry()
+        #expect(third.page == 3 && third.nextCursor == "C")
+        #expect(await session.failedPage == nil)
+        #expect(try await session.load(track: track, tab: .latest, page: 2, limit: 1) == second)
+        #expect(try await session.load(track: track, tab: .latest, page: 3, limit: 1) == third)
+        #expect(try await session.refresh().nextCursor == "A")
+        #expect(try await session.load(track: track, tab: .latest, page: 2, limit: 1) == second)
+    }
+
+    @Test("咪咕连续补页遇到长环立即停在最后有效游标，重试不重复已补页")
+    func mgFillCycle() async throws {
+        let http = FixedPlatformHTTP(["A", "B", "C", "A", "D", "E"].map { id in
+            PlatformHTTPResponse(#"{"code":"000000","data":{"commentNums":90,"comments":[{"commentId":"\#(id)","commentInfo":"正文"}]}}"#)
+        })
+        let session = CommentSession(service: .init(transport: http, bridge: PlatformJSEngine()))
+        let track = PlatformTrack(source: .mg, songmid: "42")
+        let first = try await session.load(track: track, tab: .latest, limit: 1)
+        await #expect(throws: PlatformError.invalidResponse("评论游标循环")) {
+            try await session.load(track: track, tab: .latest, page: 5, limit: 1)
+        }
+        #expect(await http.requests.count == 4)
+        #expect(await session.current == first)
+        #expect(await session.failedPage == 5)
+        let last = try await session.retry()
+        #expect(last.page == 5 && last.nextCursor == "E")
+        let calls = await http.requests
+        try #require(calls.count == 6)
+        #expect(calls[3].url.contains("commentId=C") && calls[4].url.contains("commentId=C"))
+    }
+
     @Test("咪咕刷新、切换页宽和试探另一首歌失败时保留原游标，展示信息变化不影响翻页")
     func mgFailedQuery() async throws {
         func page(_ id: String) -> PlatformHTTPResponse {

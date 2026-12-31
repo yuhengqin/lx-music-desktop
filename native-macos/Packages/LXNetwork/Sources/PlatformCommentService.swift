@@ -207,7 +207,8 @@ public actor CommentSession {
     private var request = OnlineRequest<CommentPage>()
     private var active: Query?
     private var lastSuccess: Query?
-    private var mgPosition: (song: String, limit: Int, cursors: [Int: String])?
+    // 键是请求该页时使用的游标位置。失败的刷新、切歌或页宽试探不覆盖此前的成功位置。
+    private var position: (source: PlatformID, song: String, limit: Int, cursors: [Int: String])?
     public private(set) var current: CommentPage?
     public private(set) var failedPage: Int?
 
@@ -251,7 +252,7 @@ public actor CommentSession {
         active = nil
         lastSuccess = nil
         failedPage = nil
-        mgPosition = nil
+        position = nil
     }
 
     private func run(_ query: Query) async throws -> CommentPage {
@@ -261,15 +262,41 @@ public actor CommentSession {
         do {
             let outcome = await request.result()
             let response = try request.accept(outcome, for: token)
+            try remember(response, for: query)
             current = response
             lastSuccess = query
-            if query.track.source != .mg || query.tab != .latest { mgPosition = nil }
             return response
         } catch {
             guard request.token == token else { throw CancellationError() }
             if !(error is CancellationError), error as? PlatformError != .cancelled { failedPage = query.page.page }
             throw error
         }
+    }
+
+    private func cursors(for query: Query) -> [Int: String] {
+        guard query.page.page > 1, let position, position.source == query.track.source,
+              position.song == query.song, position.limit == query.page.limit else { return [:] }
+        return position.cursors
+    }
+
+    private func remember(_ value: CommentPage, for query: Query) throws {
+        guard query.tab == .latest, value.source == .mg || value.source == .wy else {
+            position = nil
+            return
+        }
+        var known = cursors(for: query)
+        let page = value.page
+        let next = value.hasMore ? value.nextCursor : nil
+        // 只与此页及之前的入口比较。回退、重试时，同一页仍可返回原有的下一页游标。
+        if let next, known.contains(where: { $0.key <= page && $0.value == next }) {
+            throw PlatformError.invalidResponse("评论游标循环")
+        }
+        if let explicit = query.cursor, query.offset == nil { known[page] = explicit }
+        if page < Int.max && known[page + 1] != next {
+            known = known.filter { $0.key <= page }
+            known[page + 1] = next
+        }
+        position = (value.source, query.song, value.limit, known)
     }
 
     private func fetch(_ query: Query) async throws -> CommentPage {
@@ -279,31 +306,24 @@ public actor CommentSession {
         }
         let target = query.page.page
         var start = target
-        // 先在本次查询内准备游标，失败的刷新、切歌或页宽试探不破坏上一份成功位置。
-        var cursors = [Int: String]()
-        if target > 1, let position = mgPosition, position.song == query.song, position.limit == query.page.limit {
-            cursors = position.cursors
-        }
+        var cursor = query.cursor
         if target > 1 && query.cursor == nil {
+            let cursors = cursors(for: query)
             guard let known = cursors.keys.filter({ $0 <= target && target - $0 < 10 }).max() else {
                 throw PlatformError.invalidResponse("没有可用的咪咕评论游标，请先加载较近的页")
             }
             start = known
+            cursor = cursors[known]
         }
         for number in start...target {
             try Task.checkCancellation()
             let page = try PlatformPage(number, query.page.limit)
-            let value = try await service.load(query.track, tab: .latest, page: page,
-                                               cursor: query.cursor ?? cursors[number])
+            let value = try await service.load(query.track, tab: .latest, page: page, cursor: cursor)
             try Task.checkCancellation()
-            let next = value.hasMore ? value.nextCursor : nil
-            if number < Int.max && cursors[number + 1] != next {
-                cursors = cursors.filter { $0.key <= number }
-                cursors[number + 1] = next
-            }
-            mgPosition = (query.song, query.page.limit, cursors)
             if number == target { return value }
-            if next == nil { break }
+            try remember(value, for: query)
+            guard value.hasMore, let next = value.nextCursor else { break }
+            cursor = next
         }
         throw PlatformError.invalidResponse("咪咕评论已到末页")
     }
