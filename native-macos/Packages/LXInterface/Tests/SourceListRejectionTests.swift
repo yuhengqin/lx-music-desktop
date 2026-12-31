@@ -358,6 +358,89 @@ struct SourceListRejectionTests {
         }
     }
 
+    @Test("外层路径与片段路径、查询 chain 及非斜杠片段身份冲突均拒绝")
+    func kgRoutePathConflicts() async throws {
+        let wrongSpecial = response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g1","specialid":99,"specialname":"乙","songcount":0}}"#)
+        let emptySpecial = response("special/single/99", #"global={name:"乙",specialid:99,songcount:0};global.data=[];"#)
+        let emptyChain = response("schain/transfer", #"{"errcode":0,"data":{"info":{"name":"乙","count":0},"list":[]}}"#)
+        let emptyGlobal = response("special/info_v2", #"{"errcode":0,"data":{"global_collection_id":"g99","specialname":"乙","songcount":0}}"#)
+        let decoded = response("batch_decode", #"{"errcode":0,"data":{"list":[{"global_collection_id":"g2","songcount":0}]}}"#)
+        for (id, steps) in [
+            ("https://m.kugou.com/yy/special/single/42.html#/yy/special/single/99.html", [emptySpecial]),
+            ("https://m.kugou.com/yy/special/single/42.html#/share/?global_collection_id=g1", [wrongSpecial]),
+            ("https://m.kugou.com/songlist/gcid_1/#/songlist/gcid_2/", [decoded]),
+            ("https://m.kugou.com/share/abc.html#/share/zlist.html?listid=75", [response("zlist/list", #"{"errcode":0,"data":{"info":[{"listid":75,"name":"乙","count":0}],"list":{"info":[]}}}"#)]),
+            ("https://m.kugou.com/share/abc.html?chain=xyz", [emptyChain]),
+            ("https://m.kugou.com/share/?global_collection_id=g99#?global_collection_id=g1", [emptyGlobal]),
+            ("https://m.kugou.com/share/?global_collection_id=g99#global_specialid=g1", [emptyGlobal]),
+            ("https://m.kugou.com/songlist/gcid_1/#/share/?global_collection_id=g2", [wrongSpecial])
+        ] {
+            try await verifyRejection(id, steps)
+        }
+    }
+
+    @Test("候选数值等价与派生 listid 后的 id 别名冲突均不可掩盖同单差异")
+    func kgDerivedNumericAndIDAliasConflicts() async throws {
+        let listURL = "https://m.kugou.com/share/zlist.html?listid=75"
+        let globalURL = "https://m.kugou.com/share/zlist.html?global_collection_id=g1"
+        for (id, rows) in [
+            (listURL, #"[{"name":"甲","listid":75,"count":0},{"name":"甲","listid":75.0,"count":2}]"#),
+            (listURL, #"[{"name":"甲","listid":75.0,"count":2},{"name":"甲","listid":75,"count":0}]"#),
+            (globalURL, #"[{"name":"甲","specialid":42.0,"count":2},{"name":"甲","global_collection_id":"g1","specialid":42,"count":0}]"#),
+            (globalURL, #"[{"name":"甲","id":75,"count":2},{"name":"甲","global_collection_id":"g1","listid":75,"count":0}]"#),
+            (globalURL, #"[{"name":"甲","global_collection_id":"g1","listid":75,"id":99,"count":0}]"#)
+        ] {
+            try await verifyRejection(id, [response("zlist/list", #"{"errcode":0,"data":{"info":\#(rows),"list":{"info":[]}}}"#)])
+        }
+    }
+
+    @Test("正则吞行、全局根传参、表达式逃逸、模板转义与解构赋值均不得清空收藏")
+    func kgLexicalAndEscapeWrites() async throws {
+        let base = #"var global={name:"甲",specialid:42,songcount:0};global.data=[];"#
+        for extra in [
+            "var r=/^https?:\\/\\//;global.status=0;",
+            "</script><script>const x=1,w=window;</script><script>w.global.status=0;",
+            "</script><script>const w=window // comment\n</script><script>w.global.status=0;",
+            "</script><script>const w=window /* ok */;</script><script>w.global.status=0;",
+            "let w;w=window;w.global.status=0;",
+            "const w=window.self;w.global.status=0;",
+            "(function(w){w.global.status=0;})(window);",
+            "(function(w){w.global.status=0;})(this);",
+            #"function patch(w){w.global.data=[{"hash":"h1"}];}patch(window);"#,
+            "const g=global||{};g.status=0;",
+            #"const d=global.data||[];d.push({"hash":"h1"});"#,
+            #"const d=true&&global.data;d.push({"hash":"h1"});"#,
+            #"const d=true?global.data:[];d.push({"hash":"h1"});"#,
+            #"const d=[global.data][0];d.push({"hash":"h1"});"#,
+            "const {global:g}=window;g.status=0;",
+            "[global.status]=[0];",
+            "({status:global.status}={status:0});",
+            "for (global.status of [0]) {}",
+            #"const s=`${window["glo\u0062al"].status=0}`;"#,
+            #"const s=`${window["glo"+"bal"].status=0}`;"#,
+            #"const k="global";const s=`${window[k].status=0}`;"#
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", "<script>\(base)\(extra)</script>")])
+        }
+        try await verifyRejection("id_42", [response("special/single/42",
+            #"<script>var global={name:"甲",specialid:42,songcount:2};global.data=[{"hash":"h1"},{"hash":"h2"}];const first=global.data[0];(first.hash)="evil";</script>"#)])
+        let initial = response("schain/transfer", #"{"errcode":0,"data":{"id":42,"info":{"count":0}}}"#)
+        let meta = #"var phpParam={"specialname":"甲","songcount":0};"#
+        try await verifyRejection(chain, [
+            initial, response("m.kugou.com/share/", meta + "const p=phpParam||{};p.songcount=2;"),
+            response("get_other_list_file", #"{"errcode":0,"data":{"info":[]}}"#)
+        ])
+        for pc in [
+            #"var dataFromSmarty=[];dataFromSmarty.push?.({"hash":"h1"});"#,
+            #"var dataFromSmarty=[];const a=dataFromSmarty||[];a.push({"hash":"h1"});"#
+        ] {
+            try await verifyRejection(chain, [
+                initial, response("m.kugou.com/share/", meta), response("get_other_list_file", "", status: 502),
+                response("www.kugou.com/share/", pc)
+            ])
+        }
+    }
+
     @Test("可选链、下标赋值和间接列表写入均不得提交快照")
     func kgIndirectWrites() async throws {
         let base = #"var global={name:"A",specialid:42,songcount:0};global.data=[];"#

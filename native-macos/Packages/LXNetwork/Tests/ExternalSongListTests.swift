@@ -44,7 +44,14 @@ struct KGListValidationTests {
         "const lang='locale';const text=window[lang];",
         #"const len=window?.["global"]?.data?.length;"#,
         #"function demo(window){window.global.status=0;}const ui={demo:1};"#,
-        #"</script><script>const labels=['Can\'t'];"#
+        #"</script><script>const labels=['Can\'t'];"#,
+        #"</script><script>function pick(k){return this[k];}pick('a');"#,
+        #"</script><script>const o={get(k){return this[k];}};o.get('a');"#,
+        #"</script><script>var self=this;var re=/[}]/;"#,
+        #"var u=location.href.replace(/^https?:\/\//,"");"#,
+        "\nconst lang=\"locale\"\nconst text=window[lang];",
+        #"const title=`global playlist ${1}`;"#,
+        #"const first=global.data[0];const label=first.hash+"!";"#
     ])
     func kgPureReads(_ extra: String) async throws {
         let f = try F03Fixtures(.kg)
@@ -56,20 +63,33 @@ struct KGListValidationTests {
         #expect(try result.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
     }
 
+    @Test("歌曲列表包含负数字段时词法器仍可交由 JSON 完整解析")
+    func kgNegativeJSONNumber() async throws {
+        let f = try F03Fixtures(.kg)
+        let page = #"<script>var global={name:"甲",specialid:42,songcount:2};global.data=[{"hash":"h1","offset":-1},{"hash":"h2","offset":0}];</script>"#
+        let http = try FixedPlatformHTTP([.init(page), f.responses("detail")[1]])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        let result = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+        #expect(result.hasVerifiedTotal && result.total == 2 && result.info.name == "甲")
+        #expect(try result.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+    }
+
     @Test("大量无关脚本中仅有一次跨脚本调用也不能漏检")
     func kgLargeScriptReference() async throws {
         let extra = String(repeating: "sum+=1;", count: 60_000)
         let target = #"var global={name:"甲",specialid:42,songcount:0};global.data=[];function revise(){global.status=0;}"#
-        for call in ["", "revise();"] {
-            let page = "<script>\(target)</script><script>var sum=0;\(extra)\(call)</script>"
-            let http = FixedPlatformHTTP([.init(page)])
-            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
-            if call.isEmpty {
-                let result = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
-                #expect(result.hasVerifiedTotal && result.total == 0 && result.list.isEmpty)
-            } else {
-                await #expect(throws: PlatformError.invalidResponse("无效或不唯一的酷狗歌单数据")) {
-                    try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+        for prefix in ["var sum=0;", "var self=this;var sum=0;"] {
+            for call in ["", "revise();"] {
+                let page = "<script>\(target)</script><script>\(prefix)\(extra)\(call)</script>"
+                let http = FixedPlatformHTTP([.init(page)])
+                let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+                if call.isEmpty {
+                    let result = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+                    #expect(result.hasVerifiedTotal && result.total == 0 && result.list.isEmpty)
+                } else {
+                    await #expect(throws: PlatformError.invalidResponse("无效或不唯一的酷狗歌单数据")) {
+                        try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+                    }
                 }
             }
         }
@@ -168,7 +188,11 @@ struct KGListValidationTests {
         for (link, expected, reply) in [
             ("https://m.kugou.com/#/share/?global_specialid=g1", "global_specialid=g1", meta),
             ("https://m.kugou.com/?global_specialid=g1#/share/?global_collection_id=g1", "global_specialid=g1", meta),
-            ("https://m.kugou.com/#/share/zlist.html?listid=75", "/zlist/list?listid=75", list)
+            ("https://m.kugou.com/#/share/zlist.html?listid=75", "/zlist/list?listid=75", list),
+            ("https://m.kugou.com/yy/special/single/42.html#/share/?global_collection_id=g1", "global_specialid=g1",
+             PlatformHTTPResponse(#"{"errcode":0,"data":{"global_collection_id":"g1","specialid":42,"specialname":"甲","songcount":0}}"#)),
+            ("https://m.kugou.com/share/zlist.html?global_collection_id=g1", "/zlist/list?global_collection_id=g1",
+             PlatformHTTPResponse(#"{"errcode":0,"data":{"info":[{"id":75,"listid":75,"global_collection_id":"g1","name":"甲","count":0}],"list":{"info":[]}}}"#))
         ] {
             let http = FixedPlatformHTTP([reply])
             let service = PlatformSongListService(transport: http, bridge: Self.bridge)
@@ -177,6 +201,11 @@ struct KGListValidationTests {
             let requests = await http.requests
             #expect(requests.count == 1 && requests.first?.url.contains(expected) == true)
         }
+        let chainHTTP = FixedPlatformHTTP([.init(#"{"errcode":0,"data":{"info":{"name":"甲","count":0},"list":[]}}"#)])
+        let chainService = PlatformSongListService(transport: chainHTTP, bridge: Self.bridge)
+        let chainResult = try await chainService.getAllSongListDetail(platform: .kg, id: "https://m.kugou.com/share/abc.html?chain=abc")
+        #expect(chainResult.hasVerifiedTotal && chainResult.total == 0 && chainResult.info.name == "甲")
+        #expect(await chainHTTP.requests.first?.url.contains("chain=abc") == true)
     }
 
     @Test("歌单类型的完整数字表示保留普通页入口，其他类别的 id 继续独立")

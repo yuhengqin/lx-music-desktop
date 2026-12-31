@@ -168,27 +168,198 @@ if (op === 'summaries') return result(p.map(i => onlineSummary('id_' + onlineId(
   i.img || i.imgurl, i.nickname, i.intro, i.play_count ?? i.total_play_count, i.songcount,
   onlineDate(i.publish_time || i.publishtime), i.total_play_count)))
 if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
-  // 只读静态字面量，不执行页面脚本。字符串整体分词，URL 中的 // 和字符串里的赋值不参与匹配。
+  // 只读静态字面量，不执行页面脚本。使用有状态词法器区分注释、字符串、正则字面量与模板插值。
+  const invalid = () => { throw Error('无效或不唯一的酷狗歌单数据') }
   const marker = {specialHTML:/\bglobal\b/, shareHTML:/\bphpParam\b/, pcHTML:/\bdataFromSmarty\b/,
     shareId:/global_collection_id|global_specialid|encode_gic|encode_src_gid/}[op]
   const target = {specialHTML:'global', shareHTML:'phpParam', pcHTML:'dataFromSmarty'}[op]
   const roots = new Set(['window','globalThis','self','this'])
+  const regexPrev = new Set([
+    '(','[','{','}','${',',',';',':','?','=','==','===','!=','!==','=>',
+    '+','-','*','/','%','&','|','^','!','~','<','>','&&','||','??',
+    '+=','-=','*=','/=','%=','&=','|=','^=','&&=','||=','??=','**','**=','<<','>>','>>>','<<=','>>=','>>>=','<=','>=',
+    'return','throw','case','in','of','typeof','void','delete','new','else','do','yield','await'
+  ])
+  const multiOps = [
+    '>>>=','===','!==','&&=','||=','??=','**=','<<=','>>=',
+    '=>','?.','==','!=','&&','||','??','++','--','+=','-=','*=','/=','%=','&=','|=','^=','<=','>=','**','<<','>>'
+  ]
+  const compoundOps = new Set(['+=','-=','*=','/=','%=','&=','|=','^=','&&=','||=','??=','**=','<<=','>>=','>>>=','++','--'])
+  function lex(text, recordBreaks) {
+    const tokens = [], breaks = recordBreaks ? new Set() : null, tplBraces = []
+    let i = 0, n = text.length, sawBreak = false
+    const emit = tok => {
+      if (breaks && sawBreak) breaks.add(tokens.length)
+      sawBreak = false
+      tokens.push(tok)
+    }
+    const isIdStart = c => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36
+    const isIdPart = c => isIdStart(c) || (c >= 48 && c <= 57)
+    const isDigit = c => c >= 48 && c <= 57
+    const isBreak = c => c === 10 || c === 13 || c === 8232 || c === 8233
+    const scanTemplate = isHead => {
+      const start = i
+      if (isHead) i++
+      while (i < n) {
+        const c = text.charCodeAt(i)
+        if (c === 92) { i += 2; continue }
+        if (c === 96) {
+          i++
+          if (isHead) emit(text.slice(start, i))
+          return
+        }
+        if (c === 36 && text.charCodeAt(i + 1) === 123) {
+          if (isHead) emit('\x60')
+          tplBraces.push(0)
+          emit('\x24{')
+          i += 2
+          return
+        }
+        i++
+      }
+      invalid()
+    }
+    while (i < n) {
+      const c = text.charCodeAt(i)
+      if (c === 32 || c === 9 || c === 11 || c === 12 || c === 160) { i++; continue }
+      if (isBreak(c)) { sawBreak = true; i++; continue }
+      // JSON 与结构分隔符走快路径，减少大歌单在运算符表上的循环开销。
+      if (c === 123) {
+        if (tplBraces.length) tplBraces[tplBraces.length - 1]++
+        emit('{'); i++; continue
+      }
+      if (c === 125) {
+        if (tplBraces.length) {
+          if (tplBraces[tplBraces.length - 1] === 0) {
+            tplBraces.pop()
+            emit('}'); i++
+            scanTemplate(false)
+            continue
+          }
+          tplBraces[tplBraces.length - 1]--
+        }
+        emit('}'); i++; continue
+      }
+      if (c === 91 || c === 93 || c === 40 || c === 41 || c === 58 || c === 44 || c === 59) {
+        emit(text[i++]); continue
+      }
+      if (c === 34 || c === 39) {
+        const start = i++
+        let closed = false
+        while (i < n) {
+          const sc = text.charCodeAt(i)
+          if (sc === 92) { i += 2; continue }
+          if (sc === c) { i++; closed = true; break }
+          i++
+        }
+        if (!closed) invalid()
+        emit(text.slice(start, i))
+        continue
+      }
+      if (c === 47) {
+        const next = text.charCodeAt(i + 1)
+        if (next === 47) {
+          i += 2
+          while (i < n && !isBreak(text.charCodeAt(i))) i++
+          continue
+        }
+        if (next === 42) {
+          i += 2
+          let closed = false
+          while (i < n) {
+            const cc = text.charCodeAt(i)
+            if (isBreak(cc)) sawBreak = true
+            if (cc === 42 && text.charCodeAt(i + 1) === 47) { i += 2; closed = true; break }
+            i++
+          }
+          if (!closed) invalid()
+          continue
+        }
+        const prev = tokens[tokens.length - 1]
+        if (prev == null || regexPrev.has(prev)) {
+          let j = i + 1, inClass = false, closed = false
+          while (j < n) {
+            const rc = text.charCodeAt(j)
+            if (isBreak(rc)) break
+            if (rc === 92) {
+              if (j + 1 >= n || isBreak(text.charCodeAt(j + 1))) break
+              j += 2; continue
+            }
+            if (rc === 91) inClass = true
+            else if (rc === 93) inClass = false
+            else if (rc === 47 && !inClass) { j++; closed = true; break }
+            j++
+          }
+          if (closed) {
+            while (j < n && isIdStart(text.charCodeAt(j))) j++
+            emit('/re/')
+            i = j
+            continue
+          }
+        }
+      }
+      if (c === 96) { scanTemplate(true); continue }
+      const prev = tokens[tokens.length - 1]
+      if (isDigit(c) || (c === 45 && isDigit(text.charCodeAt(i + 1)) && (prev == null || regexPrev.has(prev)))) {
+        const start = i
+        if (c === 45) i++
+        while (i < n && isDigit(text.charCodeAt(i))) i++
+        if (text.charCodeAt(i) === 46 && isDigit(text.charCodeAt(i + 1))) {
+          i++
+          while (i < n && isDigit(text.charCodeAt(i))) i++
+        }
+        if (text.charCodeAt(i) === 101 || text.charCodeAt(i) === 69) {
+          let j = i + 1
+          if (text.charCodeAt(j) === 43 || text.charCodeAt(j) === 45) j++
+          if (isDigit(text.charCodeAt(j))) {
+            i = j
+            while (i < n && isDigit(text.charCodeAt(i))) i++
+          }
+        }
+        emit(text.slice(start, i))
+        continue
+      }
+      if (isIdStart(c)) {
+        const start = i++
+        while (i < n && isIdPart(text.charCodeAt(i))) i++
+        emit(text.slice(start, i))
+        continue
+      }
+      let matchedOp = null
+      for (let k = 0; k < multiOps.length; k++) {
+        if (text.startsWith(multiOps[k], i)) { matchedOp = multiOps[k]; break }
+      }
+      if (matchedOp) { emit(matchedOp); i += matchedOp.length; continue }
+      emit(text[i++])
+    }
+    return { tokens, breaks }
+  }
+
   const scripts = [...p.matchAll(/<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
     .map(m => m[1]).filter(s => s != null)
-  // 即使当前块不含完整的目标名，另一块定义的常量或转义键仍可能指向它。
+  // 即使当前块不含完整的目标名，另一块定义的常量、别名或转义键仍可能指向它。
   const active = [], other = [], possibleRoots = new Set(roots)
   for (const script of scripts) {
     let relevant = (!target || script.includes(target)) && marker.test(script)
-    // 预筛只决定是否分词。普通变量间的赋值不应使整段无关脚本成为歌单数据。
-    if (possibleRoots.size !== roots.size || [...roots].some(name => script.includes(name))) {
-      for (const [, name, value] of script.matchAll(/(?:const|let|var)\s+([\w$]+)\s*=\s*(?:\(+\s*)?([a-zA-Z_$][\w$]*)\s*(?:\)+\s*)?(?:[,;]|$)/gm)) {
-        if (!possibleRoots.has(value)) continue
+    if ([...possibleRoots].some(name => script.includes(name))) {
+      // var self = this 不引入新别名，避免把常见打包脚本整块纳入分词。
+      for (const [, name, value] of script.matchAll(/(?:^|[^\w$.])([a-zA-Z_$][\w$]*)\s*=\s*(?:\(+\s*)?(?:(?:window|globalThis|self|this)\s*\.\s*)*([a-zA-Z_$][\w$]*)(?!\s*(?:\.|\?\.|\[|\())/g)) {
+        if (!possibleRoots.has(value) || possibleRoots.has(name)) continue
         possibleRoots.add(name)
         relevant = true
       }
       if (!relevant && script.includes('[')) {
-        for (const [, name] of script.matchAll(/(?:^|[^\w$])([\w$]+)\s*(?:\?\.\s*)?(?=\[)/g)) {
-          if (possibleRoots.has(name)) { relevant = true; break }
+        for (const match of script.matchAll(/(?:^|[^\w$.])([a-zA-Z_$][\w$]*)\s*(?:\?\.\s*)?\[/g)) {
+          const name = match[1]
+          if (!possibleRoots.has(name)) continue
+          if (name === 'this' && /^\s*return\s+this\s*\[\s*[a-zA-Z_$][\w$]*\s*\]\s*;/.test(script.slice(Math.max(0, match.index - 12)))) continue
+          relevant = true
+          break
+        }
+      }
+      if (!relevant && script.includes('\\')) {
+        for (const name of possibleRoots) {
+          if (name !== 'this' && script.includes(name)) { relevant = true; break }
         }
       }
     }
@@ -196,22 +367,21 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     else other.push(script)
   }
   const source = scripts.length ? active.join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
-  const tokenize = text => text.match(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\w$]+|===?|=>|\?\.|[\n\r\u2028\u2029]|\S/g) || []
-  const t = [], breaks = new Set()
-  for (const token of tokenize(source)) {
-    if (token.startsWith('//') || token.startsWith('/*') || /^\s$/.test(token)) {
-      if (/[\n\r\u2028\u2029]/.test(token)) breaks.add(t.length)
-    } else t.push(token)
-  }
-  const invalid = () => { throw Error('无效或不唯一的酷狗歌单数据') }
-  const ends = new Map(), stack = [], depth = new Uint32Array(t.length)
+  const { tokens: t, breaks } = lex(source, true)
+  const ends = new Map(), stack = [], depth = new Uint32Array(t.length), braceDepth = new Uint32Array(t.length), enclosing = new Int32Array(t.length)
   const opening = { '}':'{', ']':'[', ')':'(' }
+  let curBrace = 0
   for (let i = 0; i < t.length; i++) {
     depth[i] = stack.length
-    if (['{','[','('].includes(t[i])) stack.push(i)
-    if (Object.hasOwn(opening, t[i])) {
+    braceDepth[i] = curBrace
+    enclosing[i] = stack.length ? stack[stack.length - 1] : -1
+    if (t[i] === '{' || t[i] === '\x24{') { stack.push(i); curBrace++ }
+    else if (t[i] === '[' || t[i] === '(') stack.push(i)
+    else if (Object.hasOwn(opening, t[i])) {
       const start = stack.pop()
-      if (t[start] !== opening[t[i]]) invalid()
+      if (start == null) invalid()
+      if (t[start] !== opening[t[i]] && !(t[i] === '}' && t[start] === '\x24{')) invalid()
+      if (t[i] === '}') curBrace--
       ends.set(start, i)
     }
   }
@@ -262,23 +432,22 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     return data
   }
-  // 只有遇到可能跳过的声明才统计引用。普通静态页无需对无关脚本和整份曲目表再分词。
+  // 只有遇到可能跳过的声明才统计引用。模板插值已在词法阶段拆成常规词元。
   let uses
-  const interpolated = token => token.startsWith('\x60') && token.includes('\x24{')
   function note(name) {
     uses.set(name, (uses.get(name) || 0) + 1)
   }
   function countNames(tokens, declarations) {
     for (let i = 0; i < tokens.length; i++) {
       let name = tokens[i]
-      if (interpolated(name)) {
-        for (const word of name.match(/[a-zA-Z_$][\w$]*/g) || []) note(word)
-        continue
-      }
       if (tokens[i+1] === ':' && ['{', ','].includes(tokens[i-1])) continue
       if (declarations && ['const','let','var','function'].includes(tokens[i-1])) declarations.add(name)
-      if (['.', '?.'].includes(tokens[i+1]) && tokens[i+2] === 'hash' &&
-          [';', ',', ')', '==='].includes(tokens[i+3]) && !['delete','+','-'].includes(tokens[i-1])) continue
+      if (['.', '?.'].includes(tokens[i+1]) && tokens[i+2] === 'hash') {
+        const after = tokens[i+3]
+        const badPrev = ['delete','++','--'].includes(tokens[i-1])
+        const badNext = after === '=' || after === '(' || compoundOps.has(after) || (after === ')' && tokens[i+4] === '=')
+        if (!badPrev && !badNext) continue
+      }
       if (tokens[i-1] === '[' && /^['"]/.test(name) && tokens[i+1] === ']' &&
           (/^[\w$]/.test(tokens[i-2] || '') || ['?.',')',']'].includes(tokens[i-2]))) name = propertyName(name)
       if (/^[a-zA-Z_$][\w$]*$/.test(name)) note(name)
@@ -289,11 +458,10 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       uses = new Map()
       const declarations = new Set()
       countNames(t, declarations)
-      // 只在少量名称时使用子串预筛，避免大量声明与脚本两两相乘。
       const names = [...declarations]
       for (const script of other) {
         if (names.length <= 8 && !script.includes('\\') && !names.some(n => script.includes(n))) continue
-        countNames(tokenize(script))
+        countNames(lex(script, false).tokens)
       }
     }
     return uses.get(name) === 1
@@ -305,7 +473,6 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       params = i+2
     } else if (t[i-1] === '{' && t[i-2] === '=' && t[i-4] === 'const' && t[i+1] === '(' &&
                (!t[ends.get(i-1)+1] || t[ends.get(i-1)+1] === ';')) {
-      // 方法可被 new、类型转换、序列化或动态下标隐式调用。仅跳过未使用的常量对象中的样例。
       name = t[i-3]
       params = i+1
     } else if (['var','let','const'].includes(t[i]) && t[i+2] === '=') {
@@ -328,7 +495,6 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       const end = ends.get(body)
       if (!['(', '[', '.', '?.'].includes(t[end+1]) && !t[end+1]?.startsWith('\x60')) return end
     } else {
-      // 换行可能触发自动分号插入，不跨行吞掉下一条页面赋值。
       for (let j = body; j < t.length; j++) {
         if (j > body && breaks.has(j)) return j-1
         if (ends.has(j)) j = ends.get(j)
@@ -337,7 +503,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       return t.length-1
     }
   }
-  // 只展开包住整个静态成员路径的括号。动态下标、列表变更和引用转交无法证明快照完整。
+  // 白名单守卫：只接受静态属性写入、确定声明的全局根别名和受限只读表达式。
   const rootAliases = new Set()
   const constants = new Map()
   function projectionEnd(pos) {
@@ -350,6 +516,25 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         !/^[a-zA-Z_$][\w$]*$/.test(t[arrow+3]) || ends.get(pos) !== arrow+4) invalid()
     return arrow+5
   }
+  function isDestructuringTarget(pos) {
+    let p = enclosing[pos]
+    while (p >= 0 && (t[p] === '[' || t[p] === '{')) {
+      let close = ends.get(p)
+      while (enclosing[p] >= 0 && t[enclosing[p]] === '(' && ends.get(enclosing[p]) === close + 1) {
+        p = enclosing[p]; close++
+      }
+      if (t[close + 1] === '=') return true
+      p = enclosing[p]
+    }
+    return false
+  }
+  function inConditionGuard(left, next) {
+    const p = enclosing[left]
+    if (p < 0 || t[p] !== '(' || !['if','while'].includes(t[p - 1])) return false
+    const okPrev = ['(','!','&&','||','typeof'].includes(t[left - 1])
+    const okNext = [')','&&','||','===','!==','==','!='].includes(t[next])
+    return okPrev && okNext
+  }
   function pageAssignment(i) {
     const alias = rootAliases.has(t[i])
     if (t[i+1] === ':' || (t[i] !== target && !roots.has(t[i]) && !alias)) return
@@ -357,7 +542,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     function ungroup() {
       while (t[left-1] === '(' && ends.get(left-1) === next) { left--; next++ }
     }
-    function member() {
+    function member(allowSafeThisRead = false) {
       ungroup()
       if (t[next] === '?.' && t[next+1] === '[') next++
       if (t[next] === '.' || t[next] === '?.') {
@@ -367,6 +552,12 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         return t[next-1]
       }
       if (t[next] === '[') {
+        if (allowSafeThisRead && ends.get(next) === next+2 && /^[a-zA-Z0-9_$]+$/.test(t[next+1])) {
+          const after = t[next+3]
+          const safePrev = !['=','(',','].includes(t[left-1])
+          const safeNext = !after || [';',',',')','}','&&','||','===','!==','==','!='].includes(after)
+          if (safePrev && safeNext) { next += 3; return null }
+        }
         const literal = depth[i] === 0 && ends.get(next) === next+2 && constants.get(t[next+1])
         const key = literal ? propertyName(literal) : staticKey(next)
         next += 3
@@ -374,33 +565,43 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       }
     }
     let root = alias ? 'window' : t[i]
+    const startedThis = t[i] === 'this'
     ungroup()
-    if (roots.has(root) && depth[left] === 0 && t[left-1] === '=' &&
-        ['const', 'let', 'var', ','].includes(t[left-3]) &&
-        (!t[next] || [';', ','].includes(t[next]) || (breaks.has(next) && !['.', '?.', '[', '('].includes(t[next])))) {
-      rootAliases.add(t[left-2])
-      return
-    }
     while (roots.has(root)) {
-      root = member()
+      if (!['.','?.','['].includes(t[next])) break
+      const prop = member(root === 'this' && braceDepth[i] > 0)
+      if (prop === null) return
+      root = prop
       if (root === 'this') return
+    }
+    ungroup()
+    if (roots.has(root)) {
+      // 仅允许顶层简单标识符承接裸全局根别名，拒绝函数传参、解构与逻辑表达式逃逸。
+      if (depth[left] === 0 && t[left-1] === '=' && /^[a-zA-Z_$][\w$]*$/.test(t[left-2]) &&
+          (!t[next] || [';',','].includes(t[next]) || (breaks.has(next) && !['.','?.','[','('].includes(t[next])))) {
+        rootAliases.add(t[left-2])
+        return
+      }
+      if (startedThis && braceDepth[left] > 0) return
+      if (['typeof','void','!'].includes(t[left-1]) || inConditionGuard(left, next) ||
+          ['===','!==','==','!='].includes(t[next]) || ['===','!==','==','!='].includes(t[left-1])) return
+      invalid()
     }
     if (root !== target) return
     const field = member()
     ungroup()
-    if (t[left-1] === 'delete' || (['+', '-'].includes(t[left-1]) && t[left-2] === t[left-1])) invalid()
-    if (op !== 'specialHTML' && field != null && ['=', '('].includes(t[next])) invalid()
+    if (t[left-1] === 'delete' || ['++','--'].includes(t[left-1])) invalid()
+    if (op !== 'specialHTML' && field != null && ['=','(','?.','.','['].includes(t[next])) invalid()
     let read = false
-    if (field === 'data' && ['.', '?.', '[', '('].includes(t[next])) {
-      // 只接受长度、固定下标和只取单个属性的投影。不能把数组或成员传给未知的修改方。
+    if (field === 'data' && ['.','?.','[','('].includes(t[next])) {
       if (t[next] === '?.' && t[next+1] === '[') next++
       if (t[next] === '[' && ends.get(next) === next+2 && /^\d+$/.test(t[next+1])) {
         next += 3
         ungroup()
-        if (['.', '?.'].includes(t[next]) && t[next+1] === 'hash') next += 2
+        if (['.','?.'].includes(t[next]) && t[next+1] === 'hash') next += 2
         else {
           if (t[left-1] === '=' && (t[left-3] !== 'const' || !unused(t[left-2]))) invalid()
-          if (['(', ','].includes(t[left-1])) invalid()
+          if (['(',','].includes(t[left-1])) invalid()
         }
       } else {
         const key = member()
@@ -408,17 +609,19 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         else if (key !== 'length') invalid()
       }
       ungroup()
-      if (['=', '.', '?.', '[', '('].includes(t[next])) invalid()
+      if (['=','.','?.','[','('].includes(t[next])) invalid()
       read = true
     }
     if (t[next] !== '=') {
-      const logical = ['&', '|'].includes(t[next]) && t[next+1] === t[next] && t[next+2] !== '='
-      if (!read && !logical && (field == null || field === 'data') && ['(', '=', ','].includes(t[left-1])) invalid()
-      if (!logical && ['+', '-', '*', '/', '%', '|', '&', '?', '^', '<', '>'].includes(t[next]) &&
-          (t[next+1] === '=' || t[next+1] === t[next])) invalid()
+      if (compoundOps.has(t[next])) invalid()
+      if (t[next] === 'of' || t[next] === 'in' || isDestructuringTarget(left)) invalid()
+      if (!read && (field == null || field === 'data')) {
+        if (['typeof','void','!'].includes(t[left-1]) || inConditionGuard(left, next)) return
+        invalid()
+      }
       return
     }
-    // 条件块、回调或立即调用表达式里的写入不能证明页面顶层的最终值。
+    // 条件块、回调或别名里的写入不能证明页面顶层的最终值。
     if (alias) invalid()
     const start = ['var','let','const'].includes(t[left-1]) ? left-1 : left
     if (depth[left] !== 0 || (start > 0 && ![';', '}'].includes(t[start-1]) && !breaks.has(start))) invalid()
@@ -427,13 +630,10 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   }
   const assignments = new Map(), targets = []
   for (let i = 0; i < t.length; i++) {
+    if (t[i] === '\\') invalid()
     if (t[i-1] === '.' || t[i-1] === '?.') continue
-    if (interpolated(t[i])) {
-      const remaining = t[i].replace(/\$\{\s*(?:(?:window|globalThis|self)\.)?global\.(?:data\.length|songcount)\s*\}/g, '')
-      if (marker.test(remaining)) invalid()
-    }
     if (depth[i] === 0 && t[i] === 'const' && t[i+2] === '=' && /^['"]/.test(t[i+3]) &&
-        (!t[i+4] || t[i+4] === ';')) constants.set(t[i+1], t[i+3])
+        (!t[i+4] || t[i+4] === ';' || breaks.has(i+4))) constants.set(t[i+1], t[i+3])
     const end = unusedFunctionEnd(i)
     if (end != null) { i = end; continue }
     if (op === 'shareId') {
