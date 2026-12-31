@@ -35,6 +35,9 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
     var beforeSeek: (@MainActor () async throws -> Void)?
     var afterSeekCommit: (@MainActor () -> Void)?
     var afterStartCommit: (@MainActor (PlaybackCursor) -> Void)?
+    var onPause: PlaybackMediaControl?
+    var onStop: PlaybackMediaControl?
+    var beforeStart: (@MainActor () async -> Void)?
     var sleep: (@MainActor (Duration) async throws -> Void)?
     private var gate: Gate?
     private(set) var requests: [PlaybackIntent] = []
@@ -43,6 +46,7 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
     private(set) var sources: [ResolvedMediaSource] = []
     private(set) var startCalls: [PlaybackIntent] = []
     private(set) var starts: [PlaybackIntent] = []
+    private(set) var startPositions: [Double] = []
     private(set) var deliveredStartError: (any Error)?
     private(set) var cursor: PlaybackCursor?
     private(set) var pauses: [PlaybackIntent] = []
@@ -97,7 +101,8 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
         return duration
     }
 
-    func start(intent: PlaybackIntent, cursor: PlaybackCursor, validateBeforeStart: () throws -> Void) async throws {
+    func start(intent: PlaybackIntent, at positionSeconds: Double, cursor: PlaybackCursor,
+               validateBeforeStart: () throws -> Void) async throws {
         startCalls.append(intent)
         self.cursor = cursor
         let error = startError
@@ -107,13 +112,22 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
             deliveredStartError = error
             throw error
         }
+        await beforeStart?()
         try validateBeforeStart()
         starts.append(intent)
+        startPositions.append(positionSeconds)
         afterStartCommit?(cursor)
     }
 
-    func pause(intent: PlaybackIntent) { pauses.append(intent) }
-    func stop(intent: PlaybackIntent) { stops.append(intent) }
+    func pause(intent: PlaybackIntent) -> PlaybackMediaControl? {
+        pauses.append(intent)
+        return onPause
+    }
+
+    func stop(intent: PlaybackIntent) -> PlaybackMediaControl? {
+        stops.append(intent)
+        return onStop
+    }
 
     func seek(intent: PlaybackIntent, to seconds: Double, cursor: PlaybackCursor) async throws -> Double {
         seeks.append(seconds)

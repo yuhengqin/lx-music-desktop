@@ -96,6 +96,7 @@ public final class PlaybackStateMachine {
     private let clock: any PlaybackClock
     private let policy: PlaybackRetryPolicy
     private var active: Attempt?
+    private var mediaControl: Task<Void, Never>?
     private var lastTimestamp: UInt64 = 0
     private var notifications: [PlaybackEvent] = []
     private var notifying = false
@@ -154,7 +155,7 @@ public final class PlaybackStateMachine {
             attempt.bufferingAnchorSeconds = nil
             let previous = attempt.detachWork()
             let generation = attempt.generation
-            driver.pause(intent: attempt.intent)
+            enqueue(driver.pause(intent: attempt.intent))
             previous?.cancel()
             guard current(attempt, generation) else { return }
         case .loading, .ready, .needsReload:
@@ -194,7 +195,8 @@ public final class PlaybackStateMachine {
         else { throw LocalAudioError.invalidSeek }
 
         let cursor = attempt.allocateSeekCursor()
-        let seeking = Task { [driver, intent = attempt.intent] in
+        let seeking = Task { [driver, intent = attempt.intent, mediaControl] in
+            await mediaControl?.value
             try Task.checkCancellation()
             return try await driver.seek(intent: intent, to: seconds, cursor: cursor)
         }
@@ -357,10 +359,19 @@ public final class PlaybackStateMachine {
         let previous = attempt.detachWork()
         let seeking = attempt.detachSeek()
         let generation = attempt.generation
-        if stop { driver.stop(intent: attempt.intent) }
+        if stop { enqueue(driver.stop(intent: attempt.intent)) }
         seeking?.cancel()
         previous?.cancel()
         return current(attempt, generation)
+    }
+
+    // 控制跨意图串行。取消起播任务不会取消已经登记的暂停或停止。
+    private func enqueue(_ control: PlaybackMediaControl?) {
+        guard let control else { return }
+        mediaControl = Task { [previous = mediaControl] in
+            await previous?.value
+            await control()
+        }
     }
 
     /// 同一意图的准备、起播、断流计时和退避互斥。即使底层忽略取消，旧任务也不能交付结果。
@@ -442,6 +453,7 @@ public final class PlaybackStateMachine {
                 self?.limit(attempt, to: policy.mediaTimeout, onTimeout:
                     .init(reason: .networkFailed, message: "在线音频加载超时", isTransient: true))
             }
+            await self?.mediaControl?.value
             guard self?.current(attempt, generation) == true else { return }
             try self?.validate(attempt, generation)
             let measured = try await driver.prepare(intent: intent, source: source)
@@ -479,6 +491,7 @@ public final class PlaybackStateMachine {
     private func start(_ attempt: Attempt) {
         attempt.media = .starting
         let cursor = attempt.advanceCursor()
+        let position = snapshot.positionSeconds
         run(attempt) { [weak self, driver, policy] generation in
             self?.limit(attempt, to: policy.mediaTimeout, onTimeout:
                 .init(reason: .deviceBindFailed, message: "音频起播超时"))
@@ -488,8 +501,9 @@ public final class PlaybackStateMachine {
                 guard !attempt.paused, attempt.media == .starting, attempt.cursor == cursor
                 else { throw CancellationError() }
             }
+            await self?.mediaControl?.value
             try validateBeforeStart()
-            try await driver.start(intent: attempt.intent, cursor: cursor, validateBeforeStart: validateBeforeStart)
+            try await driver.start(intent: attempt.intent, at: position, cursor: cursor, validateBeforeStart: validateBeforeStart)
             try validateBeforeStart()
             attempt.clearDeadline()
             let phase: PlaybackEvent.Phase = attempt.started ? .resumed : .started
