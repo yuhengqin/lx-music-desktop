@@ -92,6 +92,25 @@ func arbitraryIDs(token: String) throws {
     #expect(decoded.token == token)
 }
 
+@Test("歌单元数据保留原始 UTF-8 与转义值，拒绝未转义控制字节并报告相对位置")
+func playlistMetadataStrings() throws {
+    let raw = "\u{FEFF}专辑 e\u{301} \u{1D11E}"
+    let prefix = Data("前缀".utf8)
+    let bytes = prefix + Data(#"{"albumName":"\#(raw)","\u0069d":"a\\b\"c\u0000","":""}"#.utf8)
+    let json = try roundTrip(LegacyJSON(bytes.dropFirst(prefix.count)))
+    guard case .string(let name) = json["albumName"]?.value,
+          case .string(let id) = json["id"]?.value, case .string("") = json[""]?.value
+    else { throw ContractError.invalidField("meta") }
+    #expect(name.utf8.elementsEqual(raw.utf8))
+    #expect(id == "a\\b\"c\0")
+    for control in UInt8(0)...31 {
+        let input = prefix + Data([34, 65, control, 34])
+        #expect(throws: ContractError.invalidJSON(byteOffset: 2)) {
+            try LegacyJSON(input.dropFirst(prefix.count))
+        }
+    }
+}
+
 @Test("无效 JSON 与歧义键被拒绝", arguments: [
     "", "null false", "[1,]", #"{"a":2,}"#, #"{"a":1,"\u0061":2}"#, #"{"a":"\q"}"#,
     "01", "1.", ".1", "1e+", "NaN", "truex",

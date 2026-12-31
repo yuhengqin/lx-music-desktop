@@ -78,13 +78,24 @@ public struct LegacyJSON: Codable, Hashable, Sendable {
         mutating func string() throws -> String {
             let start = index
             guard take(UInt8(ascii: "\"")) else { throw error }
+            var escaped = false
             while let byte = next {
+                guard byte >= 0x20 else { throw error }
                 index += 1
                 if byte == UInt8(ascii: "\"") {
-                    return try JSONDecoder().decode(String.self, from: data[start..<index])
+                    // 歌单批量读取时，普通键和值只需校验 UTF-8。转义和代理对仍交给系统解码。
+                    if escaped { return try JSONDecoder().decode(String.self, from: data[start..<index]) }
+                    let bytes = data[(start + 1)..<(index - 1)]
+                    let value = String(decoding: bytes, as: UTF8.self)
+                    // 保留开头的 U+FEFF，同时拒绝解码时用替换字符修复的无效输入。
+                    guard value.utf8.elementsEqual(bytes) else {
+                        throw ContractError.invalidJSON(byteOffset: start - data.startIndex)
+                    }
+                    return value
                 }
                 if byte == UInt8(ascii: "\\") {
                     guard next != nil else { throw error }
+                    escaped = true
                     index += 1
                 }
             }
