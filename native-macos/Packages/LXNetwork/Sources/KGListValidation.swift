@@ -71,7 +71,7 @@ struct KGListValidation {
     mutating func check(_ nodes: [LegacyJSON?], page: Int = 1) throws {
         for case let node? in nodes {
             try Self.checkStatus(node)
-            try node.validatePage("page", page)
+            try node.validateDeclaredCount("page", page)
             for key in ["total", "count", "songcount", "song_count", "songnum", "song_num", "total_song_num",
                         "total_song_count", "total_count", "songCount", "totalCount", "songNum", "totalSongCount", "totalSongNum"] {
                 try Self.confirm(node.optionalCount(key), against: &total)

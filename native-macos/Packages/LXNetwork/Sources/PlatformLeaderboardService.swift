@@ -68,10 +68,14 @@ public struct PlatformLeaderboardService: Sendable {
                 let body = try await adapter.wbdDecode(jsonString(response.body))
                 try body.success()
                 let data = try body.field("data")
+                try body.validateTarget(id, keys: "bangid")
+                try body.validateDeclaredCount("pn", request.page - 1)
                 try data.validateTarget(id, keys: "id", "bangid")
-                try data.validatePage("pn", request.page - 1)
+                try data.validateDeclaredCount("pn", request.page - 1)
+                let total = try data.countValue("total")
+                try body.validateDeclaredCount("total", total)
                 return try await OnlineTracks(list: runtime.contentTracks(data.list("musiclist"), board: true),
-                                              total: data.countValue("total"), pageSize: data.optionalCount("rn"))
+                                              total: total, pageSize: data.optionalCount("rn"))
             }
         case .kg:
             return try await OnlineTracks.pages(page, limit: limit) { request in
@@ -103,11 +107,12 @@ public struct PlatformLeaderboardService: Sendable {
             let top = try body.field("toplist")
             if top["code"] != nil { try top.success("code", "0") }
             let data = try top.field("data")
-            try data.validateTarget(id, keys: "topId", "topid")
+            for node in [body, top, data] { try node.validateTarget(id, keys: "topId", "topid") }
             try data["data"]?.validateTarget(id, keys: "topId", "topid")
             let rows = try data.list("songInfoList")
             let counts = try [data.optionalCount("totalNum"), data["data"]?.optionalCount("totalNum")].compactMap { $0 }
             if page == nil {
+                for node in [body, top] { try node.validateDeclaredCount("totalNum", rows.count) }
                 guard !counts.isEmpty, counts.allSatisfy({ $0 == rows.count }),
                       (data["data"]?["song"]?.elements?.count ?? 0) <= rows.count else { throw incompleteOnlineList }
             }
@@ -120,10 +125,12 @@ public struct PlatformLeaderboardService: Sendable {
             let body = try await runtime.json("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/querycontentbyId.do?columnId=\(id)&needAll=0")
             try body.success("code", "000000")
             let data = try body.field("columnInfo")
+            try body.validateTarget(id, keys: "columnId")
             try data.validateTarget(id, keys: "columnId")
             let rows = try data.list("contents")
             let declared = try data.optionalCount("totalCount")
             if page == nil {
+                try body.validateDeclaredCount("totalCount", rows.count)
                 guard let declared, declared == rows.count else { throw incompleteOnlineList }
             }
             let selected = try (page?.slice(rows) ?? rows).map { try $0.field("objectInfo") }

@@ -33,6 +33,12 @@ public struct ExternalSongListLink: Equatable, Sendable {
     private var redirected = false
     private(set) var kugouRoute: URLComponents?
     private(set) var kugouIdentity = KGLinkIdentity()
+    struct BodianList: Equatable, Sendable {
+        let id: String
+        let source: String
+        let user: String?
+    }
+    private(set) var bodian: BodianList?
 
     public static func parse(source: String, input: String) throws -> Self {
         try parse(source: onlinePlatform(source), input: input)
@@ -68,26 +74,44 @@ public struct ExternalSongListLink: Equatable, Sendable {
         else if belongs("migu.cn") { actual = .mg }
         else { throw SongListLinkError.invalid }
         guard actual == source else { throw SongListLinkError.wrongSource }
-        let fragment: URLComponents?
-        let replacePath: Bool
-        if source == .kg {
-            (fragment, replacePath) = try Self.parseKugouFragment(parts.percentEncodedFragment)
-        } else {
-            fragment = parts.fragment.flatMap { $0.hasPrefix("/") ? URLComponents(string: $0) : nil }
-            replacePath = fragment != nil
-        }
+        let (fragment, replacePath) = try Self.parseFragment(parts.percentEncodedFragment, source: source)
         let path = (replacePath ? fragment?.path : nil) ?? parts.path
-        let items = fragment?.queryItems ?? parts.queryItems ?? []
-        func parameter(_ names: String...) -> String? {
-            let fields = items.filter { names.contains($0.name) }
-            return fields.count == 1 ? fields[0].value : nil
+        // 同一平台可能同时带外层路径、查询和片段路由。只在已识别的歌单入口合并其身份字段。
+        func parameter(_ names: [String], pathPattern: String? = nil) throws -> String? {
+            var result: String?
+            func accept(_ value: String) throws {
+                if let result, result != value { throw incompleteOnlineList }
+                result = value
+            }
+            for route in [parts, fragment].compactMap({ $0 }) {
+                if let pathPattern, let value = route.path.firstGroup(pathPattern) { try accept(value) }
+                var seen = Set<String>()
+                for item in route.queryItems ?? [] where names.contains(item.name) {
+                    guard seen.insert(item.name).inserted, let value = item.value, value.isOnlineNumber else {
+                        throw SongListLinkError.invalid
+                    }
+                    try accept(value)
+                }
+            }
+            return result
+        }
+        func playlistID(_ pathPattern: String, queryPath: String? = nil, keys: [String]) throws -> String? {
+            guard path.firstGroup(pathPattern) != nil ||
+                    queryPath.map({ path.range(of: $0, options: .regularExpression) != nil }) == true else { return nil }
+            return try parameter(keys, pathPattern: pathPattern)
         }
         let short = path.firstGroup(#"^/(?:s/)?([a-zA-Z0-9_-]+)/?$"#) != nil
         switch source {
         case .kw:
-            if path.contains("/bodian/"), parameter("playlistId")?.isOnlineNumber == true,
-               let kind = parameter("source"), ["4", "5"].contains(kind) { return link(address, .bodian) }
-            if let id = path.firstGroup(#"/playlist(?:_detail)?/([1-9]\d*)/?$"#) { return link(id) }
+            let pattern = #"/playlist(?:_detail)?/([1-9]\d*)/?$"#
+            if path.contains("/bodian/") {
+                guard let id = try parameter(["playlistId"], pathPattern: pattern),
+                      let kind = try parameter(["source"]), ["4", "5"].contains(kind) else { throw SongListLinkError.invalid }
+                var result = link(address, .bodian)
+                result.bodian = try BodianList(id: id, source: kind, user: kind == "5" ? parameter(["uid"]) : nil)
+                return result
+            }
+            if let id = try playlistID(pattern, keys: ["pid", "playlistId", "playlistid", "id"]) { return link(id) }
             if short && (host == "t.kuwo.cn" || path.hasPrefix("/s/")) { return link(address, .shortLink) }
         case .kg:
             // 片段路由与外层查询共同约束同一歌单。保留原始收藏键，实际请求只用此处解析的路径和参数。
@@ -124,30 +148,28 @@ public struct ExternalSongListLink: Equatable, Sendable {
             if short && (host.range(of: #"^t\d*\.kugou\.com$"#, options: .regularExpression) != nil ||
                          routePath.hasPrefix("/s/")) { return link(address, .shortLink) }
         case .tx:
-            if let id = path.firstGroup(#"/(?:playlist|playsquare)/([1-9]\d*)(?:\.html)?/?$"#) { return link(id) }
-            if path.range(of: #"/(?:taoge|playlist|playsquare)(?:\.html)?/?$"#, options: .regularExpression) != nil,
-               let id = parameter("id", "disstid"), id.isOnlineNumber { return link(id) }
+            if let id = try playlistID(#"/(?:playlist|playsquare)/([1-9]\d*)(?:\.html)?/?$"#,
+                queryPath: #"/(?:taoge|playlist|playsquare)(?:\.html)?/?$"#, keys: ["id", "disstid", "dissid"]) { return link(id) }
             if short && (path.hasPrefix("/s/") || host == "url.cn") || path == "/base/fcgi-bin/u" {
                 return link(address, .shortLink)
             }
         case .wy:
-            if let id = path.firstGroup(#"/playlist/([1-9]\d*)(?:/\d+/.*|/?)$"#) { return link(id) }
-            if path.hasSuffix("/playlist") || path.hasSuffix("/playlist/") || path.hasSuffix("/playlistDetail") {
-                if let id = parameter("id"), id.isOnlineNumber { return link(id) }
-            }
+            if let id = try playlistID(#"/playlist/([1-9]\d*)(?:/\d+/.*|/?)$"#,
+                queryPath: #"/playlist(?:/|Detail)?$"#, keys: ["id", "playlistId"]) { return link(id) }
             if short && (belongs("163cn.tv") || path.hasPrefix("/s/")) { return link(address, .shortLink) }
         case .mg:
-            if let id = path.firstGroup(#"/playlist/([1-9]\d*)/?$"#) { return link(id) }
-            if path.range(of: #"/playlist(?:/index\.html)?/?$"#, options: .regularExpression) != nil,
-               let id = parameter("playlistId", "id"), id.isOnlineNumber { return link(id) }
+            if let id = try playlistID(#"/playlist/([1-9]\d*)/?$"#,
+                queryPath: #"/playlist(?:/index\.html)?/?$"#, keys: ["playlistId", "id"]) { return link(id) }
             if short && (host == "c.migu.cn" || path.hasPrefix("/s/")) { return link(address, .shortLink) }
         }
         throw SongListLinkError.invalid
     }
 
-    private static func parseKugouFragment(_ rawFragment: String?) throws -> (URLComponents?, Bool) {
+    private static func parseFragment(_ rawFragment: String?, source: PlatformID) throws -> (URLComponents?, Bool) {
         guard let rawFragment, !rawFragment.isEmpty else { return (nil, false) }
-        let identityPrefixes = ["chain=", "listid=", "specialid=", "global_collection_id=", "global_specialid="]
+        let identityPrefixes = source == .kg
+            ? ["chain=", "listid=", "specialid=", "global_collection_id=", "global_specialid="]
+            : ["id=", "playlistId=", "source="]
         if rawFragment.hasPrefix("/") {
             guard let parsed = URLComponents(string: rawFragment), parsed.host == nil, parsed.scheme == nil else {
                 throw SongListLinkError.invalid

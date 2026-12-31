@@ -2,24 +2,35 @@ import Foundation
 import LXDomain
 
 extension PlatformRuntime {
+    func kwAlbum(id: String, page: PlatformPage) async throws -> LegacyJSON {
+        let response = try await send("http://search.kuwo.cn/r.s?pn=\(page.page - 1)&rn=\(page.limit)" +
+            "&stype=albuminfo&albumid=\(escape(id))&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0")
+        let input = try (try? LegacyJSON(response.body))?.bytes ?? jsonData(jsonString(response.body))
+        let album = try await LegacyJSON.platformJSON(invoke("album", input))
+        // 旧版单引号响应可能不含 result。存在时不能把失败页当作零首专辑。
+        if album["result"] != nil { try album.success("result", "ok") }
+        try album.validateTarget(id, keys: "albumid", "albumId")
+        try album.validateDeclaredCount("pn", page.page - 1)
+        return album
+    }
+
     func kwDetail(_ link: ExternalSongListLink, page: PlatformPage?, limit: Int) async throws -> OnlineTracks {
-        if link.kind == .bodian { return try await bodianDetail(link.id, page: page, limit: limit) }
+        if let target = link.bodian { return try await bodianDetail(link.id, target: target, page: page, limit: limit) }
         let parts = link.id.components(separatedBy: "__")
         let digest = parts.count == 2 ? parts[0] : "digest-8"
         let id = parts.last ?? link.id
         var playlist = id
         if digest != "digest-8" && digest != "digest-13" {
             let node = try await json("http://qukudata.kuwo.cn/q.k?op=query&cont=ninfo&node=\(id)&pn=0&rn=1&fmt=json&src=mbox&level=2")
+            try node.validateTarget(id, keys: "node")
+            try node.validateDeclaredCount("pn", 0)
+            if node["result"] != nil { try node.success("result", "ok") }
             playlist = try required(node.list("child").first?["sourceid"]?.scalar, "sourceid")
             guard playlist.isOnlineNumber else { throw SongListLinkError.invalid }
         }
         return try await OnlineTracks.pages(page, limit: limit) { request in
             if digest == "digest-13" {
-                let response = try await send("http://search.kuwo.cn/r.s?pn=\(request.page - 1)&rn=\(limit)" +
-                    "&stype=albuminfo&albumid=\(id)&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0")
-                let input = try (try? LegacyJSON(response.body))?.bytes ?? jsonData(jsonString(response.body))
-                let album = try await LegacyJSON.platformJSON(invoke("album", input))
-                try album.validateTarget(id, keys: "albumid", "albumId")
+                let album = try await kwAlbum(id: id, page: request)
                 let total = try album.countValue("songnum")
                 let name = try album.require("name")
                 var list = try await contentTracks(album.list("musiclist"))
@@ -29,13 +40,13 @@ extension PlatformRuntime {
                 }
                 let info = try await summary(link.id, name: name, img: album["img"]?.scalar ?? album["hts_img"]?.scalar,
                     author: album["artist"]?.scalar, desc: album["info"]?.scalar, total: total)
-                return OnlineTracks(list: list, total: total, info: info)
+                return try OnlineTracks(list: list, total: total, info: info, pageSize: album.optionalCount("rn"))
             }
             let data = try await json("http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=\(playlist)&pn=\(request.page - 1)" +
                 "&rn=\(request.limit)&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1")
             try data.success("result", "ok")
             try data.validateTarget(playlist, keys: "pid", "playlistid", "playlistId")
-            try data.validatePage("pn", request.page - 1)
+            try data.validateDeclaredCount("pn", request.page - 1)
             let total = try data.countValue("total")
             let info = try await summary(link.id, name: data.require("title"), img: data["pic"]?.scalar, author: data["uname"]?.scalar,
                                          desc: data["info"]?.scalar, count: data["playnum"]?.scalar, total: total)
@@ -44,11 +55,10 @@ extension PlatformRuntime {
         }
     }
 
-    private func bodianDetail(_ address: String, page: PlatformPage?, limit: Int) async throws -> OnlineTracks {
-        let items = URLComponents(string: address)?.queryItems ?? []
-        func field(_ name: String) -> String? { items.first { $0.name == name }?.value }
-        guard let id = field("playlistId"), id.isOnlineNumber, let source = field("source"), ["4", "5"].contains(source)
-        else { throw SongListLinkError.invalid }
+    private func bodianDetail(_ address: String, target: ExternalSongListLink.BodianList,
+                              page: PlatformPage?, limit: Int) async throws -> OnlineTracks {
+        let id = target.id
+        let source = target.source
         let base = "https://bd-api.kuwo.cn/api/"
         let headers = ["plat": "h5", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 Chrome/86.0.4240.198"]
         func requestId() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
@@ -57,18 +67,27 @@ extension PlatformRuntime {
                 "&pn=\(request.page)&rn=\(request.limit)", headers: headers)
             try body.success()
             let data = try body.field("data")
-            try data.validateTarget(id, keys: "playlistId")
-            return try await OnlineTracks(list: contentTracks(data.list("list")), total: data.countValue("total"),
+            for node in [body, data] {
+                try node.validateTarget(id, keys: "playlistId")
+                try node.validateDeclaredCount("pn", request.page)
+            }
+            let total = try data.countValue("total")
+            try body.validateDeclaredCount("total", total)
+            return try await OnlineTracks(list: contentTracks(data.list("list")), total: total,
                                           pageSize: data.optionalCount("pageSize"))
         }
-        let user = field("uid") ?? id
-        guard user.isOnlineNumber else { throw SongListLinkError.invalid }
+        let user = target.user ?? id
         let path = source == "4" ? "service/playlist/info/\(id)?reqId=\(requestId())&source=4" : "ucenter/users/pub/\(user)?reqId=\(requestId())"
         let body = try await json(base + path, headers: headers)
         try body.success()
         let data = try body.field("data")
         if source == "4" {
+            try body.validateTarget(id, keys: "playlistId")
             try data.validateTarget(id, keys: "playlistId", "id")
+            if page == nil {
+                try body.validateDeclaredCount("total", result.total)
+                try data.validateDeclaredCount("total", result.total)
+            }
             result.info = try await summary(address, name: data.require("name"), img: data["pic"]?.scalar,
                 author: data["creatorName"]?.scalar, desc: data["description"]?.scalar, count: data["playNum"]?.scalar, total: result.total)
         } else {
@@ -88,6 +107,7 @@ extension PlatformRuntime {
             let response = try await send(url, headers: headers, inspectOnlineStatus: true)
             let body = try LegacyJSON.platformJSON(response.checked().body)
             try body.success("code", "0")
+            try body.validateTarget(id, keys: "dissid", "disstid")
             guard let subcode = try Int(body.require("subcode")) else {
                 throw PlatformError.invalidResponse("QQ 音乐歌单业务状态无效")
             }
@@ -117,6 +137,8 @@ extension PlatformRuntime {
             try body.success("code", "0")
             let req = try body.field("req_1")
             try req.success("code", "0")
+            try body.validateTarget(id, keys: "dissid", "disstid")
+            try req.validateTarget(id, keys: "dissid", "disstid")
             data = try req.field("data")
             meta = try data.field("dirinfo")
             try meta.validateTarget(id, keys: "dissid", "disstid")

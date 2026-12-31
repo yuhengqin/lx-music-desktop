@@ -94,7 +94,7 @@ extension LegacyJSON {
         return try countValue(key)
     }
 
-    func validatePage(_ key: String, _ expected: Int) throws {
+    func validateDeclaredCount(_ key: String, _ expected: Int) throws {
         if let number = try optionalCount(key), number != expected { throw incompleteOnlineList }
     }
 
@@ -141,11 +141,13 @@ extension PlatformRuntime {
     // 先锁定 ID 序列，再按 ID 对齐曲目和权限。补查只请求当前页所需的曲目。
     func wyTracks(_ response: LegacyJSON, expectedID: String, page: PlatformPage?, limit: Int, board: Bool) async throws -> OnlineTracks {
         let playlist = try response.field("playlist")
-        try playlist.validateTarget(expectedID, keys: "id")
+        try response.validateTarget(expectedID, keys: "playlistId")
+        try playlist.validateTarget(expectedID, keys: "id", "playlistId")
         let ids = try playlist.list("trackIds").map { try $0.require("id") }
         let declared = try playlist.optionalCount("trackCount")
         let total = declared ?? ids.count
         if page == nil {
+            try response.validateDeclaredCount("trackCount", total)
             let expected = Set(ids)
             guard let declared, declared == ids.count, expected.count == total else {
                 throw incompleteOnlineList

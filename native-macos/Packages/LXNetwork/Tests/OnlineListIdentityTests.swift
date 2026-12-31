@@ -8,9 +8,77 @@ import Testing
 struct OnlineListIdentityTests {
     private let bridge = PlatformJSEngine()
 
+    @Test("歌单路径、查询与片段中声明的所有目标必须一致")
+    func conflictingListRoutes() async throws {
+        let cases: [(PlatformID, String)] = [
+            (.kw, "https://kuwo.cn/playlist_detail/42#/playlist/99"),
+            (.kw, "https://kuwo.cn/bodian/list?playlistId=42&source=4#/bodian/list?playlistId=99&source=4"),
+            (.tx, "https://y.qq.com/n/yqq/playlist/42.html?disstid=99"),
+            (.tx, "https://y.qq.com/taoge.html?id=42#/playsquare/99"),
+            (.wy, "https://music.163.com/playlist/42/123/abc#/playlist?id=99"),
+            (.wy, "https://music.163.com/playlist?id=42#id=99"),
+            (.mg, "https://music.migu.cn/v5/?playlistId=42#/playlist?id=99"),
+            (.mg, "https://music.migu.cn/v3/music/playlist/42#?playlistId=99")
+        ]
+        for (source, url) in cases {
+            let http = FixedPlatformHTTP([])
+            let service = PlatformSongListService(transport: http, bridge: bridge)
+            await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: source, id: url) }
+            #expect(await http.requests.isEmpty)
+        }
+        let redirect = FixedPlatformHTTP([.init("", status: 302, headers: ["Location": cases[3].1])])
+        let service = PlatformSongListService(transport: redirect, bridge: bridge)
+        await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: .tx, id: "https://y.qq.com/s/abc") }
+        #expect(await redirect.requests.count == 1)
+    }
+
+    @Test("网易、QQ、波点及咪咕的外层冲突，酷我转接和专辑错页均在下一请求前失败")
+    func conflictingDetailEnvelope() async throws {
+        let bodian = "https://kuwo.cn/bodian/list?playlistId=42&source=4"
+        let cases: [(PlatformID, String, String)] = [
+            (.wy, "42", #"{"code":200,"playlistId":99,"playlist":{"id":42,"name":"单","trackCount":0,"trackIds":[]}}"#),
+            (.tx, "42", #"{"code":0,"subcode":0,"disstid":99,"cdlist":[{"dissid":42,"dissname":"单","songnum":0,"songlist":[]}]}"#),
+            (.kw, bodian, #"{"code":200,"playlistId":99,"data":{"playlistId":42,"list":[],"total":0}}"#),
+            (.kw, bodian, #"{"code":200,"pn":2,"data":{"pn":1,"playlistId":42,"list":[],"total":0}}"#),
+            (.kw, "digest-5__42", #"{"node":99,"child":[{"sourceid":12}]}"#),
+            (.kw, "digest-13__42", #"{"albumid":42,"pn":1,"name":"专辑","songnum":0,"musiclist":[]}"#),
+            (.mg, "42", #"{"code":"000000","pageNo":2,"data":{"pageNo":1,"playlistId":42,"totalCount":0,"songList":[]}}"#),
+            (.mg, "42", #"{"code":"000000","totalCount":2,"data":{"pageNo":1,"playlistId":42,"totalCount":0,"songList":[]}}"#)
+        ]
+        for (source, id, json) in cases {
+            let http = FixedPlatformHTTP([.init(json)])
+            let service = PlatformSongListService(transport: http, bridge: bridge)
+            await #expect(throws: incompleteOnlineList) { try await service.getAllSongListDetail(platform: source, id: id) }
+            #expect(await http.requests.count == 1)
+        }
+    }
+
+    @Test("波点歌单和作者使用片段中已校验的不同编号")
+    func consistentBodianFragment() async throws {
+        let link = "https://kuwo.cn/?playlistId=42#/bodian/list?playlistId=42&source=5&uid=99"
+        let http = FixedPlatformHTTP([
+            .init(#"{"code":200,"data":{"playlistId":42,"pn":1,"list":[],"total":0}}"#),
+            .init(#"{"code":200,"data":{"userInfo":{"nickname":"作者"}}}"#)
+        ])
+        let service = PlatformSongListService(transport: http, bridge: bridge)
+        let result = try await service.getAllSongListDetail(platform: .kw, id: link)
+        #expect(result.total == 0 && result.info.id == link)
+        let paths = await http.requests.compactMap { URL(string: $0.url)?.path }
+        #expect(paths == ["/api/service/playlist/42/musicList", "/api/ucenter/users/pub/99"])
+    }
+
     @Test("明确匹配的空单仍可作为完整快照，酷我按转接后的歌单号核对")
     func matchingEmptyLists() async throws {
         let cases: [(PlatformID, String, [PlatformHTTPResponse])] = [
+            (.kw, "digest-13__42", [.init(#"{"albumid":42,"result":"ok","pn":0,"name":"专辑","songnum":0,"musiclist":[]}"#)]),
+            (.kw, "digest-13__42", [.init(#"{"name":"专辑","songnum":0,"musiclist":[]}"#)]),
+            (.kw, "https://kuwo.cn/bodian/list?playlistId=42&source=4", [
+                .init(#"{"code":200,"pn":1,"data":{"pn":"1","playlistId":42,"list":[],"total":0}}"#),
+                .init(#"{"code":200,"data":{"name":"单","playlistId":42}}"#)
+            ]),
+            (.wy, "https://music.163.com/playlist?id=42#/playlist?id=42&uid=99", [
+                .init(#"{"code":200,"playlist":{"id":42,"name":"单","trackCount":0,"trackIds":[]}}"#)
+            ]),
             (.kw, "digest-1__7", [
                 .init(#"{"child":[{"sourceid":"42"}]}"#),
                 .init(#"{"result":"ok","pid":42,"pn":0,"total":0,"title":"单","musiclist":[]}"#)
@@ -61,17 +129,25 @@ struct OnlineListIdentityTests {
         }
     }
 
-    @Test("榜单响应中明确的另一榜单编号不能用来覆盖目标榜单")
+    @Test("榜单内外层编号或总数冲突不能用来覆盖目标榜单")
     func wrongBoard() async throws {
         let kw = KWPlatformAdapter(transport: FixedPlatformHTTP([]), bridge: bridge)
         let input = try LegacyJSON(Data(#"{"code":200,"data":{"id":99,"pn":0,"total":0,"musiclist":[]}}"#.utf8))
         let encoded = try await kw.wbdEncode(input)
+        let outer = try await kw.wbdEncode(LegacyJSON(Data(#"{"code":200,"bangid":99,"data":{"id":93,"pn":0,"total":0,"musiclist":[]}}"#.utf8)))
+        let wrongTotal = try await kw.wbdEncode(LegacyJSON(Data(#"{"code":200,"total":2,"data":{"id":93,"pn":0,"total":0,"musiclist":[]}}"#.utf8)))
         let index = try F03Fixtures(.tx).responses("board")[0]
         let cases: [(PlatformID, String, [PlatformHTTPResponse])] = [
             (.kw, "kw__93", [.init(String(encoded.prefix { $0 != "&" }.dropFirst(5)))]),
+            (.kw, "kw__93", [.init(String(outer.prefix { $0 != "&" }.dropFirst(5)))]),
+            (.kw, "kw__93", [.init(String(wrongTotal.prefix { $0 != "&" }.dropFirst(5)))]),
             (.kg, "kg__8888", [.init(#"{"errcode":0,"data":{"rankid":99,"page":1,"total":0,"info":[]}}"#)]),
             (.tx, "tx__4", [index, .init(#"{"code":0,"toplist":{"data":{"data":{"topId":99,"totalNum":0},"songInfoList":[]}}}"#)]),
+            (.tx, "tx__4", [index, .init(#"{"code":0,"toplist":{"topid":99,"data":{"data":{"topId":4,"totalNum":0},"songInfoList":[]}}}"#)]),
+            (.tx, "tx__4", [index, .init(#"{"code":0,"toplist":{"totalNum":2,"data":{"data":{"topId":4,"totalNum":0},"songInfoList":[]}}}"#)]),
             (.wy, "wy__42", [.init(#"{"code":200,"playlist":{"id":99,"trackCount":0,"trackIds":[]}}"#)]),
+            (.mg, "mg__42", [.init(#"{"code":"000000","columnId":99,"columnInfo":{"columnId":42,"totalCount":0,"contents":[]}}"#)]),
+            (.mg, "mg__42", [.init(#"{"code":"000000","totalCount":2,"columnInfo":{"columnId":42,"totalCount":0,"contents":[]}}"#)]),
             (.mg, "mg__42", [.init(#"{"code":"000000","columnInfo":{"columnId":"99","totalCount":0,"contents":[]}}"#)])
         ]
         for (platform, id, responses) in cases {

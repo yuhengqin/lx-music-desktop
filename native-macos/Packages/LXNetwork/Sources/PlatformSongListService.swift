@@ -97,7 +97,7 @@ public struct PlatformSongListService: Sendable {
             items = try data.field("data")
             total = try data.countValue("total")
             size = try data.optionalCount("rn") ?? limit
-            try data.validatePage("pn", page)
+            try data.validateDeclaredCount("pn", page)
         case .kg:
             let body = try await runtime.json(kgLists + "is_ajax=1&cdn=cdn&t=\(sortId)&c=\(escape(tag))&p=\(page)")
             try body.success("status", "1")
@@ -210,16 +210,24 @@ public struct PlatformSongListService: Sendable {
                     "&pageSize=\(request.limit)&playlistId=\(link.id)", headers: mgHeaders)
                 try body.success("code", "000000")
                 let data = try body.field("data")
-                try data.validateTarget(link.id, keys: "playlistId")
-                try data.validatePage("pageNo", request.page)
-                return try await OnlineTracks(list: runtime.contentTracks(data.list("songList")), total: data.countValue("totalCount"),
+                for node in [body, data] {
+                    try node.validateTarget(link.id, keys: "playlistId")
+                    try node.validateDeclaredCount("pageNo", request.page)
+                }
+                let total = try data.countValue("totalCount")
+                try body.validateDeclaredCount("totalCount", total)
+                return try await OnlineTracks(list: runtime.contentTracks(data.list("songList")), total: total,
                                               pageSize: data.optionalCount("pageSize"))
             }
             let meta = try await runtime.json("https://c.musicapp.migu.cn/MIGUM3.0/resource/playlist/v2.0?playlistId=\(link.id)", headers: mgHeaders)
             try meta.success("code", "000000")
             let data = try meta.field("data")
+            try meta.validateTarget(link.id, keys: "playlistId")
             try data.validateTarget(link.id, keys: "playlistId", "id")
-            if page == nil { try data.validatePage("totalCount", result.total) }
+            if page == nil {
+                try meta.validateDeclaredCount("totalCount", result.total)
+                try data.validateDeclaredCount("totalCount", result.total)
+            }
             result.info = try await runtime.summary(link.id, name: data.require("title"), img: data["imgItem"]?["img"]?.scalar,
                 author: data["ownerName"]?.scalar, desc: data["summary"]?.scalar, count: data["opNumItem"]?["playNum"]?.scalar,
                 total: result.total)
