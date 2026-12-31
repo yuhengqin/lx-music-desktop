@@ -186,7 +186,6 @@ extension LibraryDatabaseStore {
     package func searchPlaylist(
         listId: String, expectedVersion: String, keyword: String, reusing previous: LibraryPlaylistSearch?
     ) throws -> LibraryPlaylistSearch {
-        struct Album: Decodable { let albumName: String? }
         return try read {
             try requirePlaylist(listId, expectedVersion: expectedVersion)
             guard !keyword.isEmpty else { throw LibraryError.invalidValue("keyword") }
@@ -203,11 +202,18 @@ extension LibraryDatabaseStore {
                     WHERE o.listId = ? ORDER BY o."order", o.rowid
                     """ : "\(Self.legacyJoin) ORDER BY \(Self.legacySort)"
                 index = PlaylistSearchIndex(capacity: summary.count)
-                let decoder = JSONDecoder()
-                ids = try db.rows("SELECT m.id, m.name, m.singer, m.meta \(source)", [.text(listId)]) { row in
-                    let album = try decoder.decode(Album.self, from: Data(row.text(3).utf8))
-                    try index.append(name: row.text(1), singer: row.text(2), album: album.albumName)
-                    return try row.text(0)
+                ids = try db.rows("SELECT m.id, m.name, m.singer, m.source, m.meta \(source)", [.text(listId)]) { row in
+                    let id = try row.text(0)
+                    do {
+                        let fields = try LibraryReleaseFields(
+                            id: id, source: row.text(3), meta: row.json(4, "my_list_music_info.meta")
+                        )
+                        try index.append(name: row.text(1), singer: row.text(2), album: fields.albumName)
+                    } catch LibraryError.invalidValue {
+                        // 仅隔离当前成员的坏字段。保留原位置，选中锚点和后续页面仍按原始序号定位。
+                        try index.skipInvalidRow()
+                    }
+                    return id
                 }
                 guard ids.count == summary.count else { throw LibraryError.invalidValue("歌单排序") }
             }
@@ -310,7 +316,8 @@ struct LibraryReleaseFields {
     private let legacySource: String?
     private let filePath: String?
     private let songId, albumId, albumAudioId, txSongId: LegacyJSON?
-    private let albumName, hash, copyrightId, strMediaMid, albumMid: String?
+    fileprivate let albumName: String?
+    private let hash, copyrightId, strMediaMid, albumMid: String?
 
     init(id: String, source: String, meta: LegacyJSON) throws {
         try LibraryDatabaseStore.validateID(id)

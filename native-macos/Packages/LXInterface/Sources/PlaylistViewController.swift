@@ -152,6 +152,7 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
         } else if let adapter = model.result {
             message += " · \(adapter.originalCount) 首"
             if !adapter.keyword.isEmpty { message += " · 匹配 \(adapter.totalCount) 首" }
+            if adapter.skippedCount > 0 { message += " · 跳过 \(adapter.skippedCount) 首信息损坏的歌曲" }
             let first = table.rows(in: table.visibleRect).location
             if first < adapter.totalCount {
                 let size = adapter.pageSize

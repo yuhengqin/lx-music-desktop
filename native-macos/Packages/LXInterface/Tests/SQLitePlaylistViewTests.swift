@@ -200,6 +200,16 @@ struct SQLitePlaylistViewTests {
             #expect(model.selection == nil && model.selectionStatus == .needsRelocation)
             await #expect(throws: LibraryError.self) { try await model.readyRow(at: 400) }
             #expect(model.pages.count == 1 && model.pages.first?.offset == 0)
+            await model.request(.thousand, from: root, keyword: "歌手").value
+            #expect(model.failure == nil && model.result?.skippedCount == 1 && model.result?.totalCount == 410)
+            #expect(try await model.readyRow(at: 409)?.trackID?.value == "wy_410")
+            await model.request(.thousand, from: root, keyword: "歌手 0").value
+            #expect(model.result?.skippedCount == 1 && model.result?.totalCount == 205)
+            try #require(sqlite3_exec(connection, """
+                UPDATE my_list_music_info SET meta='{"songId":402}' WHERE listId='\(id)' AND id='wy_402';
+                """, nil, nil, nil) == SQLITE_OK)
+            await model.request(.thousand, from: root, keyword: "歌手 0").value
+            #expect(model.result?.skippedCount == 0 && model.result?.totalCount == 206)
         }
     }
 

@@ -6,6 +6,7 @@ import LXDomain
 package struct PlaylistSearchIndex: Sendable {
     private var storage = ""
     private var offsets = [0]
+    private(set) var skippedCount = 0
 
     package init(prepared data: Data, count: Int) throws {
         guard let string = String(data: data, encoding: .utf8), data.last == 0 else {
@@ -44,6 +45,13 @@ package struct PlaylistSearchIndex: Sendable {
         // 隔开相邻行的组合字符。行界只由偏移量决定，字段本身也可以含有空字符。
         storage.append("\0")
         offsets.append(storage.utf8.count)
+    }
+
+    mutating func skipInvalidRow() throws {
+        try Task.checkCancellation()
+        storage.append("\0")
+        offsets.append(storage.utf8.count)
+        skippedCount += 1
     }
 
     package func matches(_ keyword: String) throws -> [Int] {
@@ -86,6 +94,7 @@ package struct LibraryPlaylistSearch: Sendable {
     let positions: [Int]
 
     package var originalCount: Int { ids.count }
+    package var skippedCount: Int { index.skippedCount }
 
     package func row(forOriginalIndex index: Int) -> Int? {
         positions.firstIndex(of: index)

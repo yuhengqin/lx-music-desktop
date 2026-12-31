@@ -15,6 +15,7 @@ struct PlaylistResult: Sendable {
     let originalCount: Int
     let keyword: String
     var totalCount: Int { pages[0].totalCount }
+    var skippedCount: Int { database?.search?.skippedCount ?? 0 }
     var fixtureAdapter: FixturePlaylistAdapter? {
         if case .fixture(let adapter) = source { return adapter }
         return nil

@@ -82,6 +82,36 @@ func libraryBinaryIDsAndIsolation() async throws {
     withExtendedLifetime(fixture) {}
 }
 
+@Test("损坏元数据不阻断其他成员搜索，筛选位置仍映射到原始行", arguments: [
+    "{", #"{"songId":2,"albumName":[]}"#, #"{"songId":{},"albumName":"样本"}"#
+])
+func librarySearchIsolation(bad: String) async throws {
+    let fixture = try LibraryFixture()
+    try fixture.seed("""
+        INSERT INTO my_list_music_info VALUES
+            ('一','love','首曲','共同歌手','kw',NULL,'{"songId":1}'),
+            ('二','love','坏曲','共同歌手','kw',NULL,'\(bad)'),
+            ('三','love','尾曲','共同歌手','kw',NULL,'{"songId":3,"albumName":"样本"}');
+        INSERT INTO my_list_music_info_order VALUES ('love','一',1), ('love','二',2), ('love','三',3);
+        """)
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    let version = try await store.playlistVersion(listId: "love")
+    let all = try await store.searchPlaylist(listId: "love", expectedVersion: version,
+                                             keyword: "共同歌手", reusing: nil)
+    #expect(all.originalCount == 3 && all.positions == [0, 2])
+    #expect(all.skippedCount == 1)
+    #expect(all.row(forOriginalIndex: 1) == nil && all.row(forOriginalIndex: 2) == 1)
+    #expect(try await store.loadSearchPage(all, offset: 1, limit: 1).memberIDs == ["三"])
+    let filtered = try await store.searchPlaylist(listId: "love", expectedVersion: version,
+                                                  keyword: "样本", reusing: all)
+    #expect(filtered.positions == [2] && filtered.skippedCount == 1)
+    #expect(try await store.loadSearchPage(filtered, offset: 0, limit: 1).rows.first?.coordinate?.order == 3)
+    await #expect(throws: LibraryError.self) { try await store.loadPage(listId: "love", offset: 1, limit: 1) }
+    #expect(try await store.playlistVersion(listId: "love") == version)
+    try await store.close()
+    withExtendedLifetime(fixture) {}
+}
+
 @Test("自动分配的排序行号越过安全整数后，写后和重开均禁用游标与播放锚点")
 func libraryUnsafeInsertedRowID() async throws {
     let fixture = try LibraryFixture()
