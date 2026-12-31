@@ -931,4 +931,47 @@ struct SourceListSyncIntegrationTests {
         #expect(input.meta["albumMid"]?.bytes == Data(#""legacy_alb_1""#.utf8))
         #expect(input.meta["strMediaMid"]?.bytes == Data(#""m_1""#.utf8))
     }
+
+    @Test("来源歌单本地增删期间触发器在不改 state 时删除曲目或排序行必须回滚", arguments: [false, true])
+    func sourceEditTriggerTrackDesyncRollback(remove: Bool) async throws {
+        let (root, url) = try makeTempDB("edit-desync-\(remove)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let one = PlatformTrack(source: .kw, songmid: "1", name: "甲")
+        let two = PlatformTrack(source: .kw, songmid: "2", name: "乙")
+        let remote = try SourceListRemote(tracks: [one, two], total: 2)
+        let seed = try LibraryDatabaseStore(at: url)
+        let seedStore = SQLiteSourceListStore(db: seed)
+        let sync = SourceListSyncCoordinator(store: seedStore, location: .bottom) { _, _ in remote }
+        let list = try #require(try await sync.collect(source: .kw, sourceListId: "42", name: "单"))
+        if !remove {
+            try await seed.removeTracks(from: list.id, ids: ["kw_1"])
+        }
+        try await seed.close()
+        let targetTrack = remove ? "kw_2" : "kw_1"
+        try execRawSQLite(url, """
+            CREATE TRIGGER steal_track AFTER UPDATE OF state ON my_list_source_sync
+            BEGIN
+                DELETE FROM my_list_music_info WHERE listId = NEW.listId AND id = '\(targetTrack)';
+                DELETE FROM my_list_music_info_order WHERE listId = NEW.listId AND musicInfoId = '\(targetTrack)';
+            END;
+            """)
+        let db = try LibraryDatabaseStore(at: url)
+        let store = SQLiteSourceListStore(db: db)
+        let before = try #require(try await store.sourceList(id: list.id))
+        await #expect(throws: LibraryError.invalidValue("my_list_source_sync.state")) {
+            if remove {
+                try await db.removeTracks(from: list.id, ids: ["kw_1"])
+            } else {
+                try await db.addTracks(to: list.id, tracks: [one.toLibraryTrackInput()], location: .bottom)
+            }
+        }
+        #expect(try await store.sourceList(id: list.id) == before)
+        try await db.close()
+        let cold = try LibraryDatabaseStore(at: url)
+        let reopened = try #require(try await SQLiteSourceListStore(db: cold).sourceList(id: list.id))
+        #expect(reopened.musicIds == before.musicIds)
+        #expect(reopened.snapshot == before.snapshot)
+        #expect(reopened.updatedAt == before.updatedAt)
+        try await cold.close()
+    }
 }

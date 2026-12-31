@@ -349,10 +349,12 @@ extension LibraryDatabaseStore: SourceListRepository {
             source: source, sourceListId: sourceListId, appliedIds: previous,
             preserveLocalOrder: !before.isEmpty, hasRemoteSnapshot: false
         )
+        let after = try orderedIDs(list.id).map(LibraryKey.init)
         state.account(previous, location: location)
-        state.account(try orderedIDs(list.id).map(LibraryKey.init), location: location)
+        state.account(after, location: location)
         if moved { state.preserveLocalOrder = true }
         try persist(list.id, state)
+        _ = try verifiedSourceIDs(list.id, expected: after)
     }
 
     public func updateSourceList(
@@ -406,6 +408,7 @@ extension LibraryDatabaseStore: SourceListRepository {
             if rewrite { try recenter(listId, ids: state.appliedIds.map(\.value)) }
             state.updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
             let saved = try persist(listId, state)
+            _ = try verifiedSourceIDs(listId, expected: state.appliedIds)
             guard rewrite || saved else { return nil }
             return Change(listId: listId, rewrite: rewrite, verifiedCount: state.appliedIds.count)
         }
