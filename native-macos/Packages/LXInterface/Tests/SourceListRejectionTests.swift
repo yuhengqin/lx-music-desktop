@@ -259,4 +259,28 @@ struct SourceListRejectionTests {
             try await verifyRejection("id_42", [response("special/single/42", html)])
         }
     }
+
+    @Test("酷狗普通页括号、计算属性及不确定的列表写入不得生成空快照")
+    func kgStaticConflicts() async throws {
+        let base = #"window.global={name:"A",specialid:42,songcount:0};window.global.data=[];"#
+        for page in [
+            base + "(window.global).status=0;",
+            base + "(window.global).total=2;",
+            base + #"(window.global).data=[{"hash":"h1"}];"#,
+            #"window.global={name:"A",specialid:42,songcount:0,["status"]:0};window.global.data=[];"#,
+            #"window.global={name:"A",specialid:42,songcount:0,data:[{"hash":"h1"}]};window.global.data=[];"#,
+            base + #"((window)["global"])["specialid"]=99;"#,
+            base + #"window.global["sta"+"tus"]=0;"#,
+            base + #"window.global['sta\x74us']=0;"#,
+            base + #"window.global.st\u0061tus=0;"#,
+            base + "++window.global.songcount;",
+            base + "globalThis.window.global.status=0;",
+            base + "this.global.total=2;",
+            base + #"window.global.data.push({"hash":"h1"});"#,
+            base + #"Object.assign(window.global, {status:0});"#,
+            base + "if (true) { window.global.status=0; }"
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", "<script>\(page)</script>")])
+        }
+    }
 }

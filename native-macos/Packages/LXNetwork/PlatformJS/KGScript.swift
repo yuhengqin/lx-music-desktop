@@ -178,11 +178,12 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   const t = tokens.filter(s => !s.startsWith('//') && !s.startsWith('/*'))
   const invalid = () => { throw Error('无效或不唯一的酷狗歌单数据') }
   const ends = new Map(), stack = []
+  const opening = { '}':'{', ']':'[', ')':'(' }
   for (let i = 0; i < t.length; i++) {
-    if (t[i] === '{' || t[i] === '[') stack.push(i)
-    if (t[i] === '}' || t[i] === ']') {
+    if (['{','[','('].includes(t[i])) stack.push(i)
+    if (Object.hasOwn(opening, t[i])) {
       const start = stack.pop()
-      if (t[start] !== (t[i] === '}' ? '{' : '[')) invalid()
+      if (t[start] !== opening[t[i]]) invalid()
       ends.set(start, i)
     }
   }
@@ -193,14 +194,27 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     if (s.startsWith("'")) return s.slice(1, -1).replace(/\\(['\\])/g, '$1')
     return s
   }
+  function propertyName(token) {
+    // 双引号用 JSON 解码。其余写法中的转义不能按原字面文本当作无关字段。
+    if (!token.startsWith('"') && token.includes('\\')) invalid()
+    return scalar(token)
+  }
+  function staticKey(pos) {
+    if (ends.get(pos) !== pos+2 || !/^['"]/.test(t[pos+1])) invalid()
+    return propertyName(t[pos+1])
+  }
   // 只看当前对象的直接属性，跳过歌曲、其他歌单等嵌套对象。
-  function fields(start) {
+  function fields(start, strict = false) {
     const entries = []
     for (let i = start + 1; i < ends.get(start); i++) {
-      if (ends.has(i)) { i = ends.get(i); continue }
-      if ((t[i-1] === '{' || t[i-1] === ',') && t[i+1] === ':') {
-        entries.push([scalar(t[i]), i+2])
+      if (i === start+1 || t[i-1] === ',') {
+        const computed = t[i] === '['
+        const colon = (computed ? ends.get(i) : i) + 1
+        if (t[colon] === ':') {
+          entries.push([computed ? staticKey(i) : propertyName(t[i]), colon+1])
+        } else if (strict) invalid()
       }
+      if (ends.has(i)) i = ends.get(i)
     }
     return entries
   }
@@ -226,30 +240,60 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
       if (t[start] !== '{') continue
       const entries = fields(start)
       if (entries.some(([key]) => ['global_collection_id','global_specialid','encode_gic','encode_src_gid'].includes(key))) {
-        targets.push(metadata(entries))
+        targets.push(metadata(fields(start, true)))
       }
     }
     if (targets.length !== 1) invalid()
     return result(targets[0])
   }
+  // 只展开包住整个静态成员路径的括号。动态下标、列表变更和引用转交无法证明快照完整。
+  const roots = new Set(['window','globalThis','self','this'])
+  function specialAssignment(i) {
+    if (t[i+1] === ':' || (t[i] !== 'global' && !roots.has(t[i]))) return
+    let left = i, next = i+1
+    function ungroup() {
+      while (t[left-1] === '(' && ends.get(left-1) === next) { left--; next++ }
+    }
+    function member() {
+      ungroup()
+      if (t[next] === '.') {
+        next += 2
+        if (t[next] === '\\' || t[next-1] === '\\') invalid()
+        return t[next-1]
+      }
+      if (t[next] === '[') {
+        const key = staticKey(next)
+        next += 3
+        return key
+      }
+    }
+    let root = t[i]
+    while (roots.has(root)) {
+      root = member()
+      if (root === 'this') return
+    }
+    if (root !== 'global') return
+    const field = member()
+    ungroup()
+    if (t[left-1] === 'delete' || (['+', '-'].includes(t[left-1]) && t[left-2] === t[left-1])) invalid()
+    if (t[next] !== '=') {
+      if ((field == null || field === 'data') && ['(', '=', ','].includes(t[left-1])) invalid()
+      if (field === 'data' && ['.', '[', '('].includes(t[next])) invalid()
+      if (['+', '-', '*', '/', '%', '|', '&', '?', '^', '<', '>'].includes(t[next]) &&
+          (t[next+1] === '=' || t[next+1] === t[next])) invalid()
+      return
+    }
+    return [field == null ? 'global' : 'global.' + field, next+1]
+  }
   const assignments = new Map()
   for (let i = 0; i < t.length; i++) {
     if (t[i-1] === '.') continue
-    let key = t[i], next = i+1
-    // 页面顶层的 global 与 window.global 指向同一对象，跨脚本也只能赋一次列表。
-    if (op === 'specialHTML' && ['window','globalThis','self'].includes(key)) {
-      if (t[next] === '.' && t[next+1] === 'global') next += 2
-      else if (t[next] === '[' && ['"global"',"'global'"].includes(t[next+1]) && t[next+2] === ']') next += 3
-      else continue
-      key = 'global'
-    }
-    if (op === 'specialHTML' && key === 'global') {
-      if (t[next] === '.') { key += '.' + t[next+1]; next += 2 }
-      else if (t[next] === '[' && t[next+2] === ']') { key += '.' + scalar(t[next+1]); next += 3 }
-    } else if (op === 'specialHTML' || key !== (op === 'shareHTML' ? 'phpParam' : 'dataFromSmarty')) continue
-    if (t[next] !== '=') continue
+    const entry = op === 'specialHTML' ? specialAssignment(i)
+      : t[i] === (op === 'shareHTML' ? 'phpParam' : 'dataFromSmarty') && t[i+1] === '=' ? [t[i], i+2] : null
+    if (!entry) continue
+    const [key, pos] = entry
     if (assignments.has(key)) invalid()
-    assignments.set(key, next+1)
+    assignments.set(key, pos)
   }
   function literal(key, opening) {
     const start = assignments.get(key)
@@ -262,7 +306,8 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   if (op === 'pcHTML') return literal('dataFromSmarty', '[')
   const start = assignments.get('global')
   if (start != null && t[start] !== '{') invalid()
-  const entries = start == null ? [] : fields(start)
+  const entries = start == null ? [] : fields(start, true)
+  if (entries.some(([key]) => key === 'data') || assignments.get('global.data') < start) invalid()
   for (const [key, pos] of assignments) {
     if (key.startsWith('global.') && key !== 'global.data') entries.push([key.slice(7), pos])
   }

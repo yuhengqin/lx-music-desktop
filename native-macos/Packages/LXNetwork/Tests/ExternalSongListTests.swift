@@ -47,6 +47,20 @@ struct KGListValidationTests {
         }
     }
 
+    @Test("酷狗普通页支持带括号的静态目标、计算属性和带引号的下标")
+    func kgStaticTarget() async throws {
+        let f = try F03Fixtures(.kg)
+        let html = #"""
+        <script>(window).global={name:"A",["specialid"]:42,["songcount"]:2,["status"]:1};
+        ((window)["global"])["data"]=[{"hash":"h1"},{"hash":"h2"}];</script>
+        """#
+        let http = try FixedPlatformHTTP([.init(html), f.responses("detail")[1]])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        let detail = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+        #expect(detail.hasVerifiedTotal && detail.total == 2)
+        #expect(try detail.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+    }
+
     @Test("酷狗码与普通页身份相同时允许明确的空单")
     func kgCodeEmptyMatch() async throws {
         let http = FixedPlatformHTTP([
