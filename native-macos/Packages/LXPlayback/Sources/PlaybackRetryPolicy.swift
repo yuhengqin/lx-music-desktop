@@ -43,7 +43,8 @@ extension PlaybackEngineError {
         case SourceErrorCode.timeout, SourceErrorCode.network,
              OnlinePlaybackError.source(.timeout), OnlinePlaybackError.source(.network),
              OnlinePlaybackError.request(.timeout), OnlinePlaybackError.request(.network),
-             OnlinePlaybackError.interrupted, OnlinePlaybackError.server(500), OnlinePlaybackError.server(502...504),
+             OnlinePlaybackError.interrupted, OnlinePlaybackError.http(429),
+             OnlinePlaybackError.server(500), OnlinePlaybackError.server(502...504),
              URLError.timedOut, URLError.networkConnectionLost, URLError.notConnectedToInternet:
             .init(reason: .networkFailed, message: "播放请求超时或网络中断", isTransient: true)
         case OnlinePlaybackError.invalidWAV:

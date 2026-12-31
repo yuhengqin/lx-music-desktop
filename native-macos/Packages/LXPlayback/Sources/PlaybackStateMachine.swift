@@ -281,6 +281,9 @@ public final class PlaybackStateMachine {
     }
 
     private func progress(_ attempt: Attempt, positionSeconds: Double, durationSeconds: Double) {
+        // 驱动可以先校正时长，之后才有位置推进。单独更新时长不能重置预算或结束断流。
+        snapshot.durationSeconds = durationSeconds
+        snapshot.positionSeconds = min(snapshot.positionSeconds, durationSeconds)
         if let anchor = attempt.bufferingAnchorSeconds, positionSeconds <= anchor { return }
         // 刷新就绪、恢复通知和定位都不能代替一次真实的进度推进。
         if let anchor = attempt.retryAnchorSeconds {
@@ -288,7 +291,6 @@ public final class PlaybackStateMachine {
             snapshot.retryCount = 0
             attempt.retryAnchorSeconds = nil
         }
-        snapshot.durationSeconds = durationSeconds
         snapshot.positionSeconds = positionSeconds
         if attempt.media == .stalled { endBuffering(attempt) }
     }

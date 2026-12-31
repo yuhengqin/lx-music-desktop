@@ -9,6 +9,43 @@ enum RecoveryControl: CaseIterable, Sendable { case pause, stop, replace }
 @MainActor
 @Suite("断流恢复与失败处理")
 struct PlaybackRecoveryTests {
+    @Test("媒体 HTTP 429 使用有限退避，其他客户端错误仍只尝试一次", arguments: [429, 400, 401, 422])
+    func rateLimitedMedia(status: Int) async throws {
+        let driver = MachineDriver()
+        driver.prepareError = OnlinePlaybackError.http(status)
+        let machine = driver.machine()
+        try machine.select()
+        await machine.settle()
+        #expect(machine.snapshot.phase == .failed && machine.snapshot.lastFailure?.reason == .networkFailed)
+        #expect(driver.sleeps == (status == 429 ? [.milliseconds(250), .milliseconds(500)] : []))
+        #expect(driver.refreshes == (status == 429 ? [false, true, true] : [false]))
+        #expect(driver.startCalls.isEmpty)
+    }
+
+    @Test("重试锚点只限制进度和预算，允许同位置的新时长生效")
+    func correctedDurationAfterRefresh() async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        try machine.select()
+        await machine.settle()
+        let previous = try #require(driver.cursor)
+        machine.handleProgress(cursor: previous, positionSeconds: 40, durationSeconds: 120)
+        machine.handleFailure(cursor: previous, error: OnlinePlaybackError.interrupted)
+        await machine.settle()
+        let current = try #require(driver.cursor)
+        machine.handleProgress(cursor: current, positionSeconds: 40, durationSeconds: 135)
+        #expect(machine.snapshot.durationSeconds == 135 && machine.snapshot.retryCount == 1)
+        machine.handleProgress(cursor: current, positionSeconds: 38, durationSeconds: 90)
+        machine.handleProgress(cursor: previous, positionSeconds: 45, durationSeconds: 200)
+        #expect(machine.snapshot.positionSeconds == 40 && machine.snapshot.durationSeconds == 90)
+        #expect(machine.snapshot.retryCount == 1)
+        machine.handleProgress(cursor: current, positionSeconds: 29, durationSeconds: 30)
+        #expect(machine.snapshot.durationSeconds == 30 && machine.snapshot.positionSeconds == 30)
+        #expect(machine.snapshot.retryCount == 1)
+        machine.handleProgress(cursor: current, positionSeconds: 41, durationSeconds: 90)
+        #expect(machine.snapshot.positionSeconds == 41 && machine.snapshot.retryCount == 0)
+    }
+
     @Test("撤销断流等待时同步停止，停止事件后不得追加恢复")
     func stopInsideCancellation() async throws {
         let driver = MachineDriver()
