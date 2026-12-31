@@ -43,7 +43,7 @@ try await store.close()
 
 - 更新、保存快照和取消收藏都必须传入调用方在操作前读取的 `expectedVersion`。`applySourceListSync`、`updateSourceList`、`saveSourceListSync` 和 `uncollectSourceList` 在取得写锁后核对来源和版本。即使重建歌单沿用原编号、名称和成员，旧版本也会触发 `staleVersion`。
 - `createIncompleteSourcePlaylist` 与 `applySourceListSync` 在写事务内准备返回数据。事务开始前、取得写锁后、提交前检查取消。提交成功后直接返回已提交的状态与发布后的版本，避免再次读库时把已提交的操作报成取消。首次收藏的建单与写曲分两次提交，两次提交间取消仍可从未完成标记继续。
-- `saveSourceListSync` 保存前与后续编辑共用来源、必填字段、时间和成员集合校验，合法快照保留原文字节。
+- `saveSourceListSync`、来源更新与本地编辑共用快照保存入口。在写事务内读取实际保存的原文，检查触发器是否破坏了来源、成员或完成标志。`applySourceListSync` 还会核对目录、实际曲目数和完整有序成员键。触发器调整名称或更新时间后，返回记录使用调整后的值，改名时同步推进目录版本。
 - `.merge` 可传 `baseIds`，省略时使用已保存的远端基线。首次传入基线只补推未记录的差异，已明确删除后又加回的歌曲仍受保护。没有基线的旧单首次合并保留本地顺序与本地独有成员。
 - `location` 由调用方传入实际的 `list.addMusicLocationType`，省略时沿用旧版默认值 `.top`。保留本地顺序时，远端新增歌曲按设置置顶或追加。跟随远端顺序时，本地独有歌曲按设置放在远端歌曲之前或之后。两种方向都保留共有歌曲的本地元数据。
 - `.overwrite` 以去重后的远端为准，更新基线并重置手动意图。调用方应只提交已获取完整的远端结果。
@@ -77,6 +77,10 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 ## 来源写入与分页复验
 
 `266453b7` 和 `5625e7ee` 补齐来源写操作的版本约束和提交边界。`libraryStaleSourceWrite` 逐项验证合并、覆盖、保存快照、保留和移除。`librarySourceCommitCancellation` 通过 SQLite `SQLITE_TRACE_PROFILE` 在 `COMMIT` 完成且自动提交已恢复时取消任务。三种写入均返回提交后的版本，成员、快照和完成标志与冷重开一致。写锁等待期间的取消和双连接竞争仍由 `SourceListSyncIntegrationTests` 验证。
+
+`f7c0083c` 增补真实 SQLite 文件验证。`persistedSourceRecord` 在合并和覆盖时由触发器写入时间 `777` 和新名称，核对返回记录等于立即重读的记录、可直接继续同步、冷重开后一致。`invalidPersistedSourceRollback` 注入坏快照、快照成员不符、缺失排序行、缺失歌曲行四种情况。`libraryPersistedSnapshotRollback` 在直接保存、普通来源更新和本地编辑中注入坏快照。七种异常均在提交前回滚，旧版本与原始数据保持不变。提交后取消仍由 `librarySourceCommitCancellation` 核对。
+
+`9951525c` 两轮严格并发全包测试的 `LXLibrary` 各通过 65 项，零跳过。五万首重复添加的歌曲、排序和来源写入均为零，版本保持不变。Debug `SQLitePlaylistAdapter` 两轮首屏 100 行分别为 17.840 和 18.869 ms，定位 43,210 分别为 1.102 和 1.133 ms，冷重开首屏为 90.588 和 93.727 ms。
 
 在 `c99ae3fc` 对应代码上，严格并发全包两轮的 `LXLibrary` 各通过 64 项、跳过 0 项。五万首重复添加在歌曲、排序、来源表均为零写入，版本未变。Debug `SQLitePlaylistAdapter` 两轮首屏 100 行分别为 18.241 和 18.565 ms，定位 43,210 均为 1.148 ms，冷重开首屏分别为 91.577 和 92.043 ms。只测适配器，界面切换待 G02。
 
