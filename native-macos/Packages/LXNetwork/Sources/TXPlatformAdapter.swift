@@ -1,6 +1,13 @@
 import Foundation
 import LXDomain
 
+extension PlatformTrack {
+    /// 旧 QQ 曲目把专辑 mid 存在 albumId。数值型的 album.id 不参与回退。
+    var txAlbumMid: String? {
+        [albumMid, albumId].compactMap { $0 }.first { !$0.isEmpty && $0 != "空" }
+    }
+}
+
 public struct TXPlatformAdapter: PlatformAdapter {
     public let platform = PlatformID.tx
     private let runtime: PlatformRuntime
@@ -58,7 +65,7 @@ public struct TXPlatformAdapter: PlatformAdapter {
 
     public func getLyric(_ track: PlatformTrack) async throws -> PlatformLyric {
         var id = track.songId
-        if id == nil { id = try await getMusicInfo(track).songId }
+        if id?.isEmpty != false { id = try await getMusicInfo(track).songId }
         guard let songId = Int(try required(id, "songId")), songId > 0 else {
             throw PlatformError.invalidResponse("QQ 音乐歌曲编号无效")
         }
@@ -80,7 +87,7 @@ public struct TXPlatformAdapter: PlatformAdapter {
 
     public func getPic(_ track: PlatformTrack) async throws -> URL {
         let base = "https://y.gtimg.cn/music/photo_new/"
-        if let album = track.albumMid ?? track.albumId, !album.isEmpty, album != "空" {
+        if let album = track.txAlbumMid {
             return try platformURL(base + "T002R500x500M000\(escape(album)).jpg")
         }
         let singer = try required(track.raw?["singer"]?.elements?.first?["mid"]?.scalar, "singer.mid")

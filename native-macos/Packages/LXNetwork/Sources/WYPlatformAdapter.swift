@@ -143,10 +143,15 @@ public struct WYPlatformAdapter: PlatformAdapter {
         try data.success()
         guard let song = try data.list("songs").first else { throw PlatformError.missingField("songs[0]") }
         var payload: Data?
-        if song["privilege"] == nil, let privilege = data["privileges"]?.elements?.first(where: { $0["id"]?.scalar == id }),
-           case .object = song.value {
-            let raw = jsonString(song.bytes).dropLast()
-            payload = Data(#"[\#(raw),"privilege":\#(jsonString(privilege.bytes))}]"#.utf8)
+        if song["privilege"]?.isNull != false,
+           let privilege = data["privileges"]?.elements?.first(where: { $0["id"]?.scalar == id }),
+           case .object(let members) = song.value {
+            // 仅补展示用的权限，避免重复键，也不改动返回给调用方的歌曲原文。
+            var fields = try members.filter { $0.key != "privilege" }.map {
+                try jsonString(jsonData($0.key)) + ":" + jsonString($0.value.bytes)
+            }
+            fields.append(#""privilege":\#(jsonString(privilege.bytes))"#)
+            payload = Data(("[{" + fields.joined(separator: ",") + "}]").utf8)
         }
         return try await runtime.info(song, fallback: track, payload: payload)
     }

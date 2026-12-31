@@ -367,6 +367,55 @@ func txActions() async throws {
     #expect(request["req"]?["param"]?["songID"]?.scalar == "71001")
 }
 
+@Test("QQ 封面与详情共用有效专辑 mid，空值和占位符继续查 albumId", arguments: ["", "空"])
+func txAlbumFallback(placeholder: String) async throws {
+    let (service, http) = try PlatformFixtures().service([])
+    var track = PlatformTrack(source: .tx, songmid: "S01", albumId: "A01", albumMid: placeholder)
+    #expect(try await service.getPic(track).absoluteString.hasSuffix("T002R500x500M000A01.jpg"))
+    track.albumMid = "A02"
+    #expect(try await service.getPic(track).absoluteString.hasSuffix("T002R500x500M000A02.jpg"))
+    track.albumMid = placeholder
+    track.albumId = "空"
+    await #expect(throws: PlatformError.missingField("singer.mid")) { try await service.getPic(track) }
+    #expect(await http.requests.isEmpty)
+}
+
+@Test("QQ 歌词遇到空编号时先查同曲详情，再用补齐的数值编号")
+func txEmptySongID() async throws {
+    let f = try PlatformFixtures()
+    let search = try f.node("a08.input.1.body").field("music.search.SearchCgiService").field("data")
+    let song = try #require(search["body"]?["song"]?["list"]?.elements?.first)
+    let lyrics = try jsonData(["lyric": f.string("input.tx.hex")])
+    let (service, http) = f.service([
+        .init(#"{"code":0,"req":{"code":0,"data":{"track_info":\#(jsonString(song.bytes))}}}"#),
+        .init(#"{"code":0,"req":{"code":0,"data":\#(jsonString(lyrics))}}"#)
+    ])
+    let track = PlatformTrack(source: .tx, songmid: "S01", songId: "", albumId: "A01", albumMid: "")
+    let lyric = try await service.getLyric(track)
+    #expect(!lyric.lyric.isEmpty)
+    let requests = await http.requests
+    try #require(requests.count == 2)
+    let info = try LegacyJSON(#require(requests[0].body))
+    let request = try LegacyJSON(#require(requests[1].body))
+    #expect(info["req"]?["param"]?["song_mid"]?.scalar == "S01")
+    #expect(request["req"]?["param"]?["songID"]?.scalar == "71001")
+}
+
+@Test("网易详情缺省或显式空权限时只采用当前歌曲权限，并保留原文")
+func wyNullPrivilege() async throws {
+    let f = try PlatformFixtures()
+    let (service, _) = f.service([
+        .init(#"{"code":200,"songs":[{"id":104,"name":"甲","privilege":null}],"privileges":[{"id":105,"maxbr":128000},{"id":104,"maxbr":320000}]}"#),
+        .init(#"{"code":200,"songs":[{"id":104,"name":"甲","privilege":{"id":104,"maxbr":128000}}],"privileges":[{"id":104,"maxbr":320000}]}"#)
+    ])
+    let track = PlatformTrack(source: .wy, songmid: "104")
+    let restored = try await service.getMusicInfo(track)
+    #expect(restored.types.map(\.type) == ["128k", "320k"])
+    #expect(restored.raw?["privilege"]?.isNull == true)
+    let inline = try await service.getMusicInfo(track)
+    #expect(inline.types.map(\.type) == ["128k"])
+}
+
 @Test("网易普通和逐字歌词、歌曲权限、专辑封面与来源详情")
 func wyActions() async throws {
     let f = try PlatformFixtures()

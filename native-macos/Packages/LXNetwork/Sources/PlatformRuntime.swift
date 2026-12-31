@@ -303,10 +303,7 @@ struct PlatformRuntime: Sendable {
                 && agrees(requested.copyrightId, track.copyrightId) && agrees(requested.songId, track.songId)
         }
         guard matches else { throw PlatformError.invalidResponse("歌曲详情与请求的歌曲标识不一致") }
-        // QQ 的发行键是 album.mid，数值型 album.id 属于另一套编号。
-        let expected = id == .tx
-            ? [requested.albumMid, requested.albumId].compactMap { $0 }.first { !$0.isEmpty && $0 != "空" }
-            : requested.albumId
+        let expected = id == .tx ? requested.txAlbumMid : requested.albumId
         if let expected, !expected.isEmpty {
             switch id {
             case .kw: try row.validateTarget(expected, keys: "albumid", "albumId", "ALBUMID", mismatch: .albumMismatch)
