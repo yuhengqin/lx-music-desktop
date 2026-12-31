@@ -35,6 +35,7 @@ public final class PlaybackStateMachine {
         var expiry: (unixMs: UInt64, received: PlaybackTime)?
         var generation: UInt64 = 0
         var work: Task<Void, Never>?
+        var deadline: (at: ContinuousClock.Instant, error: PlaybackEngineError, timer: Task<Void, Never>)?
         var seek: Task<Double, any Error>?
         var resumeAfterSeek = false
         var cursorSequence: UInt64 = 0
@@ -67,8 +68,18 @@ public final class PlaybackStateMachine {
 
         func detachWork() -> Task<Void, Never>? {
             generation += 1
+            clearDeadline()
             defer { work = nil }
             return work
+        }
+
+        func clearDeadline() {
+            deadline?.timer.cancel()
+            deadline = nil
+        }
+
+        func checkDeadline() throws {
+            if let deadline, ContinuousClock.now >= deadline.at { throw deadline.error }
         }
 
         func detachSeek() -> Task<Double, any Error>? {
@@ -365,24 +376,44 @@ public final class PlaybackStateMachine {
                 guard self?.current(attempt, generation) == true else { return }
                 self?.recover(attempt, error)
             }
-            if self?.current(attempt, generation) == true { attempt.work = nil }
+            if self?.current(attempt, generation) == true {
+                attempt.clearDeadline()
+                attempt.work = nil
+            }
         }
         previous?.cancel()
+    }
+
+    // 不等待被取消的驱动返回。阶段切换、暂停起播、停止和换曲均撤销对应计时。
+    private func limit(_ attempt: Attempt, to timeout: Duration, onTimeout error: PlaybackEngineError) {
+        attempt.clearDeadline()
+        let at = ContinuousClock.now + timeout
+        let generation = attempt.generation
+        let timer = Task { [weak self, weak attempt] in
+            do { try await Task.sleep(until: at, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self, let attempt, self.current(attempt, generation),
+                  attempt.deadline?.at == at else { return }
+            self.recover(attempt, error)
+        }
+        attempt.deadline = (at, error, timer)
     }
 
     private func prepare(_ attempt: Attempt, refresh: Bool) {
         let intent = attempt.intent
         attempt.media = refresh ? .refreshing : .loading
         attempt.expiry = nil
-        run(attempt) { [weak self, loader, resolver, driver] generation in
+        run(attempt) { [weak self, loader, resolver, driver, policy] generation in
             let source: ResolvedMediaSource
             if intent.target.track.source == .local {
                 self?.emit(attempt, .buffering)
                 guard self?.current(attempt, generation) == true else { return }
+                self?.limit(attempt, to: policy.mediaTimeout, onTimeout:
+                    .init(reason: .decodeFailed, message: "本地音频加载超时"))
                 guard let path = intent.target.track.filePath else { throw LocalAudioError.missing }
                 let metadata = try await loader.load(filePath: path)
                 try Task.checkCancellation()
                 guard self?.current(attempt, generation) == true else { return }
+                try attempt.checkDeadline()
                 guard metadata.durationSeconds.isFinite, metadata.durationSeconds > 0 else { throw LocalAudioError.noFrames }
                 self?.snapshot.currentMetadata = metadata
                 self?.snapshot.durationSeconds = metadata.durationSeconds
@@ -390,9 +421,13 @@ public final class PlaybackStateMachine {
             } else {
                 self?.emit(attempt, .resolving)
                 guard self?.current(attempt, generation) == true else { return }
+                self?.limit(attempt, to: policy.resolveTimeout, onTimeout:
+                    .init(reason: .sourceResolveFailed, message: "获取播放地址超时", isTransient: true))
                 source = try await resolver.resolve(intent: intent, refresh: refresh)
                 try Task.checkCancellation()
                 guard self?.current(attempt, generation) == true else { return }
+                try attempt.checkDeadline()
+                attempt.clearDeadline()
                 guard let scheme = source.url.scheme?.lowercased(), ["http", "https"].contains(scheme),
                       source.url.host()?.isEmpty == false else { throw OnlinePlaybackError.invalidSource }
                 if let expiry = source.expiresAt, let now = self?.time() {
@@ -403,6 +438,9 @@ public final class PlaybackStateMachine {
                 self?.emit(attempt, .resolved)
                 guard self?.current(attempt, generation) == true else { return }
                 self?.emit(attempt, .buffering)
+                guard self?.current(attempt, generation) == true else { return }
+                self?.limit(attempt, to: policy.mediaTimeout, onTimeout:
+                    .init(reason: .networkFailed, message: "在线音频加载超时", isTransient: true))
             }
             guard self?.current(attempt, generation) == true else { return }
             try self?.validate(attempt, generation)
@@ -425,6 +463,7 @@ public final class PlaybackStateMachine {
                 }
             }
             guard let self, self.current(attempt, generation) else { return }
+            attempt.clearDeadline()
             // 刷新后时长可能缩短。定位得到确认前，快照始终保留原来的一对数值。
             var ready = self.snapshot
             ready.durationSeconds = duration
@@ -440,7 +479,9 @@ public final class PlaybackStateMachine {
     private func start(_ attempt: Attempt) {
         attempt.media = .starting
         let cursor = attempt.advanceCursor()
-        run(attempt) { [weak self, driver] generation in
+        run(attempt) { [weak self, driver, policy] generation in
+            self?.limit(attempt, to: policy.mediaTimeout, onTimeout:
+                .init(reason: .deviceBindFailed, message: "音频起播超时"))
             @MainActor func validateBeforeStart() throws {
                 guard let self else { throw CancellationError() }
                 try self.validate(attempt, generation)
@@ -450,6 +491,7 @@ public final class PlaybackStateMachine {
             try validateBeforeStart()
             try await driver.start(intent: attempt.intent, cursor: cursor, validateBeforeStart: validateBeforeStart)
             try validateBeforeStart()
+            attempt.clearDeadline()
             let phase: PlaybackEvent.Phase = attempt.started ? .resumed : .started
             attempt.started = true
             attempt.expiry = nil
@@ -469,6 +511,7 @@ public final class PlaybackStateMachine {
     private func validate(_ attempt: Attempt, _ generation: UInt64) throws {
         try Task.checkCancellation()
         guard current(attempt, generation) else { throw CancellationError() }
+        try attempt.checkDeadline()
         let device = driver.outputDevice
         guard current(attempt, generation), !Task.isCancelled else { throw CancellationError() }
         guard device == attempt.intent.outputDevice else { throw AudioDeviceError.routeChanged }

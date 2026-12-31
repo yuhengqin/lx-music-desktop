@@ -6,13 +6,18 @@ public struct PlaybackRetryPolicy: Sendable {
     public let maxRetries: Int
     public let baseDelay: Duration
     public let autoSkipOnError: Bool
+    public let resolveTimeout: Duration
+    public let mediaTimeout: Duration
     let sleep: @Sendable (Duration) async throws -> Void
 
     public init(maxRetries: Int = 2, baseDelay: Duration = .milliseconds(250), autoSkipOnError: Bool = true,
+                resolveTimeout: Duration = .seconds(20), mediaTimeout: Duration = .seconds(10),
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.maxRetries = max(0, maxRetries)
         self.baseDelay = max(.zero, baseDelay)
         self.autoSkipOnError = autoSkipOnError
+        self.resolveTimeout = max(.zero, resolveTimeout)
+        self.mediaTimeout = max(.zero, mediaTimeout)
         self.sleep = sleep
     }
 
