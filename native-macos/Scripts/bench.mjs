@@ -5,7 +5,7 @@ import { arch, cpus, release, tmpdir, totalmem } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { checkLinks, measureStartup } from './startup.mjs'
 import { adapterKind, isScroll, listPoints, measureList, prepareFixtures } from './list.mjs'
-import { preparePlaylist } from './playlist_fixture.mjs'
+import { preparePlaylistDatabase } from './playlist_fixture.mjs'
 import { app, cancellation, commit, contracts, git, native } from './runner.mjs'
 
 const schema = JSON.parse(readFileSync(join(contracts, 'benchmark-sample.schema.json'), 'utf8'))
@@ -101,8 +101,8 @@ async function bench({ scenario, out, round, rounds }) {
   let buildError, directory
   if (list) {
     manifest.adapterKind = adapterKind
-    manifest.conditions = '每轮新进程，使用预先分片的 P0-03 副本，标题、歌手与专辑按 Electron 长文本场景生成。' +
-      '首开含目录及首页读取解码，冷搜含首次索引读取，样本准备耗时单列。' +
+    manifest.conditions = '每轮新进程，使用隔离的 P0-03 SQLite v7 副本，标题、歌手与专辑按 Electron 长文本场景生成。' +
+      '从空歌单切换至尚未打开的五万首，首开含排序核验及首页解码，冷搜含首次建索引，样本准备与开库耗时单列。' +
       (scenario === 'search20' ? '聚焦后等待 180 毫秒，以 4567 预热，再依次输入 4568 至 4587。' : '无搜索预热。')
     manifest.firstFrameSource = 'AppKit 提交绘制后的首次窗口显示刷新回调，无法确认像素实际呈现'
   }
@@ -115,9 +115,9 @@ async function bench({ scenario, out, round, rounds }) {
         if (!process.env.LX_FIXTURES_DIR) generated = mkdtempSync(join(tmpdir(), 'lx-fixtures-'))
         directory = generated ?? resolve(process.env.LX_FIXTURES_DIR)
         manifest.librarySHA256 = await prepareFixtures(directory, Boolean(generated))
-        prepared = mkdtempSync(join(tmpdir(), 'lx-pages-'))
+        prepared = mkdtempSync(join(tmpdir(), 'lx-c02-'))
         const begin = process.hrtime.bigint()
-        manifest.pageManifestSHA256Base64 = preparePlaylist(directory, prepared)
+        manifest.databaseSHA256 = preparePlaylistDatabase(directory, prepared)
         manifest.prepareMs = Number(process.hrtime.bigint() - begin) / 1e6
         directory = prepared
       }

@@ -32,11 +32,16 @@ private struct Observation: Encodable {
 
 private struct ListReport: Encodable {
     let pid = getpid()
-    let adapterKind = FixturePlaylistAdapter.kind
+    let adapterKind: String
+    let databaseOpenMs: Double
+    let firstPageRows: Int
+    let firstOrder: Int64
+    let lastOrder: Int64
+    let maxResidentRows: Int
     let scenario: String
     let round: Int
     let loadedRows: Int
-    let fixtureLoadMs: Double
+    let metadataMs: Double
     let paged: Bool
     let opening: Observation
     let firstFrameNs: String?
@@ -158,12 +163,17 @@ private final class ScrollObserver: NSObject {
 
 extension MainWindowController {
     /// 省略场景时留在面板中供手动检查。只有显式的列表入口会创建面板和读取样本。
-    public func runPlaylist(directory: URL, scenario: ListScenario?, round: Int) async throws -> Data? {
-        let panel = installPlaylist(directory: directory)
+    public func runPlaylist(directory: URL, workspace: URL, scenario: ListScenario?, round: Int) async throws -> Data? {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let task = try beginPlaylist(directory: directory, workspace: workspace)
+        let sample = try await task.value
+        guard !task.isCancelled else { throw CancellationError() }
+        let databaseOpenMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        let panel = installPlaylist(directory: directory, store: sample.store)
         _ = panel.view
         try await panel.open(.empty)
         guard let scenario else { return nil }
-        return try await panel.measure(scenario, round: round)
+        return try await panel.measure(scenario, round: round, databaseOpenMs: databaseOpenMs)
     }
 }
 
@@ -195,7 +205,7 @@ private extension PlaylistViewController {
         let value = try checkResult()
         let row = try visibleRow(0)
         let ready = DispatchTime.now().uptimeNanoseconds
-        guard let id = row.trackID, table.numberOfRows == value.adapter.totalCount else {
+        guard let id = row.trackID, table.numberOfRows == value.totalCount else {
             throw CheckFailure("首行标识或总数有误")
         }
         return Observation(
@@ -218,7 +228,7 @@ private extension PlaylistViewController {
         return reading
     }
 
-    func measure(_ scenario: ListScenario, round: Int) async throws -> Data {
+    func measure(_ scenario: ListScenario, round: Int, databaseOpenMs: Double) async throws -> Data {
         guard table.numberOfRows == 0, let window = view.window else { throw CheckFailure("初始歌单未清空或窗口不可用") }
         if let hz = scenario.scrollHz, let screen = NSScreen.screens.first(where: {
             ScrollObserver.frequency($0).map { abs($0 - hz) < 1 } ?? false
@@ -227,11 +237,18 @@ private extension PlaylistViewController {
             window.setFrameOrigin(NSPoint(x: rect.midX - window.frame.width / 2, y: rect.midY - window.frame.height / 2))
             window.orderFront(nil)
         }
+        // 复现从已显示的空单点击另一张歌单。此时尚未请求五万首的版本、排序或任何一行。
+        _ = try await RefreshObserver().firstRefresh(in: window)
         let start = DispatchTime.now().uptimeNanoseconds
         try await open(.fiftyThousand)
         let opening = try observation("firstRow", since: start)
-        let opened = try checkResult()
-        guard opening.firstID == "kw_0", opening.matches == 50000,
+        let adapterKind = try checkResult().adapterKind
+        let metadataMs = try checkResult().loadMs
+        guard adapterKind == SQLitePlaylistAdapter.kind,
+              let firstPageRows = model.pages.first?.rows.count, firstPageRows == SQLitePlaylistAdapter.defaultPageSize,
+              let firstOrder = model.pages.first?.rows.first?.coordinate?.order, firstOrder == 1024,
+              model.pages.first?.cursor?.offset == firstPageRows,
+              opening.firstID == "kw_0", opening.matches == 50000,
               try model.row(at: 0)?.name.contains("Acoustic") == true else { throw CheckFailure("五万首首屏有误") }
         let frame = try await RefreshObserver().firstRefresh(in: window)
         var warmup: Observation?
@@ -241,17 +258,21 @@ private extension PlaylistViewController {
             if let screen = window.screen, let hz = ScrollObserver.frequency(screen), abs(hz - target) < 1,
                let viewport = table.enclosingScrollView, frame != nil {
                 scroll = try await ScrollObserver(window: window, scroll: viewport, screen: screen, hz: hz).run()
-                if scroll?.reason == nil { _ = try visibleRow(0) }
+                if scroll?.reason == nil {
+                    _ = try await model.readyRow(at: 0)
+                    _ = try visibleRow(0)
+                }
             } else {
                 scroll = ScrollReport(reason: "没有可用的固定 \(Int(target)) Hz 屏幕或可见窗口")
             }
         } else if scenario != .open50k {
             // 读取实际标题。正式脚本另行核验词表与首行，直接传入旧版原始 JSON 时仅作诊断。
-            let targets = try (4567...(scenario == .search20 ? 4587 : 4567)).map { index in
-                guard let row = try model.row(at: index), let id = row.trackID,
+            var targets = [(String, String)]()
+            for index in 4567...(scenario == .search20 ? 4587 : 4567) {
+                guard let row = try await model.readyRow(at: index), let id = row.trackID,
                       let word = row.name.components(separatedBy: " (").first, word.hasSuffix(" \(index)")
                 else { throw CheckFailure("缺少第 \(index) 个搜索目标") }
-                return (word, id.value)
+                targets.append((word, id.value))
             }
             guard window.makeFirstResponder(search) else { throw CheckFailure("搜索框无法接收输入") }
             if scenario == .search20 { try await Task.sleep(for: .milliseconds(180)) }
@@ -266,15 +287,18 @@ private extension PlaylistViewController {
         }
 
         // 正确性检查放在计时后。跨过页边界、跳至尾页并返回，再快速换单。
-        for index in [199, 200, 25000, 49999] {
+        for index in [99, 100, 199, 200, 25000, 49999] {
             table.scrollRowToVisible(index)
+            _ = try await model.readyRow(at: index)
             let row = try visibleRow(index)
-            guard row.coordinate?.order == Int64(index) else { throw CheckFailure("跨页位置错误") }
+            guard row.coordinate?.order == Int64(index + 1) * 1024 else { throw CheckFailure("跨页位置错误") }
         }
-        guard let last = try model.row(at: 49999)?.trackID?.value, last == "wy_49999" else {
+        guard let tail = try model.row(at: 49999), let last = tail.trackID?.value, last == "wy_49999",
+              let lastOrder = tail.coordinate?.order else {
             throw CheckFailure("尾行标识错误")
         }
         table.scrollRowToVisible(0)
+        _ = try await model.readyRow(at: 1)
         table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         guard model.selection?.id.value == "wy_1" else { throw CheckFailure("未记录选中行") }
         for list in [FixtureList.fiftyThousand, .thousand, .tenThousand] {
@@ -288,8 +312,11 @@ private extension PlaylistViewController {
               rowCount.reused > 0, cellCount.reused > 0
         else { throw CheckFailure("换单取消、选中保持或视图复用校验失败") }
         let report = ListReport(
-            scenario: scenario.rawValue, round: round, loadedRows: opening.matches, fixtureLoadMs: opened.fixtureLoadMs,
-            paged: opened.adapter.isPaged, opening: opening, firstFrameNs: frame.map(String.init), firstFrame: frame.map { Double($0 - start) / 1e6 },
+            adapterKind: adapterKind, databaseOpenMs: databaseOpenMs, firstPageRows: firstPageRows,
+            firstOrder: firstOrder, lastOrder: lastOrder, maxResidentRows: model.maxResidentRows,
+            scenario: scenario.rawValue, round: round, loadedRows: opening.matches, metadataMs: metadataMs,
+            paged: firstPageRows < opening.matches, opening: opening, firstFrameNs: frame.map(String.init),
+            firstFrame: frame.map { Double($0 - start) / 1e6 },
             frameReason: frame == nil ? "窗口不可见或绘制后未收到有效显示刷新回调" : nil,
             scroll: scroll, warmup: warmup, searches: searches, lastID: last, cancelled: model.cancelled,
             selectionStatus: PlaylistPositionStatus.valid.rawValue, createdRows: rowCount.created,

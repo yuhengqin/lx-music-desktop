@@ -58,7 +58,7 @@ func c05Queue() async throws {
     let model = PlaylistViewModel()
     await model.request(.fiftyThousand, from: try #require(fixtures), keyword: "").value
     if let failure = model.failure { throw failure }
-    let adapter = try #require(model.result?.adapter)
+    let adapter = try #require(model.result?.fixtureAdapter)
     let queue = try adapter.playerQueue(localOnly: false, onlineLoop: true, sources: [.kw])
     let tracks = try (0..<3).map { try queue.track($0) }
     #expect(tracks.map { $0.target.track.id?.value } == ["kw_0", "kw_6", "kw_12"])

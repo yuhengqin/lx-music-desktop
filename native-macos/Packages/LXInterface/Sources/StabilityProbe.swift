@@ -176,7 +176,7 @@ public final class StabilityProbe {
         }
         try Task.checkCancellation()
         if let error = model.failure { throw error }
-        guard let list = model.result?.adapter, list.originalCount == 50000,
+        guard let list = model.result?.fixtureAdapter, list.originalCount == 50000,
               count == nil || list.totalCount == count, list.keyword == word.lowercased() else {
             throw ContractError.invalidField("歌单或搜索结果数量")
         }
@@ -313,7 +313,7 @@ public final class StabilityProbe {
             await model.request(.favorites, from: options.fixtures, keyword: "").value
         }
         if let error = model.failure { throw error }
-        guard let other = model.result?.adapter, other.listId.value == "love", other.totalCount == 0 else {
+        guard let other = model.result?.fixtureAdapter, other.listId.value == "love", other.totalCount == 0 else {
             throw ContractError.invalidField("收藏单")
         }
         favoritesVisits += 1
@@ -322,7 +322,7 @@ public final class StabilityProbe {
         await model.submit(.fiftyThousand) { try PlaylistResult(original, keyword: "", fixtureLoadMs: 0) }.value
         try Task.checkCancellation()
         if let error = model.failure { throw error }
-        guard let restored = model.result?.adapter, restored.listId == original.listId, restored.totalCount == 50000,
+        guard let restored = model.result?.fixtureAdapter, restored.listId == original.listId, restored.totalCount == 50000,
               restored.revision == original.revision, panel == nil || panel?.list.table.numberOfRows == 50000 else {
             throw ContractError.invalidField("恢复五万首歌单")
         }

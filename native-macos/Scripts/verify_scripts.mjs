@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { probeFootprint, sumFootprint } from './footprint.mjs'
@@ -91,7 +91,9 @@ async function checkListContracts(work) {
         queryMs: 0.25, matches: index ? 11 : 50000 }
     }
     const mark = {
-      scenario, pid: 42, round: 1, adapterKind, paged: true, loadedRows: 50000, lastID: 'wy_49999', fixtureLoadMs: 1,
+      scenario, pid: 42, round: 1, adapterKind: 'sqliteLibraryAdapter', paged: true, loadedRows: 50000,
+      firstPageRows: 100, firstOrder: 1024, lastOrder: 51200000, maxResidentRows: 200,
+      lastID: 'wy_49999', databaseOpenMs: 40, metadataMs: 1,
       cancelled: 3, selectionStatus: 'valid', createdRows: 16, createdCells: 64, reusedRows: 8, reusedCells: 32,
       opening: event(0, 'firstRow', 1000000), firstFrame: 4, firstFrameNs: '5000000',
       warmup: scenario === 'search20' ? event(4567, 'firstRow', 200000000) : undefined,
@@ -101,6 +103,15 @@ async function checkListContracts(work) {
     const record = { pid: 42, round: 1, mark, calibration: { sent: 1, offsetNs: '-10' } }
     const convert = () => listReadings(scenario, record, 300000000)
     const readings = convert()
+    for (const [key, bad] of Object.entries({
+      adapterKind: 'prototypeFixtureAdapter', firstPageRows: 50000,
+      firstOrder: 0, lastOrder: 49999, maxResidentRows: 300, databaseOpenMs: 0, metadataMs: 3,
+    })) {
+      const good = mark[key]
+      mark[key] = bad
+      assert.throws(convert, /适配器|分页|装载/)
+      mark[key] = good
+    }
     assert.deepEqual(Object.keys(readings), points)
     for (const point of points) {
       assert.equal(readings[point].value, point === 'firstFrame' ? 4 : 2)
@@ -207,6 +218,26 @@ async function checkLifecycle(work) {
   const events = ['数据目录已就绪', 'NSApplication 已初始化', '主窗口可见', '主窗口已关闭', '通过菜单重开', '应用即将退出']
   const output = result.stdout.trim().split('\n')
   assert.ok(events.every((event, i) => output[i]?.startsWith(event)), result.stdout)
+  const fixtures = join(dirname(app), '../Resources/Fixtures')
+  for (const command of ['finish', 'abort']) {
+    const directory = join(work, '列表退出-' + command)
+    let report = ''
+    const probe = await run([app, '--list-probe', '--scenario', 'open50k', '--fixtures', fixtures], {
+      timeout: 40000, env: { LX_NATIVE_DATA_DIR: directory, LX_NATIVE_PROBE_CONTROL: '1' },
+      async interact(child) {
+        child.stdin.end('sync-memory\n' + command + '\n')
+        child.stdout.setEncoding('utf8')
+        for await (const chunk of child.stdout) report += chunk
+      },
+    })
+    gone(probe.pid)
+    assert.equal(probe.code, command === 'finish' ? 0 : 1, probe.stderr)
+    if (command === 'abort') assert.match(probe.stderr, /首开内存采样中断/)
+    const mark = JSON.parse(report.trim().split('\n').at(-1))
+    assert.equal(mark.adapterKind, adapterKind)
+    assert.equal(mark.firstPageRows, 100)
+    assert.deepEqual(readdirSync(directory), [])
+  }
   console.log('生命周期自检通过')
 }
 

@@ -1,11 +1,13 @@
 import CryptoKit
-import Darwin
 import Foundation
 import LXDomain
+import LXLibrary
 import LXPlayback
 
 enum FixtureList: Int, CaseIterable, Sendable {
     case empty, thousand, tenThousand, fiftyThousand, releaseA, releaseB, favorites
+
+    var sqliteID: String { self == .favorites ? "love" : "c02-\(rawValue)" }
 
     var title: String {
         ["空歌单", "1,000 首", "10,000 首", "50,000 首", "短歌单一", "短歌单二", "我的收藏"][rawValue]
@@ -83,75 +85,8 @@ enum PageError: Error, Equatable {
     case staleVersion, invalidCursor
 }
 
-private struct PlaylistSearchIndex: Sendable {
-    private var storage = ""
-    private var offsets = [0]
-
-    init(prepared data: Data, count: Int) throws {
-        guard let string = String(data: data, encoding: .utf8), data.last == 0 else {
-            throw ContractError.invalidField("索引编码")
-        }
-        storage = string
-        offsets.reserveCapacity(count + 1)
-        try data.withUnsafeBytes { bytes in
-            guard let base = bytes.baseAddress else { throw ContractError.invalidField("空索引") }
-            var start = 0
-            while let end = memchr(base + start, 0, bytes.count - start) {
-                guard offsets.count <= count else { throw ContractError.invalidField("索引行数") }
-                start = base.distance(to: end) + 1
-                offsets.append(start)
-            }
-        }
-        guard offsets.count == count + 1 else { throw ContractError.invalidField("索引行数") }
-    }
-
-    init(_ rows: [PlaylistPage.Row]) throws {
-        // 按长歌单样本的每行字节数预留容量，实际行长由相邻偏移量确定。
-        storage.reserveCapacity(rows.count * 104)
-        offsets.reserveCapacity(rows.count + 1)
-        for (index, row) in rows.enumerated() {
-            if index.isMultiple(of: 128) { try Task.checkCancellation() }
-            let text = "\(row.name)\n\(row.singer)\n\(row.albumName ?? "")"
-            storage.append(text.lowercased().precomposedStringWithCanonicalMapping)
-            // 隔开相邻行的组合字符。行界只由偏移量决定，字段本身也可以含有空字符。
-            storage.append("\0")
-            offsets.append(storage.utf8.count)
-        }
-    }
-
-    func matches(_ keyword: String) throws -> [Int] {
-        // 两侧统一为 NFC，让预组字符与分解写法具有相同的字节序列。
-        var word = keyword.precomposedStringWithCanonicalMapping
-        var text = storage
-        var matches: [Int] = []
-        try text.withUTF8 { buffer in
-            try word.withUTF8 { pattern in
-                guard let base = buffer.baseAddress, let key = pattern.baseAddress else { return }
-                for index in 0..<(offsets.count - 1) {
-                    if index.isMultiple(of: 128) { try Task.checkCancellation() }
-                    var start = offsets[index]
-                    let end = offsets[index + 1] - 1
-                    while end - start >= pattern.count,
-                          let hit = memmem(base + start, end - start, key, pattern.count) {
-                        let offset = UnsafeRawPointer(base).distance(to: hit)
-                        let lower = storage.utf8.index(storage.startIndex, offsetBy: offset)
-                        let upper = storage.utf8.index(lower, offsetBy: pattern.count)
-                        if lower.samePosition(in: storage) != nil && upper.samePosition(in: storage) != nil {
-                            matches.append(index)
-                            break
-                        }
-                        // 若命中切开了组合字符（如 İ 小写后的 i 和点），继续查找，保留重叠候选。
-                        start = offset + 1
-                    }
-                }
-            }
-        }
-        return matches
-    }
-}
-
 // 分片只包含验证样本，不访问用户曲库。始终由偏移推导文件名，清单不能指定读取路径。
-private struct FixturePages: Sendable {
+struct FixturePages: Sendable {
     struct Manifest: Decodable {
         let format, id: String
         let ids: String
@@ -162,6 +97,16 @@ private struct FixturePages: Sendable {
 
     let directory: URL
     let manifest: Manifest
+
+    init(_ data: Data, directory: URL) throws {
+        let index = try JSONDecoder().decode(Manifest.self, from: data)
+        guard index.format == "lx-fixture-pages-1", index.count == 50000,
+              index.pages.count == index.count / FixturePlaylistAdapter.pageSize,
+              (index.pages + [index.fields, index.ids]).allSatisfy({ Data(base64Encoded: $0)?.count == 32 })
+        else { throw ContractError.invalidField("无效样本分页清单") }
+        self.directory = directory
+        manifest = index
+    }
 
     func read(_ name: String, hash: String, limit: Int) throws -> Data {
         try Task.checkCancellation()
@@ -186,9 +131,13 @@ private struct FixturePages: Sendable {
         return ids.firstIndex(of: id.value)
     }
 
+    func pageData(_ number: Int) throws -> Data {
+        try read("page-\(number).json", hash: manifest.pages[number], limit: 1 << 20)
+    }
+
     func page(_ number: Int) throws -> [PlaylistPage.Row] {
         let size = FixturePlaylistAdapter.pageSize
-        let data = try read("page-\(number).json", hash: manifest.pages[number], limit: 1 << 20)
+        let data = try pageData(number)
         let members = try JSONDecoder().decode([FixtureFile.Member].self, from: data)
         guard members.count == size, Set(members.map(\.id.raw)).count == size else {
             throw ContractError.invalidField("样本分页长度或重复标识")
@@ -220,12 +169,9 @@ struct FixturePlaylistAdapter: Sendable {
     var isPaged: Bool { pageFiles != nil }
 
     static func paged(_ data: Data, directory: URL) throws -> Self {
-        let index = try JSONDecoder().decode(FixturePages.Manifest.self, from: data)
-        guard index.format == "lx-fixture-pages-1", index.count == 50000, index.pages.count == index.count / pageSize,
-              (index.pages + [index.fields, index.ids]).allSatisfy({ Data(base64Encoded: $0)?.count == 32 })
-        else { throw ContractError.invalidField("无效样本分页清单") }
-        return Self(listId: try RawID(text: index.id), revision: Data(SHA256.hash(data: data)).base64EncodedString(),
-                    members: [], positions: [:], pageFiles: FixturePages(directory: directory, manifest: index))
+        let files = try FixturePages(data, directory: directory)
+        return Self(listId: try RawID(text: files.manifest.id), revision: Data(SHA256.hash(data: data)).base64EncodedString(),
+                    members: [], positions: [:], pageFiles: files)
     }
 
     static func decode(_ data: Data, multiple: Bool = false, revision: String? = nil) throws -> [Self] {

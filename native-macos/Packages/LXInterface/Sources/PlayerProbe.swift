@@ -38,7 +38,7 @@ public enum PlayerProbe {
     private static func verifyUnavailable(_ options: PlayerOptions, session: PlayerSession) async throws {
         let model = PlaylistViewModel()
         await model.request(.fiftyThousand, from: options.fixtures, keyword: "Track").value
-        guard let adapter = model.result?.adapter, try adapter.anchor(at: 3)?.id.value == "local_5" else {
+        guard let adapter = model.result?.fixtureAdapter, try adapter.anchor(at: 3)?.id.value == "local_5" else {
             throw ProbeError("宿主不可用，未找到本地测试曲目")
         }
         try session.play(adapter.playerQueue(localOnly: false), at: 3)
@@ -136,7 +136,7 @@ public enum PlayerProbe {
             await model.request(.fiftyThousand, from: options.fixtures, keyword: "Track").value
         }
         if let error = model.failure { throw error }
-        guard let adapter = model.result?.adapter, adapter.originalCount == 50000,
+        guard let adapter = model.result?.fixtureAdapter, adapter.originalCount == 50000,
               adapter.totalCount > 12, adapter.totalCount < 50000, adapter.keyword == "track"
         else { throw ProbeError("五万首样本搜索失败") }
         let expected = ["kg_2", "mg_4", "local_5", "local_17"]

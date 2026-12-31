@@ -83,6 +83,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func shutdownSession() async {
+        if listProbe {
+            do { try await window.finishPlaylist() }
+            catch { fail("清理歌单样本失败，\(error)") }
+            shutdownComplete = true
+            return
+        }
         guard let session, !shutdownComplete else { return }
         let active = playerTask
         playerTask = nil
@@ -129,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard session != nil, !shutdownComplete else { return .terminateNow }
+        guard session != nil || listProbe, !shutdownComplete else { return .terminateNow }
         guard !terminating else { return .terminateLater }
         terminating = true
         Task {
@@ -208,17 +214,23 @@ private extension AppDelegate {
                 try output.write(contentsOf: Data("\(DispatchTime.now().uptimeNanoseconds)\n".utf8))
             }
             if var data = try await window.runPlaylist(
-                directory: options.directory, scenario: options.scenario, round: options.round
+                directory: options.directory, workspace: dataDirectory, scenario: options.scenario, round: options.round
             ) {
                 data.append(0x0A)
                 try output.write(contentsOf: data)
                 // C04 在首行和刷新时间均已上报后采集驻留值。普通时延探针不等待。
                 if sampleMemory {
-                    guard try await commands.next() == "finish", window.isVisible else { fail("首开内存采样中断") }
+                    guard try await commands.next() == "finish", window.isVisible else {
+                        try await window.finishPlaylist()
+                        fail("首开内存采样中断")
+                    }
                 }
                 requestTerminate()
             }
         } catch {
+            if terminating { return }
+            do { try await window.finishPlaylist() }
+            catch { fail("清理歌单样本失败，\(error)") }
             fail("列表探针中断，\(error)")
         }
     }

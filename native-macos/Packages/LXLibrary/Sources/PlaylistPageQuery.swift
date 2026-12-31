@@ -14,6 +14,15 @@ struct PlaylistOrderSummary {
 }
 
 extension LibraryDatabaseStore {
+    /// 版本和排序可靠性来自同一快照。兼容查询能展示旧行，但不能给它承诺可用的播放锚点。
+    package func playlistReadContext(listId: String) throws -> (version: String, orderRevision: String?) {
+        try read {
+            try requirePlaylist(listId)
+            let reliable = try orderSummary(listId).reliable
+            return (revisions.version(listId), reliable ? revisions.order(listId) : nil)
+        }
+    }
+
     public func playlistVersion(listId: String) throws -> String {
         try read {
             try requirePlaylist(listId)
@@ -172,6 +181,63 @@ extension LibraryDatabaseStore {
         return try fields.makeRow(
             name: row.text(3), singer: row.text(4), interval: row.optionalText(6), coordinate: row.optionalCoordinate()
         )
+    }
+
+    package func searchPlaylist(
+        listId: String, expectedVersion: String, keyword: String, reusing previous: LibraryPlaylistSearch?
+    ) throws -> LibraryPlaylistSearch {
+        struct Album: Decodable { let albumName: String? }
+        return try read {
+            try requirePlaylist(listId, expectedVersion: expectedVersion)
+            guard !keyword.isEmpty else { throw LibraryError.invalidValue("keyword") }
+            let ids: [String]
+            var index: PlaylistSearchIndex
+            if let previous, previous.listId.utf8.elementsEqual(listId.utf8), previous.version == expectedVersion {
+                index = previous.index
+                ids = previous.ids
+            } else {
+                let summary = try orderSummary(listId)
+                let source = summary.reliable ? """
+                    FROM my_list_music_info_order o INDEXED BY idx_playlist_order_range
+                    CROSS JOIN my_list_music_info m ON m.listId = o.listId AND m.id = o.musicInfoId
+                    WHERE o.listId = ? ORDER BY o."order", o.rowid
+                    """ : "\(Self.legacyJoin) ORDER BY \(Self.legacySort)"
+                index = PlaylistSearchIndex(capacity: summary.count)
+                let decoder = JSONDecoder()
+                ids = try db.rows("SELECT m.id, m.name, m.singer, m.meta \(source)", [.text(listId)]) { row in
+                    let album = try decoder.decode(Album.self, from: Data(row.text(3).utf8))
+                    try index.append(name: row.text(1), singer: row.text(2), album: album.albumName)
+                    return try row.text(0)
+                }
+                guard ids.count == summary.count else { throw LibraryError.invalidValue("歌单排序") }
+            }
+            return try LibraryPlaylistSearch(listId: listId, version: expectedVersion, index: index,
+                                             ids: ids, positions: index.matches(keyword))
+        }
+    }
+
+    package func loadSearchPage(_ search: LibraryPlaylistSearch, offset: Int, limit: Int) throws -> PlaylistPage {
+        try read {
+            let listId = search.listId
+            try requirePlaylist(listId, expectedVersion: search.version)
+            let total = search.positions.count
+            guard (0...total).contains(offset), (1...500).contains(limit) else { throw LibraryError.invalidCursor }
+            // 匹配位置已经有序，直接按主键读取。保留旧库缺失坐标及重复排序的读法。
+            let rows = try db.statement("""
+                SELECT CASE WHEN typeof(o."order") = 'integer' THEN o."order" END, o.rowid,
+                       m.id, m.name, m.singer, m.source, m.interval, m.meta
+                \(Self.legacyJoin) AND m.id = ?
+                """) { statement in
+                try search.positions[offset..<min(offset + limit, total)].map { index in
+                    guard let row = try db.next(statement, [.text(listId), .text(search.ids[index])]) else {
+                        throw LibraryError.invalidValue("歌单成员")
+                    }
+                    return try Self.pageRow(row)
+                }
+            }
+            return try PlaylistPage(listId: RawID(text: listId), version: search.version, totalCount: total,
+                                    offset: offset, rows: rows, cursor: nil)
+        }
     }
 
     public func locateTrack(

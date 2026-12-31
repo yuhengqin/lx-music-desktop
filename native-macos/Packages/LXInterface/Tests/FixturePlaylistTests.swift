@@ -37,7 +37,7 @@ func fixturePages() async throws {
         let model = PlaylistViewModel()
         await model.submit(list) { try result(pagingFixture(list, count: count)) }.value
         if let failure = model.failure { throw failure }
-        let adapter = try #require(model.result?.adapter)
+        let adapter = try #require(model.result?.fixtureAdapter)
         #expect(adapter.totalCount == count)
         #expect(model.pages.count == 1)
         #expect(model.pages.first?.rows.count == min(count, 200))
@@ -244,7 +244,7 @@ func supersededRequests() async throws {
     await model.submit(.thousand) { try result(a) }.value
     signal.finish()
     for task in old { await task.value }
-    #expect(model.result?.adapter.listId == a.listId && model.cancelled == 3)
+    #expect(model.result?.fixtureAdapter?.listId == a.listId && model.cancelled == 3)
     let (delayed, finish) = AsyncStream<Void>.makeStream()
     let pause = Task { for await _ in delayed {} }
     let queries = try (1...20).map { number in
@@ -288,11 +288,11 @@ func requestLifecycle() async throws {
     try Data(text.utf8).write(to: library.appending(path: "1000.json"))
     let model = PlaylistViewModel()
     await model.request(.thousand, from: directory, keyword: "").value
-    #expect(model.result?.adapter.totalCount == 1)
+    #expect(model.result?.totalCount == 1)
     model.select(0)
     await model.request(.thousand, from: directory, keyword: "未命中").value
     #expect(model.selectedRow == nil && model.selection != nil)
-    #expect(model.result?.fixtureLoadMs == 0 && model.result?.adapter.totalCount == 0)
+    #expect(model.result?.loadMs == 0 && model.result?.totalCount == 0)
     await model.request(.empty, from: directory, keyword: "").value
     #expect(model.failure != nil && !model.isLoading)
     await model.request(.thousand, from: directory, keyword: "曲目").value
@@ -329,7 +329,7 @@ func pagedPlaylist() throws {
     let list = try FixturePlaylistAdapter.paged(raw, directory: directory)
     #expect(list.isPaged && list.totalCount == 50000)
     let open = try PlaylistResult(list, keyword: "", fixtureLoadMs: 0)
-    #expect(open.adapter.originalCount == 50000)
+    #expect(open.originalCount == 50000)
     let page = try list.loadPage(listId: list.listId, expectedVersion: list.version, offset: 199)
     #expect(page.rows.first?.name == "曲目 199" && page.rows.last?.name == "曲目 398")
     let last = try #require(try list.anchor(at: 49999))

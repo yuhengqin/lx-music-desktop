@@ -1,4 +1,6 @@
 import AppKit
+import LXDomain
+import LXLibrary
 import LXPlayback
 
 public struct MainWindowModel: Sendable {
@@ -45,6 +47,7 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
 
     public private(set) var model = MainWindowModel()
     private weak var panel: PlayerPanel?
+    private var playlistStartup: Task<SQLitePlaylistSample, any Error>?
     public var onClose: (() -> Void)?
     public var isVisible: Bool { currentWindow?.isVisible == true }
     public var isInteractive: Bool {
@@ -109,8 +112,23 @@ public final class MainWindowController: NSObject, NSWindowDelegate {
 }
 
 extension MainWindowController {
-    func installPlaylist(directory: URL) -> PlaylistViewController {
-        let controller = PlaylistViewController(directory: directory)
+    func beginPlaylist(directory: URL, workspace: URL) throws -> Task<SQLitePlaylistSample, any Error> {
+        guard playlistStartup == nil else { throw ContractError.invalidField("歌单窗口已启动") }
+        let task = Task { try await SQLitePlaylistSample.open(from: directory, workspace: workspace) }
+        playlistStartup = task
+        return task
+    }
+
+    public func finishPlaylist() async throws {
+        guard let task = playlistStartup else { return }
+        playlistStartup = nil
+        task.cancel()
+        // 退出可能发生在导入期间。失败路径由 open 清理，已开库的路径由窗口负责。
+        if case .success(let sample) = await task.result { try await sample.close() }
+    }
+
+    func installPlaylist(directory: URL, store: LibraryDatabaseStore) -> PlaylistViewController {
+        let controller = PlaylistViewController(directory: directory, store: store)
         window.contentViewController = controller
         window.contentMinSize = NSSize(width: 660, height: 320)
         return controller

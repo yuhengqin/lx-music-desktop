@@ -12,7 +12,7 @@ import { Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { footprint, sumFootprint } from '../../Scripts/footprint.mjs'
-import { preparePlaylist } from '../../Scripts/playlist_fixture.mjs'
+import { preparePlaylistDatabase } from '../../Scripts/playlist_fixture.mjs'
 import { adapterKind, listReadings } from '../../Scripts/list.mjs'
 import { cancellation, commit, contracts, native, run } from '../../Scripts/runner.mjs'
 import { commit as electronCommit, footprint as electronBytes, safePath } from './electron_to_jsonl.mjs'
@@ -348,7 +348,7 @@ async function player(ctx) {
 
 function verifyPlayer(record) {
   const m = record.mark
-  assert(m && m.pid === record.pid && m.adapterKind === adapterKind && m.loadedRows === 50000 && m.matches === 33335,
+  assert(m && m.pid === record.pid && m.adapterKind === 'prototypeFixtureAdapter' && m.loadedRows === 50000 && m.matches === 33335,
     '播放探针样本不符')
   assert(m.sourceMode === (record.xpc ? 'xpc' : 'memory') && m.sourceRequests === 2 &&
     m.transport === (record.stream ? 'OnlineStreamPlayer' : 'memory'), '音源或流模式异常')
@@ -668,8 +668,8 @@ async function main() {
       executableSHA256: hash(join(contents, 'MacOS/LXMusicNative')),
       fixtureManifestSHA256: hash(join(native, 'Tests/Fixtures/manifest.json')),
       node: process.version, kernel: release(), arch: arch(), macOS: exec('/usr/bin/sw_vers', '-productVersion'),
-      pageManifestSHA256Base64: preparePlaylist(join(contents, 'Resources/Fixtures'), join(work, 'pages')),
-      adapterKind, holdSeconds: hold, quick: Boolean(args.quick),
+      databaseSHA256: preparePlaylistDatabase(join(contents, 'Resources/Fixtures'), join(work, 'pages')),
+      adapterKind, playerAdapterKind: 'prototypeFixtureAdapter', holdSeconds: hold, quick: Boolean(args.quick),
       clock: '各进程拉起前 hrtime.bigint 取零点。播放器按 stderr 完整行到达起算，单向管道延迟未知。',
       output: '离线 PCM，无设备输出。隐藏前已搜索 Track 并切换至本地 local_5。',
     }

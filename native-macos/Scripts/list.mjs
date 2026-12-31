@@ -9,7 +9,7 @@ import { scrollFrames } from '../Tests/Performance/electron_to_jsonl.mjs'
 
 export const isScroll = scenario => ['scroll60', 'scroll120'].includes(scenario)
 
-export const adapterKind = 'prototypeFixtureAdapter'
+export const adapterKind = 'sqliteLibraryAdapter'
 export const listPoints = new Map([
   ['open50k', ['firstRow', 'firstFrame']],
   ['pasteCold', ['firstRow']],
@@ -48,6 +48,8 @@ export function listReadings(scenario, record, received) {
   const { mark, pid, calibration } = record
   check(mark.pid === pid && mark.scenario === scenario && mark.round === record.round &&
     mark.adapterKind === adapterKind && mark.paged === true, '进程、场景、轮号或适配器不匹配')
+  check(mark.firstPageRows === 100 && mark.firstOrder === 1024 && mark.lastOrder === 50000 * 1024 &&
+    mark.maxResidentRows === 200, 'SQLite 分页、排序坐标或缓存行数错误')
   check(mark.loadedRows === 50000 && mark.lastID === fixture.b0Track(49999).id &&
     Number.isSafeInteger(mark.cancelled) && mark.cancelled >= 3 && mark.selectionStatus === 'valid' &&
     [mark.reusedRows, mark.reusedCells].every(n => Number.isSafeInteger(n) && n > 0) &&
@@ -73,8 +75,8 @@ export function listReadings(scenario, record, received) {
     return { processes, monotonicNs: relative(ready), status: 'ok', value: event.firstRow }
   }
   const opening = row(mark.opening, 'firstRow', 0)
-  check(mark.opening.matches === 50000 && Number.isFinite(mark.fixtureLoadMs) && mark.fixtureLoadMs > 0 &&
-    mark.fixtureLoadMs + mark.opening.queryMs <= opening.value, '装载耗时或首屏总数错误')
+  check(mark.opening.matches === 50000 && [mark.databaseOpenMs, mark.metadataMs].every(ms => Number.isFinite(ms) && ms > 0) &&
+    mark.metadataMs + mark.opening.queryMs <= opening.value, '装载耗时或首屏总数错误')
   if (isScroll(scenario)) {
     check(!mark.warmup && !mark.searches.length && mark.scroll, '滚动场景负载错误')
     const { reason } = mark.scroll

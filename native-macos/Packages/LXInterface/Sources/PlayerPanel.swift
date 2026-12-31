@@ -259,7 +259,7 @@ public final class PlayerPanel: NSViewController {
     }
 
     func play(row: Int) throws {
-        guard let adapter = list.model.result?.adapter, !list.model.isLoading else { return }
+        guard let adapter = list.model.result?.fixtureAdapter, !list.model.isLoading else { return }
         try session.play(adapter.playerQueue(localOnly: session.selectedSource == nil), at: row)
         render()
     }

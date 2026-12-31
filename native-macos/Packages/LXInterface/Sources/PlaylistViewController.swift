@@ -1,9 +1,10 @@
 import AppKit
 import LXDomain
+import LXLibrary
 
 @MainActor
 final class PlaylistViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    let model = PlaylistViewModel()
+    let model: PlaylistViewModel
     let table = NSTableView()
     let search = NSSearchField()
     let picker = NSPopUpButton()
@@ -16,7 +17,8 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
     private(set) var cellCount = ReuseCount()
     private(set) var displayError: (any Error)?
 
-    init(directory: URL) {
+    init(directory: URL, store: LibraryDatabaseStore? = nil) {
+        model = PlaylistViewModel(store: store)
         self.directory = directory
         super.init(nibName: nil, bundle: nil)
     }
@@ -80,6 +82,7 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
         table.delegate = self
         table.dataSource = self
         model.onChange = { [weak self] in self?.refresh() }
+        model.onPage = { [weak self] range in self?.populateRows(in: range) }
     }
 
     @objc private func changeList() {
@@ -106,43 +109,47 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
         displayError = nil
         updating = true
         // reloadData 会丢弃所有行视图。连续换词时仅调整末尾行数，保留并重填在用视图。
-        let count = model.result?.adapter.totalCount ?? 0
+        let count = model.result?.totalCount ?? 0
         if table.numberOfRows != count {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 table.noteNumberOfRowsChanged()
             }
         }
+        if count > 0 { table.scrollRowToVisible(0) }
+        populateRows(in: 0..<count)
+        if let row = model.selectedRow {
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        } else {
+            table.deselectAll(nil)
+        }
+        updating = false
+        updateStatus()
+    }
+
+    private func populateRows(in range: Range<Int>) {
         table.enumerateAvailableRowViews { [self] rowView, row in
-            guard (0..<count).contains(row) else { return }
+            guard range.contains(row) else { return }
             let item = displayedRow(at: row)
             for (index, column) in table.tableColumns.enumerated() {
                 guard let field = rowView.view(atColumn: index) as? NSTextField else { continue }
                 populate(field, column: column, row: row, item: item)
             }
         }
-        if let row = model.selectedRow {
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        } else {
-            table.deselectAll(nil)
-        }
-        if table.numberOfRows > 0 { table.scrollRowToVisible(0) }
-        updating = false
-        updateStatus()
     }
 
     @objc private func updateStatus() {
-        var message = "只读样本原型"
+        var message = model.result?.adapterKind == SQLitePlaylistAdapter.kind ? "SQLite 样本曲库" : "只读样本原型"
         if model.isLoading {
             message += " · 正在载入"
         } else if let error = model.failure ?? displayError {
             message += " · 载入失败，\(error)"
-        } else if let adapter = model.result?.adapter {
+        } else if let adapter = model.result {
             message += " · \(adapter.originalCount) 首"
             if !adapter.keyword.isEmpty { message += " · 匹配 \(adapter.totalCount) 首" }
             let first = table.rows(in: table.visibleRect).location
             if first < adapter.totalCount {
-                let size = FixturePlaylistAdapter.pageSize
+                let size = adapter.pageSize
                 message += " · 第 \(first / size + 1)/\((adapter.totalCount + size - 1) / size) 页"
             }
         }
@@ -154,7 +161,7 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        model.result?.adapter.totalCount ?? 0
+        model.result?.totalCount ?? 0
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -177,7 +184,8 @@ final class PlaylistViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let column, let item = displayedRow(at: row) else { return nil }
+        guard let column else { return nil }
+        let item = displayedRow(at: row)
         let field: NSTextField
         let cached = tableView.makeView(withIdentifier: column.identifier, owner: self) as? NSTextField
         cellCount.record(reusing: cached != nil)

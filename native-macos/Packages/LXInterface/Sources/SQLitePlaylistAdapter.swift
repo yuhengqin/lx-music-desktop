@@ -69,3 +69,51 @@ public struct SQLitePlaylistAdapter: Sendable {
         try await store.validateAnchor(anchor)
     }
 }
+
+extension SQLitePlaylistAdapter {
+    func readContext() async throws -> (version: String, orderRevision: String?) {
+        try await store.playlistReadContext(listId: listId)
+    }
+
+    func search(_ keyword: String, version: String, reusing previous: LibraryPlaylistSearch?) async throws -> LibraryPlaylistSearch {
+        do {
+            return try await store.searchPlaylist(listId: listId, expectedVersion: version,
+                                                  keyword: keyword, reusing: previous)
+        } catch LibraryError.staleVersion {
+            throw PageError.staleVersion
+        }
+    }
+
+    func loadPage(search: LibraryPlaylistSearch, offset: Int, limit: Int) async throws -> PlaylistPage {
+        do {
+            return try await store.loadSearchPage(search, offset: offset, limit: limit)
+        } catch LibraryError.staleVersion {
+            throw PageError.staleVersion
+        }
+    }
+}
+
+/// 一轮查询使用同一个内容版本。筛选只保存命中位置，续页和定位仍回到数据库。
+struct SQLitePlaylistQuery: Sendable {
+    let adapter: SQLitePlaylistAdapter
+    let version: String
+    let orderRevision: String?
+    let search: LibraryPlaylistSearch?
+
+    func loadPage(
+        offset: Int, cursor: PlaylistCursor?, limit: Int = SQLitePlaylistAdapter.defaultPageSize
+    ) async throws -> PlaylistPage {
+        if let search { return try await adapter.loadPage(search: search, offset: offset, limit: limit) }
+        return try await adapter.loadPage(expectedVersion: version, offset: offset, limit: limit, cursor: cursor)
+    }
+
+    func locate(_ anchor: PlaybackAnchor) async throws -> (PlaylistPositionStatus, PlaybackAnchor?, Int?) {
+        guard anchor.id.kind == .text,
+              let position = try await adapter.locateTrack(trackId: anchor.id.value, expectedVersion: version)
+        else { return (.anchorMissing, nil, nil) }
+        guard let current = position.anchor else { return (.needsRelocation, nil, nil) }
+        let status = anchor.status(listId: current.listId, orderRevision: current.orderRevision, current: current.coordinate)
+        let row = search == nil ? position.rowIndex : search?.row(forOriginalIndex: position.rowIndex)
+        return (status, current, row)
+    }
+}
