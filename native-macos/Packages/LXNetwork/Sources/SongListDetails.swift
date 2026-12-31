@@ -35,7 +35,11 @@ extension PlatformRuntime {
                 let (album, display) = try await kwAlbum(id: id, page: request)
                 let total = try album.countValue("songnum")
                 let name = try display.require("name")
-                var list = try await contentTracks(album.list("musiclist"))
+                let rows = try album.list("musiclist")
+                for row in rows {
+                    try row.validateTarget(id, keys: "albumid", "albumId", "ALBUMID")
+                }
+                var list = try await contentTracks(rows)
                 for index in list.indices {
                     list[index].albumId = album["albumid"]?.scalar ?? id
                     list[index].albumName = name
@@ -94,6 +98,7 @@ extension PlatformRuntime {
                 author: data["creatorName"]?.scalar, desc: data["description"]?.scalar, count: data["playNum"]?.scalar, total: result.total)
         } else {
             let owner = try data.field("userInfo")
+            try owner.validateTarget(user, keys: "uid", "userId", "id")
             let name = try owner.require("nickname")
             result.info = try await summary(address, name: name + "喜欢的音乐", img: owner["headImg"]?.scalar, author: name, total: result.total)
         }
@@ -105,6 +110,7 @@ extension PlatformRuntime {
         let url = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0" +
             "&new_format=1&disstid=\(id)&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
         var primary: LegacyJSON?
+        var envelopes: [LegacyJSON] = []
         do {
             let response = try await send(url, headers: headers, inspectOnlineStatus: true)
             let body = try LegacyJSON.platformJSON(response.checked().body)
@@ -117,6 +123,7 @@ extension PlatformRuntime {
                 let entries = try body.list("cdlist")
                 guard entries.count == 1 else { throw incompleteOnlineList }
                 primary = entries[0]
+                envelopes = [body]
             }
         } catch PlatformError.httpStatus(let status, _) where [500, 502, 503, 504].contains(status) {
             try Task.checkCancellation()
@@ -144,15 +151,20 @@ extension PlatformRuntime {
             data = try req.field("data")
             meta = try data.field("dirinfo")
             try meta.validateTarget(id, keys: "dissid", "disstid")
+            envelopes = [body, req]
         }
         try data.validateTarget(id, keys: "dissid", "disstid")
         let rows = try data.list("songlist")
         let declared = try data.optionalCount("total_song_num")
         if primary == nil && declared == nil { throw incompleteOnlineList }
-        let counts = try [declared, data.optionalCount("songnum"),
-                          meta.optionalCount("songnum")].compactMap { $0 }
+        let counts = try [declared, data.optionalCount("songnum"), meta.optionalCount("songnum"),
+                          meta.optionalCount("total_song_num")].compactMap { $0 }
         if page == nil {
             guard !counts.isEmpty, counts.allSatisfy({ $0 == rows.count }) else { throw incompleteOnlineList }
+            for envelope in envelopes {
+                try envelope.validateDeclaredCount("songnum", rows.count)
+                try envelope.validateDeclaredCount("total_song_num", rows.count)
+            }
         }
         let total = counts.first ?? rows.count
         let info = try await summary(id, name: meta.require(primary == nil ? "title" : "dissname"),

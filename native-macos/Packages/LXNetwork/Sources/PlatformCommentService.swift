@@ -54,7 +54,7 @@ public struct PlatformCommentService: Sendable {
             let path = hot ? "topliked" : "newest"
             data = try await runtime.json("http://m.comment.service.kugou.com/r/v1/rank/\(path)?\(params)&signature=\(sign)",
                 headers: ["User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/107.0.0.0 Safari/537.36"])
-            try data.success("err_code", "0")
+            try data.kugouSuccess("err_code")
             total = try data.countValue("count")
             key = "list"
         case .tx:
@@ -125,7 +125,7 @@ public struct PlatformCommentService: Sendable {
             let args = hot ? "queryType=2&hotCommentStart=\(request.offset)" : "queryType=1&commentId=\(escape(cursor ?? ""))"
             let body = try await runtime.json("https://app.c.nf.migu.cn/MIGUM3.0/user/comment/stack/v1.0?pageSize=\(limit)" +
                 "&resourceId=\(escape(song))&resourceType=2&\(args)", headers: mgHeaders)
-            try body.success("code", "000000")
+            try body.miguSuccess()
             data = try body.field("data")
             key = hot ? "hotComments" : "comments"
             total = try data.countValue(hot ? "cfgHotCount" : "commentNums")

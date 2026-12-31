@@ -167,9 +167,6 @@ public struct ExternalSongListLink: Equatable, Sendable {
 
     private static func parseFragment(_ rawFragment: String?, source: PlatformID) throws -> (URLComponents?, Bool) {
         guard let rawFragment, !rawFragment.isEmpty else { return (nil, false) }
-        let identityPrefixes = source == .kg
-            ? ["chain=", "listid=", "specialid=", "global_collection_id=", "global_specialid="]
-            : ["id=", "playlistId=", "source="]
         if rawFragment.hasPrefix("/") {
             guard let parsed = URLComponents(string: rawFragment), parsed.host == nil, parsed.scheme == nil else {
                 throw SongListLinkError.invalid
@@ -182,14 +179,19 @@ public struct ExternalSongListLink: Equatable, Sendable {
             }
             return (parsed, false)
         }
-        if rawFragment.contains("="), identityPrefixes.contains(where: rawFragment.contains) {
+        if rawFragment.contains("=") {
             guard let parsed = URLComponents(string: "/?" + rawFragment), parsed.host == nil, parsed.scheme == nil else {
                 throw SongListLinkError.invalid
             }
-            return (parsed, false)
+            // 按 URL 的查询规则解码一次键名，不能用原始片段的子串筛掉 %69d 等合法拼写。
+            if source != .kg || parsed.queryItems?.contains(where: { kugouKeys.contains($0.name) }) == true {
+                return (parsed, false)
+            }
         }
         return (nil, false)
     }
+
+    private static let kugouKeys = ["chain", "listid", "specialid"] + KGListValidation.globalKeys
 
     private static func kugouShareRoute(
         _ outer: URLComponents, fragment: URLComponents?, replacePath: Bool
@@ -213,14 +215,13 @@ public struct ExternalSongListLink: Equatable, Sendable {
         let gcid = try merge(outerGCID, fragGCID)
         if replacePath, let fragment { route.percentEncodedPath = fragment.percentEncodedPath }
         route.fragment = nil
-        let keys = ["chain", "listid", "specialid"] + KGListValidation.globalKeys
         var query = [URLQueryItem]()
         var globalID: String?
         var listID: String?
         for layer in [outer.queryItems, fragment?.queryItems] {
             var seen = Set<String>()
             for item in layer ?? [] {
-                if keys.contains(item.name) {
+                if kugouKeys.contains(item.name) {
                     guard seen.insert(item.name).inserted,
                           let value = item.value, value.range(of: #"^[a-zA-Z0-9_]+$"#, options: .regularExpression) != nil
                     else { throw SongListLinkError.invalid }

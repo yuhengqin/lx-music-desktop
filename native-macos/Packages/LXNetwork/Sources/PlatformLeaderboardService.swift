@@ -123,7 +123,7 @@ public struct PlatformLeaderboardService: Sendable {
             return try await runtime.wyTracks(body, expectedID: id, page: page, limit: limit, board: true)
         case .mg:
             let body = try await runtime.json("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/querycontentbyId.do?columnId=\(id)&needAll=0")
-            try body.success("code", "000000")
+            try body.miguSuccess()
             let data = try body.field("columnInfo")
             try body.validateTarget(id, keys: "columnId")
             try data.validateTarget(id, keys: "columnId")

@@ -57,7 +57,7 @@ public struct PlatformSongListService: Sendable {
             hot = try await runtime.wyRequest("/playlist/hottags", Data("{}".utf8)).field("tags").bytes
         case .mg:
             let body = try await runtime.json(mgHost + "/pc/v1.0/template/musiclistplaza-taglist/release", headers: mgHeaders)
-            try body.success("code", "000000")
+            try body.miguSuccess()
             return try await runtime.decode("tags", body.field("data").bytes)
         }
         return try await runtime.decode("tags", Data(#"{"tags":\#(jsonString(tags.bytes)),"hot":\#(jsonString(hot))}"#.utf8))
@@ -145,7 +145,7 @@ public struct PlatformSongListService: Sendable {
             let path = tag.isEmpty ? "/pc/bmw/page-data/playlist-square-recommend/v1.0?templateVersion=2&pageNo=\(page)"
                 : "/pc/v1.0/template/musiclistplaza-listbytag/release?pageNumber=\(page)&templateVersion=2&tagId=\(escape(tag))"
             let body = try await runtime.json(mgHost + path, headers: mgHeaders)
-            try body.success("code", "000000")
+            try body.miguSuccess()
             items = try body.field("data")
             // 模板接口没有可设置的页宽和可靠总量，缺省时仅为浏览沿用旧版分页上界。
             size = try items.optionalCount("pageSize") ?? 30
@@ -208,7 +208,7 @@ public struct PlatformSongListService: Sendable {
             result = try await OnlineTracks.pages(page, limit: limit) { request in
                 let body = try await runtime.json(mgHost + "/MIGUM3.0/resource/playlist/song/v2.0?pageNo=\(request.page)" +
                     "&pageSize=\(request.limit)&playlistId=\(link.id)", headers: mgHeaders)
-                try body.success("code", "000000")
+                try body.miguSuccess()
                 let data = try body.field("data")
                 for node in [body, data] {
                     try node.validateTarget(link.id, keys: "playlistId")
@@ -220,7 +220,7 @@ public struct PlatformSongListService: Sendable {
                                               pageSize: data.optionalCount("pageSize"))
             }
             let meta = try await runtime.json("https://c.musicapp.migu.cn/MIGUM3.0/resource/playlist/v2.0?playlistId=\(link.id)", headers: mgHeaders)
-            try meta.success("code", "000000")
+            try meta.miguSuccess()
             let data = try meta.field("data")
             try meta.validateTarget(link.id, keys: "playlistId")
             try data.validateTarget(link.id, keys: "playlistId", "id")

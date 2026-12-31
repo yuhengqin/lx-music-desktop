@@ -145,6 +145,57 @@ struct SourceListRejectionTests {
         ], platform: .wy)
     }
 
+    @Test("百分号编码的片段键仍约束网易歌单编号")
+    func encodedFragmentConflict() async throws {
+        try await verifyRejection("https://music.163.com/playlist?id=99#%69d=42", [
+            response("interface.music.163.com", #"{"code":200,"playlist":{"id":99,"name":"另一单","trackCount":0,"trackIds":[]},"privileges":[]}"#)
+        ], platform: .wy)
+    }
+
+    @Test("QQ 主接口及备用接口每层给出的曲数都必须与完整列表一致")
+    func qqCountConflict() async throws {
+        let path = "fcg_ucc_getcdinfo_byids_cp.fcg"
+        try await verifyRejection("42", [
+            response(path, #"{"code":0,"subcode":0,"songnum":2,"cdlist":[{"dissid":"42","dissname":"单","songnum":0,"songlist":[]}]}"#)
+        ], platform: .tx)
+        for layer in ["root", "req", "dirinfo"] {
+            let root = layer == "root" ? 2 : 0
+            let req = layer == "req" ? 2 : 0
+            let info = layer == "dirinfo" ? 2 : 0
+            try await verifyRejection("42", [
+                response(path, #"{"code":0,"subcode":1}"#),
+                response("u.y.qq.com", """
+                    {"code":0,"total_song_num":\(root),"req_1":{"code":0,"songnum":\(req),"data":{
+                    "dirinfo":{"disstid":42,"total_song_num":\(info),"title":"单"},"total_song_num":0,"songlist":[]}}}
+                    """)
+            ], platform: .tx)
+        }
+    }
+
+    @Test("咪咕曲目页或详情的别名业务码失败时不能发布空单")
+    func miguStatusConflict() async throws {
+        for (list, meta) in [("900001", "000000"), ("000000", "900001")] {
+            try await verifyRejection("42", [
+                response("/resource/playlist/song/", #"{"code":"000000","returnCode":"\#(list)","data":{"playlistId":42,"pageNo":1,"totalCount":0,"songList":[]}}"#),
+                response("/resource/playlist/v2.0", #"{"code":"000000","returnCode":"\#(meta)","data":{"playlistId":42,"title":"单","totalCount":0}}"#)
+            ], platform: .mg)
+        }
+    }
+
+    @Test("波点个人收藏的用户身份和酷我专辑行的发行不能被请求覆盖")
+    func kuwoSecondaryIdentity() async throws {
+        try await verifyRejection("https://h5app.kuwo.cn/m/bodian/collection.html?playlistId=42&source=5&uid=55", [
+            response("/playlist/42/musicList", #"{"code":200,"data":{"playlistId":42,"pn":1,"total":0,"list":[]}}"#),
+            response("/users/pub/55", #"{"code":200,"data":{"userInfo":{"uid":99,"nickname":"另一用户"}}}"#)
+        ], platform: .kw)
+        try await verifyRejection("digest-13__42", [
+            response("stype=albuminfo", """
+                {"albumid":42,"name":"专辑","songnum":1,"musiclist":[
+                    {"albumid":99,"id":17,"name":"歌曲","artist":"歌手","duration":180,"formats":"MP3128"}]}
+                """)
+        ], platform: .kw)
+    }
+
     @Test("请求 42 却返回 99 的完整空单，首次收藏和三种更新均拒绝")
     func wrongPlaylist() async throws {
         try await verifyRejection("42", [
