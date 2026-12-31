@@ -36,6 +36,32 @@ private func expect(_ error: SourceHostError, operation: () async throws -> Void
     } catch let actual as SourceHostError where actual == error {}
 }
 
+private func checkPlatformBridge(peer: HostProcess, transport: CheckHTTP) async throws {
+    let bridge = SourceHostSession.platformForCheck
+    let html = #"<script>var global={name:"对照",specialid:42,songcount:0};global.data=[];</script>"#
+    let ordinary = PlatformBridgeInvocation(platform: .kg, operation: "specialHTML", payload: try JSONEncoder().encode(html))
+    let large = html.replacingOccurrences(of: "</script>", with: String(repeating: "total+=1;", count: 40_000) + "</script>")
+    let longer = PlatformBridgeInvocation(platform: .kg, operation: "specialHTML", payload: try JSONEncoder().encode(large))
+    let response = try await bridge.invoke(ordinary)
+    guard case .string("对照") = try LegacyJSON(response)["name"]?.value,
+          try await bridge.checkedPeer() == peer else { throw CheckFailed(stage: "平台桥接与宿主身份") }
+    for cancel in [true, false] {
+        let task = Task { try await bridge.platformBridge(longer, timeout: cancel ? 20_000 : 20) }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !(await bridge.platformBridgeInFlight), ContinuousClock.now < deadline { await Task.yield() }
+        guard await bridge.platformBridgeInFlight else { throw CheckFailed(stage: "未观察到在途平台命令") }
+        if cancel { task.cancel() }
+        do {
+            _ = try await task.value
+            throw CheckFailed(stage: "在途平台命令应取消或超时")
+        } catch is CancellationError where cancel {
+        } catch PlatformError.timeout where !cancel {}
+        guard try await bridge.invoke(ordinary) == response, try await bridge.checkedPeer() == peer,
+              transport.pending.withLock({ $0 }) else { throw CheckFailed(stage: "平台取消或超时中断音源会话") }
+    }
+    print("平台桥接、在途取消、超时和再次请求通过，音源请求未中断，宿主 PID \(peer.pid) 不变")
+}
+
 func checkSourceHost() async -> Never {
     DispatchQueue.global().asyncAfter(deadline: .now() + 60) { fail("XPC 自检超过 60 秒") }
     let transport = CheckHTTP()
@@ -118,6 +144,7 @@ func checkSourceHost() async -> Never {
             try await Task.sleep(for: .milliseconds(10))
         }
         guard transport.pending.withLock({ $0 }) else { throw CheckFailed(stage: "反向请求未到达主程序") }
+        try await checkPlatformBridge(peer: original, transport: transport)
         // 用 B 的反向请求确认其已进入同步阶段，保持串行 XPC 入口可接收 A 的取消。
         let busy = Task {
             try await host.evaluateIsolated(generation: 2, requestId: "B", expressionOrAction: """

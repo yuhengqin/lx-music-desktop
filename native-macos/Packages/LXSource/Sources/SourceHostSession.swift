@@ -3,6 +3,15 @@ import LXDomain
 import LXNetwork
 import OSLog
 
+private extension HostCommand {
+    var isPlatformCalculation: Bool {
+        switch self {
+        case .platformBridge, .platformSDK: true
+        default: false
+        }
+    }
+}
+
 /// 应用内共享一个 XPC 服务。同步 JS 串行派发，等待中的请求留在客户端。
 public actor SourceHostSession {
     static let client = ScriptHTTPClient()
@@ -11,6 +20,13 @@ public actor SourceHostSession {
     // 按需创建独立连接。共用 Application XPC 进程，用户换代不会撤销平台命令。
     package static let platform = SourceHostSession(executor: client)
 
+    @_spi(HostCheck) public static var platformForCheck: SourceHostSession { platform }
+
+    @_spi(HostCheck) public var platformBridgeInFlight: Bool {
+        guard instanceId != nil, inFlight != nil, case .platformBridge = jobs.first?.command else { return false }
+        return true
+    }
+
     package func platformSDK(inputJSON: String) async throws -> LegacyJSON {
         let command = HostCommand.platformSDK(inputJSON: inputJSON)
         try command.validate()
@@ -18,11 +34,12 @@ public actor SourceHostSession {
         return result
     }
 
-    package func platformBridge(_ invocation: PlatformBridgeInvocation) async throws -> Data {
+    @_spi(HostCheck) public func platformBridge(_ invocation: PlatformBridgeInvocation, timeout: Int) async throws -> Data {
         let command = HostCommand.platformBridge(invocation)
         do {
+            guard (1...HostCommand.defaultTimeout).contains(timeout) else { throw SourceHostError.invalidRequest }
             try command.validate()
-            switch try await submit(command) {
+            switch try await submit(command, timeout: timeout) {
             case .json(let result):
                 return result.bytes
             case .platformFailure(let error):
@@ -86,6 +103,8 @@ public actor SourceHostSession {
     var retainedRequestIDCount: Int { requestIDs.retainedCount }
     private var jobs: [Job] = []
     private var inFlight: UUID?
+    // 纯平台计算没有用户脚本状态。调用者可立即退出，连接等旧回包到达后再发送下一条命令。
+    private var discardedPlatformReply: UUID?
     private var isolatedJobs: [UUID: Job] = [:]
     private static let cleanupTimeout = 500
     private var cancellations: [UUID: Task<Void, Never>] = [:]
@@ -325,7 +344,7 @@ public actor SourceHostSession {
     }
 
     private func dispatchNext() {
-        guard inFlight == nil else { return }
+        guard inFlight == nil, discardedPlatformReply == nil else { return }
         while let job = jobs.first {
             if job.expired || terminationFailed {
                 if case .unloadScript = job.command { reset(terminate: true) }
@@ -397,9 +416,14 @@ public actor SourceHostSession {
     }
 
     private func received(_ response: Result<HostReply, SourceHostError>, command: HostCommand, token: UUID) {
+        if discardedPlatformReply == token {
+            discardedPlatformReply = nil
+            dispatchNext()
+            return
+        }
         guard inFlight == token, let job = jobs.first else { return }
         let reply: HostReply
-        do { reply = try response.get() } catch { return abort(job.id, reason: error) }
+        do { reply = try response.get() } catch { return abort(job.id, reason: error, replyReceived: true) }
         guard reply.generation == command.generation, reply.requestId == command.requestId else {
             Logger(subsystem: "com.lxmusic.native.validation", category: "SourceHost")
                 .error("丢弃代次或请求标识不匹配的宿主响应")
@@ -412,7 +436,7 @@ public actor SourceHostSession {
                 .error("宿主实例标识不匹配，已中断连接")
             return abort(job.id, reason: .instanceMismatch)
         }
-        guard !job.expired else { return abort(job.id, reason: .timeout) }
+        guard !job.expired else { return abort(job.id, reason: .timeout, replyReceived: true) }
         inFlight = nil
         let outcome: Outcome
         switch (command, reply.result) {
@@ -499,8 +523,9 @@ public actor SourceHostSession {
 
     private func disconnected(_ id: UUID) {
         guard id == connectionID else { return }
+        let hadDispatchedJob = inFlight != nil
         reset(terminate: true)
-        if !jobs.isEmpty { jobs.removeFirst().complete(.failure(.hostUnavailable)) }
+        if hadDispatchedJob { jobs.removeFirst().complete(.failure(.hostUnavailable)) }
         dispatchNext()
     }
 
@@ -510,6 +535,7 @@ public actor SourceHostSession {
         for job in isolatedJobs.values { job.complete(.failure(.hostUnavailable)) }
         isolatedJobs.removeAll()
         inFlight = nil
+        discardedPlatformReply = nil
         connectionID = nil
         instanceId = nil
         let terminatePeer = connection?.invalidate()
@@ -538,7 +564,7 @@ public actor SourceHostSession {
         dispatchNext()
     }
 
-    private func abort(_ id: UUID, reason: SourceHostError) {
+    private func abort(_ id: UUID, reason: SourceHostError, replyReceived: Bool = false) {
         if let job = isolatedJobs.removeValue(forKey: id) {
             let request = HostRequest(command: job.command, expectedInstanceId: instanceId, mode: .cancel)
             let deadline = ContinuousClock.now + .milliseconds(Self.cleanupTimeout)
@@ -563,8 +589,18 @@ public actor SourceHostSession {
             return
         }
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
-        if index == 0 && inFlight != nil {
-            reset(terminate: reason != .cancelled || !registeringManagedScript)
+        if index == 0, let token = inFlight {
+            if jobs[index].command.isPlatformCalculation && (reason == .cancelled || reason == .timeout) {
+                if instanceId == nil {
+                    // 仅发出了握手，没有平台计算，也没有可复用的已验证连接。
+                    reset(terminate: false)
+                } else {
+                    inFlight = nil
+                    if !replyReceived { discardedPlatformReply = token }
+                }
+            } else {
+                reset(terminate: reason != .cancelled || !registeringManagedScript)
+            }
         }
         jobs.remove(at: index).complete(.failure(reason))
         dispatchNext()
@@ -624,6 +660,6 @@ public actor SourceHostSession {
 
 extension SourceHostSession: PlatformJSBridge {
     public func invoke(_ invocation: PlatformBridgeInvocation) async throws -> Data {
-        try await platformBridge(invocation)
+        try await platformBridge(invocation, timeout: HostCommand.defaultTimeout)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import LXNetwork
 import Testing
 import os
 @_spi(HostCheck) @testable import LXSource
@@ -31,6 +32,7 @@ private func nextEvent<Event: Sendable>(_ stream: AsyncStream<Event>) async thro
 }
 
 private final class ControlledHost: HostConnection {
+    typealias BridgeReply = @Sendable (Data) -> Void
     enum LoadTiming {
         case normal, stalled, late
         case stallUnload(AsyncStream<UInt64>.Continuation)
@@ -44,12 +46,15 @@ private final class ControlledHost: HostConnection {
     let cleanup: HostCleanup?
     let loadTiming: LoadTiming
     let delayAfterReply: Bool
+    let bridge: AsyncStream<BridgeReply>.Continuation?
     private let instanceId = UUID().uuidString
     private var handshaken = false
     private var loaded: UInt64?
 
     init(_ pending: AsyncStream<Pending>.Continuation, _ disconnect: @escaping DisconnectHandler,
-         cleanup: HostCleanup? = nil, loadTiming: LoadTiming = .normal, delayAfterReply: Bool = false) {
+         cleanup: HostCleanup? = nil, loadTiming: LoadTiming = .normal, delayAfterReply: Bool = false,
+         bridge: AsyncStream<BridgeReply>.Continuation? = nil) {
+        self.bridge = bridge
         self.loadTiming = loadTiming
         self.delayAfterReply = delayAfterReply
         self.cleanup = cleanup
@@ -89,7 +94,12 @@ private final class ControlledHost: HostConnection {
             }
             loaded = nil
             reply(.done)
-        case .checkSandbox, .checkSyntax, .platformSDK, .platformBridge: reply(.failure(.invalidRequest))
+        case .platformSDK, .platformBridge:
+            guard let bridge else { return reply(.failure(.invalidRequest)) }
+            bridge.yield { [instanceId] bytes in
+                respond(.success(HostReply(generation: nil, requestId: nil, instanceId: instanceId, result: .json(bytes))))
+            }
+        case .checkSandbox, .checkSyntax: reply(.failure(.invalidRequest))
         case .evaluate where delayAfterReply:
             // 故意阻塞模拟传输，让已投递的成功回调和超时处理都晚于截止时间。
             reply(.json(Data("1".utf8)))
@@ -109,6 +119,37 @@ private final class ControlledHost: HostConnection {
     func revokeHTTP() {} // 此替身没有反向通道。
 
     func invalidate() -> HostCleanup? { cleanup }
+}
+
+@Test("在途平台计算取消或超时不终止宿主，同连接音源和下一条平台响应仍归各自请求", arguments: [true, false])
+func platformCancellationIsolation(cancel: Bool) async throws {
+    let (requests, channel) = AsyncStream<Pending>.makeStream()
+    let (responses, bridge) = AsyncStream<ControlledHost.BridgeReply>.makeStream()
+    defer { channel.finish(); bridge.finish() }
+    let terminations = OSAllocatedUnfairLock(initialState: 0)
+    let host = SourceHostSession {
+        ControlledHost(channel, $0, cleanup: { terminations.withLock { $0 += 1 } }, bridge: bridge)
+    }
+    try await host.loadScript(generation: 1, scriptId: "test", source: "1")
+    let user = Task { try await host.evaluateIsolated(generation: 1, requestId: "user", expressionOrAction: "1") }
+    let pending = try await nextEvent(requests)
+    let invocation = PlatformBridgeInvocation(platform: .kg, operation: "boards", payload: Data("{}".utf8))
+    let first = Task { try await host.platformBridge(invocation, timeout: cancel ? 1000 : 80) }
+    let late = try await nextEvent(responses)
+    if cancel {
+        first.cancel()
+        await #expect(throws: CancellationError.self) { try await first.value }
+    } else {
+        await #expect(throws: PlatformError.timeout) { try await first.value }
+    }
+    let next = Task { try await host.invoke(invocation) }
+    pending.reply(.json(Data("1".utf8)))
+    late(Data("2".utf8))
+    let current = try await nextEvent(responses)
+    current(Data("3".utf8))
+    #expect(try await next.value == Data("3".utf8))
+    #expect(terminations.withLock { $0 } == 0)
+    #expect(try await user.value.bytes == Data("1".utf8))
 }
 
 @Test("新连接即使知道当前实例标识也必须先握手，旧实例命令无法执行")
