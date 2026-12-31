@@ -18,15 +18,62 @@ private extension LibraryDatabaseStore {
     ) throws {
         try updateSourceList(
             listId: "收藏", source: "kw", sourceListId: "42.0",
-            musicInfos: libraryTracks(ids), mode: mode, baseIds: base, location: location
+            musicInfos: libraryTracks(ids), mode: mode, baseIds: base, location: location,
+            expectedVersion: playlistVersion(listId: "收藏")
         )
     }
 
     func uncollectSample(_ mode: SourceListUncollectMode, name: String = "歌单", source: String = "kw") throws {
         try uncollectSourceList(
-            listId: "收藏", expectedSource: source, expectedSourceListId: "42.0", expectedName: name, mode: mode
+            listId: "收藏", expectedSource: source, expectedSourceListId: "42.0", expectedName: name, mode: mode,
+            expectedVersion: playlistVersion(listId: "收藏")
         )
     }
+}
+
+private enum SourceWrite: CaseIterable { case merge, overwrite, keep, remove, save }
+
+@Test("来源仓储的所有写入都拒绝同名同曲的重建歌单上的旧请求", arguments: SourceWrite.allCases)
+private func libraryStaleSourceWrite(operation: SourceWrite) async throws {
+    let fixture = try LibraryFixture()
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    let repository: any SourceListRepository = store
+    try await store.createPlaylist(id: "收藏", name: "歌单", source: "kw", sourceListId: "42.0")
+    try await store.updateSample(["甲"], mode: .overwrite)
+    let old = try #require(try await repository.readSourceListRecord(listId: "收藏"))
+    let state = try #require(old.state)
+    try await store.removePlaylist(id: "收藏")
+    try await store.createPlaylist(id: "收藏", name: "歌单", source: "kw", sourceListId: "42.0")
+    try await store.updateSample(["甲"], mode: .overwrite)
+    let current = try #require(try await repository.readSourceListRecord(listId: "收藏"))
+    try #require(current.version != old.version && current.musicIds == old.musicIds)
+    try #require(current.state != state)
+    await #expect(throws: LibraryError.staleVersion) {
+        switch operation {
+        case .merge, .overwrite:
+            try await repository.updateSourceList(
+                listId: old.list.id, source: "kw", sourceListId: "42.0", musicInfos: libraryTracks(["乙"]),
+                mode: operation == .merge ? .merge : .overwrite, expectedVersion: old.version
+            )
+        case .keep, .remove:
+            try await repository.uncollectSourceList(
+                listId: old.list.id, expectedSource: "kw", expectedSourceListId: "42.0", expectedName: old.list.name,
+                mode: operation == .keep ? .keep : .remove(expectedMusicIds: old.musicIds), expectedVersion: old.version
+            )
+        case .save:
+            try await repository.saveSourceListSync(
+                listId: old.list.id, source: "kw", sourceListId: "42.0", state: state, expectedVersion: old.version
+            )
+        }
+    }
+    #expect(try await repository.readSourceListRecord(listId: "收藏")?.version == current.version)
+    try await store.close()
+    let cold = try LibraryDatabaseStore(at: fixture.source)
+    let saved = try await cold.readSourceListRecord(listId: "收藏")
+    #expect(saved?.musicIds == current.musicIds)
+    #expect(saved?.state == current.state)
+    try await cold.close()
+    withExtendedLifetime(fixture) {}
 }
 
 @Test("旧单删后再加的显式意图优先于首次传入的远端基线")
@@ -65,7 +112,8 @@ func librarySourceLocation(location: LibraryTrackLocation) async throws {
     try await store.updateSample(["甲", "乙"])
     try await store.addTracks(to: "收藏", tracks: libraryTracks(["本地"]))
     try await repository.updateSourceList(
-        listId: "收藏", source: "kw", sourceListId: "42.0", musicInfos: libraryTracks(["乙", "甲"]), mode: .merge
+        listId: "收藏", source: "kw", sourceListId: "42.0", musicInfos: libraryTracks(["乙", "甲"]), mode: .merge,
+        expectedVersion: store.playlistVersion(listId: "收藏")
     )
     #expect(try await store.loadPage(listId: "收藏").memberIDs == ["本地", "乙", "甲"])
     try await store.updateSample(["甲", "乙"], location: location)
@@ -101,7 +149,9 @@ func libraryInvalidSourceSnapshot() async throws {
     ] {
         let json = try LegacyJSON(Data(raw.utf8))
         await #expect(throws: LibraryError.invalidValue("my_list_source_sync.state")) {
-            try await store.saveSourceListSync(listId: "收藏", source: "kw", sourceListId: "42.0", state: json)
+            try await store.saveSourceListSync(
+                listId: "收藏", source: "kw", sourceListId: "42.0", state: json, expectedVersion: version
+            )
         }
     }
     #expect(try await store.playlistVersion(listId: "收藏") == version)
@@ -198,7 +248,8 @@ func librarySourceInvalidRelease() async throws {
     for mode in [SourceListUpdateMode.merge, .overwrite] {
         await #expect(throws: error) {
             try await store.updateSourceList(
-                listId: "收藏", source: "kw", sourceListId: "42.0", musicInfos: incoming, mode: mode, location: .top
+                listId: "收藏", source: "kw", sourceListId: "42.0", musicInfos: incoming, mode: mode, location: .top,
+                expectedVersion: original.version
             )
         }
         #expect(try await store.loadPage(listId: "收藏") == original)
@@ -250,20 +301,24 @@ func librarySourceSnapshotRollback() async throws {
     let order = try await store.orderRevision(listId: "收藏")
     let directory = await store.directoryRevision
     let before = try await store.playlistVersion(listId: "收藏")
-    try await repository.saveSourceListSync(listId: "收藏", source: "kw", sourceListId: "42.0", state: expected)
+    try await repository.saveSourceListSync(
+        listId: "收藏", source: "kw", sourceListId: "42.0", state: expected, expectedVersion: before
+    )
     #expect(try await repository.readSourceListState(listId: "收藏") == expected)
     let original = try await store.loadPage(listId: "收藏")
     #expect(original.version != before)
     #expect(await store.directoryRevision == directory)
     #expect(try await store.orderRevision(listId: "收藏") == order)
     await #expect(throws: LibraryError.sourceListConflict) {
-        try await repository.saveSourceListSync(listId: "收藏", source: "kw", sourceListId: "42", state: expected)
+        try await repository.saveSourceListSync(
+            listId: "收藏", source: "kw", sourceListId: "42", state: expected, expectedVersion: original.version
+        )
     }
     let broken = try libraryTrack("坏记录", meta: "{}")
     await #expect(throws: LibraryError.invalidValue("meta.songId")) {
         try await repository.updateSourceList(
             listId: "收藏", source: "kw", sourceListId: "42.0",
-            musicInfos: [libraryTrack("先插入"), broken], mode: .overwrite, baseIds: nil
+            musicInfos: [libraryTrack("先插入"), broken], mode: .overwrite, baseIds: nil, expectedVersion: original.version
         )
     }
     #expect(try await store.loadPage(listId: "收藏") == original)
@@ -302,7 +357,12 @@ func libraryUncollect(remove: Bool) async throws {
     #expect(try await store.readSourceListState(listId: "收藏") != nil)
     try await store.uncollectSample(remove ? .remove(expectedMusicIds: current.memberIDs) : .keep)
     #expect(try await store.readSourceListState(listId: "收藏") == nil)
-    await #expect(throws: LibraryError.sourceListConflict) { try await store.updateSample(["迟到"], mode: .overwrite) }
+    await #expect(throws: LibraryError.sourceListConflict) {
+        try await store.updateSourceList(
+            listId: "收藏", source: "kw", sourceListId: "42.0", musicInfos: libraryTracks(["迟到"]),
+            mode: .overwrite, expectedVersion: current.version
+        )
+    }
     if !remove {
         let kept = try await store.loadPage(listId: "收藏")
         #expect(kept.rows == current.rows)

@@ -35,7 +35,9 @@ public protocol SourceListRepository: Actor {
     func createIncompleteSourcePlaylist(
         preferredId: String, name: String, source: String, sourceListId: String
     ) throws -> LibrarySourceListRecord
-    func saveSourceListSync(listId: String, source: String, sourceListId: String, state: LegacyJSON) throws
+    func saveSourceListSync(
+        listId: String, source: String, sourceListId: String, state: LegacyJSON, expectedVersion: String
+    ) throws
     func applySourceListSync(
         listId: String, expectedVersion: String, expectedSource: String, expectedSourceListId: String,
         expectedName: String, mode: SourceListUpdateMode, state: LegacyJSON, insertTracks: [LibraryTrackInput]
@@ -43,11 +45,11 @@ public protocol SourceListRepository: Actor {
     func updateSourceList(
         listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
         mode: SourceListUpdateMode, baseIds: [String]?, location: LibraryTrackLocation,
-        expectedVersion: String?
+        expectedVersion: String
     ) throws
     func uncollectSourceList(
         listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
-        mode: SourceListUncollectMode, expectedVersion: String?
+        mode: SourceListUncollectMode, expectedVersion: String
     ) throws
 }
 
@@ -55,31 +57,11 @@ public extension SourceListRepository {
     /// 未提供应用设置时沿用旧版默认的置顶策略。
     func updateSourceList(
         listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
-        mode: SourceListUpdateMode, baseIds: [String]? = nil, expectedVersion: String? = nil
+        mode: SourceListUpdateMode, baseIds: [String]? = nil, expectedVersion: String
     ) throws {
         try updateSourceList(
             listId: listId, source: source, sourceListId: sourceListId, musicInfos: musicInfos,
             mode: mode, baseIds: baseIds, location: .top, expectedVersion: expectedVersion
-        )
-    }
-
-    func updateSourceList(
-        listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
-        mode: SourceListUpdateMode, baseIds: [String]? = nil, location: LibraryTrackLocation
-    ) throws {
-        try updateSourceList(
-            listId: listId, source: source, sourceListId: sourceListId, musicInfos: musicInfos,
-            mode: mode, baseIds: baseIds, location: location, expectedVersion: nil
-        )
-    }
-
-    func uncollectSourceList(
-        listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
-        mode: SourceListUncollectMode
-    ) throws {
-        try uncollectSourceList(
-            listId: listId, expectedSource: expectedSource, expectedSourceListId: expectedSourceListId,
-            expectedName: expectedName, mode: mode, expectedVersion: nil
         )
     }
 }
@@ -178,8 +160,7 @@ extension LibraryDatabaseStore: SourceListRepository {
         expectedName: String, mode: SourceListUpdateMode, state: LegacyJSON, insertTracks: [LibraryTrackInput]
     ) throws -> LibrarySourceListRecord {
         try write {
-            let list = try requireSource(listId, expectedSource, expectedSourceListId)
-            _ = try requirePlaylist(listId, expectedVersion: expectedVersion)
+            let list = try requireSource(listId, expectedSource, expectedSourceListId, expectedVersion: expectedVersion)
             guard list.name.utf8.elementsEqual(expectedName.utf8) else { throw LibraryError.sourceListConflict }
             let validated = try validatedSnapshot(state, expectedSource, expectedSourceListId)
             guard validated.incomplete == nil else { throw LibraryError.invalidValue("my_list_source_sync.state") }
@@ -227,20 +208,24 @@ extension LibraryDatabaseStore: SourceListRepository {
             """, [.text(id)]) { try $0.json(0, "my_list_source_sync.state") }.first
     }
 
-    private func requireSource(_ id: String, _ source: String, _ sourceListId: String) throws -> LibraryList {
+    private func requireSource(
+        _ id: String, _ source: String, _ sourceListId: String, expectedVersion: String
+    ) throws -> LibraryList {
+        try Self.validateID(id)
         guard !source.isEmpty, !sourceListId.isEmpty, let list = try directoryEntry(id),
               list.source?.utf8.elementsEqual(source.utf8) == true,
               list.sourceListId?.utf8.elementsEqual(sourceListId.utf8) == true else {
             throw LibraryError.sourceListConflict
         }
+        guard revisions.version(id) == expectedVersion else { throw LibraryError.staleVersion }
         return list
     }
 
     public func saveSourceListSync(
-        listId: String, source: String, sourceListId: String, state: LegacyJSON
+        listId: String, source: String, sourceListId: String, state: LegacyJSON, expectedVersion: String
     ) throws {
         try write {
-            _ = try requireSource(listId, source, sourceListId)
+            _ = try requireSource(listId, source, sourceListId, expectedVersion: expectedVersion)
             _ = try validatedSnapshot(state, source, sourceListId)
             let changed = try storeState(listId, source, sourceListId, bytes: state.bytes)
             return changed ? Change(listId: listId) : nil
@@ -318,11 +303,10 @@ extension LibraryDatabaseStore: SourceListRepository {
     public func updateSourceList(
         listId: String, source: String, sourceListId: String, musicInfos: [LibraryTrackInput],
         mode: SourceListUpdateMode, baseIds: [String]? = nil, location: LibraryTrackLocation,
-        expectedVersion: String? = nil
+        expectedVersion: String
     ) throws {
         try write {
-            _ = try requireSource(listId, source, sourceListId)
-            _ = try requirePlaylist(listId, expectedVersion: expectedVersion)
+            _ = try requireSource(listId, source, sourceListId, expectedVersion: expectedVersion)
             let remote = try Self.distinctTracks(musicInfos)
             let remoteIDs = remote.map { LibraryKey($0.id) }
             var state: SourceSnapshot
@@ -374,11 +358,10 @@ extension LibraryDatabaseStore: SourceListRepository {
 
     public func uncollectSourceList(
         listId: String, expectedSource: String, expectedSourceListId: String, expectedName: String,
-        mode: SourceListUncollectMode, expectedVersion: String? = nil
+        mode: SourceListUncollectMode, expectedVersion: String
     ) throws {
         try write {
-            let list = try requireSource(listId, expectedSource, expectedSourceListId)
-            _ = try requirePlaylist(listId, expectedVersion: expectedVersion)
+            let list = try requireSource(listId, expectedSource, expectedSourceListId, expectedVersion: expectedVersion)
             guard list.name.utf8.elementsEqual(expectedName.utf8) else { throw LibraryError.sourceListConflict }
             switch mode {
             case .keep:
