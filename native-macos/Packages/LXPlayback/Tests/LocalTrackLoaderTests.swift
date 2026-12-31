@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import LXAudio
 import LXDomain
@@ -85,16 +86,38 @@ struct LocalTrackLoaderTests {
         #expect(machine.snapshot.currentMetadata == nil && machine.snapshot.currentLyrics == nil)
     }
 
-    @Test("原生 FLAC 和 Ogg FLAC 均保留媒体时长")
-    func losslessTiming() async throws {
-        let folder = try temporaryAudioDirectory()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        // 用 FFmpeg 的 anullsrc 合成一秒 8 kHz 单声道静音，移除填充。测试运行时无需外部编码器。
-        let flac = """
+    // 用 FFmpeg 的 anullsrc 合成一秒 8 kHz 单声道静音，移除填充。测试运行时无需外部编码器。
+    private let flac = """
         ZkxhQwAAACIEAAQAAAALAAANAfQA8AAAH0Ae4Bk2cWCcfWPP6JuSCtMThAAADgYAAABmZm1wZWcAAAAA//ikCADBAAAA2nb/
         +KQIAcYAAAC2Dv/4pAgCzwAAAAKG//ikCAPIAAAAbv7/+KQIBN0AAADrk//4pAgF2gAAAIfr//ikCAbTAAAAM2P/+HQIBwM/
         AQAAAPqg
         """
+
+    @Test("同名歌词不可读且 FLAC 未声明帧数时仍按实际解码时长播放")
+    func unknownFrameCount() async throws {
+        let folder = try temporaryAudioDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("未声明帧数.flac")
+        var bytes = try #require(Data(base64Encoded: flac, options: .ignoreUnknownCharacters))
+        // FLAC STREAMINFO 低 36 位为总帧数，零表示未知。
+        bytes[21] &= 0xf0
+        bytes.replaceSubrange(22..<26, with: [0, 0, 0, 0])
+        try bytes.write(to: url)
+        let sidecar = url.deletingPathExtension().appendingPathExtension("lrc")
+        let created = FileManager.default.createFile(atPath: sidecar.path, contents: Data("不可读".utf8),
+                                                     attributes: [.posixPermissions: 0o000])
+        try #require(created && !FileManager.default.isReadableFile(atPath: sidecar.path))
+        #expect(try AVAudioFile(forReading: url).length == 0)
+        #expect(try LocalAudio(url).decode().pcm.duration == 1)
+        let track = try await DefaultLocalTrackLoader().load(filePath: url.path)
+        #expect(track.title == "未声明帧数" && track.durationSeconds == 1 && track.interval == "00:01")
+        #expect(track.lyrics == nil)
+    }
+
+    @Test("原生 FLAC 和 Ogg FLAC 均保留媒体时长")
+    func losslessTiming() async throws {
+        let folder = try temporaryAudioDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
         let ogg = """
         T2dnUwACAAAAAAAAAADUtv7FAAAAAE4rPVgBM39GTEFDAQAAAWZMYUMAAAAiBAAEAAAAAAAIFQH0APAAAAAAAAAAAAAAAAAA
         AAAAAAAAAE9nZ1MAAAAAAAAAAAAA1Lb+xQEAAAC/xXtDASeEAAAjBgAAAGZmbXBlZwEAAAARAAAAZW5jb2Rlcj1MYXZjIGZs

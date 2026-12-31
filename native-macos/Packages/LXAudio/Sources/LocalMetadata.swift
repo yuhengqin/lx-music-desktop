@@ -26,6 +26,15 @@ public struct LocalMetadata: Sendable {
 }
 
 extension LocalAudio {
+    /// 容器未声明总帧数时，AVAudioFile.length 可以为零。按实际解码帧数测时。
+    package func durationFromFrames() throws -> Double {
+        let file = try open()
+        if file.length > 0 { return Double(file.length) / file.processingFormat.sampleRate }
+        var pcm = PCMStatistics()
+        guard let duration = try decode(file, into: &pcm).pcm.duration else { throw LocalAudioError.noFrames }
+        return duration
+    }
+
     public func metadata() async throws -> LocalMetadata {
         let asset = AVURLAsset(url: url)
         var title = ""
@@ -69,11 +78,7 @@ extension LocalAudio {
             guard ["ogg", "oga"].contains(ext) else { throw LocalAudioError.system("元数据", error) }
         }
         if let timing { duration = timing.duration }
-        if duration == nil {
-            let file = try open()
-            if file.length > 0 { duration = Double(file.length) / file.processingFormat.sampleRate }
-            else { duration = try decode().pcm.duration }
-        }
+        if duration == nil { duration = try durationFromFrames() }
         guard let duration, duration.isFinite, duration > 0, duration < Double(Int.max)
         else { throw LocalAudioError.noFrames }
         if ext == "flac", cover == nil, let picture = try flacPicture() { cover = .embedded(picture) }

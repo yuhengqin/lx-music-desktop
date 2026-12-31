@@ -1,4 +1,4 @@
-import AVFoundation
+import Foundation
 import LXAudio
 import LXDomain
 
@@ -39,18 +39,7 @@ public struct DefaultLocalTrackLoader: LocalTrackMetadataLoading {
 
     /// LXAudio 会先打开同名歌词。附件打开失败时单独确认音频时长，保留可播放的本体。
     private static func audioOnly(_ audio: LocalAudio) throws -> LocalTrackSnapshot {
-        let duration: Double
-        if let timing = try audio.oggFLACTiming() {
-            duration = timing.duration
-        } else {
-            let file: AVAudioFile
-            do { file = try AVAudioFile(forReading: audio.url) }
-            catch {
-                if !FileManager.default.isReadableFile(atPath: audio.url.path) { throw LocalAudioError.missing }
-                throw PlaybackEngineError(reason: .decodeFailed, message: "读取本地音频时长失败")
-            }
-            duration = Double(file.length) / file.processingFormat.sampleRate
-        }
+        let duration = try audio.oggFLACTiming()?.duration ?? audio.durationFromFrames()
         try Task.checkCancellation()
         guard duration.isFinite, duration > 0, duration < Double(Int.max) else { throw LocalAudioError.noFrames }
         let seconds = Int(duration)
