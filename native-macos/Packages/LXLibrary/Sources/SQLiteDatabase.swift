@@ -234,12 +234,15 @@ struct SQLiteRow {
         .invalidValue(String(cString: sqlite3_column_name(statement, column)))
     }
 
-    func text(_ column: Int32) throws -> String {
+    // 借用的字节仅在当前行有效。转出时立即构造独立的字符串或 Data。
+    private func textBytes(_ column: Int32) throws -> UnsafeBufferPointer<UInt8> {
         guard sqlite3_column_type(statement, column) == SQLITE_TEXT,
-              let bytes = sqlite3_column_text(statement, column),
-              let value = String(bytes: UnsafeBufferPointer(
-                start: bytes, count: Int(sqlite3_column_bytes(statement, column))
-              ), encoding: .utf8) else { throw invalid(column) }
+              let bytes = sqlite3_column_text(statement, column) else { throw invalid(column) }
+        return UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, column)))
+    }
+
+    func text(_ column: Int32) throws -> String {
+        guard let value = String(legacyUTF8: try textBytes(column)) else { throw invalid(column) }
         return value
     }
 
@@ -258,7 +261,7 @@ struct SQLiteRow {
 
     func json(_ column: Int32, _ field: String) throws -> LegacyJSON {
         do {
-            return try LegacyJSON(Data(text(column).utf8))
+            return try LegacyJSON(Data(buffer: textBytes(column)))
         } catch {
             throw LibraryError.invalidValue(field)
         }

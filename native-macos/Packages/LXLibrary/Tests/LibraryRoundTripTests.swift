@@ -42,6 +42,21 @@ func emptySnapshot(strategy: SnapshotStrategy) throws {
     #expect(try fixture.names(in: fixture.root) == [fixture.inputDirectory.lastPathComponent, fixture.destination.lastPathComponent].sorted())
 }
 
+@Test("两种快照都保留歌词键和正文开头的 U+FEFF", arguments: strategies)
+func snapshotLeadingScalar(strategy: SnapshotStrategy) throws {
+    let fixture = try LibraryFixture()
+    let id = "\u{FEFF}曲目", text = "\u{FEFF}记录一"
+    try fixture.seed("""
+        INSERT INTO lyric VALUES ('\(id)','raw','lyric','\(Data(text.utf8).base64EncodedString())');
+        """)
+    try SQLiteSnapshotService().snapshot(from: fixture.source, to: fixture.destination, strategy: strategy)
+    let snapshot = try fixture.reader.read(from: fixture.destination)
+    let row = try #require(snapshot.lyrics.first)
+    #expect(row.id.utf8.elementsEqual(id.utf8))
+    #expect(row.text.utf8.elementsEqual(text.utf8))
+    #expect(snapshot.playerLyric(for: id).lyric.utf8.elementsEqual(text.utf8))
+}
+
 @Test("下载待核对摘要优先嵌套有效路径，显式空值或空串仍核对旧顶层路径", arguments: strategies)
 func pendingDownloadFallback(strategy: SnapshotStrategy) throws {
     let fixture = try LibraryFixture()

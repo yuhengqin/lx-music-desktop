@@ -82,6 +82,29 @@ func libraryBinaryIDsAndIsolation() async throws {
     withExtendedLifetime(fixture) {}
 }
 
+@Test("成员键和标题开头的 U+FEFF 在摘要、筛选和定位中都作为正文保留")
+func libraryLeadingScalar() async throws {
+    let fixture = try LibraryFixture()
+    let decorated = "\u{FEFF}同名"
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    try await store.addTracks(to: "love", tracks: libraryTracks([decorated, "同名"]))
+    let page = try await store.loadPage(listId: "love")
+    #expect(page.memberIDs.map { Data($0.utf8) } == [Data(decorated.utf8), Data("同名".utf8)])
+    #expect(page.rows.first?.name.utf8.elementsEqual(decorated.utf8) == true)
+    let matches = try await store.searchPlaylist(listId: "love", expectedVersion: page.version,
+                                                  keyword: "\u{FEFF}", reusing: nil)
+    #expect(matches.positions == [0])
+    let filtered = try await store.loadSearchPage(matches, offset: 0, limit: 1)
+    #expect(filtered.memberIDs == [decorated])
+    #expect(try await store.locateTrack(listId: "love", trackId: decorated)?.rowIndex == 0)
+    #expect(try await store.locateTrack(listId: "love", trackId: "同名")?.rowIndex == 1)
+    let prepared = try PlaylistSearchIndex(prepared: Data("\(decorated)\0同名\0".utf8), count: 2)
+    #expect(try prepared.matches("\u{FEFF}") == [0])
+    #expect(try prepared.matches("同名") == [0, 1])
+    try await store.close()
+    withExtendedLifetime(fixture) {}
+}
+
 @Test("损坏元数据不阻断其他成员搜索，筛选位置仍映射到原始行", arguments: [
     "{", #"{"songId":2,"albumName":[]}"#, #"{"songId":{},"albumName":"样本"}"#
 ])

@@ -9,7 +9,7 @@ package struct PlaylistSearchIndex: Sendable {
     private(set) var skippedCount = 0
 
     package init(prepared data: Data, count: Int) throws {
-        guard let string = String(data: data, encoding: .utf8), data.last == 0 else {
+        guard let string = String(legacyUTF8: data), data.last == 0 else {
             throw ContractError.invalidField("索引编码")
         }
         storage = string

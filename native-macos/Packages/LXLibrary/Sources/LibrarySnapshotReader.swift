@@ -1,4 +1,5 @@
 import Foundation
+import LXDomain
 
 public struct LibrarySnapshotReader: Sendable {
     private let pathGuard: LegacyPathGuard
@@ -101,7 +102,7 @@ public struct LibrarySnapshotReader: Sendable {
             guard let data = Data(base64Encoded: encoded), data.base64EncodedString() == encoded else {
                 throw LibraryError.invalidLyric(rowid: rowid, encoding: "Base64")
             }
-            guard let text = String(bytes: data, encoding: .utf8) else {
+            guard let text = String(legacyUTF8: data) else {
                 throw LibraryError.invalidLyric(rowid: rowid, encoding: "UTF-8")
             }
             return try LibraryLyricRow(rowid: rowid, id: row.text(1), source: source, type: type, text: text)

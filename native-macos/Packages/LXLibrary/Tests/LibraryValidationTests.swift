@@ -134,6 +134,8 @@ func invalidLyric(text: String) throws {
 @Test("所有 JSON 列均拒绝非法内容", arguments: [
     ("my_list_source_sync.state", "INSERT INTO my_list_source_sync VALUES ('单','kw','7','');"),
     ("my_list_music_info.meta", "INSERT INTO my_list_music_info VALUES ('曲','单','名','人','xm',NULL,'{');"),
+    ("my_list_music_info.meta", "INSERT INTO my_list_music_info VALUES ('曲','单','名','人','xm',NULL,'\u{FEFF}{}');"),
+    ("my_list_music_info.meta", "INSERT INTO my_list_music_info VALUES ('曲','单','名','人','xm',NULL,CAST(X'7B226B223A22FF227D' AS TEXT));"),
     ("music_info_other_source.meta", "INSERT INTO music_info_other_source VALUES ('曲','换','wy','名','人','[',0);"),
     ("download_list.musicInfo", "INSERT INTO download_list VALUES ('下',0,'','',0,0,NULL,'','','','','无效',0);"),
     ("recent_play.musicInfo", "INSERT INTO recent_play VALUES (1,'曲',1,'{',NULL);"),

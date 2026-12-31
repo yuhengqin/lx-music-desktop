@@ -5,6 +5,19 @@ public enum ContractError: Error, Equatable, Sendable {
     case invalidJSON(byteOffset: Int)
 }
 
+extension String {
+    /// 对应旧端的 UTF-8 字段。开头的 U+FEFF 也是正文，不能按带签名的文件读取。
+    @inlinable
+    package init?<Bytes: Collection>(legacyUTF8 bytes: Bytes) where Bytes.Element == UInt8 {
+        if #available(macOS 15, *) {
+            self.init(validating: bytes, as: UTF8.self)
+        } else {
+            self.init(decoding: bytes, as: UTF8.self)
+            guard utf8.elementsEqual(bytes) else { return nil }
+        }
+    }
+}
+
 /// 旧版原文与有序视图共用不可变数据。nil 表示键缺省，显式 null 是独立节点。
 public struct LegacyJSON: Codable, Hashable, Sendable {
     public struct Member: Sendable {
@@ -85,10 +98,7 @@ public struct LegacyJSON: Codable, Hashable, Sendable {
                 if byte == UInt8(ascii: "\"") {
                     // 歌单批量读取时，普通键和值只需校验 UTF-8。转义和代理对仍交给系统解码。
                     if escaped { return try JSONDecoder().decode(String.self, from: data[start..<index]) }
-                    let bytes = data[(start + 1)..<(index - 1)]
-                    let value = String(decoding: bytes, as: UTF8.self)
-                    // 保留开头的 U+FEFF，同时拒绝解码时用替换字符修复的无效输入。
-                    guard value.utf8.elementsEqual(bytes) else {
+                    guard let value = String(legacyUTF8: data[(start + 1)..<(index - 1)]) else {
                         throw ContractError.invalidJSON(byteOffset: start - data.startIndex)
                     }
                     return value
