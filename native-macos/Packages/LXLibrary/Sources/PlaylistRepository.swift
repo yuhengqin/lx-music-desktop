@@ -27,22 +27,42 @@ public enum LibraryTrackLocation: Sendable {
 extension LibraryDatabaseStore {
     private static let builtins = ["default", "love", "temp"]
     private static let directoryQuery = """
-        SELECT id, name, source, sourceListId, position, locationUpdateTime FROM my_list
+        SELECT l.id, l.name, l.source, l.sourceListId, l.position, l.locationUpdateTime, s.sourceListId
+        FROM my_list l LEFT JOIN my_list_source_sync s ON s.listId = l.id AND s.source = l.source
         """
 
+    // 旧端将数值写入 TEXT 列时可能附带 .0。只处理来源编号，不能转换歌单或歌曲主键。
+    private static func legacyNumericSourceID(_ value: String) -> String? {
+        guard value.hasSuffix(".0"), value.wholeMatch(of: /-?[0-9]+\.0/) != nil else { return nil }
+        return String(value.dropLast(2))
+    }
+
     private static func directoryRow(_ row: SQLiteRow) throws -> LibraryList {
-        try LibraryList(
-            id: row.text(0), name: row.text(1), source: row.optionalText(2), sourceListId: row.optionalText(3),
+        var sourceListId = try row.optionalText(3)
+        if let raw = sourceListId, let numeric = legacyNumericSourceID(raw), try row.optionalText(6) != raw {
+            sourceListId = numeric
+        }
+        return try LibraryList(
+            id: row.text(0), name: row.text(1), source: row.optionalText(2), sourceListId: sourceListId,
             position: row.integer(4), locationUpdateTime: row.optionalInteger(5)
         )
     }
 
     private func directory() throws -> [LibraryList] {
-        try db.rows(Self.directoryQuery + " ORDER BY position, rowid", [], Self.directoryRow)
+        try db.rows(Self.directoryQuery + " ORDER BY l.position, l.rowid", [], Self.directoryRow)
     }
 
     func directoryEntry(_ id: String) throws -> LibraryList? {
-        try db.rows(Self.directoryQuery + " WHERE id = ?", [.text(id)], Self.directoryRow).first
+        try db.rows(Self.directoryQuery + " WHERE l.id = ?", [.text(id)], Self.directoryRow).first
+    }
+
+    func directoryEntry(source: String, sourceListId: String) throws -> LibraryList? {
+        let candidates = try db.rows("""
+            \(Self.directoryQuery)
+            WHERE l.source = ?1 AND l.sourceListId IN (?2, ?2 || '.0')
+            ORDER BY l.sourceListId = ?2 DESC, l.position, l.rowid
+            """, [.text(source), .text(sourceListId)], Self.directoryRow)
+        return candidates.first { $0.sourceListId?.utf8.elementsEqual(sourceListId.utf8) == true }
     }
 
     public func listPlaylists() throws -> [LibraryList] {
@@ -97,6 +117,9 @@ extension LibraryDatabaseStore {
             try db.run("""
                 INSERT INTO my_list (id, name, position, source, sourceListId) VALUES (?, ?, ?, ?, ?)
                 """, [.text(id), .text(name), .integer(index), .text(source), .text(sourceListId)], expecting: 1)
+            if let source, let sourceListId, Self.legacyNumericSourceID(sourceListId) != nil {
+                try recordExplicitSourceID(id, source: source, sourceListId: sourceListId)
+            }
             return .identity(id)
         }
     }

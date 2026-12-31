@@ -83,15 +83,7 @@ extension LibraryDatabaseStore: SourceListRepository {
     public func readSourceListRecord(source: String, sourceListId: String) throws -> LibrarySourceListRecord? {
         try read {
             guard !source.isEmpty, !sourceListId.isEmpty else { return nil }
-            guard let list = try db.rows("""
-                SELECT id, name, source, sourceListId, position, locationUpdateTime
-                FROM my_list WHERE source = ? AND sourceListId = ? ORDER BY position, rowid LIMIT 1
-                """, [.text(source), .text(sourceListId)], { row in
-                try LibraryList(
-                    id: row.text(0), name: row.text(1), source: row.optionalText(2), sourceListId: row.optionalText(3),
-                    position: row.integer(4), locationUpdateTime: row.optionalInteger(5)
-                )
-            }).first else { return nil }
+            guard let list = try directoryEntry(source: source, sourceListId: sourceListId) else { return nil }
             return try sourceRecord(list, source: source, sourceListId: sourceListId)
         }
     }
@@ -119,16 +111,9 @@ extension LibraryDatabaseStore: SourceListRepository {
             throw LibraryError.invalidValue("source/sourceListId")
         }
         let builtins = Set(["default", "love", "temp"])
-        func record(_ id: String) throws -> LibrarySourceListRecord {
-            guard let list = try directoryEntry(id) else { throw LibraryError.playlistNotFound }
-            return try sourceRecord(list, source: source, sourceListId: sourceListId)
-        }
         let saved = try writeReturning {
-            if let existing = try db.rows(
-                "SELECT id FROM my_list WHERE source = ? AND sourceListId = ? ORDER BY position, rowid LIMIT 1",
-                [.text(source), .text(sourceListId)], { try $0.text(0) }
-            ).first {
-                return (try record(existing), nil)
+            if let existing = try directoryEntry(source: source, sourceListId: sourceListId) {
+                return (try sourceRecord(existing, source: source, sourceListId: sourceListId), nil)
             }
             var targetId = preferredId
             if try builtins.contains(targetId) || directoryEntry(targetId) != nil {
@@ -150,7 +135,8 @@ extension LibraryDatabaseStore: SourceListRepository {
                 hasRemoteSnapshot: false, incomplete: true
             )
             try persist(targetId, marker)
-            return (try record(targetId), .identity(targetId))
+            guard let list = try directoryEntry(targetId) else { throw LibraryError.playlistNotFound }
+            return (try sourceRecord(list, source: source, sourceListId: sourceListId), .identity(targetId))
         }
         return LibrarySourceListRecord(
             list: saved.list, version: revisions.version(saved.list.id), musicIds: saved.musicIds,
@@ -229,11 +215,11 @@ extension LibraryDatabaseStore: SourceListRepository {
     }
 
     private func sourceStateBytes(_ id: String) throws -> Data? {
-        try db.rows("""
-            SELECT s.state FROM my_list_source_sync s JOIN my_list l
-                ON l.id = s.listId AND l.source = s.source AND l.sourceListId = s.sourceListId
-            WHERE s.listId = ?
-            """, [.text(id)]) { row in
+        // 旧端可能已用规范编号写入快照，目录中仍保留数值绑定的原文。
+        guard let list = try directoryEntry(id), let source = list.source, let key = list.sourceListId else { return nil }
+        return try db.rows("""
+            SELECT state FROM my_list_source_sync WHERE listId = ? AND source = ? AND sourceListId = ?
+            """, [.text(id), .text(source), .text(key)]) { row in
             do { return Data(try row.text(0).utf8) }
             catch { throw LibraryError.invalidValue("my_list_source_sync.state") }
         }.first
@@ -332,6 +318,11 @@ extension LibraryDatabaseStore: SourceListRepository {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try storeState(id, state, bytes: encoder.encode(state)).changed
+    }
+
+    // 新建时调用方传入的是明确的文本键，按 v7 无远端基线格式记录，供两端冷读区分。
+    func recordExplicitSourceID(_ id: String, source: String, sourceListId: String) throws {
+        try persist(id, SourceSnapshot(source: source, sourceListId: sourceListId, appliedIds: [], hasRemoteSnapshot: false))
     }
 
     func sourceOrder(_ list: LibraryList?) throws -> [String]? {

@@ -2,7 +2,7 @@
 
 ## 使用范围
 
-`LibraryDatabaseStore(at:pathGuard:)` 接收父目录已存在的隔离文件路径。每个文件共用一个 actor，调用方通过 `await` 读写并在使用结束后调用 `close()`。测试仅使用 `FileManager.default.temporaryDirectory` 下的独立样本。没有接入正式数据、应用启动、C02 界面或 F03 网络请求。
+`LibraryDatabaseStore(at:pathGuard:)` 接收父目录已存在的隔离文件路径。每个文件共用一个 actor，调用方通过 `await` 读写并在使用结束后调用 `close()`。测试仅使用 `FileManager.default.temporaryDirectory` 下的独立样本。已通过 SQLite 适配器与 C02 分页协议、F03 固定响应联调。未接入正式数据、应用启动或真实平台。
 
 ```swift
 let store = try LibraryDatabaseStore(at: isolatedURL)
@@ -41,6 +41,7 @@ try await store.close()
 
 `SourceListRepository` 是供 F03 使用的公开 actor 协议。原始快照以 `LegacyJSON` 读写。合并和本地编辑使用旧版的 `remoteIds`、`appliedIds`、`localAddedIds`、`localRemovedIds` 与 `preserveLocalOrder`。来源、歌曲、排序和编辑意图在同一事务内核对或写入。
 
+- 仅在解释来源编号 `my_list.sourceListId` 时沿用旧端规则。形如 `-?[0-9]+\.0` 的完整字符串，没有同一歌单、平台及原文编号的同步记录时去掉末尾 `.0`，保留符号和前导零。目录、查重、写锁内建单复核和同步快照关联共用该编号，读取不改写旧库。新建时明确传入这类文本编号会在同一事务写入 v7 的 `hasRemoteSnapshot: false` 状态，使两端冷读后仍能区分 `42.0` 与 `42`。D01 原始快照保持逐字读取。
 - 更新、保存快照和取消收藏都必须传入调用方在操作前读取的 `expectedVersion`。`applySourceListSync`、`updateSourceList`、`saveSourceListSync` 和 `uncollectSourceList` 在取得写锁后核对来源和版本。即使重建歌单沿用原编号、名称和成员，旧版本也会触发 `staleVersion`。
 - `createIncompleteSourcePlaylist` 与 `applySourceListSync` 在写事务内准备返回数据。事务开始前、取得写锁后、提交前检查取消。提交成功后直接返回已提交的状态与发布后的版本，避免再次读库时把已提交的操作报成取消。首次收藏的建单与写曲分两次提交，两次提交间取消仍可从未完成标记继续。
 - `saveSourceListSync`、来源更新与本地编辑共用快照保存入口。在写事务内读取实际保存的原文，原文字节相同则复用已验证状态。若触发器改写了原文，重新解码并核对来源、远端及应用顺序、手动增删集合、保序标志、远端快照标志、重置标识和完成状态。`applySourceListSync` 还会核对目录、实际曲目数和完整有序成员键。触发器调整名称或更新时间后，返回记录使用调整后的值，改名时同步推进目录版本。

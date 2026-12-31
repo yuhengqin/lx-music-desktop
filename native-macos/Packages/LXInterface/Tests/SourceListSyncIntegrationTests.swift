@@ -99,6 +99,47 @@ private func openRawWriterHoldingLock(_ url: URL) throws -> OpaquePointer {
 
 @Suite("F03 与 D02 生产适配器 SQLite 联调与对抗回归")
 struct SourceListSyncIntegrationTests {
+    @Test("无精确快照的旧数值来源可查重、更新和冷重开，明确的文本来源不合并")
+    func legacyNumericSourceID() async throws {
+        let (root, url) = try makeTempDB("legacy-numeric")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let seed = try LibraryDatabaseStore(at: url)
+        try await seed.close()
+        try execRawSQLite(url, """
+            INSERT INTO my_list VALUES
+                ('legacy','旧单','kw',42.0,0,NULL),
+                ('text','文本','kw','43.0',1,NULL),
+                ('plain','非数字','kw','group.0',2,NULL);
+            INSERT INTO my_list_source_sync VALUES ('text','kw','43.0',
+                '{"source":"kw","sourceListId":"43.0","updatedAt":1,"remoteIds":["kw_1"],"appliedIds":[],
+                  "localAddedIds":[],"localRemovedIds":["kw_1"],"preserveLocalOrder":false}');
+            INSERT INTO my_list_music_info VALUES ('kw_1','legacy','原曲','甲','kw',NULL,'{"songId":1}');
+            INSERT INTO my_list_music_info_order VALUES ('legacy','kw_1',1024);
+            """)
+        let db = try LibraryDatabaseStore(at: url)
+        let http = FixedPlatformTransport()
+        let body = kwPageJSON(total: 2, pageZeroBased: 0, pageSize: 50)
+        http.setResponses(for: "pid=42&", [.init(body: Data(body.utf8))])
+        let bridge = PlatformJSEngine()
+        let sync = SourceListSyncCoordinator(store: SQLiteSourceListStore(db: db),
+            leaderboards: .init(transport: http, bridge: bridge), songLists: .init(transport: http, bridge: bridge))
+        #expect(try await db.listPlaylists().map(\.sourceListId) == ["42", "43.0", "group.0"])
+        #expect(try await sync.collected(source: .kw, sourceListId: "42")?.id == "legacy")
+        #expect(try await sync.collected(source: .kw, sourceListId: "digest-8__42")?.id == "legacy")
+        #expect(try await sync.collected(source: .kw, sourceListId: "43") == nil)
+        #expect(try await sync.collected(source: .kw, sourceListId: "43.0")?.snapshot?.localRemovedIds == ["kw_1"])
+        #expect(try await sync.collect(source: .kw, sourceListId: "42", name: "重复") == nil)
+        let result = try await sync.update(listId: "legacy", mode: .merge)
+        #expect(result.sourceListId == "42" && result.musicIds == ["kw_1", "kw_2"])
+        try await db.close()
+
+        let cold = try LibraryDatabaseStore(at: url)
+        let saved = try await SQLiteSourceListStore(db: cold).sourceList(source: .kw, sourceListId: "42")
+        #expect(saved?.id == "legacy" && saved?.snapshot == result.snapshot)
+        #expect(try await cold.listPlaylists().map(\.id) == ["legacy", "text", "plain"])
+        try await cold.close()
+    }
+
     @Test("收藏 -> 本地增删重排 -> 手动合并(保留完整 remoteIds) -> 冷重开 -> 覆盖 -> 取消收藏冲突与删除")
     func endToEndSourceListSync() async throws {
         let (root, dbURL) = try makeTempDB("e2e")

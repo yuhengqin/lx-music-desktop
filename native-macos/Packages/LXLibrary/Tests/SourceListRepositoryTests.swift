@@ -14,10 +14,11 @@ private func stateIDs(_ state: LegacyJSON?, _ key: String) throws -> [String] {
 
 private extension LibraryDatabaseStore {
     func updateSample(
-        _ ids: [String], mode: SourceListUpdateMode = .merge, base: [String]? = nil, location: LibraryTrackLocation = .bottom
+        _ ids: [String], mode: SourceListUpdateMode = .merge, base: [String]? = nil,
+        location: LibraryTrackLocation = .bottom, sourceListId: String = "42.0"
     ) throws {
         try updateSourceList(
-            listId: "收藏", source: "kw", sourceListId: "42.0",
+            listId: "收藏", source: "kw", sourceListId: sourceListId,
             musicInfos: libraryTracks(ids), mode: mode, baseIds: base, location: location,
             expectedVersion: playlistVersion(listId: "收藏")
         )
@@ -47,6 +48,84 @@ private extension LibraryDatabaseStore {
 }
 
 private enum SourceCommit: CaseIterable { case create, merge, overwrite }
+
+@Test("显式创建数字外观的文本来源保留原键，冷读无远端基线，不能与整数键串单")
+func legacyNumericSourceExplicitText() async throws {
+    let fixture = try LibraryFixture()
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    try await store.createPlaylist(id: "收藏", name: "文本单", source: "kw", sourceListId: "42.0")
+    try await store.createPlaylist(id: "整数", name: "整数单", source: "kw", sourceListId: "42")
+    try await store.close()
+    let cold = try LibraryDatabaseStore(at: fixture.source)
+    let text = try #require(try await cold.readSourceListRecord(source: "kw", sourceListId: "42.0"))
+    #expect(text.list.id == "收藏" && !text.isIncomplete)
+    #expect(text.state?["hasRemoteSnapshot"]?.bytes == Data("false".utf8))
+    #expect(try await cold.readSourceListRecord(source: "kw", sourceListId: "42")?.list.id == "整数")
+    await #expect(throws: LibraryError.sourceListConflict) {
+        try await cold.updateSample(["乙"], sourceListId: "42")
+    }
+    try await cold.updateSample(["甲"])
+    #expect(try await cold.loadPage(listId: "收藏").memberIDs == ["甲"])
+    #expect(try await cold.totalCount(listId: "整数") == 0)
+    try await cold.close()
+    withExtendedLifetime(fixture) {}
+}
+
+@Test("旧数值来源按有效身份原子查重，返回原记录且不改原库中的文本")
+func legacyNumericSourceLookup() async throws {
+    let fixture = try LibraryFixture()
+    try fixture.seed("""
+        INSERT INTO my_list VALUES
+            ('一','甲','kg','0012.0',0,NULL), ('二','乙','kw','-7.0',1,NULL),
+            ('三','丙','kw','3.00',2,NULL), ('四','丁','kw','000.0x',3,NULL);
+        """)
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    let version = await store.libraryRevision
+    #expect(try await store.listPlaylists().map(\.sourceListId) == ["0012", "-7", "3.00", "000.0x"])
+    let existing = try await store.createIncompleteSourcePlaylist(
+        preferredId: "新单", name: "新单", source: "kg", sourceListId: "0012"
+    )
+    #expect(existing.list.id == "一" && !existing.isIncomplete)
+    #expect(await store.libraryRevision == version)
+    try await store.close()
+    let raw = try fixture.readStoreSnapshot()
+    #expect(raw.lists.map(\.sourceListId) == ["0012.0", "-7.0", "3.00", "000.0x"])
+    #expect(raw.sourceSync.isEmpty)
+}
+
+@Test("旧数值目录与规范编号的同步快照能关联，首次本地编辑后仍可按有效编号更新", arguments: [true, false])
+func legacyNumericSourceEdit(hasSnapshot: Bool) async throws {
+    let fixture = try LibraryFixture()
+    let state = """
+        INSERT INTO my_list_source_sync VALUES ('收藏','kw','42',
+            '{"source":"kw","sourceListId":"42","updatedAt":4,"remoteIds":["甲","乙"],"appliedIds":["甲"],
+              "localAddedIds":[],"localRemovedIds":["乙"],"preserveLocalOrder":false}');
+        """
+    try fixture.seed("""
+        INSERT INTO my_list VALUES ('收藏','旧单','kw','42.0',0,NULL);
+        INSERT INTO my_list_music_info VALUES ('甲','收藏','甲','','kw',NULL,'{"songId":1}');
+        INSERT INTO my_list_music_info_order VALUES ('收藏','甲',1024);
+        \(hasSnapshot ? state : "")
+        """)
+    let store = try LibraryDatabaseStore(at: fixture.source)
+    let before = try #require(try await store.readSourceListRecord(listId: "收藏"))
+    #expect(before.list.sourceListId == "42")
+    #expect((before.state != nil) == hasSnapshot)
+    try await store.addTracks(to: "收藏", tracks: libraryTracks(["本地"]))
+    try await store.close()
+    let cold = try LibraryDatabaseStore(at: fixture.source)
+    let current = try #require(try await cold.readSourceListRecord(source: "kw", sourceListId: "42"))
+    #expect(current.state?["sourceListId"]?.bytes == Data(#""42""#.utf8))
+    #expect(try stateIDs(current.state, "localAddedIds") == ["本地"])
+    try await cold.updateSourceList(listId: "收藏", source: "kw", sourceListId: "42",
+                                    musicInfos: libraryTracks(["甲", "乙"]), mode: .merge,
+                                    expectedVersion: current.version)
+    let members = try await cold.loadPage(listId: "收藏").memberIDs
+    #expect(members.contains("本地") && members.contains("甲"))
+    #expect(members.contains("乙") == !hasSnapshot)
+    try await cold.close()
+    withExtendedLifetime(fixture) {}
+}
 
 @Test("来源写事务提交后的取消仍返回本次提交的成员、快照与版本", arguments: SourceCommit.allCases)
 private func librarySourceCommitCancellation(operation: SourceCommit) async throws {
@@ -190,7 +269,8 @@ func librarySourceExplicitReadd() async throws {
     try await store.close()
 
     let cold = try LibraryDatabaseStore(at: fixture.source)
-    try await cold.updateSample(["A"], base: ["A", "B"])
+    #expect(try await cold.readSourceListRecord(listId: "收藏")?.list.sourceListId == "42")
+    try await cold.updateSample(["A"], base: ["A", "B"], sourceListId: "42")
     #expect(try await cold.loadPage(listId: "收藏").memberIDs == ["A", "B"])
     let saved = try await cold.readSourceListState(listId: "收藏")
     #expect(try stateIDs(saved, "localAddedIds") == ["B"])
@@ -317,10 +397,11 @@ func librarySourceLegacy(withBase: Bool) async throws {
         """)
     let store = try LibraryDatabaseStore(at: fixture.source)
     #expect(try await store.readSourceListState(listId: "收藏") == nil)
-    try await store.updateSample(["甲", "乙", "新"], base: withBase ? ["甲", "乙"] : nil)
+    #expect(try await store.readSourceListRecord(listId: "收藏")?.list.sourceListId == "42")
+    try await store.updateSample(["甲", "乙", "新"], base: withBase ? ["甲", "乙"] : nil, sourceListId: "42")
     let first = try await store.loadPage(listId: "收藏")
     #expect(first.memberIDs == (withBase ? ["本地", "甲", "新"] : ["本地", "甲", "乙", "新"]))
-    try await store.updateSample(["乙", "丙"])
+    try await store.updateSample(["乙", "丙"], sourceListId: "42")
     #expect(try await store.loadPage(listId: "收藏").memberIDs == (withBase ? ["本地", "丙"] : ["本地", "乙", "丙"]))
     try await store.close()
     withExtendedLifetime(fixture) {}
