@@ -6,7 +6,7 @@ import LXDomain
 public final class PlaybackStateMachine {
     private enum MediaNotice {
         case progress(Double, Double)
-        case buffering, resumed, ended, stallTimeout
+        case buffering, resumed, ended, stallTimeout(UInt64)
         case failure(any Error)
     }
 
@@ -41,6 +41,7 @@ public final class PlaybackStateMachine {
         var cursor: PlaybackCursor
         var pendingSeekCursor: PlaybackCursor?
         var notices: [UInt64: PendingNotices] = [:]
+        var flushingNotices = false
         var bufferingAnchorSeconds: Double?
         var retryAnchorSeconds: Double?
         var retired: Bool { media == .backoff || media == .needsReload }
@@ -233,10 +234,14 @@ public final class PlaybackStateMachine {
     private func receive(_ notice: MediaNotice, cursor: PlaybackCursor) {
         guard let attempt = active, !attempt.paused,
               attempt.cursor == cursor || attempt.pendingSeekCursor == cursor else { return }
-        if attempt.media == .starting || attempt.seek != nil {
+        if attempt.media == .starting || attempt.seek != nil || attempt.flushingNotices {
             attempt.notices[cursor.revision, default: PendingNotices()].append(notice)
             return
         }
+        apply(notice, to: attempt)
+    }
+
+    private func apply(_ notice: MediaNotice, to attempt: Attempt) {
         guard attempt.media == .playing || attempt.media == .stalled else { return }
         switch notice {
         case .progress(let position, let duration):
@@ -245,8 +250,11 @@ public final class PlaybackStateMachine {
             if snapshot.durationSeconds > 0 { snapshot.positionSeconds = snapshot.durationSeconds }
             finish(attempt, .ended)
         case .failure(let error): recover(attempt, error)
-        case .stallTimeout:
-            if attempt.media == .stalled { recover(attempt, OnlinePlaybackError.interrupted) }
+        case .stallTimeout(let generation):
+            // 同一游标在定位期间也可能先恢复、再断流。只结算发出此计时的那次缓冲。
+            if current(attempt, generation), attempt.media == .stalled {
+                recover(attempt, OnlinePlaybackError.interrupted)
+            }
         case .buffering: beginBuffering(attempt)
         case .resumed: endBuffering(attempt)
         }
@@ -254,9 +262,22 @@ public final class PlaybackStateMachine {
 
     private func flushNotices(_ attempt: Attempt) {
         let cursor = attempt.cursor
-        let notices = attempt.notices[cursor.revision]?.values ?? []
+        var batch = attempt.notices[cursor.revision]?.values ?? []
         attempt.notices.removeAll()
-        for notice in notices { receive(notice, cursor: cursor) }
+        // 缓冲、恢复事件的监听器可以同步转发更多通知。按批次排在已有通知之后，
+        // 每条都重新核对用户意图，避免迟到故障或曲尾改写已经决定的终态。
+        attempt.flushingNotices = true
+        defer {
+            attempt.flushingNotices = false
+            attempt.notices[cursor.revision] = nil
+        }
+        while !batch.isEmpty {
+            for notice in batch {
+                guard active === attempt, !attempt.paused, !attempt.retired, attempt.cursor == cursor else { return }
+                apply(notice, to: attempt)
+            }
+            batch = attempt.notices.removeValue(forKey: cursor.revision)?.values ?? []
+        }
     }
 
     private func progress(_ attempt: Attempt, positionSeconds: Double, durationSeconds: Double) {
@@ -288,7 +309,7 @@ public final class PlaybackStateMachine {
         run(attempt) { [weak self, policy] generation in
             try await policy.sleep(.seconds(10))
             guard let self, self.current(attempt, generation) else { return }
-            self.receive(.stallTimeout, cursor: cursor)
+            self.receive(.stallTimeout(generation), cursor: cursor)
         }
     }
 

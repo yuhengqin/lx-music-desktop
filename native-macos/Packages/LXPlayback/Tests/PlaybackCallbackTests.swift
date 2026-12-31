@@ -147,6 +147,39 @@ struct PlaybackCallbackTests {
         #expect(machine.snapshot.phase == .resumed && machine.work == nil)
     }
 
+    @Test("定位失败回放原游标时，恢复前的超时不能提前结束第二次缓冲", arguments: [true, false])
+    func previousStallExpiresAfterRecovery(progress: Bool) async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        let intent = try machine.select()
+        await machine.settle()
+        let cursor = try #require(driver.cursor)
+        let clock = Gate(.buffering, respondsToCancellation: false)
+        driver.sleep = { _ in try await clock.pause() }
+        machine.handleBufferingStarted(cursor: cursor)
+        await clock.entered.wait()
+        let timer = try #require(machine.work)
+        driver.beforeSeek = { [weak driver] in
+            driver?.beforeSeek = nil
+            if progress { machine.handleProgress(cursor: cursor, positionSeconds: 1, durationSeconds: 120) }
+            else { machine.handlePlaybackResumed(cursor: cursor) }
+            machine.handleBufferingStarted(cursor: cursor)
+            clock.resume.send()
+            await timer.value
+            throw LocalAudioError.invalidSeek
+        }
+        let next = Gate(.buffering, respondsToCancellation: false)
+        driver.sleep = { _ in try await next.pause() }
+        await #expect(throws: LocalAudioError.invalidSeek) { try await machine.seek(to: 30) }
+        #expect(machine.snapshot.phase == .buffering && driver.stops.isEmpty)
+        machine.handleProgress(cursor: cursor, positionSeconds: 2, durationSeconds: 120)
+        #expect(machine.snapshot.phase == .resumed && machine.snapshot.positionSeconds == 2)
+        #expect(machine.phases(for: intent).suffix(4) == [.buffering, .resumed, .buffering, .resumed])
+        next.resume.send()
+        machine.stop()
+        await machine.settle()
+    }
+
     @Test("实际起播到驱动返回之间的曲尾或故障在 started 后仅生效一次", arguments: [false, true])
     func terminalDuringStart(failure: Bool) async throws {
         let driver = MachineDriver()
@@ -211,5 +244,47 @@ struct PlaybackCallbackTests {
         await machine.settle()
         #expect(machine.phases(for: intent).suffix(2) == [.started, .ended])
         #expect(driver.refreshes == [false] && driver.stops == [intent])
+    }
+
+    @Test("结算中的缓冲或恢复回调不得让迟到终态抢在先到终态之前",
+          arguments: [false, true], [false, true])
+    func nestedTerminal(seeking: Bool, endedFirst: Bool) async throws {
+        let driver = MachineDriver()
+        let machine = driver.machine()
+        var duringCommit: PlaybackCursor?
+        func terminal(_ cursor: PlaybackCursor, ended: Bool) {
+            if ended { machine.handleEnded(cursor: cursor) }
+            else { machine.handleFailure(cursor: cursor, error: OnlinePlaybackError.invalidWAV) }
+        }
+        func send(_ cursor: PlaybackCursor) {
+            duringCommit = cursor
+            machine.handleBufferingStarted(cursor: cursor)
+            if seeking { machine.handlePlaybackResumed(cursor: cursor) }
+            terminal(cursor, ended: endedFirst)
+        }
+        machine.onEvent = { event in
+            if event.phase == (seeking ? .resumed : .buffering), let cursor = duringCommit {
+                terminal(cursor, ended: !endedFirst)
+            }
+        }
+        defer {
+            machine.onEvent = nil
+            driver.afterStartCommit = nil
+            driver.afterSeekCommit = nil
+        }
+        if !seeking { driver.afterStartCommit = send }
+        let intent = try machine.select()
+        await machine.settle()
+        if seeking {
+            driver.afterSeekCommit = { [weak driver] in
+                if let cursor = driver?.cursor { send(cursor) }
+            }
+            try await machine.seek(to: 30)
+            await machine.settle()
+        }
+        let terminalPhases = machine.phases(for: intent).filter { $0 == .ended || $0 == .failed }
+        #expect(terminalPhases == [endedFirst ? .ended : .failed])
+        #expect(machine.snapshot.positionSeconds == (endedFirst ? 120 : (seeking ? 30 : 0)))
+        #expect(driver.stops == [intent] && driver.refreshes == [false])
     }
 }
