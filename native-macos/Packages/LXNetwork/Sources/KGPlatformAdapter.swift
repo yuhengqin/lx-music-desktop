@@ -18,7 +18,7 @@ public struct KGPlatformAdapter: PlatformAdapter {
         let request = try PlatformPage(page, limit ?? 30)
         let body = try await runtime.json("http://songsearch.kugou.com/song_search_v2?platform=AndroidFilter&iscorrection=1" +
             "&keyword=\(escape(query))&hifiquality=0&pagesize=\(request.limit)&PrivilegeFilter=0&page=\(page)")
-        try body.success("error_code", "0")
+        try body.kugouSuccess("error_code")
         let data = try body.field("data")
         let total = try data.countValue("total")
         let rows = try request.items(data["lists"], total: total, key: "lists")
@@ -77,7 +77,7 @@ public struct KGPlatformAdapter: PlatformAdapter {
             "relate": 1, "resource": [resource], "token": "", "userid": 2626431536, "vip": 1
         ])
         let body = try await runtime.json("http://media.store.kugou.com/v1/get_res_privilege", headers: headers, body: payload)
-        try body.success("error_code", "0")
+        try body.kugouSuccess("error_code")
         guard let info = try body.list("data").first?["info"] else { throw PlatformError.missingField("data.info") }
         var image = try info.require("image")
         if let size = info["imgsize"]?.elements?.first?.scalar { image = image.replacingOccurrences(of: "{size}", with: size) }
@@ -85,8 +85,7 @@ public struct KGPlatformAdapter: PlatformAdapter {
     }
 
     private func firstRecord(_ body: LegacyJSON) throws -> LegacyJSON {
-        let code = body["error_code"] ?? body["errcode"] ?? body["err_code"]
-        guard try required(code?.scalar, "error_code") == "0" else { throw PlatformError.invalidResponse("酷狗请求失败") }
+        try body.kugouSuccess(KGListValidation.codeKeys.first { body[$0] != nil } ?? "error_code")
         guard let value = (body["data"] ?? body["info"])?.elements?.first else { throw PlatformError.missingField("data") }
         return value
     }

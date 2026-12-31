@@ -90,6 +90,53 @@ func albumNumberPrecision() async throws {
     #expect(valid.name == "甲&乙" && valid.raw?["albumid"]?.scalar == "9007199254740993")
 }
 
+@Test("酷狗同曲同哈希不能偷换专辑或专辑音轨，缺省时保留已知发行")
+func kugouReleaseAliases() async throws {
+    let f = try PlatformFixtures()
+    let track = PlatformTrack(source: .kg, songmid: "102", albumId: "42", hash: "HA", albumAudioId: "202")
+    func reply(_ fields: String) -> PlatformHTTPResponse {
+        .init(#"{"error_code":0,"data":[[{"songname":"单曲",\#(fields)}]]}"#)
+    }
+    for fields in [
+        #""audio_info":{"hash":"HA","audio_id":102},"AlbumID":99"#,
+        #""audio_info":{"hash":"HA","audio_id":102},"AlbumID":99,"album_info":{"album_id":42}"#,
+        #""audio_info":{"hash":"HA","audio_id":102,"audio_group_id":999},"album_info":{"album_id":42}"#,
+        #""audio_info":{"hash":"HA","audio_id":102,"audio_group_id":202},"MixSongID":999"#,
+        #""audio_info":{"hash":"HA","audio_id":102},"album_audio_id":null"#
+    ] {
+        let (service, _) = f.service([reply(fields)])
+        await #expect(throws: PlatformError.invalidResponse("专辑编号与请求不一致")) {
+            try await service.getMusicInfo(track)
+        }
+    }
+    for fields in [
+        #""audio_info":{"hash":"HA","audio_id":102}"#,
+        #""audio_info":{"hash":"HA","audio_id":102,"audio_group_id":202},"AlbumID":"42","MixSongID":"202""#
+    ] {
+        let (service, _) = f.service([reply(fields)])
+        let received = try await service.getMusicInfo(track)
+        #expect(received.albumId == "42" && received.albumAudioId == "202")
+    }
+}
+
+@Test("酷狗和咪咕同时声明多种状态时，成功字段不能遮住失败，仍接受一致状态")
+func contradictoryPlatformCodes() async throws {
+    let f = try PlatformFixtures()
+    for (source, bad, good) in [
+        (PlatformID.kg, #"{"error_code":0,"errcode":3,"data":[{"album_id":42,"album_name":"乙"}]}"#,
+         #"{"error_code":0,"errcode":0,"err_code":0,"status":1,"data":[{"album_id":42,"album_name":"甲"}]}"#),
+        (.kg, #"{"status":0,"err_code":0,"data":[{"album_id":42,"album_name":"乙"}]}"#,
+         #"{"err_code":0,"data":[{"album_id":42,"album_name":"甲"}]}"#),
+        (.mg, #"{"code":"000000","returnCode":"999","data":{"albumId":42,"title":"乙"}}"#,
+         #"{"code":"000000","returnCode":"000000","data":{"albumId":42,"title":"甲"}}"#),
+    ] {
+        let track = PlatformTrack(source: source, songmid: "7", albumId: "42")
+        let (service, _) = f.service([.init(bad), .init(good)])
+        await #expect(throws: PlatformError.self) { try await service.getAlbumInfo(track) }
+        #expect(try await service.getAlbumInfo(track).name == "甲")
+    }
+}
+
 @Test("五平台歌曲详情不得用其他曲目的响应补全当前歌曲")
 func mismatchedTrackDetail() async throws {
     let f = try PlatformFixtures()

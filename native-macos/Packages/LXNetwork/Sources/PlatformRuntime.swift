@@ -48,6 +48,17 @@ extension LegacyJSON {
         guard try require(key) == expected else { throw PlatformError.invalidResponse("平台返回失败状态") }
     }
 
+    func kugouSuccess(_ key: String) throws {
+        _ = try require(key)
+        try KGListValidation.checkStatus(self, required: true, failure: .invalidResponse("酷狗请求失败"))
+    }
+
+    func miguSuccess(allowReturnCodeOnly: Bool = false) throws {
+        if allowReturnCodeOnly, self["code"] == nil { return try success("returnCode", "000000") }
+        try success("code", "000000")
+        if self["returnCode"] != nil { try success("returnCode", "000000") }
+    }
+
     /// 旧响应可以省略编号。显式空值或任一别名与请求不符都拒绝。
     func validateTarget(_ expected: String, keys: String..., mismatch: PlatformError = incompleteOnlineList) throws {
         for key in keys {
@@ -299,11 +310,17 @@ struct PlatformRuntime: Sendable {
         if let expected, !expected.isEmpty {
             switch id {
             case .kw: try row.validateTarget(expected, keys: "albumid", "albumId", "ALBUMID", mismatch: .albumMismatch)
-            case .kg: try row["album_info"]?.validateTarget(expected, keys: "album_id", mismatch: .albumMismatch)
+            case .kg:
+                try row.validateTarget(expected, keys: "AlbumID", "album_id", "albumId", mismatch: .albumMismatch)
+                try row["album_info"]?.validateTarget(expected, keys: "album_id", "AlbumID", "albumId", mismatch: .albumMismatch)
             case .tx: try row["album"]?.validateTarget(expected, keys: "mid", mismatch: .albumMismatch)
             case .wy: try row["al"]?.validateTarget(expected, keys: "id", mismatch: .albumMismatch)
             case .mg: try row.validateTarget(expected, keys: "albumId", mismatch: .albumMismatch)
             }
+        }
+        if id == .kg, let audio = requested.albumAudioId, !audio.isEmpty {
+            try row.validateTarget(audio, keys: "MixSongID", "album_audio_id", mismatch: .albumMismatch)
+            try row["audio_info"]?.validateTarget(audio, keys: "audio_group_id", mismatch: .albumMismatch)
         }
         return track
     }
@@ -346,6 +363,9 @@ struct PlatformRuntime: Sendable {
                     mid = try required(audio?["audio_id"]?.scalar ?? raw["Audioid"]?.scalar, "Audioid")
                     albumId = raw["album_info"]?["album_id"]?.scalar ?? raw["AlbumID"]?.scalar
                     albumAudioId = audio?["audio_group_id"]?.scalar ?? raw["MixSongID"]?.scalar
+                    if let fallback, albumAudioId == nil {
+                        albumAudioId = raw["album_audio_id"]?.scalar ?? fallback.albumAudioId
+                    }
                 }
                 _ = try item.require("hash")
             case .tx:

@@ -35,13 +35,16 @@ struct KGListValidation {
         return normalized == "2"
     }
 
-    static func checkStatus(_ node: LegacyJSON, required: Bool = false) throws {
+    static let codeKeys = ["error_code", "errcode", "err_code"]
+
+    static func checkStatus(_ node: LegacyJSON, required: Bool = false,
+                            failure: PlatformError = .invalidResponse("酷狗列表请求失败")) throws {
         if let status = node["status"], status.scalar != "1" {
-            throw PlatformError.invalidResponse("酷狗列表请求失败")
+            throw failure
         }
-        let codes = ["error_code", "errcode", "err_code"].compactMap { node[$0] }
+        let codes = codeKeys.compactMap { node[$0] }
         guard (!required || !codes.isEmpty), codes.allSatisfy({ $0.scalar == "0" }) else {
-            throw PlatformError.invalidResponse("酷狗列表请求失败")
+            throw failure
         }
     }
 

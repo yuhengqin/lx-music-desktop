@@ -25,7 +25,7 @@ public struct MGPlatformAdapter: PlatformAdapter {
                 "sign": required(sign["sign"], "sign"), "channel": "0146921",
                 "User-Agent": "Mozilla/5.0 (Linux; U; Android 11.0.0; zh-cn; MI 11 Build/OPR1.170623.032) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30"
             ])
-        try body.success("code", "000000")
+        try body.miguSuccess()
         guard let data = body["songResultData"], !data.isNull else {
             return try await runtime.search([], page: request, total: 0)
         }
@@ -97,7 +97,7 @@ public struct MGPlatformAdapter: PlatformAdapter {
     }
 
     private func content(_ body: LegacyJSON) throws -> LegacyJSON {
-        try body.success(body["code"] == nil ? "returnCode" : "code", "000000")
+        try body.miguSuccess(allowReturnCodeOnly: true)
         return body["data"] ?? body
     }
 
