@@ -223,37 +223,43 @@ extension LibraryDatabaseStore {
     ) throws -> Bool {
         try write {
             let list = try requirePlaylist(listId, expectedVersion: expectedVersion)
-            let added = try db.statement("SELECT 1 FROM my_list_music_info WHERE listId = ? AND id = ?") { statement in
-                try Self.distinctTracks(tracks).filter {
-                    try db.next(statement, [.text(listId), .text($0.id)]) == nil
-                }
-            }
-            // 全部命中时连排序检查和来源状态写入也跳过。
-            guard !added.isEmpty else { return nil }
-            let top = location == .top
-            let summary = try ensureOrder(listId, prependCount: top ? added.count : 0)
-            let before = try sourceOrder(list)
-            let bound = try db.rows("""
-                SELECT "order" FROM my_list_music_info_order WHERE listId = ?
-                ORDER BY "order" \(top ? "ASC" : "DESC") LIMIT 1
-                """, [.text(listId)]) { try $0.integer(0) }.first
-            let orders = SparseOrderPlanner.allocateOrders(
-                count: added.count, prev: top ? nil : bound, next: top ? bound : nil
-            )
-            try insertMusic(listId, tracks: added)
-            let ids = added.map(\.id)
-            if let orders {
-                try insertOrders(listId, ids: ids, orders: orders)
-            } else {
-                let current = try orderedIDs(listId)
-                try recenter(listId, ids: top ? ids + current : current + ids)
-            }
-            try recordSourceEdit(list, before: before, location: location)
-            return Change(
-                listId: listId, rewrite: !summary.reliable || orders == nil || bound == nil,
-                verifiedCount: summary.count + added.count
-            )
+            return try addMissing(tracks, to: listId, list: list, location: location)
         }
+    }
+
+    private func addMissing(
+        _ tracks: [LibraryTrackInput], to listId: String, list: LibraryList?, location: LibraryTrackLocation
+    ) throws -> Change? {
+        let added = try db.statement("SELECT 1 FROM my_list_music_info WHERE listId = ? AND id = ?") { statement in
+            try Self.distinctTracks(tracks).filter {
+                try db.next(statement, [.text(listId), .text($0.id)]) == nil
+            }
+        }
+        // 全部命中时连排序检查和来源状态写入也跳过。
+        guard !added.isEmpty else { return nil }
+        let top = location == .top
+        let summary = try ensureOrder(listId, prependCount: top ? added.count : 0)
+        let before = try sourceOrder(list)
+        let bound = try db.rows("""
+            SELECT "order" FROM my_list_music_info_order WHERE listId = ?
+            ORDER BY "order" \(top ? "ASC" : "DESC") LIMIT 1
+            """, [.text(listId)]) { try $0.integer(0) }.first
+        let orders = SparseOrderPlanner.allocateOrders(
+            count: added.count, prev: top ? nil : bound, next: top ? bound : nil
+        )
+        try insertMusic(listId, tracks: added)
+        let ids = added.map(\.id)
+        if let orders {
+            try insertOrders(listId, ids: ids, orders: orders)
+        } else {
+            let current = try orderedIDs(listId)
+            try recenter(listId, ids: top ? ids + current : current + ids)
+        }
+        try recordSourceEdit(list, before: before, location: location)
+        return Change(
+            listId: listId, rewrite: !summary.reliable || orders == nil || bound == nil,
+            verifiedCount: summary.count + added.count
+        )
     }
 
     func insertMusic(_ listId: String, tracks: [LibraryTrackInput]) throws {
@@ -303,12 +309,16 @@ extension LibraryDatabaseStore {
             let list = try requirePlaylist(listId, expectedVersion: expectedVersion)
             let matched = try matchingIDs(listId, ids: ids)
             guard !matched.isEmpty else { return nil }
-            let summary = try ensureOrder(listId)
-            let before = try sourceOrder(list)
-            try deleteMusic(listId, ids: matched)
-            try recordSourceEdit(list, before: before)
-            return Change(listId: listId, rewrite: !summary.reliable, verifiedCount: summary.count - matched.count)
+            return try removeMatched(matched, from: listId, list: list)
         }
+    }
+
+    private func removeMatched(_ matched: [String], from listId: String, list: LibraryList?) throws -> Change {
+        let summary = try ensureOrder(listId)
+        let before = try sourceOrder(list)
+        try deleteMusic(listId, ids: matched)
+        try recordSourceEdit(list, before: before)
+        return Change(listId: listId, rewrite: !summary.reliable, verifiedCount: summary.count - matched.count)
     }
 
     func deleteMusic(_ listId: String, ids: [String], rebuildingOrder: Bool = false) throws {
@@ -363,6 +373,55 @@ extension LibraryDatabaseStore {
             for (id, order) in zip(ids, orders) {
                 try db.run(statement, [.text(listId), .text(id), .integer(order)], expecting: 1)
             }
+        }
+    }
+
+    /// 只从当前事务中取选中的完整行。目标已有的成员保留原位置和发行，仍从来源移除。
+    @discardableResult
+    public func moveTracks(
+        from source: String, to destination: String, ids: [String], location: LibraryTrackLocation,
+        expectedSourceVersion: String, expectedDestinationVersion: String
+    ) throws -> Bool {
+        try writeChanges {
+            let from = try requirePlaylist(source, expectedVersion: expectedSourceVersion)
+            let to = try requirePlaylist(destination, expectedVersion: expectedDestinationVersion)
+            guard !source.utf8.elementsEqual(destination.utf8), !ids.isEmpty else { return (false, []) }
+            var selected = Set<LibraryKey>()
+            let tracks = try db.statement("""
+                SELECT name, singer, source, interval, meta FROM my_list_music_info WHERE listId = ? AND id = ?
+                """) { statement in
+                try ids.compactMap { id -> LibraryTrackInput? in
+                    try Self.validateID(id)
+                    guard selected.insert(LibraryKey(id)).inserted,
+                          let row = try db.next(statement, [.text(source), .text(id)]) else { return nil }
+                    return try LibraryTrackInput(
+                        id: id, name: row.text(0), singer: row.text(1), source: row.text(2),
+                        interval: row.optionalText(3), meta: row.json(4, "my_list_music_info.meta")
+                    )
+                }
+            }
+            guard !tracks.isEmpty else { return (false, []) }
+            let added = try addMissing(tracks, to: destination, list: to, location: location)
+            let destinationState = try sourceStateBytes(destination)
+            let moved = tracks.map(\.id)
+            let removed = try removeMatched(moved, from: source, list: from)
+            // 第二端的触发器也可能改写第一端。提交前复核目标快照、选中成员及排序行。
+            guard try sourceStateBytes(destination) == destinationState else {
+                throw LibraryError.invalidValue("跨歌单移动")
+            }
+            try db.statement("""
+                SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM my_list_music_info WHERE listId = ?1 AND id = ?3)
+                  AND NOT EXISTS (SELECT 1 FROM my_list_music_info_order WHERE listId = ?1 AND musicInfoId = ?3)
+                  AND EXISTS (SELECT 1 FROM my_list_music_info WHERE listId = ?2 AND id = ?3)
+                  AND (SELECT count(*) FROM my_list_music_info_order WHERE listId = ?2 AND musicInfoId = ?3) = 1
+                """) { statement in
+                for id in moved {
+                    guard try db.next(statement, [.text(source), .text(destination), .text(id)]) != nil else {
+                        throw LibraryError.invalidValue("跨歌单移动")
+                    }
+                }
+            }
+            return (true, [added, removed].compactMap { $0 })
         }
     }
 

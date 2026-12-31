@@ -129,24 +129,21 @@ public actor LibraryDatabaseStore {
 
     /// 在同一事务中取得返回值。提交后只发布内存版本，不再启动可能被取消的读事务。
     func writeReturning<T>(_ operation: () throws -> (T, Change?)) throws -> T {
-        var summary: PlaylistOrderSummary?
-        let (value, pending) = try transaction(writing: true) {
+        try writeChanges {
             let (value, change) = try operation()
-            if let id = change?.listId, let count = change?.verifiedCount {
-                // 自动分配的 rowid 可能越过 JS 安全范围。分开查主键两端，避免每次编辑扫描整单。
-                let unsafe = try db.scalar("""
-                    SELECT EXISTS (SELECT 1 FROM my_list_music_info_order NOT INDEXED
-                                   WHERE rowid > 9007199254740991 AND listId = ?1)
-                        OR EXISTS (SELECT 1 FROM my_list_music_info_order NOT INDEXED
-                                   WHERE rowid < -9007199254740991 AND listId = ?1)
-                    """, [.text(id)])
-                summary = PlaylistOrderSummary(count: count, reliable: unsafe == 0)
-            }
-            return (value, change)
+            return (value, change.map { [$0] } ?? [])
         }
-        guard let change = pending else { return value }
-        revisions.publish(change)
-        if let id = change.listId {
+    }
+
+    /// 跨歌单编辑的所有版本与页边界在同一次提交后发布，期间不会向其他任务让出 actor。
+    func writeChanges<T>(_ operation: () throws -> (T, [Change])) throws -> T {
+        let (value, pending) = try transaction(writing: true) {
+            let (value, changes) = try operation()
+            return try (value, changes.map { ($0, try summary(after: $0)) })
+        }
+        for (change, summary) in pending {
+            revisions.publish(change)
+            guard let id = change.listId else { continue }
             let key = LibraryKey(id)
             if let summary {
                 orderSummaries[key] = summary
@@ -156,6 +153,18 @@ public actor LibraryDatabaseStore {
             recentCursors.removeAll { $0.listId.value.utf8.elementsEqual(id.utf8) }
         }
         return value
+    }
+
+    private func summary(after change: Change) throws -> PlaylistOrderSummary? {
+        guard let id = change.listId, let count = change.verifiedCount else { return nil }
+        // 自动分配的 rowid 可能越过 JS 安全范围。分开查主键两端，避免每次编辑扫描整单。
+        let unsafe = try db.scalar("""
+            SELECT EXISTS (SELECT 1 FROM my_list_music_info_order NOT INDEXED
+                           WHERE rowid > 9007199254740991 AND listId = ?1)
+                OR EXISTS (SELECT 1 FROM my_list_music_info_order NOT INDEXED
+                           WHERE rowid < -9007199254740991 AND listId = ?1)
+            """, [.text(id)])
+        return PlaylistOrderSummary(count: count, reliable: unsafe == 0)
     }
 }
 

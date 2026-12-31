@@ -214,7 +214,7 @@ extension LibraryDatabaseStore: SourceListRepository {
         return rows
     }
 
-    private func sourceStateBytes(_ id: String) throws -> Data? {
+    func sourceStateBytes(_ id: String) throws -> Data? {
         // 旧端可能已用规范编号写入快照，目录中仍保留数值绑定的原文。
         guard let list = try directoryEntry(id), let source = list.source, let key = list.sourceListId else { return nil }
         return try db.rows("""

@@ -4,7 +4,7 @@ import LXDomain
 import SQLite3
 import Testing
 
-private func stateIDs(_ state: LegacyJSON?, _ key: String) throws -> [String] {
+func stateIDs(_ state: LegacyJSON?, _ key: String) throws -> [String] {
     guard case .array(let items) = state?[key]?.value else { throw LibraryError.invalidValue(key) }
     return try items.map {
         guard case .string(let id) = $0.value else { throw LibraryError.invalidValue(key) }

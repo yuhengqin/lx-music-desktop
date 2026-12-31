@@ -25,7 +25,7 @@ struct LibraryKey: Hashable, Codable, Sendable {
 }
 
 struct LibraryRevisionTracker {
-    // 每个入口至多编辑一张歌单的内容。目录内部调位不影响其余歌单的内容版本。
+    // 每项变更描述一张歌单或目录。同一事务可以同时发布多张歌单的变更。
     struct Change {
         let listId: String?
         var directory = false
