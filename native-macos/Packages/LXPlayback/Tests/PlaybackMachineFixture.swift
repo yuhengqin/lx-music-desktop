@@ -34,6 +34,7 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
     var loader: (@MainActor (String) async throws -> LocalTrackSnapshot)?
     var beforeSeek: (@MainActor () async throws -> Void)?
     var afterSeekCommit: (@MainActor () -> Void)?
+    var afterStartCommit: (@MainActor (PlaybackCursor) -> Void)?
     var sleep: (@MainActor (Duration) async throws -> Void)?
     private var gate: Gate?
     private(set) var requests: [PlaybackIntent] = []
@@ -108,6 +109,7 @@ final class MachineDriver: PlaybackMediaDriver, PlaybackURLResolving, LocalTrack
         }
         try validateBeforeStart()
         starts.append(intent)
+        afterStartCommit?(cursor)
     }
 
     func pause(intent: PlaybackIntent) { pauses.append(intent) }

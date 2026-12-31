@@ -4,6 +4,25 @@ import LXDomain
 
 @MainActor
 public final class PlaybackStateMachine {
+    private enum MediaNotice {
+        case progress(Double, Double)
+        case buffering, resumed, ended, stallTimeout
+        case failure(any Error)
+    }
+
+    private struct PendingNotices {
+        var values: [MediaNotice] = []
+
+        mutating func append(_ notice: MediaNotice) {
+            switch (values.last, notice) {
+            case (.ended, _), (.failure, _), (.buffering, .buffering), (.resumed, .resumed): return
+            case (.progress, .progress): values.removeLast()
+            default: break
+            }
+            values.append(notice)
+        }
+    }
+
     /// 暂停是用户意图，独立于驱动的准备进度。首次加载可在暂停期间继续。
     @MainActor private final class Attempt {
         enum Media { case loading, backoff, refreshing, needsReload, ready, starting, playing, stalled }
@@ -21,7 +40,7 @@ public final class PlaybackStateMachine {
         var cursorSequence: UInt64 = 0
         var cursor: PlaybackCursor
         var pendingSeekCursor: PlaybackCursor?
-        var endedSeekRevisions: Set<UInt64> = []
+        var notices: [UInt64: PendingNotices] = [:]
         var bufferingAnchorSeconds: Double?
         var retryAnchorSeconds: Double?
         var retired: Bool { media == .backoff || media == .needsReload }
@@ -54,7 +73,6 @@ public final class PlaybackStateMachine {
         func detachSeek() -> Task<Double, any Error>? {
             resumeAfterSeek = false
             pendingSeekCursor = nil
-            endedSeekRevisions.removeAll()
             defer { seek = nil }
             return seek
         }
@@ -120,6 +138,7 @@ public final class PlaybackStateMachine {
             guard retire(attempt) else { return }
         case .starting, .playing, .stalled:
             attempt.media = .ready
+            attempt.notices.removeAll()
             attempt.bufferingAnchorSeconds = nil
             let previous = attempt.detachWork()
             let generation = attempt.generation
@@ -170,11 +189,15 @@ public final class PlaybackStateMachine {
         attempt.seek = seeking
         defer {
             if attempt.seek == seeking {
-                // 驱动返回前，新旧游标都可能报告曲尾。只结算最终生效的那个。
-                let ended = attempt.endedSeekRevisions.contains(attempt.cursor.revision)
                 let shouldResume = attempt.resumeAfterSeek
+                let generation = attempt.generation
+                let movedWhileStalled = attempt.cursor == cursor && attempt.media == .stalled
                 _ = attempt.detachSeek()
-                if ended { handleEnded(cursor: attempt.cursor) }
+                flushNotices(attempt)
+                // 定位后仍在缓冲，等待新位置的推进。旧游标的截止时间不能触发新位置的重试。
+                if movedWhileStalled, current(attempt, generation), attempt.media == .stalled {
+                    waitForProgress(attempt)
+                }
                 if active === attempt, shouldResume, attempt.paused, attempt.media == .ready { resume() }
             }
         }
@@ -195,9 +218,48 @@ public final class PlaybackStateMachine {
     }
 
     public func handleProgress(cursor: PlaybackCursor, positionSeconds: Double, durationSeconds: Double) {
-        guard let attempt = playing(cursor), attempt.seek == nil,
-              durationSeconds.isFinite, durationSeconds > 0, positionSeconds.isFinite,
+        guard durationSeconds.isFinite, durationSeconds > 0, positionSeconds.isFinite,
               positionSeconds >= 0, positionSeconds <= durationSeconds else { return }
+        receive(.progress(positionSeconds, durationSeconds), cursor: cursor)
+    }
+
+    public func handleEnded(cursor: PlaybackCursor) { receive(.ended, cursor: cursor) }
+    public func handleBufferingStarted(cursor: PlaybackCursor) { receive(.buffering, cursor: cursor) }
+    public func handlePlaybackResumed(cursor: PlaybackCursor) { receive(.resumed, cursor: cursor) }
+    public func handleFailure(cursor: PlaybackCursor, error: any Error) { receive(.failure(error), cursor: cursor) }
+
+    // 驱动可能已切换游标或实际出声，但对应的异步调用还没交回控制权。
+    // 同一意图只接受当前和在途两个游标，确认操作结果后按生效游标回放。
+    private func receive(_ notice: MediaNotice, cursor: PlaybackCursor) {
+        guard let attempt = active, !attempt.paused,
+              attempt.cursor == cursor || attempt.pendingSeekCursor == cursor else { return }
+        if attempt.media == .starting || attempt.seek != nil {
+            attempt.notices[cursor.revision, default: PendingNotices()].append(notice)
+            return
+        }
+        guard attempt.media == .playing || attempt.media == .stalled else { return }
+        switch notice {
+        case .progress(let position, let duration):
+            progress(attempt, positionSeconds: position, durationSeconds: duration)
+        case .ended:
+            if snapshot.durationSeconds > 0 { snapshot.positionSeconds = snapshot.durationSeconds }
+            finish(attempt, .ended)
+        case .failure(let error): recover(attempt, error)
+        case .stallTimeout:
+            if attempt.media == .stalled { recover(attempt, OnlinePlaybackError.interrupted) }
+        case .buffering: beginBuffering(attempt)
+        case .resumed: endBuffering(attempt)
+        }
+    }
+
+    private func flushNotices(_ attempt: Attempt) {
+        let cursor = attempt.cursor
+        let notices = attempt.notices[cursor.revision]?.values ?? []
+        attempt.notices.removeAll()
+        for notice in notices { receive(notice, cursor: cursor) }
+    }
+
+    private func progress(_ attempt: Attempt, positionSeconds: Double, durationSeconds: Double) {
         if let anchor = attempt.bufferingAnchorSeconds, positionSeconds <= anchor { return }
         // 刷新就绪、恢复通知和定位都不能代替一次真实的进度推进。
         if let anchor = attempt.retryAnchorSeconds {
@@ -207,36 +269,31 @@ public final class PlaybackStateMachine {
         }
         snapshot.durationSeconds = durationSeconds
         snapshot.positionSeconds = positionSeconds
-        if attempt.media == .stalled { handlePlaybackResumed(cursor: cursor) }
+        if attempt.media == .stalled { endBuffering(attempt) }
     }
 
-    public func handleEnded(cursor: PlaybackCursor) {
-        guard let attempt = playing(cursor, includingPendingSeek: true) else { return }
-        if attempt.seek != nil {
-            attempt.endedSeekRevisions.insert(cursor.revision)
-            return
-        }
-        if snapshot.durationSeconds > 0 { snapshot.positionSeconds = snapshot.durationSeconds }
-        finish(attempt, .ended)
-    }
-
-    public func handleBufferingStarted(cursor: PlaybackCursor) {
-        guard let attempt = playing(cursor), attempt.seek == nil, attempt.media == .playing else { return }
+    private func beginBuffering(_ attempt: Attempt) {
+        guard attempt.media == .playing else { return }
         attempt.media = .stalled
         attempt.bufferingAnchorSeconds = snapshot.positionSeconds
         let generation = attempt.generation
         emit(attempt, .buffering)
-        guard current(attempt, generation), attempt.media == .stalled, attempt.intent.target.track.source != .local
-        else { return }
+        if current(attempt, generation), attempt.media == .stalled { waitForProgress(attempt) }
+    }
+
+    private func waitForProgress(_ attempt: Attempt) {
+        guard attempt.intent.target.track.source != .local else { return }
+        let cursor = attempt.cursor
         // 重复缓冲通知不延后截止时间。原连接恢复、暂停或停止均撤销本次等待。
-        run(attempt) { [policy] _ in
+        run(attempt) { [weak self, policy] generation in
             try await policy.sleep(.seconds(10))
-            throw OnlinePlaybackError.interrupted
+            guard let self, self.current(attempt, generation) else { return }
+            self.receive(.stallTimeout, cursor: cursor)
         }
     }
 
-    public func handlePlaybackResumed(cursor: PlaybackCursor) {
-        guard let attempt = playing(cursor), attempt.seek == nil, attempt.media == .stalled else { return }
+    private func endBuffering(_ attempt: Attempt) {
+        guard attempt.media == .stalled else { return }
         attempt.media = .playing
         attempt.bufferingAnchorSeconds = nil
         let timer = attempt.detachWork()
@@ -246,21 +303,9 @@ public final class PlaybackStateMachine {
         emit(attempt, .resumed)
     }
 
-    public func handleFailure(cursor: PlaybackCursor, error: any Error) {
-        guard let attempt = playing(cursor, includingPendingSeek: true) else { return }
-        recover(attempt, error)
-    }
-
     public func drainEvents() -> [PlaybackEvent] {
         defer { events.removeAll() }
         return events
-    }
-
-    private func playing(_ cursor: PlaybackCursor, includingPendingSeek: Bool = false) -> Attempt? {
-        guard let active, !active.paused,
-              active.cursor == cursor || (includingPendingSeek && active.pendingSeekCursor == cursor),
-              active.media == .playing || active.media == .stalled else { return nil }
-        return active
     }
 
     private func current(_ attempt: Attempt, _ generation: UInt64) -> Bool {
@@ -273,6 +318,7 @@ public final class PlaybackStateMachine {
     private func retire(_ attempt: Attempt, to media: Attempt.Media = .needsReload) -> Bool {
         let stop = !attempt.retired
         attempt.media = media
+        attempt.notices.removeAll()
         attempt.bufferingAnchorSeconds = nil
         let previous = attempt.detachWork()
         let seeking = attempt.detachSeek()
@@ -383,9 +429,13 @@ public final class PlaybackStateMachine {
             try validateBeforeStart()
             let phase: PlaybackEvent.Phase = attempt.started ? .resumed : .started
             attempt.started = true
-            attempt.media = .playing
             attempt.expiry = nil
-            self?.emit(attempt, phase)
+            // started 的监听器也可能同步转发媒体通知。待本轮通知结束再按到达顺序结算。
+            guard let self else { return }
+            self.emit(attempt, phase)
+            guard self.current(attempt, generation), attempt.media == .starting else { return }
+            attempt.media = .playing
+            self.flushNotices(attempt)
         }
     }
 
