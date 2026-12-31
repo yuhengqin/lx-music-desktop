@@ -173,8 +173,15 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     shareId:/global_collection_id|global_specialid|encode_gic|encode_src_gid/}[op]
   const scripts = [...p.matchAll(/<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)]
     .map(m => m[1]).filter(s => s != null)
-  const source = scripts.length ? scripts.filter(s => marker.test(s)).join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
-  const tokenize = text => text.match(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\w$]+|===?|=>|[\n\r\u2028\u2029]|\S/g) || []
+  // 即使当前块不含完整的目标名，另一块定义的常量或转义键仍可能指向它。
+  const active = [], other = []
+  for (const script of scripts) {
+    const computed = script.includes('[') && /\b(?:window|globalThis|self|this)\s*(?:\?\.)?\s*\[/.test(script)
+    if (marker.test(script) || computed) active.push(script)
+    else other.push(script)
+  }
+  const source = scripts.length ? active.join('\n;\n') : p.replace(/<!--[\s\S]*?-->/g, '')
+  const tokenize = text => text.match(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[\w$]+|===?|=>|\?\.|[\n\r\u2028\u2029]|\S/g) || []
   const t = [], breaks = new Set()
   for (const token of tokenize(source)) {
     if (token.startsWith('//') || token.startsWith('/*') || /^\s$/.test(token)) {
@@ -240,24 +247,51 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     return data
   }
-  // 未被引用的具名函数和方法有自己的作用域。引用可能在不含目标字段的另一段脚本中。
-  const uses = new Map()
-  function countNames(tokens) {
+  // 只有遇到可能跳过的声明才统计引用。普通静态页无需对无关脚本和整份曲目表再分词。
+  let uses
+  const interpolated = token => token.startsWith('\x60') && token.includes('\x24{')
+  function note(name) {
+    uses.set(name, (uses.get(name) || 0) + 1)
+  }
+  function countNames(tokens, declarations) {
     for (let i = 0; i < tokens.length; i++) {
       let name = tokens[i]
-      if (tokens[i-1] === '[' && /^['"]/.test(name)) name = propertyName(name)
-      if (/^[a-zA-Z_$][\w$]*$/.test(name)) uses.set(name, (uses.get(name) || 0) + 1)
+      if (interpolated(name)) {
+        for (const word of name.match(/[a-zA-Z_$][\w$]*/g) || []) note(word)
+        continue
+      }
+      if (tokens[i+1] === ':' && ['{', ','].includes(tokens[i-1])) continue
+      if (declarations && ['const','let','var','function'].includes(tokens[i-1])) declarations.add(name)
+      if (['.', '?.'].includes(tokens[i+1]) && tokens[i+2] === 'hash' &&
+          [';', ',', ')', '==='].includes(tokens[i+3]) && !['delete','+','-'].includes(tokens[i-1])) continue
+      if (tokens[i-1] === '[' && /^['"]/.test(name) && tokens[i+1] === ']' &&
+          (/^[\w$]/.test(tokens[i-2] || '') || ['?.',')',']'].includes(tokens[i-2]))) name = propertyName(name)
+      if (/^[a-zA-Z_$][\w$]*$/.test(name)) note(name)
     }
   }
-  countNames(t)
-  for (const script of scripts) if (!marker.test(script)) countNames(tokenize(script))
+  function unused(name) {
+    if (!uses) {
+      uses = new Map()
+      const declarations = new Set()
+      countNames(t, declarations)
+      // 只在少量名称时使用子串预筛，避免大量声明与脚本两两相乘。
+      const names = [...declarations]
+      for (const script of other) {
+        if (names.length <= 8 && !script.includes('\\') && !names.some(n => script.includes(n))) continue
+        countNames(tokenize(script))
+      }
+    }
+    return uses.get(name) === 1
+  }
   function unusedFunctionEnd(i) {
     let name, params, body
     if (t[i] === 'function' && (i === 0 || [';', '{', '}'].includes(t[i-1]))) {
       name = t[i+1]
       params = i+2
-    } else if (['{', ','].includes(t[i-1]) && t[i+1] === '(' && !['if','for','while','switch','catch','with'].includes(t[i])) {
-      name = t[i]
+    } else if (t[i-1] === '{' && t[i-2] === '=' && t[i-4] === 'const' && t[i+1] === '(' &&
+               (!t[ends.get(i-1)+1] || t[ends.get(i-1)+1] === ';')) {
+      // 方法可被 new、类型转换、序列化或动态下标隐式调用。仅跳过未使用的常量对象中的样例。
+      name = t[i-3]
       params = i+1
     } else if (['var','let','const'].includes(t[i]) && t[i+2] === '=') {
       name = t[i+1]
@@ -269,7 +303,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
         body = arrow+1
       }
     } else return
-    if (uses.get(name) !== 1) return
+    if (!unused(name)) return
     if (params != null) {
       if (t[params] !== '(') return
       body = ends.get(params)+1
@@ -277,7 +311,7 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     if (t[body] === '{') {
       const end = ends.get(body)
-      if (!['(', '[', '.'].includes(t[end+1])) return end
+      if (!['(', '[', '.', '?.'].includes(t[end+1])) return end
     } else {
       // 换行可能触发自动分号插入，不跨行吞掉下一条页面赋值。
       for (let j = body; j < t.length; j++) {
@@ -291,6 +325,17 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   // 只展开包住整个静态成员路径的括号。动态下标、列表变更和引用转交无法证明快照完整。
   const roots = new Set(['window','globalThis','self','this'])
   const target = {specialHTML:'global', shareHTML:'phpParam', pcHTML:'dataFromSmarty'}[op]
+  const constants = new Map()
+  function projectionEnd(pos) {
+    if (t[pos] !== '(') invalid()
+    const grouped = t[pos+1] === '('
+    const param = t[grouped ? pos+2 : pos+1]
+    const arrow = grouped ? pos+4 : pos+2
+    if ((grouped && t[pos+3] !== ')') || !/^[a-zA-Z_$][\w$]*$/.test(param) ||
+        t[arrow] !== '=>' || t[arrow+1] !== param || t[arrow+2] !== '.' ||
+        !/^[a-zA-Z_$][\w$]*$/.test(t[arrow+3]) || ends.get(pos) !== arrow+4) invalid()
+    return arrow+5
+  }
   function pageAssignment(i) {
     if (t[i+1] === ':' || (t[i] !== target && !roots.has(t[i]))) return
     let left = i, next = i+1
@@ -299,13 +344,16 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     }
     function member() {
       ungroup()
-      if (t[next] === '.') {
+      if (t[next] === '?.' && t[next+1] === '[') next++
+      if (t[next] === '.' || t[next] === '?.') {
+        if (t[next+1] === '(') invalid()
         next += 2
         if (t[next] === '\\' || t[next-1] === '\\') invalid()
         return t[next-1]
       }
       if (t[next] === '[') {
-        const key = staticKey(next)
+        const literal = depth[i] === 0 && ends.get(next) === next+2 && constants.get(t[next+1])
+        const key = literal ? propertyName(literal) : staticKey(next)
         next += 3
         return key
       }
@@ -320,13 +368,30 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     ungroup()
     if (t[left-1] === 'delete' || (['+', '-'].includes(t[left-1]) && t[left-2] === t[left-1])) invalid()
     if (op !== 'specialHTML' && field != null && ['=', '('].includes(t[next])) invalid()
-    if (field === 'data' && t[next] === '.' && t[next+1] === 'length') {
-      next += 2
-      if (t[next] === '=') invalid()
-    } else if (field === 'data' && ['.', '[', '('].includes(t[next])) invalid()
+    let read = false
+    if (field === 'data' && ['.', '?.', '[', '('].includes(t[next])) {
+      // 只接受长度、固定下标和只取单个属性的投影。不能把数组或成员传给未知的修改方。
+      if (t[next] === '?.' && t[next+1] === '[') next++
+      if (t[next] === '[' && ends.get(next) === next+2 && /^\d+$/.test(t[next+1])) {
+        next += 3
+        ungroup()
+        if (['.', '?.'].includes(t[next]) && t[next+1] === 'hash') next += 2
+        else {
+          if (t[left-1] === '=' && (t[left-3] !== 'const' || !unused(t[left-2]))) invalid()
+          if (['(', ','].includes(t[left-1])) invalid()
+        }
+      } else {
+        const key = member()
+        if (key === 'map') next = projectionEnd(next)
+        else if (key !== 'length') invalid()
+      }
+      ungroup()
+      if (['=', '.', '?.', '[', '('].includes(t[next])) invalid()
+      read = true
+    }
     if (t[next] !== '=') {
       const logical = ['&', '|'].includes(t[next]) && t[next+1] === t[next] && t[next+2] !== '='
-      if (!logical && (field == null || field === 'data') && ['(', '=', ','].includes(t[left-1])) invalid()
+      if (!read && !logical && (field == null || field === 'data') && ['(', '=', ','].includes(t[left-1])) invalid()
       if (!logical && ['+', '-', '*', '/', '%', '|', '&', '?', '^', '<', '>'].includes(t[next]) &&
           (t[next+1] === '=' || t[next+1] === t[next])) invalid()
       return
@@ -339,7 +404,13 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
   }
   const assignments = new Map(), targets = []
   for (let i = 0; i < t.length; i++) {
-    if (t[i-1] === '.') continue
+    if (t[i-1] === '.' || t[i-1] === '?.') continue
+    if (interpolated(t[i])) {
+      const remaining = t[i].replace(/\$\{\s*(?:(?:window|globalThis|self)\.)?global\.(?:data\.length|songcount)\s*\}/g, '')
+      if (marker.test(remaining)) invalid()
+    }
+    if (depth[i] === 0 && t[i] === 'const' && t[i+2] === '=' && /^['"]/.test(t[i+3]) &&
+        (!t[i+4] || t[i+4] === ';')) constants.set(t[i+1], t[i+3])
     const end = unusedFunctionEnd(i)
     if (end != null) { i = end; continue }
     if (op === 'shareId') {
@@ -355,6 +426,8 @@ if (['specialHTML', 'shareHTML', 'pcHTML', 'shareId'].includes(op)) {
     const [key, pos] = entry
     if (assignments.has(key)) invalid()
     assignments.set(key, pos)
+    // 列表字面量还要经过完整 JSON 解析，内部没有页面赋值。
+    if ((key === 'global.data' || key === 'dataFromSmarty') && t[pos] === '[') i = ends.get(pos)
   }
   if (op === 'shareId') {
     if (targets.length !== 1) invalid()

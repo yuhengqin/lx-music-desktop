@@ -312,6 +312,62 @@ struct SourceListRejectionTests {
         }
     }
 
+    @Test("构造、隐式调用及模板表达式中的写入也不能作为未调用的局部样例跳过")
+    func kgImplicitWrites() async throws {
+        let base = #"var global={name:"A",specialid:42,songcount:0};global.data=[];"#
+        for extra in [
+            "class Load { constructor(){global.status=0;} } new Load();",
+            #"class Fill { constructor(){global.data=[{"hash":"h1"}];} } new Fill();"#,
+            "JSON.stringify({toJSON(){global.songcount=2;return 1;}});",
+            "String({toString(){global.status=0;return 'ok';}});",
+            #"const message=`${global.status=0}`;"#,
+            #"function fill(){global.total=2;}const t=`${fill()}`;"#,
+            #"const ui={refresh(){global.status=0;}};const key="refresh";ui[key]();"#,
+            #"function bad(){global.status=0;}</script><script>window["bad"]();"#
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", "<script>\(base)\(extra)</script>")])
+        }
+    }
+
+    @Test("跨脚本的转义属性、计算目标与隐式调用不可绕过校验")
+    func kgComputedWrites() async throws {
+        let base = #"var global={name:"甲",specialid:42,songcount:0};global.data=[];"#
+        for extra in [
+            #"</script><script>window["glo\u0062al"].status=0;"#,
+            #"</script><script>window["glo"+"bal"].total=2;"#,
+            #"const key="global";</script><script>window[key].status=0;"#,
+            #"function fill(){global.status=0;}</script><script>window?.["fill"]();"#,
+            #"function fill(){global.status=0;}</script><script>window["fi"+"ll"]();"#,
+            #"const load=function(){global.status=0;}?.();"#,
+            #"global.data.length ||= 2;"#
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", "<script>\(base)\(extra)</script>")])
+        }
+    }
+
+    @Test("可选链、下标赋值和间接列表写入均不得提交快照")
+    func kgIndirectWrites() async throws {
+        let base = #"var global={name:"A",specialid:42,songcount:0};global.data=[];"#
+        for extra in [
+            #"global.data?.push({"hash":"h1"});"#,
+            #"global?.data.push({"hash":"h1"});"#,
+            #"window?.["global"]?.data?.["push"]({"hash":"h1"});"#,
+            #"global.data[0]={"hash":"h1"};"#,
+            "global.data.length++;",
+            "global.data.map(item=>global.data.push(item));",
+            "const k='global';window[k].status=0;",
+            "const k=unknown;window[k].data=[];"
+        ] {
+            try await verifyRejection("id_42", [response("special/single/42", base + extra)])
+        }
+        let initial = response("schain/transfer", #"{"errcode":0,"data":{"id":42,"info":{"count":0}}}"#)
+        let meta = response("m.kugou.com/share/", #"var phpParam={"specialname":"甲","songcount":0};"#)
+        try await verifyRejection(chain, [
+            initial, meta, response("get_other_list_file", "", status: 502),
+            response("www.kugou.com/share/", #"var dataFromSmarty=[];dataFromSmarty?.push({"hash":"h1"});"#)
+        ])
+    }
+
     @Test("酷狗普通页括号、计算属性及不确定的列表写入不得生成空快照")
     func kgStaticConflicts() async throws {
         let base = #"window.global={name:"A",specialid:42,songcount:0};window.global.data=[];"#

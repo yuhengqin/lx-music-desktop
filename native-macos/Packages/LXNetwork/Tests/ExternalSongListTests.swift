@@ -30,6 +30,48 @@ struct KGListValidationTests {
         #expect(try result.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
     }
 
+    @Test("读取长度、首项、哈希或无关属性不改变两首歌单", arguments: [
+        "const first=global.data[0];const name=first.hash;",
+        "const hash=global.data[0].hash;",
+        "const ids=global.data.map((item) => item.hash);",
+        "const n=`${global.data.length}`;",
+        "const len=global.data.length;",
+        "const first=global.data[0];",
+        "const ids=global.data.map(item=>item.hash);",
+        "const lang='locale';const text=window[lang];",
+        #"const len=window?.["global"]?.data?.length;"#,
+        #"function demo(window){window.global.status=0;}const ui={demo:1};"#,
+        #"</script><script>const labels=['Can\'t'];"#
+    ])
+    func kgPureReads(_ extra: String) async throws {
+        let f = try F03Fixtures(.kg)
+        let page = #"<script>var global={name:"甲",specialid:42,songcount:2};global.data=[{"hash":"h1"},{"hash":"h2"}];\#(extra)</script>"#
+        let http = try FixedPlatformHTTP([.init(page), f.responses("detail")[1]])
+        let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+        let result = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+        #expect(result.hasVerifiedTotal && result.total == 2 && result.info.name == "甲")
+        #expect(try result.list.map { try $0.sourceMusicId } == ["1_h1", "2_h2"])
+    }
+
+    @Test("大量无关脚本中仅有一次跨脚本调用也不能漏检")
+    func kgLargeScriptReference() async throws {
+        let extra = String(repeating: "sum+=1;", count: 60_000)
+        let target = #"var global={name:"甲",specialid:42,songcount:0};global.data=[];function revise(){global.status=0;}"#
+        for call in ["", "revise();"] {
+            let page = "<script>\(target)</script><script>var sum=0;\(extra)\(call)</script>"
+            let http = FixedPlatformHTTP([.init(page)])
+            let service = PlatformSongListService(transport: http, bridge: Self.bridge)
+            if call.isEmpty {
+                let result = try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+                #expect(result.hasVerifiedTotal && result.total == 0 && result.list.isEmpty)
+            } else {
+                await #expect(throws: PlatformError.invalidResponse("无效或不唯一的酷狗歌单数据")) {
+                    try await service.getAllSongListDetail(platform: .kg, id: "id_42")
+                }
+            }
+        }
+    }
+
     @Test("酷狗普通页支持 window.global 及混合写法，忽略其他对象的同名属性")
     func kgWindowDetail() async throws {
         let f = try F03Fixtures(.kg)
