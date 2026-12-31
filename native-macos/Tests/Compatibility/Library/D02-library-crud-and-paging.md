@@ -88,6 +88,8 @@ swift test --scratch-path .build --cache-path .swiftpm-cache --config-path .swif
 
 `28b2fa13` 两轮严格并发全包测试中，五万首重复添加均为歌曲、排序、来源零写入，版本不变。Debug `SQLitePlaylistAdapter` 首屏 100 行分别为 18.766 和 18.407 ms，定位 43,210 分别为 1.144 和 1.095 ms，冷重开首屏为 92.806 和 90.528 ms。
 
+`2797c28b` 在 `recordSourceEdit` 与 `updateSourceList` 落盘快照后于同一写事务内补充 `verifiedSourceIDs` 回读，拦截触发器在不修改 `state` 时反删或篡改曲目与排序行的脱节状态。`sourceEditTriggerTrackDesyncRollback` 覆盖增删两种触发器反例，均回滚并在冷重开后保留原曲目与快照。两轮严格并发全包测试中，`LXLibrary` 各通过 65 项（零跳过），五万首重复添加零写入且版本不变；Debug `SQLitePlaylistAdapter` 两轮首屏 100 行分别为 17.841 和 18.258 ms，定位 43,210 分别为 1.164 和 1.124 ms，冷重开首屏为 93.783 和 95.673 ms。
+
 在 `c99ae3fc` 对应代码上，严格并发全包两轮的 `LXLibrary` 各通过 64 项、跳过 0 项。五万首重复添加在歌曲、排序、来源表均为零写入，版本未变。Debug `SQLitePlaylistAdapter` 两轮首屏 100 行分别为 18.241 和 18.565 ms，定位 43,210 均为 1.148 ms，冷重开首屏分别为 91.577 和 92.043 ms。只测适配器，界面切换待 G02。
 
 ## 宿主机独立复跑与 C02 真实 SQLite 复测

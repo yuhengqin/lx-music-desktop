@@ -618,7 +618,7 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 回归 | `heart-mode/normalization` | 心动模式 | npm test | `heart-mode/normalization.test.cjs、heart-mode/playback.test.cjs、heart-mode/queue.test.cjs、heart-mode/recommendation.test.cjs、heart-mode/refill.test.cjs` | 核对种子、归一化、实际起播、队列、换批和补充 | F05,E05 | 待验 | — |
 | 回归 | `heart-mode/quit-flush` | 退出和进度 | npm test | `heart-mode/quit-flush.test.cjs、play-progress-persistence.test.cjs` | 核对目标窗口确认、超时与进度持久化 | E05,H03 | 待验 | — |
 | 回归 | `heart-mode/search` | 聚合与发行 | npm test | `heart-mode/search.test.cjs、hot-search.test.cjs、search-candidates.test.cjs、search-request-cache.test.cjs、search-staged-display.test.cjs` | 核对来源选择、回退、候选、分批、缓存和热搜 | F02,E04 | 待验 | — |
-| 回归 | `library-ipc` | 歌单读写与分页 | npm test | `library-ipc.test.cjs、library-noop.test.cjs、library-order.test.cjs、library-queries.test.cjs、library-snapshot.test.cjs、library-view.test.cjs、list-operations.test.cjs` | 核对版本、空操作、排序、查询、快照、分页和批量移动 | D02,G02 | 部分通过 | D02 覆盖版本、空操作、稀疏排序、快照、分页和回滚。同名重建拒绝旧请求，提交后取消仍返回成功。触发器改写基线、手动增删、保序或重置标识会回滚。待 G02 界面联调。 |
+| 回归 | `library-ipc` | 歌单读写与分页 | npm test | `library-ipc.test.cjs、library-noop.test.cjs、library-order.test.cjs、library-queries.test.cjs、library-snapshot.test.cjs、library-view.test.cjs、list-operations.test.cjs` | 核对版本、空操作、排序、查询、快照、分页和批量移动 | D02,G02 | 部分通过 | D02 覆盖版本、空操作、稀疏排序、快照、分页和回滚。同名重建拒绝旧请求，提交后取消仍返回成功。触发器改写基线、增删意图、保序、重置标识或反删曲目均会回滚。待 G02 界面联调。 |
 | 回归 | `library-v8` | 候选布局实验 | npm test | `library-v8.test.cjs、library-v8-benchmark.test.cjs` | 对照 library-v8-fixture.cjs 的候选布局，正式基线仍为 v7 | D01,P0-04 | 待验 | — |
 | 回归 | `list-search` | 列表内搜索 | npm test | `list-search.test.cjs` | 核对精确与模糊排序、重名和同分 | D03,G02 | 待验 | — |
 | 回归 | `lyric-db` | 歌词持久化及显示 | npm test | `lyric-db.test.cjs、lyric-playback.test.cjs` | 核对原词、编辑、转换与本地文件替换 | G04,E05 | 待验 | — |
@@ -626,12 +626,12 @@ P0-01 冻结 Electron v0.0.13（`262f1c35`）行为，核对工作树基点 `306
 | 回归 | `music-url-cache` | 取址与缓存 | npm test | `music-url-cache.test.cjs、player-music-requests.test.cjs` | 检查旧请求、切源、缓存晚写和有限重试 | E04,E01 | 待验 | — |
 | 回归 | `navigation-history` | 历史和刷新 | npm test | `navigation-history.test.cjs、toolbar-refresh.test.cjs` | 核对历史边界、刷新结果和失败保留 | G01,F02 | 待验 | — |
 | 回归 | `needle-url` | 请求 URL | npm test | `needle-url.test.cjs` | 验证脚本和渲染请求路径 | A05,F01 | 待验 | — |
-| 回归 | `online-comments` | 在线内容 | npm test | `online-comments.test.cjs、online-content.test.cjs、playlist-collection.test.cjs` | 核对游标、残缺列表、重复收藏与更新 | F03,F01 | 已通过 | 离线对照五平台夹具、评论跨页循环和重复收藏。此前 13 组和 34 组保留复测，新增 19 组身份与 28 组页面异常，四种操作共 188 次均拒收并复核文件库冷重开。未测在线平台和界面。 |
+| 回归 | `online-comments` | 在线内容 | npm test | `online-comments.test.cjs、online-content.test.cjs、playlist-collection.test.cjs` | 核对游标、残缺列表、重复收藏与更新 | F03,F01 | 已通过 | 离线对照五平台夹具、评论跨页循环和重复收藏。既有 94 组异常外，本轮新增 13 组路径/候选别名冲突与 25 组词法/逃逸异常，四种操作共 152 次均拒收并复核文件库冷重开；21 组合法读取与负数字段通过。未测在线平台和界面。 |
 | 回归 | `open-api-lifecycle` | 外部服务 | npm test | `open-api-lifecycle.test.cjs` | 交错启动、停止与重配，检查监听释放 | H04 | 待验 | — |
 | 回归 | `p2-resources-import` | 频谱与资源 | npm test | `p2-resources-import.test.cjs` | 可见性改变后检查动画循环和资源导入 | B05,G04 | 待验 | — |
 | 回归 | `player-buffering-recovery` | 播放中断 | npm test | `player-buffering-recovery.test.cjs` | 缓冲恢复位置和 Range 重复字节 | B02,E01 | 待验 | — |
 | 回归 | `recent-plays` | 本机最近播放 | npm test | `recent-plays.test.cjs` | 对照记录、筛选和清空 | E05 | 待验 | — |
 | 回归 | `setting-hot-key` | 快捷键设置 | npm test | `setting-hot-key.test.cjs` | 核对全局注册失败状态 | H03,G05 | 待验 | — |
-| 回归 | `source-list-merge` | 来源歌单 | npm test | `source-list-merge.test.cjs、source-list-sync-db.test.cjs` | 检查三方增删及来源状态冷读 | F03,H02 | 部分通过 | 500、501、1,001 首离线 HTTP 替身、JSC 与 SQLite 联调。五万首同序合并与冷重开一致。删后重加的意图被触发器清空时回滚，重试后可继续保留本地曲。待 H02 同步协同。 |
+| 回归 | `source-list-merge` | 来源歌单 | npm test | `source-list-merge.test.cjs、source-list-sync-db.test.cjs` | 检查三方增删及来源状态冷读 | F03,H02 | 部分通过 | 500、501、1,001 首离线 HTTP 替身、JSC 与 SQLite 联调。五万首同序合并与冷重开一致。增删期间触发器清空意图或反删曲目均回滚，重试后可保留本地曲。待 H02 同步协同。 |
 | 回归 | `sync-auth-data` | 配对与快照 | npm test | `sync-auth-data.test.cjs、sync-snapshots.test.cjs` | 验证重启复用、损坏和写盘失败 | H02,D05 | 待验 | — |
 | 回归 | `user-api-lifecycle` | 用户脚本 | npm test | `user-api-lifecycle.test.cjs、user-api-removal.test.cjs、user-api-security.test.cjs、user-api-storage.test.cjs` | 对照生命周期、删除、请求边界和存储失败 | A06,A05 | 待验 | — |
